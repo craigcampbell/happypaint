@@ -110,7 +110,7 @@ async function stopServers() {
 // listens (mutation and performance observers, font events), so it adds no
 // work of its own to the frames it measures.
 function probe() {
-  const log = { events: [], longtasks: [], fontAt: 0, placedAt: 0, movedAt: 0, corner: 0 };
+  const log = { events: [], flips: [], longtasks: [], fontAt: 0, placedAt: 0, movedAt: 0, corner: 0 };
   window.__poster = log;
   const tagsPlaced = () => { const tags = [...document.querySelectorAll('.jam-tag')]; return tags.length > 0 && tags.every(tag => tag.style.transform); };
   let placed = '';
@@ -133,11 +133,14 @@ function probe() {
           if (!tagsPlaced() && document.querySelector('.jam-tag')) log.corner += 1;
           if (!log.placedAt && tagsPlaced()) { log.placedAt = t; placed = [...document.querySelectorAll('.jam-tag')].map(tag => tag.style.transform).join('|'); }
         }
+      } else if (record.attributeName === 'data-flip') {
+        // A label changing sides: when, to which side, and where the tag then is.
+        if (node.classList.contains('jam-tag')) log.flips.push({ t, tag: node.textContent, left: node.dataset.flip === 'true', x: Number(/translate\(([-\d.]+)px/.exec(node.style.transform)?.[1]), width: node.offsetWidth });
       } else if (node.classList.contains('jam-tag') && log.placedAt && !log.movedAt) {
         if ([...document.querySelectorAll('.jam-tag')].map(tag => tag.style.transform).join('|') !== placed) log.movedAt = t;
       }
     }
-  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-waiting', 'data-fading', 'data-round', 'data-phase', 'data-error', 'data-pictures', 'style'] });
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-waiting', 'data-fading', 'data-round', 'data-phase', 'data-error', 'data-pictures', 'data-flip', 'style'] });
   try {
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) log.longtasks.push({ start: entry.startTime, duration: entry.duration });
@@ -589,7 +592,23 @@ async function tour(base, viewport) {
   const finale = (phaseAt('4') - phaseAt('3')) / 1000;
   assert.ok(finale >= 4, `${label}: the dark lines and the eyes took ${finale.toFixed(1)} s (at least 4)`);
   if (phone) assert.ok(flips > 0 && samples.length > 500, `${label}: tags sampled through both rounds (${samples.length})`);
-  pass(`${label}: Mona Lisa in ${mona.seconds.toFixed(1)} s, phases in order, finale ${finale.toFixed(1)} s, ${(mona.done.coloured * 100).toFixed(1)}% coloured, heights hold${phone ? `, ${samples.length} tag samples inside the viewport` : ''} (items 4, 5${phone ? ', 7' : ''})`);
+  // No label flickers from side to side: once it hangs on the left it comes
+  // back to the right only when its marker has been away from the edge for
+  // 0.7 s, or has gone so far left that the label would leave the stage. (When
+  // a round's painting ends every tag takes its natural side at once.)
+  const sides = (await page.evaluate(() => window.__poster.flips)).filter(flip => flip.t < mona.doneAt - 50 && !(flip.t >= doneAt - 50 && flip.t < next.startedAt));
+  let hasty = 0;
+  for (const name of BOT_TAGS) {
+    const mine = sides.filter(flip => flip.tag === name);
+    mine.forEach((flip, i) => {
+      if (flip.left || !i || !mine[i - 1].left) return;
+      const quick = flip.t - mine[i - 1].t < 680;
+      if (quick) hasty += 1;
+      assert.ok(!quick || flip.x < flip.width + 0.5, `${label}: "${name}" came back to the right ${(flip.t - mine[i - 1].t).toFixed(0)} ms after it went left, with room to stay (x ${flip.x})`);
+    });
+  }
+  if (phone) assert.ok(sides.length >= 2, `${label}: labels changed sides (${sides.length} times)`);
+  pass(`${label}: Mona Lisa in ${mona.seconds.toFixed(1)} s, phases in order, finale ${finale.toFixed(1)} s, ${(mona.done.coloured * 100).toFixed(1)}% coloured, heights hold${phone ? `, ${samples.length} tag samples inside the viewport, ${sides.length} side changes of a label and none back within 0.7 s unless forced (${hasty})` : ''} (items 4, 5${phone ? ', 7' : ''})`);
   assert.ok(mona.whole.share <= 0.04, `${label}: the line PAINT WITH US. is coloured too (${(mona.whole.share * 100).toFixed(2)}% of everything opaque is still paper)`);
 
   // Item 6: a headline, the snail, a headline, the whale.

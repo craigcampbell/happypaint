@@ -52,6 +52,7 @@ const LETTER_BRUSH = 0.09; // marker width for letters, in em
 const LETTER_TOUCH = 0.05; // the finer marker that closes what the first one left
 const SLICE_MS = 16; // working out letter fills: no new letter is begun in a task that has already run this long
 const LOAD_TIMEOUT_MS = 12000; // a picture that has not arrived by then is passed over
+const FLIP_HOLD_MS = 700; // a name tag that has swung to the left of its pointer stays there this long after the marker leaves the edge
 const PROBE_TIMEOUT_MS = 4000; // how long the question "is the real sheet there?" may take
 const FIRST = { kind: 'headline', index: 0 }; // the round that shows the page's own headline
 
@@ -626,9 +627,12 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     };
 
     // Name tags follow the markers. Near the right edge a tag hangs to the left
-    // of its pointer, so the words "the bot" are never clipped.
-    const placeTags = () => {
+    // of its pointer, so the words "the bot" are never clipped. `settled`: the
+    // painters have stepped aside, every tag takes its natural side at once.
+    const nearEdgeAt = BOTS.map(() => 0); // per tag: when its marker was last near the right edge
+    const placeTags = (settled = false) => {
       const { width, height } = state.view;
+      const now = performance.now();
       state.bots.forEach((bot, index) => {
         const tag = tags.current[index];
         if (!tag) return;
@@ -638,7 +642,12 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         const x = Math.min(width, Math.max(0, bot.at[0]));
         const y = Math.min(height - 8, bot.at[1]);
         const was = tag.dataset.flip === 'true';
-        const flip = x + w > width - (was ? 24 : 0); // 24 px of hysteresis: no flutter at the threshold
+        let flip = x + w > width - (was ? 24 : 0); // 24 px of hysteresis: no flutter at the threshold
+        // A marker that works near the edge crosses that line again and again.
+        // Its label stays on the left for a moment after it leaves (while it
+        // still fits there), instead of jumping from side to side.
+        if (flip) nearEdgeAt[index] = now;
+        else if (was && !settled && x >= w && now - nearEdgeAt[index] < FLIP_HOLD_MS) flip = true;
         if (flip !== was) { if (flip) tag.dataset.flip = 'true'; else delete tag.dataset.flip; }
         tag.style.transform = `translate(${(flip ? x - w : x).toFixed(1)}px, ${y.toFixed(1)}px)`;
       });
@@ -679,7 +688,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         state.clock += step;
         left -= step;
       }
-      placeTags();
+      placeTags(!busy);
       const phase = String(state.barriers.filter(time => time <= state.clock + 1e-6).length);
       if (host.dataset.phase !== phase) host.dataset.phase = phase;
       return busy;
@@ -711,7 +720,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         state.bots = planned.bots;
         state.barriers = planned.barriers;
         state.rate = planned.rate;
-        placeTags();
+        placeTags(true);
         if (instant()) { advance(Infinity); state.elapsed = 0; return; }
         if (state.forward > 0 && !advance(state.forward * state.rate)) state.doneAt = performance.now();
       } catch {
