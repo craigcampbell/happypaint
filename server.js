@@ -59,7 +59,7 @@ import {
 } from './server/sketchbooks.js';
 import { questMissions, questSetFor } from './server/questDeck.js';
 import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js';
-import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps } from './server/roomBots.js';
+import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps, soloGuestDoor } from './server/roomBots.js';
 import { createSiteSettings } from './server/siteSettings.js';
 import { isReservedBotName } from './src/utils/botIdentity.js';
 
@@ -5091,7 +5091,20 @@ wss.on('connection', async (ws, req) => {
   // (profileId) on an invite-only room, which a guest code cannot.
   // Where accounts are not configured there is nothing to sign in to, so the
   // rule is skipped and private rooms keep working anonymously.
-  if (room.audience === 'friends' && !identity && ACCOUNTS_CONFIGURED) {
+  //
+  // One exception, a solo Messy Bots room (POST /api/bots/messy-room, in
+  // server/roomBots.js): it admits only the device that opened it, signed in
+  // or not, so an anonymous visitor can play alone. Everyone else is told the
+  // room isn't available, never to sign in: signing in would not open this
+  // door. Only where accounts exist: without them every private room is open
+  // to guests anyway, and a stored solo key is ignored.
+  const soloDoor = ACCOUNTS_CONFIGURED ? soloGuestDoor(room, deviceKey) : null; // null | 'open' | 'closed'
+  if (soloDoor === 'closed') {
+    ws.send(JSON.stringify({ type: 'room_blocked', reason: 'solo_room' }));
+    ws.close(1008, 'solo room');
+    return;
+  }
+  if (room.audience === 'friends' && !identity && ACCOUNTS_CONFIGURED && soloDoor !== 'open') {
     // tokenRejected: a token WAS sent but didn't check out (expired, revoked,
     // or PocketBase unreachable). The browser still believes it's signed in,
     // so without this it sent the person to /signup, which said "signed in",
@@ -7574,8 +7587,13 @@ roomBots = createRoomBots({
   isFeatured: (code) => FEATURED_CODES.has(code),
   isShuttingDown: () => shuttingDown,
 });
-// GET and PUT /api/admin/bots (after the JSON body parser above).
-roomBots.registerRoutes(app, { adminGuard, siteSettings });
+// GET and PUT /api/admin/bots, and POST /api/bots/messy-room ("Play Messy
+// Bots": a fresh private room, in memory until its first join). They sit after
+// the JSON body parser above. The room route reads no token and saves nothing.
+roomBots.registerRoutes(app, {
+  adminGuard, siteSettings, rateOk, clientIp, sanitizeKey, blockFor,
+  genRoomCode, getRoom, accountsConfigured: ACCOUNTS_CONFIGURED,
+});
 
 app.get('/api/artworks', async (req, res) => {
   res.set('Cache-Control', 'no-store');

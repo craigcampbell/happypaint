@@ -7,19 +7,22 @@
 // (test/harness/botsServer.mjs). Never point this at a live site.
 //
 // The items are numbered as in the feature's test plan: the round (1 to 9 and
-// 16 to 20) and moderation (14). The "Play Messy Bots" entry point (10 to 13)
-// and the Wall label (15) arrive with their own steps.
+// 16 to 20), the "Play Messy Bots" entry point and its solo room (10 to 13),
+// moderation (14) and the Wall label (15).
 //
 // The test servers run their bots 25 times faster than a real one, with a
 // 150 ms countdown, a 2.5 s round and a 600 ms result (botsServer.mjs); a
 // test that has to act inside a round asks for a longer one.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 import { MESS_INKS, brushSettings } from "../server/botDoodles.js";
 import { adminFetch, freshCode, joinRoom, readRoomMeta, roster, sleep, startServer, watchRoom } from "./harness/botsServer.mjs";
 import { SimClient } from "./harness/client.mjs";
+import { startMockPocketbase } from "./harness/mockPocketbase.mjs";
 
 const isBotOp = (op) => String(op.userId).startsWith("bot:");
 const botOpsOf = (client) => client.all("op").map((message) => message.op).filter(isBotOp);
@@ -1082,6 +1085,309 @@ test("14. Moderation: hiding a bot's stroke puts the bots to rest; hiding a pers
     const settled = botOpsOf(host).length;
     await sleep(1200);
     assert.equal(botOpsOf(host).length, settled);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+// ---- "Play Messy Bots": the entry point and the solo practice room ------------------------
+
+// POST /api/bots/messy-room as the page sends it: the device key in the JSON body, no token.
+async function openMessyRoom(server, body = {}) {
+  const response = await fetch(`${server.base}/api/bots/messy-room`, {
+    method: "POST",
+    cache: "no-store",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let answer = null;
+  try { answer = await response.json(); } catch { answer = null; }
+  return { status: response.status, body: answer, cacheControl: response.headers.get("cache-control") };
+}
+
+// Knock on a room's door and report the first thing the server says: the
+// 'connected' handshake, or the refusal ('room_blocked', 'signin_required').
+async function knock(server, clients, room, opts = {}) {
+  const client = new SimClient(server.wsBase, { room, ...opts });
+  clients.push(client);
+  client.connect({ timeoutMs: 6000 }).catch(() => { /* a refusal is read from the mailbox below */ });
+  const answer = await client.waitFor(
+    (message) => ["connected", "room_blocked", "signin_required", "blocked", "room_full"].includes(message.type),
+    { timeoutMs: 6000, label: `an answer at the door of ${room}` },
+  );
+  return { client, answer };
+}
+
+const roomFileOf = (server, code) => join(server.dataDir, ".rooms", `${code}.json`);
+
+async function until(test, { timeoutMs = 6000, label = "the condition" } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await test()) return;
+    await sleep(60);
+  }
+  assert.fail(`timed out waiting for ${label}`);
+}
+
+test("10. Entry point, no accounts: an ordinary private room that is only saved once someone joins; friends can join; the first is host and sees the start card", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    // Without accounts the device key is optional.
+    const made = await openMessyRoom(server, {});
+    assert.equal(made.status, 200);
+    assert.deepEqual(Object.keys(made.body).sort(), ["code", "solo"]);
+    assert.match(made.body.code, /^[A-Z0-9]{6}$/);
+    assert.equal(made.body.solo, false);
+    assert.match(made.cacheControl, /no-store/);
+    const code = made.body.code;
+    await sleep(400);
+    assert.equal(existsSync(roomFileOf(server, code)), false, "nothing is written until someone joins");
+
+    const first = await knock(server, clients, code, { name: "first" });
+    assert.equal(first.answer.type, "connected");
+    assert.deepEqual([first.answer.isHost, first.answer.audience, first.answer.roomTitle], [true, "friends", "Messy Bots"]);
+    const state = await first.client.waitFor((message) => message.type === "bots_state", { label: "bots_state at join" });
+    assert.deepEqual([state.invite, state.solo, state.canPlay, state.doodle, state.bots], [true, false, true, false, []]);
+
+    const second = await knock(server, clients, code, { name: "second", userKey: "another-device-0002" });
+    assert.equal(second.answer.type, "connected");
+    assert.equal(second.answer.isHost, false);
+    assert.equal((await second.client.waitFor((message) => message.type === "bots_state", { label: "the friend's bots_state" })).invite, true);
+
+    // The first join saved the room, with the mark that shows the start card and no solo key.
+    await until(() => existsSync(roomFileOf(server, code)), { label: "the room file after the first join" });
+    const meta = readRoomMeta(server.dataDir, code);
+    assert.deepEqual(meta.botPrefs, { doodle: false, gameRoom: true, soloKey: null });
+    assert.equal(meta.audience, "friends");
+    assert.equal(meta.ownerProfileId || null, null);
+
+    // The room is private: not in the public list, and nobody can watch it.
+    const lobby = await (await fetch(`${server.base}/api/rooms/public`, { cache: "no-store" })).json();
+    assert.equal(JSON.stringify(lobby).includes(code), false);
+
+    // The host can start a round there straight away.
+    first.client.sendBots("messy_start");
+    assert.equal((await waitPhase(first.client, "playing")).phase, "playing");
+
+    // A key is accepted too, and a body that is not an object is simply "no key".
+    const withKey = await openMessyRoom(server, { userKey: "some-device-key-0003" });
+    assert.deepEqual([withKey.status, withKey.body.solo], [200, false]);
+    const odd = await openMessyRoom(server, { userKey: { a: 1 } });
+    assert.deepEqual([odd.status, odd.body.solo], [200, false]);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("11. Entry point, accounts configured: the solo room opens for the device that made it and for nobody else, signed in or not", async () => {
+  const accounts = await startMockPocketbase();
+  const server = await startServer({ PB_URL: accounts.url });
+  const clients = [];
+  try {
+    const deviceKey = "device-key-of-the-maker-01";
+    const made = await openMessyRoom(server, { userKey: deviceKey });
+    assert.equal(made.status, 200);
+    assert.equal(made.body.solo, true);
+    const code = made.body.code;
+    assert.match(code, /^[A-Z0-9]{6}$/);
+    assert.equal(existsSync(roomFileOf(server, code)), false);
+
+    // The checks below are only worth something if an ordinary private room refuses a guest here.
+    const ordinary = await knock(server, clients, freshCode("PV"), { name: "guest at an ordinary room", userKey: deviceKey });
+    assert.equal(ordinary.answer.type, "signin_required");
+
+    // Everybody else is told the room is not available: never asked to sign in,
+    // because signing in would not open this door.
+    const strangers = [
+      { name: "another device, no token", userKey: "device-key-of-a-stranger-2" },
+      { name: "no device key, no token" },
+      { name: "an account on another device", userKey: "device-key-of-a-stranger-3", token: "tok_bob" },
+      { name: "an account with no device key", token: "tok_bob" },
+      { name: "a key that only starts the same", userKey: `${deviceKey}x` },
+    ];
+    for (const stranger of strangers) {
+      const { client, answer } = await knock(server, clients, code, stranger);
+      assert.deepEqual(answer, { type: "room_blocked", reason: "solo_room" }, stranger.name);
+      await until(() => client.closed, { label: `${stranger.name}: the socket to be closed` });
+      assert.equal(client.all("signin_required").length, 0, stranger.name);
+      assert.equal(client.all("connected").length, 0, stranger.name);
+      assert.equal(client.all("history").length, 0, `${stranger.name}: no picture is sent`);
+    }
+    assert.equal(existsSync(roomFileOf(server, code)), false, "a refused knock saves nothing");
+
+    // The maker, as a guest: in, and host.
+    const maker = await knock(server, clients, code, { name: "maker", userKey: deviceKey });
+    assert.equal(maker.answer.type, "connected");
+    assert.deepEqual([maker.answer.isHost, maker.answer.isOwner, maker.answer.profileId, maker.answer.audience], [true, false, null, "friends"]);
+    const state = await maker.client.waitFor((message) => message.type === "bots_state", { label: "the maker's bots_state" });
+    assert.deepEqual([state.solo, state.invite, state.canPlay], [true, true, true]);
+    await maker.client.waitFor((message) => message.type === "history", { label: "the maker's picture" });
+
+    // What is saved is a salted hash: the device key itself is written nowhere.
+    await until(() => existsSync(roomFileOf(server, code)), { label: "the room file after the first join" });
+    const saved = readFileSync(roomFileOf(server, code), "utf8");
+    assert.equal(saved.includes(deviceKey), false);
+    const meta = JSON.parse(saved);
+    assert.match(meta.botPrefs.soloKey, /^[0-9a-f]{32}$/);
+    assert.deepEqual([meta.botPrefs.gameRoom, meta.audience, meta.ownerProfileId || null], [true, "friends", null]);
+
+    // The maker can play alone.
+    maker.client.sendBots("messy_start");
+    assert.equal((await waitPhase(maker.client, "playing")).phase, "playing");
+    maker.client.sendBots("messy_stop");
+    await waitPhase(maker.client, "done");
+
+    // With the maker inside, the door is as closed as before.
+    const late = await knock(server, clients, code, { name: "a stranger while the maker is in", token: "tok_bob", userKey: "device-key-of-a-stranger-3" });
+    assert.deepEqual(late.answer, { type: "room_blocked", reason: "solo_room" });
+
+    // The maker signs in on the same device: they become the owner, and the room stops being solo.
+    const toldGuest = nextBotsState(maker.client, (message) => message.solo === false, "the guest tab hears the room is no longer solo");
+    const owner = await knock(server, clients, code, { name: "maker, signed in", token: "tok_alice", userKey: deviceKey });
+    assert.equal(owner.answer.type, "connected");
+    assert.deepEqual([owner.answer.isOwner, owner.answer.isHost, owner.answer.profileId], [true, true, "alice"]);
+    const ownerState = await owner.client.waitFor((message) => message.type === "bots_state", { label: "the owner's bots_state" });
+    assert.deepEqual([ownerState.solo, ownerState.invite], [false, true]);
+    await toldGuest;
+    await until(() => readRoomMeta(server.dataDir, code).ownerProfileId === "alice", { label: "the owner in the room file" });
+    await until(() => readRoomMeta(server.dataDir, code).botPrefs.soloKey === null, { label: "the solo key gone from the room file" });
+
+    // From here it is an ordinary owned private room: a second account joins, a guest is asked to sign in.
+    const friend = await knock(server, clients, code, { name: "a second account", token: "tok_bob", userKey: "device-key-of-a-stranger-3" });
+    assert.equal(friend.answer.type, "connected");
+    assert.deepEqual([friend.answer.isOwner, friend.answer.profileId], [false, "bob"]);
+    const guest = await knock(server, clients, code, { name: "a guest, later", userKey: "device-key-of-a-stranger-2" });
+    assert.equal(guest.answer.type, "signin_required");
+    // ... the maker's own device included, once it is signed out again.
+    const makerSignedOut = await knock(server, clients, code, { name: "the maker, signed out again", userKey: deviceKey });
+    assert.equal(makerSignedOut.answer.type, "signin_required");
+
+    // No usable device key: no room.
+    for (const body of [{}, { userKey: "" }, { userKey: "short" }, { userKey: "pb_1234567890" }, { userKey: 12345678901 }, { userKey: "!!!!!!!!!!!!" }]) {
+      const refused = await openMessyRoom(server, body);
+      assert.deepEqual([refused.status, refused.body], [400, { error: "device_key_required" }], JSON.stringify(body));
+    }
+    assert.equal(server.output().match(ENGINE_COMPLAINT), null);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test("11. A solo key in a room file means nothing on a server without accounts", async () => {
+  // A data folder moved from a site with accounts to one without: the golden
+  // rule (everything works with no accounts) wins over the stored key.
+  const accounts = await startMockPocketbase();
+  const withAccounts = await startServer({ PB_URL: accounts.url });
+  const clients = [];
+  let code;
+  try {
+    const made = await openMessyRoom(withAccounts, { userKey: "device-key-of-the-maker-01" });
+    code = made.body.code;
+    const maker = await knock(withAccounts, clients, code, { name: "maker", userKey: "device-key-of-the-maker-01" });
+    assert.equal(maker.answer.type, "connected");
+    await until(() => existsSync(roomFileOf(withAccounts, code)), { label: "the room file" });
+    await Promise.all(clients.map((client) => client.close()));
+  } finally {
+    await withAccounts.stop({ keep: true });
+    await accounts.close();
+  }
+  assert.match(readRoomMeta(withAccounts.dataDir, code).botPrefs.soloKey, /^[0-9a-f]{32}$/);
+  const without = await startServer({}, { dataDir: withAccounts.dataDir });
+  try {
+    const anyone = await knock(without, clients, code, { name: "anyone", userKey: "device-key-of-a-stranger-2" });
+    assert.equal(anyone.answer.type, "connected");
+    const state = await anyone.client.waitFor((message) => message.type === "bots_state", { label: "bots_state" });
+    assert.equal(state.invite, true);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await without.stop();
+  }
+});
+
+test("12. Rate limits and the block list: a classroom behind one address can all play; one device cannot mint rooms without end", async () => {
+  const accounts = await startMockPocketbase();
+  const server = await startServer({ PB_URL: accounts.url });
+  try {
+    // Seven children, seven devices, one address.
+    const codes = new Set();
+    for (let child = 1; child <= 7; child += 1) {
+      const made = await openMessyRoom(server, { userKey: `classroom-device-${child}` });
+      assert.equal(made.status, 200, `child ${child}`);
+      codes.add(made.body.code);
+    }
+    assert.equal(codes.size, 7);
+    // One device: six rooms in ten minutes, then no more.
+    for (let press = 1; press <= 6; press += 1) {
+      assert.equal((await openMessyRoom(server, { userKey: "one-keen-device-01" })).status, 200, `press ${press}`);
+    }
+    const seventh = await openMessyRoom(server, { userKey: "one-keen-device-01" });
+    assert.deepEqual([seventh.status, seventh.body], [429, { error: "rate_limited" }]);
+    assert.match(seventh.cacheControl, /no-store/);
+    // ... and the next device is not held back by it.
+    assert.equal((await openMessyRoom(server, { userKey: "classroom-device-8" })).status, 200);
+
+    // A blocked device gets no room.
+    const blocked = await adminFetch(server, `/api/admin/users/${encodeURIComponent("dev:blocked-device-0001")}/block`, { method: "POST", body: { reason: "test" } });
+    assert.equal(blocked.status, 200);
+    const refused = await openMessyRoom(server, { userKey: "blocked-device-0001" });
+    assert.deepEqual([refused.status, refused.body], [403, { error: "blocked" }]);
+
+    // The admin pause closes the entry point; lifting it opens it again.
+    assert.equal((await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { botsPaused: true } })).status, 200);
+    const paused = await openMessyRoom(server, { userKey: "classroom-device-9" });
+    assert.deepEqual([paused.status, paused.body], [503, { error: "bots_off" }]);
+    assert.equal((await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { botsPaused: false } })).status, 200);
+    assert.equal((await openMessyRoom(server, { userKey: "classroom-device-9" })).status, 200);
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test("12. The address limit: thirty rooms in ten minutes from one address, whatever the devices", async () => {
+  const server = await startServer();
+  try {
+    for (let press = 1; press <= 30; press += 1) {
+      assert.equal((await openMessyRoom(server, { userKey: `crowd-device-${press}` })).status, 200, `press ${press}`);
+    }
+    assert.equal((await openMessyRoom(server, { userKey: "crowd-device-31" })).status, 429);
+    assert.equal((await openMessyRoom(server, {})).status, 429, "leaving the key out does not get around it");
+  } finally {
+    await server.stop();
+  }
+});
+
+test("13. A game nobody joins leaves nothing: the room is gone from memory after the grace time; a joined one stays", async () => {
+  const server = await startServer({ PHANTOM_ROOM_GRACE_MS: "1000" });
+  const clients = [];
+  try {
+    const roomsNow = async () => (await (await fetch(`${server.base}/healthz`, { cache: "no-store" })).json()).rooms;
+    const before = await roomsNow();
+    const joined = (await openMessyRoom(server, { userKey: "device-that-plays-01" })).body.code;
+    const player = await knock(server, clients, joined, { name: "player", userKey: "device-that-plays-01" });
+    assert.equal(player.answer.type, "connected");
+    await player.client.waitFor((message) => message.type === "history", { label: "the player's picture" });
+    await player.client.close();
+    assert.equal(await roomsNow(), before + 1);
+
+    const unjoined = (await openMessyRoom(server, { userKey: "device-that-leaves-01" })).body.code;
+    assert.equal(await roomsNow(), before + 2);
+    await until(async () => (await roomsNow()) === before + 1, { timeoutMs: 5000, label: "the unjoined room to be swept" });
+    assert.equal(existsSync(roomFileOf(server, unjoined)), false);
+    assert.equal(existsSync(join(server.dataDir, ".rooms", `${unjoined}.history.json`)), false);
+
+    // The room that was joined once is still there, and still a game room.
+    await until(() => existsSync(roomFileOf(server, joined)), { label: "the joined room's file" });
+    await sleep(1500);
+    assert.equal(await roomsNow(), before + 1);
+    const back = await knock(server, clients, joined, { name: "player again", userKey: "device-that-plays-01" });
+    assert.equal(back.answer.type, "connected");
+    assert.equal((await back.client.waitFor((message) => message.type === "bots_state", { label: "bots_state" })).invite, true);
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();

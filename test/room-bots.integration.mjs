@@ -871,7 +871,7 @@ test("17. Fresh state on request: a member's state action sees a lock that pushe
   }
 });
 
-test("16. Engine off (ROOM_BOTS=off): no bots_state at join, starting is refused, stopping still works", async () => {
+test("16. Engine off (ROOM_BOTS=off): no bots_state at join, starting is refused, stopping still works, Play Messy Bots answers 503", async () => {
   const server = await startServer({ ROOM_BOTS: "off" });
   const clients = [];
   try {
@@ -893,6 +893,15 @@ test("16. Engine off (ROOM_BOTS=off): no bots_state at join, starting is refused
     host.sendOp({ kind: "draw", strokeId: "s1", end: true, points: [{ x: 500, y: 500 }], settings: { brush: "marker", size: 10, color: "#225577", opacity: 1 } });
     const peer = await joinRoom(server, clients, host.room, { name: "peer" });
     assert.equal(peer.last("history").ops.length, 1);
+    // "Play Messy Bots" opens no room while the engine is off.
+    const rooms = async () => (await (await fetch(`${server.base}/healthz`, { cache: "no-store" })).json()).rooms;
+    const before = await rooms();
+    const refused = await fetch(`${server.base}/api/bots/messy-room`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ userKey: "a-device-key-0001" }),
+    });
+    assert.equal(refused.status, 503);
+    assert.deepEqual(await refused.json(), { error: "bots_off" });
+    assert.equal(await rooms(), before);
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();

@@ -2230,11 +2230,15 @@ export function createRoomBots(deps) {
   /** A person joined: tell them about the bots here. */
   function onJoin(room, user) {
     guarded(null, () => {
-      // An owned room is never a solo room.
+      // An owned room is never a solo room: once its maker has signed in on
+      // the device that opened it (and so became its owner), the solo key goes
+      // and the room is an ordinary owned private room.
       const prefs = room.botPrefs;
+      let claimed = false;
       if (prefs && prefs.soloKey && room.ownerProfileId) {
         room.botPrefs = { ...prefs, soloKey: null };
         deps.persistRoom(room.code);
+        claimed = true;
       }
       // A person arriving wakes doodle mode where it is switched on, and one of
       // the bots already there draws soon.
@@ -2250,8 +2254,8 @@ export function createRoomBots(deps) {
       if (state.allowed || state.bots.length > 0) {
         send(user.ws, state);
       }
-      if (woke) {
-        announce(room, user.id); // everyone else hears that the bots are here
+      if (woke || claimed) {
+        announce(room, user.id); // everyone else hears that the bots are here, or that the room is no longer solo
       }
       // A round that is on, or its result while that is still up.
       if (room.messy && parts.round) {
@@ -2861,14 +2865,90 @@ export function createRoomBots(deps) {
   }
 
   /**
+   * POST /api/bots/messy-room (spec 4.3): a fresh private room that shows the
+   * Messy Bots start card. Sign-in plays no part: no token is read and nothing
+   * is awaited.
+   *
+   * Where accounts are configured a guest cannot enter a private room, so the
+   * room remembers a salted hash of the caller's device key and its door
+   * (soloGuestDoor, in server.js' join path) opens for that device alone.
+   * Without accounts it is an ordinary private room friends can join by code.
+   *
+   * The room is made in memory only, with no owner and no file: one nobody
+   * joins is a phantom room and server.js sweeps it away after five minutes.
+   * The first join saves it.
+   */
+  function registerRoomRoute(app, routeDeps) {
+    const { getRoom, genRoomCode, sanitizeKey, blockFor, clientIp } = routeDeps;
+    if (typeof getRoom !== 'function' || typeof genRoomCode !== 'function') {
+      return;
+    }
+    const accounts = routeDeps.accountsConfigured === true;
+    const limited = typeof routeDeps.rateOk === 'function' ? routeDeps.rateOk : rateOk;
+    app.post('/api/bots/messy-room', (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (off() || paused()) {
+        res.status(503).json({ error: 'bots_off' });
+        return;
+      }
+      const offered = isPlainObject(req.body) ? req.body.userKey : null;
+      const deviceKey = typeof offered === 'string' && offered ? sanitizeKey(offered) : '';
+      if (accounts && (deviceKey.length < 8 || deviceKey.startsWith('pb_'))) {
+        res.status(400).json({ error: 'device_key_required' });
+        return;
+      }
+      // The keys the socket door looks a guest up by. An account block is
+      // enforced at that door, as it is for every room.
+      const address = String(clientIp(req) || '');
+      const blocked = blockFor([
+        deviceKey ? `dev:${deviceKey}` : null,
+        `ip:${address.replace(/[^a-zA-Z0-9:._-]/g, '')}`,
+      ]);
+      if (blocked) {
+        res.status(403).json({ error: 'blocked' });
+        return;
+      }
+      // Two levels, like the Wall: a classroom behind one address is thirty
+      // children with thirty device keys.
+      if ((deviceKey && !limited(`botroom:dev:${deviceKey}`, 6, 600_000))
+        || !limited(`botroom:ip:${address}`, 30, 600_000)) {
+        res.status(429).json({ error: 'rate_limited' });
+        return;
+      }
+      let code;
+      let solo;
+      try {
+        code = genRoomCode();
+        const room = getRoom(code);
+        room.audience = 'friends';
+        room.listed = false;
+        room.title = 'Messy Bots';
+        solo = accounts ? soloKeyFor(code, deviceKey) : null;
+        room.botPrefs = { doodle: false, gameRoom: true, soloKey: solo };
+        // No save and no owner: see above.
+      } catch (error) {
+        log(`[room-bots] messy-room: ${error && error.message ? error.message : error}`);
+        res.status(500).json({ error: 'server_error' });
+        return;
+      }
+      res.json({ code, solo: Boolean(solo) });
+    });
+  }
+
+  /**
    * The engine's HTTP routes (spec 4.3). The two admin routes read and flip
    * the site-wide switches and report what the engine is doing:
    *   GET /api/admin/bots   { settings, engine }
    *   PUT /api/admin/bots   { publicRoomBots?: boolean, botsPaused?: boolean }
-   * routeDeps: { adminGuard, siteSettings } (the room route needs more, later).
+   * The room route opens a fresh private room for one game ("Play Messy Bots"):
+   *   POST /api/bots/messy-room   { userKey }  ->  { code, solo }
+   * routeDeps: { adminGuard, siteSettings } for the admin routes, plus
+   * { rateOk, clientIp, sanitizeKey, blockFor, genRoomCode, getRoom,
+   * accountsConfigured } for the room route (left out: no room route).
    */
   function registerRoutes(app, routeDeps) {
     const { adminGuard, siteSettings: store } = routeDeps;
+    registerRoomRoute(app, routeDeps);
     const report = () => {
       const current = store.get();
       return {
