@@ -7248,7 +7248,10 @@ wss.on('connection', async (ws, req) => {
           // Paint bots leave for ten minutes whenever a flag is corroborated,
           // even when nothing of a person's ends up hidden.
           roomBots?.rest(room, 'flag');
-          const toHide = flagged.people.filter((opId) => !room.hiddenOpIds.has(opId));
+          // Looked up again after the rest: that ends a Messy Bots round, which
+          // takes the round's eraser strokes out of the history. Only an op
+          // that is still in the room is marked hidden (see moderateHideOps).
+          const toHide = splitBotOps(room, flagged.people).people.filter((opId) => !room.hiddenOpIds.has(opId));
           if (toHide.length) {
             toHide.forEach((opId) => room.hiddenOpIds.add(opId)); room.hiddenGen = (room.hiddenGen || 0) + 1;
             invalidateRoomSnapshot(room); // baked pixels may include the hidden ops
@@ -8137,7 +8140,12 @@ function normalizeOpIds(opIds) {
 // Reversible hide: the ops stay in history but drop out of replay.
 function moderateHideOps(room, actor, opIds) {
   roomBots?.noteModerated(room, opIds); // a bot's stroke was hidden: the bots rest for a while
-  const ids = normalizeOpIds(opIds);
+  // Only ops that are in the room are marked. Hiding an op of a Messy Bots
+  // round ends the round, which takes its ops out of the history; and an id
+  // that is gone is handed out again after the room is next loaded, where a
+  // leftover mark would hide somebody's new stroke.
+  const present = splitBotOps(room, normalizeOpIds(opIds));
+  const ids = [...present.people, ...present.bots];
   if (!ids.length) return 0;
   ids.forEach((opId) => room.hiddenOpIds.add(opId));
   room.hiddenGen = (room.hiddenGen || 0) + 1;

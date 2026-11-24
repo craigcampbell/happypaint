@@ -18,7 +18,7 @@ import { once } from "node:events";
 import test from "node:test";
 
 import { MESS_INKS, brushSettings } from "../server/botDoodles.js";
-import { adminFetch, freshCode, joinRoom, roster, sleep, startServer, watchRoom } from "./harness/botsServer.mjs";
+import { adminFetch, freshCode, joinRoom, readRoomMeta, roster, sleep, startServer, watchRoom } from "./harness/botsServer.mjs";
 import { SimClient } from "./harness/client.mjs";
 
 const isBotOp = (op) => String(op.userId).startsWith("bot:");
@@ -775,6 +775,93 @@ test("14. Moderation: at the end of a round a moderator gets the result and the 
     assert.deepEqual([stopped.result.outcome, stopped.result.reason], ["stopped", "host"]);
     assert.equal(host.closed, false);
     assert.equal(host.all("kicked").length, 0);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("14. Moderation: hiding a round's stroke ends the round and leaves no mark behind for a later stroke to inherit", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "20000", ...FAST_OPS });
+  const clients = [];
+  let restarted = null;
+  try {
+    const room = freshCode("MB");
+    const host = await joinRoom(server, clients, room, { name: "host" });
+    const member = await joinRoom(server, clients, room, { name: "member" });
+    host.sendOp(personOp("before", shortLine(200, 200, 300)));
+    await member.waitFor((message) => message.type === "op" && message.op.strokeId === "before", { label: "the picture from before" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 2, { timeoutMs: 8000, label: "two finished scribbles" });
+    member.sendOp(rubOp("rub", finishedMess(host)[0].points.slice(0, 40)));
+    const rub = (await host.waitFor((message) => message.type === "op" && message.op.strokeId === "rub", { label: "the member's rub" })).op;
+    // The host hides a mess scribble and the member's eraser stroke, from the stroke list.
+    const scribble = finishedMess(host)[1];
+    const hidden = [...opsOf(host).filter((op) => op.strokeId === scribble.strokeId).map((op) => op.opId), rub.opId];
+    const mark = host.messages.length;
+    host.send({ type: "mod_hide", opIds: hidden });
+    const done = await waitPhase(host, "done", { after: mark });
+    assert.deepEqual([done.result.outcome, done.result.reason, done.result.reload], ["stopped", "changed", true]);
+    const reload = await host.waitFor((message) => message.type === "history" && host.messages.indexOf(message) >= mark, { timeoutMs: 6000, label: "the reload" });
+    assert.deepEqual(reload.ops.map((op) => op.strokeId), ["before"]);
+    await sleep(300);
+    // The bots rest after a moderation event; the host's page is as it was.
+    assert.equal(host.last("bots_state").bots.length, 0);
+
+    // The room is saved and loaded again. Its op ids start again above the picture that
+    // is left, so new strokes get the ids the hidden ops had: they must not be hidden.
+    assert.equal(await server.stop({ keep: true }), 0);
+    assert.deepEqual(readRoomMeta(server.dataDir, room).hiddenOpIds, [], "no mark is saved for an op that is gone");
+    restarted = await startServer({ ...FAST_OPS }, { dataDir: server.dataDir });
+    const again = [];
+    try {
+      const painter = await joinRoom(restarted, again, room, { name: "painter" });
+      const witness = await joinRoom(restarted, again, room, { name: "witness" });
+      for (let i = 0; i < 30; i += 1) painter.sendOp(personOp(`new-${i}`, shortLine(300, 300 + i * 30, 200), i + 1));
+      await witness.waitFor(() => opsOf(witness).length === 30, { timeoutMs: 6000, label: "thirty new strokes" });
+      assert.ok(opsOf(witness).some((op) => hidden.includes(op.opId)), "the old ids are handed out again");
+      const history = await historyOf(restarted, again, room);
+      assert.deepEqual(history.map((op) => op.strokeId), ["before", ...Array.from({ length: 30 }, (_, i) => `new-${i}`)]);
+    } finally {
+      await Promise.all(again.map((client) => client.close()));
+    }
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    if (restarted) await restarted.stop();
+    else await server.stop();
+  }
+});
+
+test("14. Moderation: a corroborated flag in a round stops it, and only an op that is still in the room is hidden", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "20000", ...FAST_OPS });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 1, { timeoutMs: 8000, label: "a finished scribble" });
+    // In the flagged range: mess, the member's eraser stroke, and a stroke the member painted.
+    member.sendOp(rubOp("rub", finishedMess(host)[0].points.slice(0, 40)));
+    member.sendOp(personOp("flagged", shortLine(3600, 2300, 60), 7));
+    const painted = (await host.waitFor((message) => message.type === "op" && message.op.strokeId === "flagged", { label: "the member's stroke" })).op;
+    const lastOpId = Math.max(...opsOf(host).map((op) => op.opId));
+    const report = await fetch(`${server.base}/api/report`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ room: host.room, reason: "test report" }) });
+    assert.equal(report.status, 200);
+    const mark = host.messages.length;
+    member.flag({ kind: "image", score: 0.93, sinceOpId: 0, toOpId: lastOpId });
+    const done = await waitPhase(host, "done", { after: mark });
+    assert.deepEqual([done.result.outcome, done.result.reason], ["stopped", "changed"]);
+    const alert = await host.waitFor((message) => message.type === "mod_alert" && message.hidden === true, { timeoutMs: 6000, label: "the auto-hide alert" });
+    assert.deepEqual(alert.opIds, [painted.opId], "the eraser stroke went with the round: it is not marked");
+    assert.equal(alert.author, member.connected.userName);
+    await sleep(300);
+    assert.deepEqual(await historyOf(server, clients, host.room), [], "the painted stroke is hidden, the round's ops are gone");
+    // The host restores it: the picture holds that stroke and nothing of the round.
+    host.send({ type: "mod_restore", opIds: [painted.opId] });
+    await sleep(300);
+    assert.deepEqual((await historyOf(server, clients, host.room)).map((op) => op.strokeId), ["flagged"]);
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();

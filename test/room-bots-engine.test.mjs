@@ -3099,6 +3099,45 @@ test("round end: a clear first means nothing is left to remove, nothing is re-se
   assert.equal(second.reloads.length, 1);
 });
 
+test("round end: a moderator hiding a round op stops the round, and the hidden marks of removed ops go with them", () => {
+  const world = makeWorld({ seed: 49 });
+  const room = world.room("HIDE01");
+  const [host] = room.users.values();
+  const kept = world.personOp(room, host, personStroke("a", line(200, 200, 600, 200)));
+  const m = playingRound(world, room);
+  world.personOp(room, host, personStroke("rub", rubPoints(m.scribbles.find((scribble) => scribble.closed).path, 0, 30), RUBBER));
+  // server.js tells the engine before it hides anything: a bot's op among them puts the bots to rest.
+  const mess = room.history.filter(isMessOp).slice(0, 3).map((op) => op.opId);
+  world.engine.noteModerated(room, mess);
+  const done = roundStates(world, room).at(-1);
+  assert.deepEqual([done.phase, done.result.outcome, done.result.reason, done.result.reload], ["done", "stopped", "changed", true]);
+  assert.deepEqual(room.history, [kept], "the ops the moderator meant to hide are gone with the round");
+  assert.equal(world.engine.internals.quietUntil(room) > world.time, true, "and the bots stay away for a while");
+  // A person's op hidden during a round does not stop it.
+  const calm = world.room("HIDE03");
+  const [calmHost] = calm.users.values();
+  const mine = world.personOp(calm, calmHost, personStroke("a", line(200, 200, 600, 200)));
+  playingRound(world, calm);
+  world.engine.noteModerated(calm, [mine.opId]);
+  assert.equal(calm.messy.phase, "playing");
+
+  // Ops hidden while a round runs lose their marks when the round takes them out.
+  const second = makeWorld({ seed: 50 });
+  const other = second.room("HIDE02");
+  const [person] = other.users.values();
+  const stays = second.personOp(other, person, personStroke("a", line(200, 200, 600, 200)));
+  const round = playingRound(second, other);
+  const rubbed = second.personOp(other, person, personStroke("rub", rubPoints(round.scribbles.find((scribble) => scribble.closed).path, 0, 30), RUBBER));
+  const messIds = other.history.filter(isMessOp).slice(0, 3).map((op) => op.opId);
+  for (const opId of [...messIds, rubbed.opId, stays.opId]) other.hiddenOpIds.add(opId);
+  other.hiddenGen += 1;
+  const genBefore = other.hiddenGen;
+  second.engine.onMessage(other, person, { type: "bots", action: "messy_stop" });
+  assert.deepEqual(other.history, [stays]);
+  assert.deepEqual([...other.hiddenOpIds], [stays.opId], "the marks of the removed ops are gone; the person's op is still hidden");
+  assert.equal(other.hiddenGen, genBefore + 1, "and caches keyed on the hidden set are told");
+});
+
 test("round end: in a room that became an animation room the reload is a resync, not a history frame", () => {
   const world = makeWorld({ seed: 34 });
   const room = world.room("ANIM01");
