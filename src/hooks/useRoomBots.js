@@ -29,6 +29,7 @@ const DENIED = {
   busy: "A round is already running.",
   cooldown: "Give it a few seconds, then start again.",
   server_busy: "The paint bots are busy elsewhere. Try again in a minute.",
+  too_many: "The paint bots are already in two of your other rooms. Close one, then try again.",
   off: RESTING,
   paused: RESTING,
   slow_down: "Slow down a little.",

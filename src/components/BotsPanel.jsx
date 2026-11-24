@@ -21,6 +21,19 @@ const PLAY_REASONS = {
   room_kind: { text: "Messy Bots needs a plain drawing room. Play in a fresh room instead.", fresh: true },
 };
 
+// Why doodle is on and no bot is drawing (bots_state.restWhy). An older
+// server sends no reason: the first line is the one it always meant.
+const REST_LINES = {
+  full: "The bots are resting. There is no empty space left on this page.",
+  quiet: "The bots are resting for a little while.",
+  budget: "The bots are resting. They have doodled all they may on this page.",
+  busy: "The paint bots are busy in other rooms right now. They will come here as soon as they can.",
+  share: "The paint bots are already in two of your other rooms. They will come here when you close one.",
+};
+
+// Refusals that a fresh room gets round.
+const FRESH_NOTICE = new Set(["no_room", "too_big"]);
+
 // Why the doodle switch cannot be turned on (bots_state.why).
 const DOODLE_REASONS = {
   locked: "Unlock the canvas first.",
@@ -111,7 +124,7 @@ export default function BotsPanel({ bots, onClose }) {
         {doodleWhy ? <p className="rb-panel-why">{doodleWhy}</p> : null}
         {hereLine}
         {state.doodle && state.resting ? (
-          <p className="rb-panel-text">The bots are resting. There is no empty space left on this page.</p>
+          <p className="rb-panel-text">{REST_LINES[state.restWhy] || REST_LINES.full}</p>
         ) : null}
         {state.doodle || present.length ? (
           <button type="button" className="rb-panel-wide" disabled={off} onClick={bots.sendHome}>
@@ -199,7 +212,17 @@ export default function BotsPanel({ bots, onClose }) {
         </p>
         {body}
         {off ? <p className="rb-panel-status" role="status">Reconnecting...</p> : null}
-        {bots.notice ? <p className="rb-panel-notice" role="status">{bots.notice.text}</p> : null}
+        {bots.notice ? (
+          <p className="rb-panel-notice" role="status">
+            {bots.notice.text}
+            {FRESH_NOTICE.has(bots.notice.reason) ? (
+              <>
+                {" "}
+                <a className="button-link rb-fresh" href={PLAY_PATH}>Open a fresh room</a>
+              </>
+            ) : null}
+          </p>
+        ) : null}
       </section>
     </div>
   );
