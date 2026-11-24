@@ -12,10 +12,17 @@
 // letter's own outline and work inward (posterStrokes.js), never with a
 // back-and-forth scan. Who paints what, and what a marker's travel costs, is
 // decided in posterPlan.js.
+//
+// Between headlines the bots paint a picture (posterPictures.js): their own
+// Mona Lisa, or one of our coloring pages. A picture is a stroke plan worked
+// out in advance and fetched only once the poster has been watched for a few
+// seconds; if it is not there in time, or anything about it is wrong, the
+// poster simply goes on to the next headline.
 
 import { useEffect, useRef, useState } from 'react';
 import { BOTS } from '../data/bots';
-import { QUANTUM, curvePoint, flattenPainter, schedulePainters } from '../utils/posterPlan';
+import { selectPosterPictures } from '../data/posterPictures';
+import { QUANTUM, curvePoint, flattenPainter, nextPicture, schedulePainters } from '../utils/posterPlan';
 import { boxSpiral, clipBand, distanceField, layeredFill, pathLength, seeded, smooth } from '../utils/posterStrokes';
 import './jam-poster.css';
 
@@ -43,6 +50,8 @@ const GLYPH_CELL = 96; // px: the size letters are rasterised at to work out the
 const LETTER_BRUSH = 0.09; // marker width for letters, in em
 const LETTER_TOUCH = 0.05; // the finer marker that closes what the first one left
 const SLICE_MS = 16; // working out letter fills: no new letter is begun in a task that has already run this long
+const LOAD_TIMEOUT_MS = 12000; // a picture that has not arrived by then is passed over
+const FIRST = { kind: 'headline', index: 0 }; // the round that shows the page's own headline
 
 // Phones get one or two short words per line so every line can be poster-sized.
 function rowsFor(lines, narrow) {
@@ -193,6 +202,62 @@ async function warmGlyphs(chars) {
   } catch { /* a letter without a fill uses the fallback */ }
 }
 
+// ---- pictures -----------------------------------------------------------------
+// Which pictures this page view may show: the operator's switch (an attribute
+// on <html>) and the visitor's Save-Data setting, read once.
+const NO_PICTURES = [];
+let pagePicturesMemo = null;
+const pagePictures = () => {
+  if (!pagePicturesMemo) {
+    pagePicturesMemo = selectPosterPictures(document.documentElement.getAttribute('data-poster-pictures'), navigator.connection?.saveData === true);
+  }
+  return pagePicturesMemo;
+};
+
+// What is known about each picture, shared by every mount: id -> { status:
+// 'loading' | 'ready' | 'failed', tries, scene, art, link }. No entry means
+// it was never asked for ('idle'). scene is the decoded plan, art the line-art
+// image of a coloring page (never attached to the document), link whether the
+// real sheet can be opened from the caption.
+const pictureCache = new Map();
+const pictureStatus = entry => pictureCache.get(entry.id)?.status || 'idle';
+const pictureWatchers = new Set(); // told whenever a load settles
+// Reading a plan, placing a picture on the stage and turning it into jobs
+// (posterPicture.js). Nothing needs them before a picture has arrived, so they
+// are fetched with the first one.
+let pictureKit = null;
+
+const loadImage = src => new Promise((resolve, reject) => {
+  const image = new Image();
+  image.decoding = 'async';
+  // Decoded before it is first drawn, so a round does not start with a decode.
+  image.onload = () => { if (image.decode) image.decode().catch(() => {}).then(() => resolve(image)); else resolve(image); };
+  image.onerror = reject;
+  image.src = src;
+});
+
+// Fetches a picture's plan (and line art) and checks it. Never rejects: every
+// path settles the cache entry.
+async function loadPicture(entry) {
+  const tries = (pictureCache.get(entry.id)?.tries || 0) + 1;
+  pictureCache.set(entry.id, { status: 'loading', tries });
+  let timer = 0;
+  try {
+    const [plan, art, kit] = await Promise.race([
+      Promise.all([entry.load(), entry.art ? loadImage(entry.art) : null, pictureKit || import('../utils/posterPicture')]),
+      new Promise((_, reject) => { timer = setTimeout(reject, LOAD_TIMEOUT_MS); }),
+    ]);
+    pictureKit = kit;
+    const scene = kit.decodePicture(plan.default);
+    if (scene.id !== entry.id) throw new Error('id');
+    pictureCache.set(entry.id, { status: 'ready', tries, scene, art, link: false });
+  } catch {
+    pictureCache.set(entry.id, { status: 'failed', tries });
+  }
+  clearTimeout(timer);
+  try { for (const watcher of pictureWatchers) watcher(); } catch { /* a watcher's trouble is not the loader's */ }
+}
+
 // A loose wandering line, different every time.
 function wander(rand) {
   const points = [];
@@ -309,13 +374,17 @@ function letterJobs(glyph, rand) {
 }
 
 // Where the painters step aside when they have nothing to do, so the name tags
-// do not cover the poster: along the bottom edge, spaced by the tags' own
-// widths so that no tag covers another one's "the bot". A stage too narrow for
-// four tags side by side (every phone) gets two rows.
+// do not cover the poster: along the bottom edge, where a label hangs below
+// the stage, spaced by the tags' own widths so that no tag covers another
+// one's "the bot". A stage too narrow for four tags side by side (every
+// phone) gets two rows, laid like bricks: the upper labels sit just above the
+// lower ones and a step to the right, clear of the lower pointers, so they
+// cover only the foot of the bottom line of type.
 function parkSpots(view, tagWidths) {
   const widths = BOTS.map((_, index) => tagWidths[index] || 110);
   const spots = BOTS.map(() => [0, 0]);
-  const place = (members, y) => {
+  const y = view.height - 8;
+  const place = (members) => {
     const free = view.width - members.reduce((sum, index) => sum + widths[index], 0);
     const gap = Math.max(0, free / (members.length + 1));
     let x = gap;
@@ -325,10 +394,11 @@ function parkSpots(view, tagWidths) {
     }
   };
   const all = BOTS.map((_, index) => index);
-  if (widths.reduce((sum, width) => sum + width, 0) + 8 * (all.length + 1) <= view.width) place(all, view.height - 8);
+  if (widths.reduce((sum, width) => sum + width, 0) + 8 * (all.length + 1) <= view.width) place(all);
   else {
-    place(all.filter(index => index % 2 === 0), view.height - 8);
-    place(all.filter(index => index % 2 === 1), view.height - 44); // a tag is 36 px tall, pointer included
+    place(all.filter(index => index % 2 === 0));
+    // A label is 20 px tall and starts 13 px below and to the right of its pointer's tip.
+    for (const index of all) if (index % 2) spots[index] = [Math.min(spots[index - 1][0] + 6, view.width - widths[index]), y - 22];
   }
   return spots;
 }
@@ -349,15 +419,20 @@ function painters(view, phases, fillers, unit, tagWidths) {
   return { bots, barriers, makespan };
 }
 
-function headlineJobs(view, seed, tagWidths) {
-  const rand = seeded(seed);
+// Everything the painters do besides a picture, in the order it is offered:
+// the letters, margin drawings, freestyle doodles and the underline. In a
+// picture round nothing of it is ever placed on the paper.
+function fillerJobs(view, rand) {
+  const paper = view.picture?.box;
+  // The picture above one line of type: no room for margin drawings or an underline.
+  const stacked = paper && view.narrow;
   const fillers = [];
   const order = view.glyphs.map(glyph => ({ glyph, key: rand() })).sort((a, b) => a.key - b.key);
   for (const { glyph } of order) fillers.push(...letterJobs(glyph, rand));
 
-  // Margin drawings wherever a line leaves room beside it.
-  for (const row of view.rows) {
-    const gap = view.width - (row.x + row.width);
+  // Margin drawings wherever a line leaves room beside it (up to the paper).
+  for (const row of stacked ? [] : view.rows) {
+    const gap = (paper ? paper.x - 12 : view.width) - (row.x + row.width);
     const box = Math.min(gap * 0.7, row.capHeight * 0.78);
     if (box < 46) continue;
     fillers.push(doodle(DOODLES[Math.floor(rand() * DOODLES.length)](), row.x + row.width + (gap - box) * 0.5,
@@ -365,26 +440,49 @@ function headlineJobs(view, seed, tagWidths) {
   }
 
   // Freestyle: the painters also draw whatever, wherever. Kept small and thin
-  // so the headline underneath stays readable.
+  // so the headline underneath stays readable. Beside a picture it is one
+  // doodle each, wherever a few tries find a spot clear of the paper.
   BOTS.forEach(() => {
-    const count = 2 + Math.floor(rand() * 2);
+    const count = paper ? 1 : 2 + Math.floor(rand() * 2);
     for (let i = 0; i < count; i += 1) {
-      const box = view.mean * (0.2 + rand() * 0.2);
-      const x = rand() * Math.max(1, view.width - box);
-      const y = rand() * Math.max(1, view.height - box);
+      let spot = null;
+      for (let tries = paper ? 12 : 1; tries && !spot; tries -= 1) {
+        const box = view.mean * (0.2 + rand() * 0.2);
+        const x = rand() * Math.max(1, view.width - box);
+        const y = rand() * Math.max(1, view.height - box);
+        if (!paper || x > paper.x + paper.w + 6 || x + box < paper.x - 6 || y > paper.y + paper.h + 6 || y + box < paper.y - 6) spot = { box, x, y };
+      }
+      if (!spot) continue;
       const shapes = rand() < 0.3 ? wander(rand) : DOODLES[Math.floor(rand() * DOODLES.length)]();
-      fillers.push(doodle(shapes, x, y, box, Math.max(3, box * 0.055), rand() < 0.5 ? 'tag' : 0, rand));
+      fillers.push(doodle(shapes, spot.x, spot.y, spot.box, Math.max(3, spot.box * 0.055), rand() < 0.5 ? 'tag' : 0, rand));
     }
   });
 
   const last = view.rows[view.rows.length - 1];
-  if (last) fillers.push(job('top', '#e7472d', [{ width: Math.max(4, last.size * 0.035), points: underline(last) }], rand));
+  if (last && !stacked) fillers.push(job('top', '#e7472d', [{ width: Math.max(4, last.size * 0.035), points: underline(last) }], rand));
+  return fillers;
+}
 
-  const { bots, barriers } = painters(view, [], fillers, view.mean, tagWidths);
+function headlineJobs(view, seed, tagWidths) {
+  const { bots, barriers } = painters(view, [], fillerJobs(view, seeded(seed)), view.mean, tagWidths);
   return { bots, barriers, rate: Math.max(1, view.mean * PACE) };
 }
 
-export default function JamPoster({ lines, preview = false }) {
+// A picture round: the plan's strokes scaled onto the paper, phase by phase,
+// with the message's letters (and a few doodles off the paper) to fill the
+// painters' spare time. `unit` is the page headline's type size, so the pace
+// feels the same as in a headline round; the round is timed to the picture's
+// own `seconds`, within half to twice that natural pace.
+function pictureJobs(view, seed, tagWidths, unit) {
+  const rand = seeded(seed);
+  const { box, scene, entry } = view.picture;
+  const phases = pictureKit.picturePhases(scene, box, entry.finale, rand);
+  const { bots, barriers, makespan } = painters(view, phases, fillerJobs(view, rand), unit, tagWidths);
+  const natural = unit * PACE;
+  return { bots, barriers, rate: Math.max(1, Math.min(2 * natural, Math.max(0.5 * natural, makespan / entry.seconds))) };
+}
+
+export default function JamPoster({ lines, preview = false, onNavigate }) {
   const frame = useRef(null);
   const fillCanvas = useRef(null);
   const topCanvas = useRef(null);
@@ -394,6 +492,8 @@ export default function JamPoster({ lines, preview = false }) {
   const [joined, setJoined] = useState(false);
   const [ink, setInk] = useState(VISITOR_INKS[1].value);
   const [still, setStill] = useState(preview);
+  const [shown, setShown] = useState('headline'); // what the stage shows: 'headline' or a picture's id
+  const [links, setLinks] = useState({}); // picture id -> the real sheet can be opened
   const inkRef = useRef(ink);
   inkRef.current = ink;
   const pausedRef = useRef(paused);
@@ -410,13 +510,15 @@ export default function JamPoster({ lines, preview = false }) {
     if (!fillCtx || !topCtx) return undefined;
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const headlines = [text.split('\n'), ...MORE_HEADLINES];
-    // n counts rounds; round names what the current one shows; clock is the
-    // marker travel spent in this round and rate its speed in px per second;
-    // barriers are the clock values no painter may cross early (none in a
-    // headline round). waiting is the token of the start() call the round is
-    // held for (0 = running): see hold().
+    const pictures = preview ? NO_PICTURES : pagePictures();
+    // n counts rounds (odd ones are picture slots); round names what the
+    // current one shows and cursor which picture is next; clock is the marker
+    // travel spent in this round and rate its speed in px per second; barriers
+    // are the clock values no painter may cross early (the ends of a picture's
+    // phases; none in a headline round). waiting is the token of the start()
+    // call the round is held for (0 = running): see hold().
     const state = {
-      view: null, bots: [], n: 0, round: { kind: 'headline', index: 0 }, seed: 7, rate: 0, clock: 0, barriers: [], unit: 0,
+      view: null, bots: [], n: 0, cursor: 0, round: FIRST, seed: 7, rate: 0, clock: 0, barriers: [], unit: 0,
       elapsed: 0, doneAt: 0, prepared: false, waiting: 0, token: 0, forward: 0, settle: 0, broken: false,
       visible: true, raf: 0, last: 0, strokes: [], disposed: false, fading: 0,
     };
@@ -435,6 +537,26 @@ export default function JamPoster({ lines, preview = false }) {
     const fail = () => { state.broken = true; host.dataset.error = 'true'; };
     host.dataset.waiting = 'true'; // no tags until the first round is planned
     delete host.dataset.error;
+
+    // Which pictures have arrived: an attribute for tests and frame capture,
+    // and the caption's links. A remount finds pictures already loaded.
+    const publish = () => {
+      const ready = pictures.filter(entry => pictureStatus(entry) === 'ready');
+      host.dataset.pictures = ready.map(entry => entry.id).join(' ');
+      setLinks(Object.fromEntries(ready.map(entry => [entry.id, pictureCache.get(entry.id).link])));
+    };
+    pictureWatchers.add(publish);
+    if (pictures.some(entry => pictureCache.has(entry.id))) publish();
+
+    const measure = (words, size) => {
+      topCtx.font = `400 ${size}px ${FONT}`;
+      return { width: topCtx.measureText(words).width, cap: topCtx.measureText('H').actualBoundingBoxAscent || size * 0.73 };
+    };
+    // Where a loaded picture and its line of type go on a stage that size (null: no room).
+    const placed = (entry, width, height) => {
+      const { scene } = pictureCache.get(entry.id);
+      return pictureKit.pictureLayout({ width, height, aspect: scene.w / scene.h, words: entry.words, measure });
+    };
 
     const stroke = (ctx, from, to, color, width) => {
       ctx.strokeStyle = color;
@@ -459,6 +581,9 @@ export default function JamPoster({ lines, preview = false }) {
       // source-atop, so color only ever lands inside the letters.
       fillCtx.globalCompositeOperation = 'source-over';
       fillCtx.fillStyle = '#fffdf6';
+      // A picture's sheet of paper is a mask too (and gets the print shadow from CSS).
+      const { picture } = view;
+      if (picture) fillCtx.fillRect(picture.box.x, picture.box.y, picture.box.w, picture.box.h);
       topCtx.strokeStyle = INK;
       for (const row of view.rows) {
         fillCtx.font = topCtx.font = `400 ${row.size}px ${FONT}`;
@@ -467,6 +592,13 @@ export default function JamPoster({ lines, preview = false }) {
         topCtx.strokeText(row.text, row.x, row.baseline);
       }
       fillCtx.globalCompositeOperation = 'source-atop';
+      if (picture) {
+        const { box, art } = picture;
+        topCtx.lineWidth = Math.max(1.5, box.w * 0.006);
+        topCtx.strokeRect(box.x, box.y, box.w, box.h); // keyline
+        // A coloring page's printed lines, frame and mark stay on top of the colour.
+        if (art) { topCtx.imageSmoothingQuality = 'high'; topCtx.drawImage(art, box.x, box.y, box.w, box.h); }
+      }
       for (const mark of state.strokes) {
         for (let i = 1; i < mark.points.length; i += 1) {
           stroke(topCtx, mark.points[i - 1].map(v => v * view.width), mark.points[i].map(v => v * view.width), mark.color, mark.width * view.width);
@@ -554,7 +686,7 @@ export default function JamPoster({ lines, preview = false }) {
           }
         }
         release();
-        const planned = headlineJobs(view, state.seed, tagWidths);
+        const planned = view.picture ? pictureJobs(view, state.seed, tagWidths, state.unit) : headlineJobs(view, state.seed, tagWidths);
         state.bots = planned.bots;
         state.barriers = planned.barriers;
         state.rate = planned.rate;
@@ -562,7 +694,7 @@ export default function JamPoster({ lines, preview = false }) {
         if (instant()) { advance(Infinity); state.elapsed = 0; return; }
         if (state.forward > 0 && !advance(state.forward * state.rate)) state.doneAt = performance.now();
       } catch {
-        fail();
+        stumble();
       }
     };
 
@@ -580,9 +712,19 @@ export default function JamPoster({ lines, preview = false }) {
       // The page's own headline sets the poster's height; later lines are
       // fitted inside it so nothing below the poster ever jumps.
       const base = layout(topCtx, headlines[0], width);
-      const round = instant() ? { kind: 'headline', index: 0 } : state.round;
+      const round = instant() ? FIRST : state.round;
       let view = base;
-      if (round.index !== 0) {
+      if (round.kind === 'picture') {
+        // No room after a resize: the page headline for the rest of this round.
+        const fit = placed(round.entry, width, base.height);
+        if (fit) {
+          const { scene, art } = pictureCache.get(round.entry.id);
+          view = {
+            ...fit, glyphs: glyphsFor(topCtx, fit.rows), width, mean: fit.rows.reduce((sum, row) => sum + row.size, 0) / fit.rows.length,
+            face: fontReady(), picture: { box: fit.box, scene, art, entry: round.entry },
+          };
+        }
+      } else if (round.index) {
         view = layout(topCtx, headlines[round.index], width);
         if (view.height > base.height) view = layout(topCtx, headlines[round.index], width, base.height / view.height);
       }
@@ -590,7 +732,8 @@ export default function JamPoster({ lines, preview = false }) {
       host.style.height = base.height + 'px';
       state.view = view;
       state.unit = base.mean;
-      host.dataset.round = 'headline';
+      host.dataset.round = view.picture ? round.entry.id : 'headline';
+      setShown(host.dataset.round);
       paintBase();
       tagWidths = tags.current.map(node => node?.offsetWidth || 110); // one layout read per start, never per frame
       state.bots = [];
@@ -610,11 +753,42 @@ export default function JamPoster({ lines, preview = false }) {
     // a broken page. Nothing is logged; data-error marks the stage for tests.
     function start(fastForward = 0, settle = false) {
       if (state.broken) return;
-      try { begun(fastForward, settle); } catch { fail(); }
+      try { begun(fastForward, settle); } catch { stumble(); }
+    }
+    // A picture round that cannot be started: that picture is dropped for this
+    // page view and the round shows the page headline. Anything else (or a
+    // second failure) stops the poster where it is.
+    function stumble() {
+      const { round } = state;
+      if (round.kind !== 'picture') { fail(); return; }
+      pictureCache.set(round.entry.id, { status: 'failed', tries: 2 });
+      state.round = FIRST;
+      publish();
+      start();
     }
 
-    // Halfway through a round, get the next one ready so it starts without a wait.
-    const prepare = () => { warmGlyphs(charsOfLines(headlines[(state.n + 1) % headlines.length])); };
+    // Fetches the first picture, from the one whose turn is next, that has not
+    // been asked for yet or has failed only once (its one retry). If that
+    // fails, the next such picture is fetched at once, passing over the one
+    // that just failed (`failed`), so a broken picture does not delay the one
+    // after it. One such second attempt per round.
+    const loadNext = (failed) => {
+      for (let i = 0; i < pictures.length; i += 1) {
+        const entry = pictures[(state.cursor + i) % pictures.length];
+        const known = pictureCache.get(entry.id);
+        if (entry === failed || (known && (known.status !== 'failed' || known.tries > 1))) continue;
+        loadPicture(entry).then(() => { if (!failed && !state.disposed && pictureStatus(entry) === 'failed') loadNext(entry); });
+        return;
+      }
+    };
+    // A few seconds into a round, get the next one ready so it starts without
+    // a wait: the letters of the next headline and of the pictures' lines, and
+    // (during a headline) the next picture. This runs only while the poster is
+    // being watched, so nothing is fetched for a hidden or paused poster.
+    const prepare = () => {
+      warmGlyphs(charsOfLines([...headlines[Math.ceil((state.n + 1) / 2) % headlines.length], ...pictures.map(entry => entry.words)]));
+      if (state.round.kind === 'headline') loadNext(null);
+    };
 
     const tick = (now) => {
       state.raf = 0;
@@ -629,7 +803,19 @@ export default function JamPoster({ lines, preview = false }) {
               state.fading = window.setTimeout(() => {
                 state.fading = 0;
                 state.n += 1;
-                state.round = { kind: 'headline', index: state.n % headlines.length };
+                let pick = null;
+                if (state.n % 2) { // odd rounds are picture slots
+                  try {
+                    pick = nextPicture(pictures, state.cursor, pictureStatus);
+                    // Stage too small right now: skip the slot, the picture keeps its turn.
+                    if (pick && !placed(pick.entry, state.view.width, state.view.height)) pick = null;
+                  } catch {
+                    pick = null;
+                  }
+                  if (pick) state.cursor = pick.cursor; else state.n += 1; // nothing to show: straight to the next headline
+                }
+                // Pinned for the whole round, so a resize replays the same content.
+                state.round = pick ? { kind: 'picture', entry: pick.entry } : { kind: 'headline', index: (state.n / 2) % headlines.length };
                 state.seed = 7 + state.n;
                 state.elapsed = 0;
                 state.prepared = false;
@@ -710,6 +896,7 @@ export default function JamPoster({ lines, preview = false }) {
 
     return () => {
       state.disposed = true;
+      pictureWatchers.delete(publish);
       window.cancelAnimationFrame(state.raf);
       window.clearTimeout(state.fading);
       window.clearTimeout(state.settle);
@@ -724,6 +911,25 @@ export default function JamPoster({ lines, preview = false }) {
     };
   }, [text, preview]);
 
+  // Every caption this page can ever show is rendered, one of them visible, so
+  // the caption box has its final height from the first render and nothing
+  // below it moves when the round changes, the visitor joins or a link arrives.
+  const pictures = preview ? NO_PICTURES : pagePictures();
+  const sheets = pictures.filter(entry => entry.sheetId);
+  const current = pictures.find(entry => entry.id === shown);
+  const linked = current?.sheetId && links[current.id] ? current.id : '';
+  const active = joined
+    ? (linked ? 'joined-' + linked : 'joined')
+    : (current ? (current.sheetId ? (linked ? 'link-' + linked : 'sheet') : current.id) : 'headline');
+  const names = <strong>{BOTS.map(bot => bot.name).join(', ').replace(/, ([^,]*)$/, ' & $1')}</strong>;
+  const caption = (key, content) => <p key={key} aria-hidden={key === active ? undefined : 'true'}>{content}</p>;
+  // Opens that sheet on a private canvas. A plain click stays in the app.
+  const sheetLink = entry => <a className="jam-caption-link" href={'/draw?sheet=' + entry.sheetId} onClick={(event) => {
+    if (!onNavigate || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    onNavigate('/draw?sheet=' + entry.sheetId);
+  }}>Color this {entry.noun} yourself <span aria-hidden="true">↗</span></a>;
+
   return <figure className="jam-poster" data-no-ink="" data-still={still ? 'true' : undefined}>
     {/* data-waiting hides the name tags until the first round is planned; from then on the effect owns the attribute. */}
     <div className="jam-poster-stage" ref={frame} data-waiting="true">
@@ -736,11 +942,14 @@ export default function JamPoster({ lines, preview = false }) {
       </span>)}
     </div>
     <figcaption className="jam-poster-caption">
-      <p>
-        {joined
-          ? <><strong>You’re in.</strong> The other markers are demo bots. In a real room, your friends hold them.</>
-          : <><strong>{BOTS.map(bot => bot.name).join(', ').replace(/, ([^,]*)$/, ' & $1')}</strong> are demo bots painting this poster. Grab a marker and draw on it.</>}
-      </p>
+      <div className="jam-captions">
+        {caption('headline', <>{names} are demo bots painting this poster. Grab a marker and draw on it.</>)}
+        {pictures.filter(entry => !entry.sheetId).map(entry => caption(entry.id, <>{names} are demo bots {entry.caption}. Grab a marker and join in.</>))}
+        {sheets.map(entry => caption('link-' + entry.id, <>{names} are demo bots {entry.caption}. {sheetLink(entry)}</>))}
+        {sheets.length > 0 && caption('sheet', <>{names} are demo bots {sheets[0].caption}. Grab a marker and join in.</>)}
+        {caption('joined', <><strong>You’re in.</strong> The other markers are demo bots. In a real room, your friends hold them.</>)}
+        {sheets.map(entry => caption('joined-' + entry.id, <><strong>You’re in.</strong> The other markers are demo bots. {sheetLink(entry)}</>))}
+      </div>
       {!preview && <div className="jam-poster-tools">
         <div className="jam-inks" role="group" aria-label="Your marker color">
           {VISITOR_INKS.map(option => <button type="button" key={option.value} className="jam-ink" style={{ '--chip': option.value }}

@@ -25,6 +25,7 @@ import {
   jobSegments,
   nextPicture,
   pictureLayout,
+  picturePhases,
   schedulePainters,
   travel,
   validatePicturePlan,
@@ -870,6 +871,58 @@ test('5. no stippling: few short strokes, and no pen goes down more than 16 time
       assert.ok(quick < lastPhase / 1.5, `without the slow finale the last phase would take ${quick.toFixed(1)} s`);
     }
   }
+});
+
+test('picturePhases: a decoded picture becomes the painters\' jobs on its sheet of paper', async () => {
+  const [mona, snail] = (await committed()).map(({ plan }) => decodePicture(plan));
+  const box = { x: 68, y: 7, w: 226, h: 336 };
+  const k = box.w / mona.w;
+  const phases = picturePhases(mona, box, 3, seeded(5));
+  assert.equal(phases.length, 4);
+  let jobs = 0;
+  phases.forEach((perBot, p) => {
+    assert.equal(perBot.length, 4, 'a list for every bot in every phase');
+    perBot.forEach((list, bot) => {
+      const source = mona.phases[p][bot];
+      assert.equal(list.length, source.length, 'every job, in the plan\'s order');
+      list.forEach((job, j) => {
+        jobs += 1;
+        assert.deepEqual([job.layer, job.picture, job.color], ['fill', true, source[j].ink]);
+        assert.equal(job.slow, p === 3 ? 3 : 1, 'only the last phase is drawn slowly');
+        assert.ok(job.bulge >= 0 && job.bulge < 1 && job.pause >= 0 && job.pause < 1);
+        assert.equal(job.strokes.length, source[j].strokes.length);
+        job.strokes.forEach((stroke, s) => {
+          const from = source[j].strokes[s];
+          assert.equal(stroke.width, Math.max(1.4, from.width * k));
+          assert.equal(stroke.points.length, from.points.length);
+          const [x, y] = stroke.points[0];
+          assert.ok(Math.abs(x - (box.x + from.points[0][0] * k)) < 1e-9 && Math.abs(y - (box.y + from.points[0][1] * k)) < 1e-9);
+          // On the paper, give or take the 3% a marker may pass its edge.
+          for (const [px, py] of stroke.points) {
+            assert.ok(px + stroke.width / 2 >= box.x - 0.03 * box.w - 1 && px - stroke.width / 2 <= box.x + 1.03 * box.w + 1);
+            assert.ok(py + stroke.width / 2 >= box.y - 0.03 * box.w - 1 && py - stroke.width / 2 <= box.y + box.h + 0.03 * box.w + 1);
+          }
+        });
+      });
+    });
+  });
+  assert.ok(jobs > 100);
+  // The fine lines never get thinner than a visible marker, however small the paper.
+  const tiny = picturePhases(mona, { x: 0, y: 0, w: 67.2, h: 100 }, 3, seeded(5));
+  assert.equal(Math.min(...tiny.flat(2).flatMap(job => job.strokes.map(stroke => stroke.width))), 1.4);
+  // Seeded: the same generator state gives the same jobs; the plan itself is left alone.
+  assert.deepEqual(picturePhases(mona, box, 3, seeded(5)), phases);
+  assert.notDeepEqual(picturePhases(mona, box, 3, seeded(6)).flat(2).map(job => job.bulge), phases.flat(2).map(job => job.bulge));
+  assert.deepEqual(mona, decodePicture((await committed())[0].plan));
+  // No slow finale without the manifest's say-so, and never for a picture of one phase.
+  assert.ok(picturePhases(mona, box, undefined, seeded(5)).flat(2).every(job => job.slow === 1));
+  assert.equal(snail.phases.length, 1);
+  assert.ok(picturePhases(snail, box, 3, seeded(5)).flat(2).every(job => job.slow === 1));
+  // The jobs are what the scheduler takes: phase order holds for the real picture.
+  const { barriers, lists } = schedulePainters({ phases, fillers: [], starts: STARTS, parks: PARKS, unit: UNIT });
+  assert.equal(barriers.length, 4);
+  assert.ok(barriers.every((time, i) => i === 0 || time > barriers[i - 1]));
+  assert.equal(lists.flat().filter(item => item.job).length, jobs);
 });
 
 test('12. selectPosterPictures and posterSheetId', () => {

@@ -13,11 +13,11 @@
 // Nothing leaves this machine: every request that is not for the test server
 // is aborted. The admin key is generated in memory for the Curator check.
 //
-// The item numbers are those of the feature's browser checklist. Covered so
-// far (the headline rounds): 1, 2, 3, 4, 7, 10, 11, 15, 17 (the attribute in
-// the served HTML), 18 and 20, plus the resize rules on a headline round (8h,
-// 9h) and two failure modes (ONLY=fallback, ONLY=safety). Picture rounds add
-// theirs as they land.
+// The item numbers are those of the feature's browser checklist. Covered: 1 to
+// 5, 6 (without the caption link, which needs the sheet probe), 7 to 18 and 20
+// to 23, plus the resize rules on a headline round (8h, 9h) and two failure
+// modes (ONLY=fallback, ONLY=safety). Not yet: the link half of 6, and 19.
+// Other ONLY names: tour (1 to 7), mona (8, 9, 11, 12), captions, timeout, frames.
 /* eslint-env browser */ // the functions handed to the page run in the browser
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -29,6 +29,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+
+import { getCuratorDefaults } from '../src/data/curatorContent.js';
+import { POSTER_PICTURES } from '../src/data/posterPictures.js';
+import { pictureLayout } from '../src/utils/posterPlan.js';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const scratch = await mkdtemp(join(tmpdir(), 'poster-verify-'));
@@ -42,7 +46,10 @@ const HOLD_MS = 9000;
 const PHONE = { width: 375, height: 812 };
 const DESK = { width: 1280, height: 800 };
 const SIZES = [PHONE, DESK];
+const TABLET = { width: 1024, height: 768 };
 const BOT_TAGS = ['Pip the bot', 'Fern the bot', 'Momo the bot', 'Zed the bot'];
+const PICTURE = Object.fromEntries(POSTER_PICTURES.map(entry => [entry.id, entry]));
+const NAMES = 'Pip, Fern, Momo & Zed';
 // Height of the caption paragraph before this feature, by viewport width
 // (recorded on the base commit with the default headline; the caption must not grow).
 const CAPTION_BASELINE = { 375: 45.41, 1280: 48.56 };
@@ -144,7 +151,7 @@ function probe() {
 }
 
 let browser;
-async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion = 'no-preference', admin = false, clock = true, init = null }) {
+async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion = 'no-preference', admin = false, clock = true, init = null, routes = null }) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, reducedMotion, serviceWorkers: 'block' });
   const seen = { requests: [], outside: [], errors: [] };
   await context.route('**/*', (route) => {
@@ -153,6 +160,7 @@ async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion =
     seen.outside.push(url);
     return route.abort();
   });
+  if (routes) await routes(context, seen); // registered later, so they are asked first
   await context.addInitScript(probe);
   if (init) await context.addInitScript(init);
   if (admin) await context.addInitScript(token => sessionStorage.setItem('drawesome:adminsession:v1', JSON.stringify({ token, expiresAt: Date.now() + 3600000 })), adminKey);
@@ -163,12 +171,28 @@ async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion =
   return { page, context, seen };
 }
 
-// Picture data and line art: nothing of the kind may be fetched in these scenarios.
-const pictureRequests = seen => seen.requests.filter(url => url.startsWith('/media/poster/') || /^\/assets\/(monaLisa|snail|whale)-/.test(url));
+// Picture data, the code that reads it, and line art.
+const pictureRequests = seen => seen.requests.filter(url => url.startsWith('/media/poster/') || /^\/assets\/(monaLisa|snail|whale|posterPicture)-/.test(url));
 
 const stageData = page => page.evaluate(() => ({ ...document.querySelector('.jam-poster-stage').dataset }));
 const events = page => page.evaluate(() => window.__poster.events);
 const now = page => page.evaluate(() => performance.now());
+
+// Stops the page's clock a moment from now, by the page's own time. On a busy
+// machine the call can arrive late ("cannot fast-forward to the past"): then
+// it is tried again with more room. The poster caps a frame's step at 50 ms,
+// so the jump itself costs nothing.
+async function pauseClock(page) {
+  for (const ahead of [100, 500, 2000]) {
+    try {
+      await page.clock.pauseAt(await page.evaluate(() => Date.now()) + ahead);
+      return;
+    } catch (error) {
+      if (!/past/.test(String(error))) throw error;
+    }
+  }
+  throw new Error('the page clock could not be paused');
+}
 
 // The page loads in real time; the fake clock is paused as soon as the poster
 // face is in, and the round is then driven in fake time only. Returns the fake
@@ -176,7 +200,7 @@ const now = page => page.evaluate(() => performance.now());
 async function startRoundZero(page) {
   await page.locator('.jam-poster-stage').waitFor();
   await page.waitForFunction(() => document.fonts.check('400 100px Anton') && document.querySelector('.jam-poster-top').width > 200, null, { timeout: 15000 });
-  await page.clock.pauseAt(Date.now() + 50);
+  await pauseClock(page);
   for (let i = 0; i < 400; i += 1) {
     if (!(await stageData(page)).waiting) break;
     await page.clock.runFor(16);
@@ -197,14 +221,23 @@ async function runUntil(page, test, { step = 100, limit = 90000, each = null, wh
   }
   throw new Error(`fake time ran out waiting for ${what}`);
 }
-const fading = () => document.querySelector('.jam-poster-stage').dataset.fading === 'true';
 const notFading = () => document.querySelector('.jam-poster-stage').dataset.fading !== 'true';
 
-// When did round 0 finish painting? The fade starts HOLD_MS after it.
-async function finishRound(page, options = {}) {
-  await runUntil(page, fading, { what: 'the end of the round', ...options });
-  const fades = (await events(page)).filter(event => event.name === 'data-fading' && event.value === 'true');
-  return fades[fades.length - 1].t - HOLD_MS;
+// Runs the round on screen to its end: until the fade to the next round has
+// begun. Returns when the painting ended (the fade starts HOLD_MS after it).
+// The fade is read from the event log, so no step size can miss it; it lasts
+// 520 ms, so with a step of 250 ms or less the canvases still hold the
+// finished round when this returns.
+async function finishRound(page, { step = 100, limit = 90000, each = null } = {}) {
+  const fades = async () => (await events(page)).filter(event => event.name === 'data-fading' && event.value === 'true');
+  const before = (await fades()).length;
+  for (let spent = 0; spent <= limit; spent += step) {
+    const seen = await fades();
+    if (seen.length > before) return seen[before].t - HOLD_MS;
+    await page.clock.runFor(step);
+    if (each) await each();
+  }
+  throw new Error('fake time ran out waiting for the end of the round');
 }
 
 const canvasStats = page => page.evaluate(() => {
@@ -274,30 +307,216 @@ const measure = page => page.evaluate(() => {
 });
 
 // Every tag that can be seen lies inside the viewport, left to right.
+// `label` is the pill with the words, `pointer` the arrow.
 const tagSample = page => page.evaluate(() => [...document.querySelectorAll('.jam-tag')].map((tag) => {
-  const r = tag.getBoundingClientRect();
-  return { text: tag.textContent, left: r.left, right: r.right, top: r.top, bottom: r.bottom, flip: tag.dataset.flip === 'true', opacity: Number(getComputedStyle(tag).opacity) };
+  const rect = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+  return { text: tag.textContent, ...rect(tag), label: rect(tag.querySelector('b')), pointer: rect(tag.querySelector('svg')), flip: tag.dataset.flip === 'true', opacity: Number(getComputedStyle(tag).opacity) };
 }));
+const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
 
 const frame = (page, name, viewport) => page.locator('.jam-masthead').screenshot({ path: join(shots, `${name}-${viewport.width}.png`) });
 
-async function healthy(run, label) {
+// pictures: false where nothing of the kind may be fetched at all.
+async function healthy(run, label, { pictures = false } = {}) {
   const data = await stageData(run.page);
   assert.equal(data.error, undefined, `${label}: the stage has no data-error`);
   assert.deepEqual(run.seen.errors, [], `${label}: no pageerror`);
-  assert.deepEqual(pictureRequests(run.seen), [], `${label}: no picture data or line art was requested`);
+  if (!pictures) assert.deepEqual(pictureRequests(run.seen), [], `${label}: no picture data or line art was requested`);
   assert.deepEqual(run.seen.outside, [], `${label}: the page asked for nothing outside the test server`);
 }
+
+// ---- picture rounds --------------------------------------------------------------
+
+// Waits in real time (the faked clock stands still; fetches and imports do not).
+async function waitReal(test, what, timeout = 20000) {
+  const until = Date.now() + timeout;
+  while (!(await test())) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(done => setTimeout(done, 40));
+  }
+}
+const arrived = (page, id) => waitReal(async () => ((await stageData(page)).pictures || '').split(' ').includes(id), `the picture "${id}" to arrive`);
+
+// Runs the round on screen to its end and on into the next one. A headline
+// round fetches the next picture a few seconds in: `load` waits for it (a
+// picture id, or a function that waits for whatever the scenario expects), so
+// the run does not depend on how fast this machine answers. Call it at the
+// start of a round. Returns when the painting ended, and what came next.
+async function toNextRound(page, options = {}) {
+  const doneAt = await toRoundEnd(page, options);
+  return { doneAt, ...(await intoNextRound(page)) };
+}
+// The two halves, for scenarios that look at the finished round first: to the
+// moment the fade begins (returns when the painting ended), then into the next.
+async function toRoundEnd(page, { load = null, step = 500, each = null, limit = 120000 } = {}) {
+  if (load) {
+    for (let spent = 0; spent < 5000; spent += step) { await page.clock.runFor(step); if (each) await each(); }
+    if (typeof load === 'function') await load(); else await arrived(page, load);
+  }
+  return finishRound(page, { step, each, limit });
+}
+async function intoNextRound(page) {
+  await runUntil(page, notFading, { step: 50, what: 'the next round' });
+  const starts = (await events(page)).filter(event => event.name === 'data-round');
+  const last = starts[starts.length - 1];
+  return { round: last.value, startedAt: last.t };
+}
+
+// Where the component puts a picture on the stage: the same function, fed the
+// page's own measurements of the poster face.
+async function pictureBox(page, id) {
+  const entry = PICTURE[id];
+  const upper = entry.words.toUpperCase();
+  const seen = await page.evaluate((texts) => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = '400 100px Anton';
+    const stage = document.querySelector('.jam-poster-stage');
+    return { cap: ctx.measureText('H').actualBoundingBoxAscent, widths: texts.map(text => ctx.measureText(text).width), width: stage.clientWidth, height: stage.clientHeight };
+  }, [upper, ...upper.split(' ')]);
+  const widths = Object.fromEntries([upper, ...upper.split(' ')].map((text, i) => [text, seen.widths[i]]));
+  const plan = (await entry.load()).default;
+  const fit = pictureLayout({
+    width: seen.width, height: seen.height, aspect: plan.w / plan.h, words: entry.words,
+    measure: (text, size) => ({ width: (widths[text] * size) / 100, cap: (seen.cap * size) / 100 }),
+  });
+  return fit && { ...fit.box, rows: fit.rows, narrow: fit.narrow, stage: { width: seen.width, height: seen.height } };
+}
+
+// What is painted inside a box of the stage (CSS px), on both canvases. The
+// box is taken 2 px smaller all round, so the keyline's outer half and the
+// antialiasing at the paper's edge are left out.
+const boxStats = (page, box) => page.evaluate(({ x, y, w, h }) => {
+  const read = (selector) => {
+    const canvas = document.querySelector(selector);
+    const k = canvas.width / canvas.clientWidth;
+    const left = Math.ceil((x + 2) * k);
+    const top = Math.ceil((y + 2) * k);
+    const wide = Math.floor((x + w - 2) * k) - left;
+    const tall = Math.floor((y + h - 2) * k) - top;
+    return { data: canvas.getContext('2d').getImageData(left, top, wide, tall).data, wide, tall };
+  };
+  const fill = read('.jam-poster-fill');
+  const out = { pixels: fill.wide * fill.tall, opaque: 0, paper: 0, marks: 0, dark: 0, light: 0 };
+  for (let i = 0; i < fill.data.length; i += 4) {
+    if (fill.data[i + 3] >= 250) out.opaque += 1;
+    if (Math.abs(fill.data[i] - 255) <= 6 && Math.abs(fill.data[i + 1] - 253) <= 6 && Math.abs(fill.data[i + 2] - 246) <= 6) out.paper += 1;
+  }
+  const centre = (Math.floor(fill.tall / 2) * fill.wide + Math.floor(fill.wide / 2)) * 4;
+  out.centre = Array.from(fill.data.slice(centre, centre + 4));
+  // The top canvas: printed lines and the keyline are near black; anything else is not.
+  const top = read('.jam-poster-top');
+  for (let i = 0; i < top.data.length; i += 4) {
+    if (top.data[i + 3] <= 40) continue;
+    out.marks += 1;
+    if (top.data[i] <= 70 && top.data[i + 1] <= 70 && top.data[i + 2] <= 70) out.dark += 1; else out.light += 1;
+  }
+  out.coloured = 1 - out.paper / out.pixels;
+  return out;
+}, box);
+
+const isPaper = ([r, g, b, a]) => a >= 250 && Math.abs(r - 255) <= 6 && Math.abs(g - 253) <= 6 && Math.abs(b - 246) <= 6;
+const roundsSeen = async page => (await events(page)).filter(event => event.name === 'data-round').map(event => event.value);
 
 const results = [];
 const pass = (message) => { results.push(message); console.log('PASS ' + message); };
 
 // ---- scenarios -----------------------------------------------------------------
 
-// Items 1, 2, 3, 4, 7: round 0 from the first frame to the next round.
-async function roundZero(base, viewport) {
-  const label = `${viewport.width}px round 0`;
-  const run = await openPage({ viewport, base, scale: viewport.width < 600 ? 2 : 1 });
+// Parked tags: no label is covered by another tag's label or pointer, and all
+// are inside the viewport.
+async function parkedApart(page, viewport, label) {
+  const parked = await tagSample(page);
+  assert.equal(parked.length, 4, `${label}: four parked tags`);
+  for (const a of parked) {
+    for (const b of parked) {
+      if (a === b) continue;
+      assert.ok(apart(a.label, b.label) && apart(a.label, b.pointer), `${label}: the parked tag "${a.text}" is not covered by "${b.text}"`);
+    }
+    assert.ok(a.left >= -0.5 && a.right <= viewport.width + 0.5, `${label}: the parked tag "${a.text}" is inside the viewport`);
+  }
+}
+
+// The caption link of a sheet round, if one can be seen.
+const captionLink = page => page.evaluate(() => {
+  const link = [...document.querySelectorAll('.jam-caption-link')].find(node => getComputedStyle(node).visibility !== 'hidden');
+  return link ? { href: link.getAttribute('href'), text: link.innerText.trim() } : null;
+});
+
+// One picture round, from its first frame to the fade: items 5 and 6. `first`
+// is what round 0 measured (nothing below the stage may move); `each` is called
+// at every step; `frames` are [fraction of the round, name] pairs.
+async function pictureRound(run, viewport, base, id, startedAt, first, { each = null, frames = [], phaseFrame = null, finished = '', suffix = '' } = {}) {
+  const { page } = run;
+  const entry = PICTURE[id];
+  const label = `${viewport.width}px ${id}`;
+  const shot = name => page.locator('.jam-masthead').screenshot({ path: join(shots, `${name}${suffix}-${viewport.width}.png`) });
+  assert.equal((await stageData(page)).round, id, `${label}: data-round`);
+  const seen = await measure(page);
+  assert.ok(Math.abs(seen.stage.height - first.stage.height) <= 0.5, `${label}: stage height ${seen.stage.height} is round 0's ${first.stage.height}`);
+  assert.ok(Math.abs(seen.caption.height - first.caption.height) <= 0.5, `${label}: caption box height ${seen.caption.height} is round 0's ${first.caption.height}`);
+  assert.ok(Math.abs(seen.paragraph - first.paragraph) <= 0.5, `${label}: caption paragraph height ${seen.paragraph} is round 0's ${first.paragraph}`);
+  assert.equal(seen.visibleParagraphs, 1, `${label}: one caption is shown`);
+  assert.ok(seen.overflow <= 0, `${label}: no horizontal overflow`);
+  assert.deepEqual(seen.tags, BOT_TAGS, `${label}: every tag says it is a bot`);
+  assert.equal(seen.images, 0, `${label}: no <img> in the masthead`);
+
+  // The caption says who is painting, and what.
+  const link = await captionLink(page);
+  if (entry.sheetId) {
+    const there = (await fetch(`${base}/coloring-sheets/full/${entry.sheetId}.png?v=2`, { method: 'HEAD' })).status === 200;
+    if (there) {
+      assert.deepEqual(link, { href: `/draw?sheet=${entry.sheetId}`, text: `Color this ${entry.noun} yourself ↗` }, `${label}: the caption links to the real sheet`);
+      assert.ok(seen.captionText.startsWith(`${NAMES} are demo bots coloring one of our pages. Color this ${entry.noun} yourself`), `${label}: caption "${seen.captionText}"`);
+    } else {
+      assert.equal(link, null, `${label}: no link when the real sheet cannot be reached`);
+      assert.equal(seen.captionText, `${NAMES} are demo bots coloring one of our pages. Grab a marker and join in.`, `${label}: caption`);
+    }
+  } else {
+    assert.equal(link, null, `${label}: a painting has no link`);
+    assert.equal(seen.captionText, `${NAMES} are demo bots painting their own Mona Lisa. Grab a marker and join in.`, `${label}: caption`);
+  }
+
+  const box = await pictureBox(page, id);
+  assert.ok(box && box.h >= 150 && box.w >= 100, `${label}: the picture has room`);
+  if (!box.narrow) assert.ok(box.w <= box.stage.width / 2 && box.x > box.stage.width / 2 - 1, `${label}: on a wide stage the picture is on the right, under half the width`);
+  const begun = await boxStats(page, box);
+  assert.ok(begun.centre[3] >= 250, `${label}: the middle of the picture box is opaque paper on the fill canvas`);
+  assert.equal(begun.opaque, begun.pixels, `${label}: the whole sheet is opaque`);
+  if (entry.art) assert.ok(begun.dark > begun.pixels * 0.02 && begun.light === 0, `${label}: the printed lines are on the top canvas (${begun.dark} dark pixels)`);
+  else assert.equal(begun.marks, 0, `${label}: nothing but the keyline on the top canvas`);
+
+  // Step through the painting.
+  const total = entry.seconds * 1000;
+  const due = frames.map(([fraction, name]) => ({ at: startedAt + fraction * total, name }));
+  let phaseShot = phaseFrame; // [phase, name]: a frame at the moment data-phase becomes that
+  const stopAt = startedAt + total + 2500; // inside the hold, the painters parked
+  for (let t = await now(page); t < stopAt; t = await now(page)) {
+    const target = Math.min(stopAt, due.length ? due[0].at : Infinity, t + 100);
+    await page.clock.runFor(Math.max(1, Math.round(target - t)));
+    if (each) await each();
+    if (due.length && (await now(page)) >= due[0].at) await shot(due.shift().name);
+    if (phaseShot && (await stageData(page)).phase === phaseShot[0]) { await shot(phaseShot[1]); phaseShot = null; }
+  }
+  const shotAt = await now(page);
+  if (finished) await shot(finished);
+  await parkedApart(page, viewport, label);
+  const done = await boxStats(page, box);
+  const whole = await canvasStats(page); // the paper and the type together
+  const doneAt = await toRoundEnd(page, { step: 500 });
+  const seconds = (doneAt - startedAt) / 1000;
+  assert.ok(doneAt <= shotAt, `${label}: the painting had ended (${seconds.toFixed(1)} s) when the finished frame was taken`);
+  const log = (await events(page)).filter(event => event.t >= startedAt && event.t <= doneAt + 1);
+  assert.equal(log.filter(event => event.name === 'data-waiting' && event.value === 'true').length, 0, `${label}: the round started without a wait`);
+  const phases = log.filter(event => event.name === 'data-phase').map(event => event.value).filter((value, i, list) => i === 0 || value !== list[i - 1]);
+  return { box, done, whole, doneAt, seconds, phases, log };
+}
+
+// Items 1 to 7: from the first frame through every picture: the page headline,
+// the Mona Lisa, a headline, the snail, a headline, the whale.
+async function tour(base, viewport) {
+  const label = `${viewport.width}px tour`;
+  const phone = viewport.width < 600;
+  const run = await openPage({ viewport, base, scale: phone ? 2 : 1 });
   const { page } = run;
   const startedAt = await startRoundZero(page);
 
@@ -307,12 +526,12 @@ async function roundZero(base, viewport) {
   assert.ok(first.overflow <= 0, `${label}: no horizontal overflow`);
   assert.equal((await stageData(page)).round, 'headline', `${label}: data-round is "headline"`);
   assert.deepEqual(first.tags, BOT_TAGS, `${label}: every tag says it is a bot`);
-  assert.ok(first.captionText.includes('demo bots'), `${label}: the caption says "demo bots"`);
+  assert.equal(first.captionText, `${NAMES} are demo bots painting this poster. Grab a marker and draw on it.`, `${label}: the caption`);
   assert.equal(first.visibleParagraphs, 1, `${label}: one caption is shown`);
   assert.ok(Math.abs(first.paragraph - CAPTION_BASELINE[viewport.width]) <= 0.5, `${label}: caption height ${first.paragraph} is the baseline ${CAPTION_BASELINE[viewport.width]}`);
   assert.equal((await canvasStats(page)).share, 1, `${label}: the letters start as paper`);
 
-  // Item 7: sample the tags every 250 ms of fake time through the round.
+  // Item 7: sample the tags through round 0 and the Mona Lisa round.
   const samples = [];
   let flips = 0;
   const sample = async () => {
@@ -325,41 +544,68 @@ async function roundZero(base, viewport) {
   };
   await page.clock.runFor(3000);
   assert.deepEqual(pictureRequests(run.seen), [], `${label}: nothing fetched for pictures in the first 3 s`);
-  const doneAt = await finishRound(page, { step: 250, each: sample });
+  assert.equal((await stageData(page)).pictures, undefined, `${label}: no picture has arrived`);
+  // Item 5, first half: after 4 s of painting the first picture is fetched.
+  const doneAt = await toRoundEnd(page, { load: 'mona-lisa', step: 250, each: sample });
   const seconds = (doneAt - startedAt) / 1000;
   assert.ok(samples.length > 100, `${label}: tags were sampled (${samples.length})`);
-  if (viewport.width < 600) assert.ok(flips > 0, `${label}: at least one tag hung to the left of its pointer`);
+  if (phone) assert.ok(flips > 0, `${label}: at least one tag hung to the left of its pointer`);
+  assert.deepEqual(pictureRequests(run.seen).map(url => url.replace(/-[\w-]{6,}\.js$/, '.js')).sort(), ['/assets/monaLisa.js', '/assets/posterPicture.js'], `${label}: round 0 fetched the Mona Lisa plan and the code that reads it, nothing else`);
 
   // The painters have stepped aside: every label can be read in full.
-  const parked = await tagSample(page);
-  for (const a of parked) {
-    for (const b of parked) {
-      if (a === b) continue;
-      const apart = a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
-      assert.ok(apart, `${label}: the parked tags "${a.text}" and "${b.text}" do not cover each other`);
-    }
-    assert.ok(a.left >= -0.5 && a.right <= viewport.width + 0.5, `${label}: the parked tag "${a.text}" is inside the viewport`);
-  }
+  await parkedApart(page, viewport, label);
 
   // Item 3. The fade has just begun; the canvases still hold the finished round.
   const finished = await canvasStats(page);
   assert.ok(finished.share <= 0.04, `${label}: ${(finished.share * 100).toFixed(2)}% of the letter interiors are still paper (at most 4%)`);
   assert.ok(seconds >= 16 && seconds <= 24, `${label}: painting took ${seconds.toFixed(1)} s (16 to 24)`);
+  pass(`${label}: one h1, bot tags, caption, ${seconds.toFixed(1)} s of painting, ${(finished.share * 100).toFixed(2)}% paper left (items 1, 2, 3)`);
 
-  // Item 4 and the round after: nothing below the stage moves.
-  await runUntil(page, notFading, { step: 50, what: 'the next round' });
-  await page.clock.runFor(1500);
-  const next = await measure(page);
-  assert.ok(Math.abs(next.stage.height - first.stage.height) <= 0.5, `${label}: stage height unchanged in the next round`);
-  assert.ok(Math.abs(next.caption.height - first.caption.height) <= 0.5, `${label}: caption box unchanged in the next round`);
-  assert.equal((await stageData(page)).round, 'headline');
-  const log = await events(page);
-  const heldLater = log.filter(event => event.name === 'data-waiting' && event.value === 'true' && event.t > doneAt);
-  assert.equal(heldLater.length, 0, `${label}: the second round starts without a wait (its letters were got ready during the first)`);
-  assert.ok((await canvasStats(page)).share < 0.995, `${label}: the second round is being painted`);
-  await healthy(run, label);
+  // Items 4 and 5: the Mona Lisa, and nothing below the stage moves.
+  let next = await intoNextRound(page);
+  assert.equal(next.round, 'mona-lisa', `${label}: the round after the page headline is the Mona Lisa`);
+  const mona = await pictureRound(run, viewport, base, 'mona-lisa', next.startedAt, first, {
+    each: sample, frames: [[0.18, 'mona-18'], [0.45, 'mona-45']], phaseFrame: ['3', 'mona-90'], finished: 'mona-100',
+  });
+  assert.ok(mona.done.coloured >= 0.97, `${label}: ${(mona.done.coloured * 100).toFixed(1)}% of the Mona Lisa's paper is coloured when finished (at least 97%)`);
+  assert.ok(mona.seconds >= 28 && mona.seconds <= 36, `${label}: the Mona Lisa took ${mona.seconds.toFixed(1)} s (28 to 36)`);
+  // data-phase counts the phases that are finished: 0, 1, 2 and 3 while the four
+  // are painted, and 4 once the last picture stroke is down (what is left then
+  // is type, and the painters stepping aside).
+  assert.deepEqual(mona.phases, ['0', '1', '2', '3', '4'], `${label}: data-phase went 0, 1, 2, 3 (and 4 when the picture was finished)`);
+  const phaseAt = value => mona.log.find(event => event.name === 'data-phase' && event.value === value).t;
+  const finale = (phaseAt('4') - phaseAt('3')) / 1000;
+  assert.ok(finale >= 4, `${label}: the dark lines and the eyes took ${finale.toFixed(1)} s (at least 4)`);
+  if (phone) assert.ok(flips > 0 && samples.length > 500, `${label}: tags sampled through both rounds (${samples.length})`);
+  pass(`${label}: Mona Lisa in ${mona.seconds.toFixed(1)} s, phases in order, finale ${finale.toFixed(1)} s, ${(mona.done.coloured * 100).toFixed(1)}% coloured, heights hold${phone ? `, ${samples.length} tag samples inside the viewport` : ''} (items 4, 5${phone ? ', 7' : ''})`);
+  assert.ok(mona.whole.share <= 0.04, `${label}: the line PAINT WITH US. is coloured too (${(mona.whole.share * 100).toFixed(2)}% of everything opaque is still paper)`);
+
+  // Item 6: a headline, the snail, a headline, the whale.
+  const sheets = {};
+  for (const id of ['snail', 'whale']) {
+    next = await intoNextRound(page);
+    assert.equal(next.round, 'headline', `${label}: a headline round before the ${id}`);
+    const between = await measure(page);
+    assert.ok(Math.abs(between.stage.height - first.stage.height) <= 0.5 && Math.abs(between.caption.height - first.caption.height) <= 0.5, `${label}: heights hold in the headline round`);
+    assert.equal(between.captionText, first.captionText, `${label}: the headline caption is back`);
+    await toRoundEnd(page, { load: id, step: 500 });
+    next = await intoNextRound(page);
+    assert.equal(next.round, id, `${label}: the ${id} round`);
+    const sheet = await pictureRound(run, viewport, base, id, next.startedAt, first, { frames: id === 'snail' ? [[0.55, 'snail-55']] : [], finished: `${id}-100` });
+    assert.ok(sheet.seconds >= 19 && sheet.seconds <= 25, `${label}: the ${id} took ${sheet.seconds.toFixed(1)} s (19 to 25)`);
+    // Nothing but the printed lines is on the paper; the regions are coloured underneath.
+    assert.equal(sheet.done.light, 0, `${label}: every mark on the ${id}'s paper is a printed line (${sheet.done.light} pixels are not near black)`);
+    assert.ok(sheet.done.coloured > 0.2, `${label}: the ${id}'s regions are coloured (${(sheet.done.coloured * 100).toFixed(1)}% of the page)`);
+    sheets[id] = sheet;
+  }
+  next = await intoNextRound(page);
+  assert.equal(next.round, 'headline');
+  const order = (await roundsSeen(page)).filter((value, i, list) => i === 0 || value !== list[i - 1]);
+  assert.deepEqual(order, ['headline', 'mona-lisa', 'headline', 'snail', 'headline', 'whale', 'headline'], `${label}: the order of the rounds`);
+  assert.equal((await stageData(page)).pictures, 'mona-lisa snail whale');
+  await healthy(run, label, { pictures: true });
   await run.context.close();
-  pass(`${label}: one h1, bot tags, caption, ${seconds.toFixed(1)} s of painting, ${(finished.share * 100).toFixed(2)}% paper left, heights hold (items 1, 2, 3, 4${viewport.width < 600 ? ', 7' : ''})`);
+  pass(`${label}: snail in ${sheets.snail.seconds.toFixed(1)} s (${(sheets.snail.done.coloured * 100).toFixed(0)}% of the page coloured), whale in ${sheets.whale.seconds.toFixed(1)} s (${(sheets.whale.done.coloured * 100).toFixed(0)}%), only printed lines on the paper, captions and heights hold (item 6, without the link)`);
   return { seconds, stageHeight: first.stage.height };
 }
 
@@ -372,6 +618,7 @@ async function midRound(base, viewport, seconds) {
   await startRoundZero(page);
   await page.clock.runFor(Math.round(seconds * 500));
   await frame(page, 'r0-50', viewport);
+  await arrived(page, 'mona-lisa'); // fetched 4 s in: the round after this one is the Mona Lisa
 
   // Item 10.
   await page.locator('.jam-pause').click();
@@ -445,7 +692,10 @@ async function midRound(base, viewport, seconds) {
   await runUntil(page, notFading, { step: 50, what: 'the next round' });
   await page.clock.runFor(300);
   assert.ok(await pinkAlong() >= 9, `${label}: the visitor's stroke is still there in the next round`);
-  await healthy(run, label);
+  assert.equal((await stageData(page)).round, 'mona-lisa');
+  const later = await measure(page);
+  assert.ok(later.captionText.startsWith('You’re in.') && later.captionText.includes('demo bots'), `${label}: the joined caption stays in a picture round`);
+  await healthy(run, label, { pictures: true });
   await run.context.close();
   pass(`${label}: pause holds and resumes, a resize gesture replays once, the visitor's marker persists (items 10, 11, 8h, 9h)`);
 }
@@ -456,7 +706,7 @@ async function finishedFrame(base, viewport, seconds) {
   await startRoundZero(run.page);
   await run.page.clock.runFor(Math.round(seconds * 1000) + 800);
   await frame(run.page, 'r0-100', viewport);
-  await healthy(run, `${viewport.width}px finished frame`);
+  await healthy(run, `${viewport.width}px finished frame`, { pictures: true });
   await run.context.close();
 }
 
@@ -478,7 +728,7 @@ async function reducedMotion(base, viewport) {
   const { page } = run;
   await page.locator('.jam-poster-stage').waitFor();
   await page.waitForFunction(() => document.fonts.check('400 100px Anton') && document.querySelector('.jam-poster-top').width > 200, null, { timeout: 15000 });
-  await page.clock.pauseAt(Date.now() + 50);
+  await pauseClock(page);
   await runUntil(page, () => !document.querySelector('.jam-poster-stage').dataset.waiting, { step: 16, limit: 5000, what: 'the still poster' });
   const first = await canvasStats(page);
   assert.ok(first.share <= 0.04, `${label}: the still poster is finished (${(first.share * 100).toFixed(2)}% paper)`);
@@ -505,7 +755,7 @@ async function curatorPreview(base, viewport) {
   await page.getByLabel('Headline', { exact: false }).waitFor();
   await page.locator('.curator-preview .jam-poster[data-still="true"]').first().waitFor();
   await page.waitForFunction(() => document.fonts.check('400 100px Anton') && document.querySelector('.curator-preview .jam-poster-top').width > 100, null, { timeout: 15000 });
-  await page.clock.pauseAt(Date.now() + 50);
+  await pauseClock(page);
   await runUntil(page, () => !document.querySelector('.curator-preview .jam-poster-stage').dataset.waiting, { step: 16, limit: 5000, what: 'the preview poster' });
   for (let i = 0; i < 6; i += 1) await page.clock.runFor(10000);
   const seen = await page.evaluate(() => ({
@@ -580,7 +830,7 @@ async function readBackBlocked(base, viewport) {
   const { page } = run;
   await page.locator('.jam-poster-stage').waitFor();
   await page.waitForFunction(() => document.fonts.check('400 100px Anton') && document.querySelector('.jam-poster-top').width > 200, null, { timeout: 15000 });
-  await page.clock.pauseAt(Date.now() + 50);
+  await pauseClock(page);
   await runUntil(page, () => !document.querySelector('.jam-poster-stage').dataset.waiting, { step: 16, limit: 5000, what: 'the still poster' });
   const stats = await canvasStats(page);
   assert.ok(stats.share <= 0.04, `${label}: the fallback still covers the letters (${(stats.share * 100).toFixed(2)}% paper)`);
@@ -636,11 +886,38 @@ async function safetyNet(base, viewport) {
   assert.equal(seen.h1, 1);
   assert.deepEqual(run.seen.errors, [], `${label}: no pageerror when painting breaks`);
   await run.context.close();
-  pass(`${label}: a failing start and a failing frame both end in data-error, a still poster and no page error`);
+
+  // 3. A picture round that cannot be started (here: the snail's line art
+  // cannot be drawn). That picture is dropped for the page view, its round
+  // shows the page headline, and the poster carries on.
+  run = await openPage({
+    viewport, base, scale: 2,
+    init: () => {
+      const original = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function drawImage(image, ...rest) {
+        if (String(image?.src || '').includes('/media/poster/snail.webp')) throw new Error('test: the snail cannot be drawn');
+        return original.call(this, image, ...rest);
+      };
+    },
+  });
+  await startRoundZero(run.page);
+  const shown = await showRounds(run.page, 4, { 0: 'mona-lisa', 2: 'snail' });
+  assert.deepEqual(shown, ['headline', 'mona-lisa', 'headline', 'headline'], `${label}: the snail's round shows a headline`);
+  // The snail had arrived (the wait above); only a failed start takes a picture off the list again.
+  assert.equal((await stageData(run.page)).pictures, 'mona-lisa', `${label}: the snail is no longer among the pictures`);
+  assert.equal((await stageData(run.page)).error, undefined, `${label}: no data-error when a picture round cannot start`);
+  await run.page.clock.runFor(3000);
+  assert.ok((await canvasStats(run.page)).share < 0.99, `${label}: the page headline is painted in its place`);
+  assert.equal((await measure(run.page)).captionText, `${NAMES} are demo bots painting this poster. Grab a marker and draw on it.`);
+  const later = [(await toNextRound(run.page, { step: 1000 })).round, (await toNextRound(run.page, { load: 'whale', step: 1000 })).round, (await toNextRound(run.page, { step: 1000 })).round, (await toNextRound(run.page, { step: 1000 })).round];
+  assert.deepEqual(later, ['headline', 'whale', 'headline', 'mona-lisa'], `${label}: the other pictures still play, the snail never again`);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: a failing start and a failing frame both end in data-error, a still poster and no page error; a picture that cannot start is dropped and the poster carries on`);
 }
 
-// Item 17, first half: the operator switch reaches the served HTML. (That the
-// poster then plays headlines only is checked once pictures exist.)
+// Item 17, first half: the operator switch reaches the served HTML. Returns
+// the servers for the second half (what the poster then plays).
 async function killSwitch(main) {
   const html = async server => (await fetch(server.base + '/', { headers: { Accept: 'text/html' } })).text();
   const on = await html(main);
@@ -657,6 +934,460 @@ async function killSwitch(main) {
   const odd = await startServer('odd', { POSTER_PICTURES: '"><script>' });
   assert.ok((await html(odd)).includes('<html data-poster-pictures="off" lang="en">'), 'a value that cannot be read switches the pictures off');
   pass('kill switch: no attribute by default; "off", a list and an unreadable value reach <html> as off / the list / off (item 17, first half)');
+  return { off, some };
+}
+
+// Items 8, 9, 11 and 12, in the Mona Lisa round: a resize replays the same
+// picture, a resize gesture replays it once, the visitor's marker works on the
+// picture, and every control can be tapped.
+async function monaChecks(base, viewport) {
+  const label = `${viewport.width}px Mona Lisa round`;
+  const phone = viewport.width < 600;
+  const run = await openPage({ viewport, base, scale: phone ? 2 : 1 });
+  const { page } = run;
+  await startRoundZero(page);
+  const round = await toNextRound(page, { load: 'mona-lisa', step: 1000 });
+  assert.equal(round.round, 'mona-lisa', `${label}: the round`);
+  const total = PICTURE['mona-lisa'].seconds * 1000;
+  const runTo = async (fraction) => {
+    const ahead = round.startedAt + fraction * total - await now(page);
+    assert.ok(ahead > 0, `${label}: ${fraction} of the round is still ahead`);
+    await page.clock.runFor(Math.round(ahead));
+  };
+
+  // Item 8, at 45%: paused, a resize there and back gives the same picture.
+  await runTo(0.45);
+  await page.locator('.jam-pause').click();
+  await page.clock.runFor(100);
+  const held = await canvasStats(page);
+  const before = await fillPixels(page);
+  await resizeTo(page, viewport.width - 15, viewport.height);
+  await page.clock.runFor(200);
+  assert.equal((await stageData(page)).waiting, undefined, `${label}: the replay at the other width ran`);
+  await resizeTo(page, viewport.width, viewport.height);
+  await page.clock.runFor(200);
+  assert.equal((await stageData(page)).waiting, undefined, `${label}: the replay ran`);
+  assert.equal((await stageData(page)).round, 'mona-lisa', `${label}: the same round after the resize`);
+  const replayed = await fillPixels(page);
+  const share = differing(before, replayed);
+  assert.ok(share <= 0.005, `${label}: after resizing there and back ${(share * 100).toFixed(3)}% of the fill canvas differs (at most 0.5%)`);
+  await page.clock.runFor(3000);
+  assert.equal(differing(replayed, await fillPixels(page)), 0, `${label}: nothing is painted while paused`);
+
+  // Item 12 (phone): every control is inside the viewport and on top.
+  let taps = '';
+  if (phone) {
+    const targets = await page.evaluate(() => [...document.querySelectorAll('.jam-ink, .jam-pause, .jam-caption-link')]
+      .filter(node => getComputedStyle(node).visibility !== 'hidden')
+      .map((node) => {
+        const r = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { name: node.getAttribute('aria-label') || node.innerText, left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, onTop: hit === node || node.contains(hit), inner: window.innerWidth, tall: window.innerHeight };
+      }));
+    const names = targets.map(target => target.name);
+    for (const wanted of ['Black marker', 'Red marker', 'Blue marker', 'Pink marker', 'Resume the coloring demo']) assert.ok(names.includes(wanted), `${label}: the control "${wanted}" is there (${names.join(', ')})`);
+    for (const target of targets) {
+      assert.ok(target.left >= 0 && target.right <= target.inner, `${label}: "${target.name}" is inside the viewport width (${target.left.toFixed(1)} to ${target.right.toFixed(1)})`);
+      assert.ok(target.top >= 0 && target.bottom <= target.tall && target.onTop, `${label}: "${target.name}" is on screen without scrolling and not covered by another element`);
+      assert.ok(target.height >= 30 && target.width >= 30, `${label}: "${target.name}" is ${target.width.toFixed(0)} x ${target.height.toFixed(0)} px`);
+    }
+    taps = `, ${targets.length} controls can be tapped`;
+  }
+
+  await page.locator('.jam-pause').click();
+  await page.clock.runFor(600);
+  assert.notEqual((await canvasStats(page)).hash, held.hash, `${label}: painting resumes`);
+
+  // Item 9, at 80%: one replay per resize gesture.
+  await runTo(0.8);
+  const gestureAt = await now(page);
+  for (let i = 0; i < 8; i += 1) {
+    await resizeTo(page, viewport.width - 4 - i * 3, viewport.height);
+    await page.clock.runFor(16);
+  }
+  await page.clock.runFor(60); // 76 ms after the last change
+  assert.equal((await stageData(page)).waiting, 'true', `${label}: the round is held while the width is still changing`);
+  let box = await pictureBox(page, 'mona-lisa');
+  let stats = await boxStats(page, box);
+  assert.ok(isPaper(stats.centre) && stats.coloured < 0.01, `${label}: only the base (blank paper) is painted while it is held`);
+  await page.clock.runFor(240); // 316 ms after the last change
+  assert.equal((await stageData(page)).waiting, undefined, `${label}: the hold ends once the width is stable`);
+  stats = await boxStats(page, box);
+  assert.ok(stats.coloured >= 0.9, `${label}: the replay brings the picture back (${(stats.coloured * 100).toFixed(1)}% coloured, at least 90%)`);
+  const replays = (await events(page)).filter(event => event.name === 'data-waiting' && event.value === null && event.t >= gestureAt).length;
+  assert.equal(replays, 1, `${label}: eight width changes, one replay`);
+  await resizeTo(page, viewport.width, viewport.height);
+  await page.clock.runFor(400);
+
+  // Item 11: the visitor's own marker, in pink, across the picture.
+  await page.locator('.jam-ink[aria-label="Pink marker"]').click();
+  box = await pictureBox(page, 'mona-lisa');
+  const stage = (await measure(page)).stage;
+  const y = box.y + box.h * 0.5;
+  const from = box.x + box.w * 0.15;
+  const to = box.x + box.w * 0.85;
+  await page.mouse.move(stage.left + from, stage.top + y);
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i += 1) await page.mouse.move(stage.left + from + ((to - from) * i) / 12, stage.top + y);
+  await page.mouse.up();
+  const pinkAlong = () => page.evaluate(({ from, to, y }) => {
+    const canvas = document.querySelector('.jam-poster-top');
+    const ctx = canvas.getContext('2d');
+    const k = canvas.width / canvas.clientWidth;
+    let hits = 0;
+    for (let i = 0; i < 11; i += 1) {
+      const x = from + (to - from) * (0.05 + i * 0.09);
+      const [r, g, b, a] = ctx.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data;
+      if (a > 200 && Math.abs(r - 255) < 12 && Math.abs(g - 95) < 12 && Math.abs(b - 162) < 12) hits += 1;
+    }
+    return hits;
+  }, { from, to, y });
+  assert.ok(await pinkAlong() >= 10, `${label}: the visitor's stroke is on the picture`);
+  const joined = await measure(page);
+  assert.equal(joined.captionText, 'You’re in. The other markers are demo bots. In a real room, your friends hold them.', `${label}: the joined caption`);
+  assert.equal(joined.visibleParagraphs, 1);
+  assert.deepEqual(joined.tags, BOT_TAGS);
+  await page.clock.runFor(300);
+  await frame(page, 'mona-joined', viewport);
+
+  // Reduced motion switched on in the middle of the picture: the finished page
+  // headline at once; switched off again, the picture round is taken up again.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await waitReal(async () => (await measure(page)).still === 'true', 'the still poster');
+  const calm = await measure(page);
+  assert.equal((await stageData(page)).round, 'headline', `${label}: reduced motion shows the page headline`);
+  assert.deepEqual([calm.tags.length, calm.pause], [0, 0], `${label}: no tags and no pause button under reduced motion`);
+  assert.ok((await canvasStats(page)).share <= 0.04, `${label}: the still headline is finished`);
+  assert.ok(Math.abs(calm.stage.height - joined.stage.height) <= 0.5 && Math.abs(calm.caption.height - joined.caption.height) <= 0.5, `${label}: nothing moves when motion is switched off`);
+  assert.ok(calm.captionText.includes('demo bots'));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await waitReal(async () => (await measure(page)).still === '', 'motion to come back');
+  await page.clock.runFor(1000);
+  assert.equal((await stageData(page)).round, 'mona-lisa', `${label}: the picture round is taken up again`);
+  assert.deepEqual((await measure(page)).tags, BOT_TAGS);
+  const after = await toNextRound(page, { step: 1000 });
+  assert.equal(after.round, 'headline');
+  await page.clock.runFor(300);
+  assert.ok(await pinkAlong() >= 10, `${label}: the visitor's stroke is still there in the next round`);
+  assert.ok((await measure(page)).captionText.includes('demo bots'), `${label}: still "demo bots" in the next round`);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: a resize replays the same picture (${(share * 100).toFixed(3)}% differs), a gesture replays once, the visitor's marker persists, reduced motion snaps to the still headline${taps} (items 8, 9, 11${phone ? ', 12' : ''})`);
+}
+
+// Runs `count` rounds from round 0 and returns what each one showed. `loads`
+// gives, per round index, what a headline round is expected to fetch.
+async function showRounds(page, count, loads = {}) {
+  const shown = [(await stageData(page)).round];
+  for (let i = 0; i + 1 < count; i += 1) shown.push((await toNextRound(page, { load: loads[i] || null, step: 1000 })).round);
+  return shown;
+}
+
+// Item 13: a picture whose line art cannot be fetched is passed over, the next
+// one is fetched in the same headline round, and after one retry it is dropped.
+async function skipOnFailure(base, viewport) {
+  const label = `${viewport.width}px snail line art unreachable`;
+  let aborted = 0;
+  const run = await openPage({
+    viewport, base, scale: viewport.width < 600 ? 2 : 1,
+    routes: context => context.route('**/media/poster/snail.webp', (route) => { aborted += 1; return route.abort(); }),
+  });
+  const { page } = run;
+  await startRoundZero(page);
+  const retried = async () => { await waitReal(() => aborted >= 2, 'the snail to be tried again'); await new Promise(done => setTimeout(done, 150)); };
+  // Two full cycles: the whale arrives in the round the snail fails in; the snail's one retry is in round 4.
+  const shown = await showRounds(page, 8, { 0: 'mona-lisa', 2: 'whale', 4: retried });
+  assert.deepEqual(shown, ['headline', 'mona-lisa', 'headline', 'whale', 'headline', 'mona-lisa', 'headline', 'whale'], `${label}: the rounds`);
+  await toNextRound(page, { step: 1000 });
+  assert.equal(aborted, 2, `${label}: the snail was tried twice, then dropped`);
+  assert.equal((await stageData(page)).pictures, 'mona-lisa whale');
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: ${shown.join(', ')}; two attempts, then dropped (item 13)`);
+}
+
+// Item 14: a plan that fails validation never plays.
+async function brokenPlan(base, viewport) {
+  const label = `${viewport.width}px broken Mona Lisa plan`;
+  let served = 0;
+  const run = await openPage({
+    viewport, base, scale: viewport.width < 600 ? 2 : 1,
+    routes: context => context.route('**/assets/monaLisa-*.js', (route) => {
+      served += 1;
+      return route.fulfill({ contentType: 'text/javascript', body: "export default { v: 1, id: 'mona-lisa', w: 672, h: 1000, inks: [], bots: [] };" });
+    }),
+  });
+  const { page } = run;
+  await startRoundZero(page);
+  const shown = await showRounds(page, 6, { 0: 'snail', 2: 'whale' });
+  assert.ok(served >= 1, `${label}: the broken plan was served`);
+  assert.deepEqual(shown, ['headline', 'snail', 'headline', 'whale', 'headline', 'snail'], `${label}: the rounds`);
+  assert.equal((await stageData(page)).pictures, 'snail whale');
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: ${shown.join(', ')}; the Mona Lisa never appears, no error (item 14)`);
+}
+
+// Failure mode: a plan that never arrives is given up after 12 s (of the
+// page's clock), and the next picture is fetched at once.
+async function loadTimeout(base, viewport) {
+  const label = `${viewport.width}px picture that never arrives`;
+  let asked = 0;
+  const run = await openPage({
+    viewport, base, scale: viewport.width < 600 ? 2 : 1,
+    routes: context => context.route('**/assets/monaLisa-*.js', () => { asked += 1; }), // never answered
+  });
+  const { page } = run;
+  await startRoundZero(page);
+  for (let i = 0; i < 10; i += 1) await page.clock.runFor(500);
+  await waitReal(() => asked >= 1, 'the Mona Lisa plan to be asked for');
+  await new Promise(done => setTimeout(done, 300));
+  assert.ok(!(await stageData(page)).pictures, `${label}: nothing has arrived after 5 s`);
+  await page.clock.runFor(10500); // 15.5 s into the round: still short of the 12 s limit
+  assert.ok(!(await stageData(page)).pictures, `${label}: the poster is still waiting before the limit`);
+  await page.clock.runFor(1500); // past it
+  await arrived(page, 'snail');
+  const next = await toNextRound(page, { step: 1000 });
+  assert.equal(next.round, 'snail', `${label}: the round after the page headline is the snail`);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: given up after 12 s, the snail is fetched at once and plays first`);
+}
+
+// Item 4, at every width the caption was measured at before this feature: the
+// caption box is exactly as tall as the default caption alone, so no hidden
+// variant (a picture's, the joined one, the ones with a link) makes it grow.
+async function captionHeights(base) {
+  const baseline = { 320: 68.11, 360: 45.41, 375: 45.41, 390: 45.41, 430: 45.41, 768: 48.56, 1024: 48.56, 1280: 48.56, 1440: 48.56 };
+  const seen = [];
+  for (const [width, height] of [[320, 640], [360, 740], [375, 812], [390, 844], [430, 932], [768, 1024], [1024, 768], [1280, 800], [1440, 900]]) {
+    const run = await openPage({ viewport: { width, height }, base, clock: false });
+    await run.page.locator('.jam-captions').waitFor();
+    await run.page.waitForFunction(() => document.fonts.status === 'loaded' && document.fonts.check('400 100px Anton') && document.querySelector('.jam-poster-top').width > 200, null, { timeout: 15000 });
+    const sizes = await run.page.evaluate(() => {
+      const paragraphs = [...document.querySelectorAll('.jam-captions > p')];
+      return {
+        box: document.querySelector('.jam-captions').getBoundingClientRect().height,
+        shown: paragraphs.filter(p => p.getAttribute('aria-hidden') !== 'true').map(p => p.getBoundingClientRect().height),
+        all: paragraphs.map(p => ({ text: p.textContent, height: p.getBoundingClientRect().height })),
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.equal(sizes.all.length, 8, `${width}px: every caption variant is rendered (${sizes.all.length})`);
+    assert.equal(sizes.shown.length, 1, `${width}px: one caption is shown`);
+    assert.ok(sizes.all.every(entry => entry.text.includes('demo bots')), `${width}px: every caption variant says "demo bots"`);
+    // The variants share one grid cell, so the box is as tall as the tallest of them.
+    assert.ok(Math.abs(sizes.box - baseline[width]) <= 0.5, `${width}px: the caption box is ${sizes.box} px tall, the baseline is ${baseline[width]}`);
+    assert.ok(sizes.all.every(entry => Math.abs(entry.height - sizes.box) <= 0.5), `${width}px: every variant fills the same cell`);
+    assert.ok(sizes.overflow <= 0, `${width}px: no horizontal overflow`);
+    seen.push(`${width}: ${sizes.box.toFixed(2)}`);
+    assert.deepEqual(run.seen.errors, []);
+    await run.context.close();
+  }
+  pass(`caption box with all eight variants stacked is the baseline height at every width (${seen.join(', ')}) (item 4)`);
+}
+
+// Only headline rounds for two minutes, and nothing fetched for pictures.
+async function headlinesOnly(base, viewport, label, init = null) {
+  const run = await openPage({ viewport, base, scale: viewport.width < 600 ? 2 : 1, init });
+  const { page } = run;
+  await startRoundZero(page);
+  for (let i = 0; i < 120; i += 1) await page.clock.runFor(1000);
+  const rounds = await roundsSeen(page);
+  assert.ok(rounds.length >= 4 && rounds.every(value => value === 'headline'), `${label}: only headline rounds in 120 s (${rounds.join(', ')})`);
+  const data = await stageData(page);
+  assert.ok(!data.pictures, `${label}: no picture arrived`);
+  assert.ok((await measure(page)).captionText.includes('demo bots'));
+  await healthy(run, label);
+  await run.context.close();
+  return rounds.length;
+}
+
+// Item 16.
+async function saveData(base, viewport) {
+  const label = `${viewport.width}px Save-Data`;
+  const rounds = await headlinesOnly(base, viewport, label, () => {
+    Object.defineProperty(Navigator.prototype, 'connection', { configurable: true, get: () => ({ saveData: true }) });
+  });
+  pass(`${label}: ${rounds} headline rounds in 120 s, no picture requests (item 16)`);
+}
+
+// Item 17, second half: what the poster does with the operator's switch.
+async function switchedOff(off, some, viewport) {
+  const label = `${viewport.width}px kill switch`;
+  const rounds = await headlinesOnly(off.base, viewport, `${label} off`);
+  const run = await openPage({ viewport, base: some.base, scale: viewport.width < 600 ? 2 : 1 });
+  await startRoundZero(run.page);
+  const shown = await showRounds(run.page, 4, { 0: 'snail', 2: 'whale' });
+  assert.deepEqual(shown, ['headline', 'snail', 'headline', 'whale'], `${label}: with POSTER_PICTURES=snail,whale the first picture is the snail`);
+  assert.ok(!pictureRequests(run.seen).some(url => url.includes('monaLisa')), `${label}: the Mona Lisa is never fetched`);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: off gives ${rounds} headline rounds and no picture requests; "snail,whale" gives ${shown.join(', ')} (item 17)`);
+}
+
+// Item 23: the sheets on a tablet at 2x, where the line art is enlarged 1.6 times.
+async function tabletFrames(some) {
+  const label = '1024px tablet at 2x';
+  const run = await openPage({ viewport: TABLET, base: some.base, scale: 2 });
+  const { page } = run;
+  await startRoundZero(page);
+  const first = await measure(page);
+  let next = await toNextRound(page, { load: 'snail', step: 1000 });
+  for (const id of ['snail', 'whale']) {
+    assert.equal(next.round, id, `${label}: the ${id} round`);
+    const sheet = await pictureRound(run, TABLET, some.base, id, next.startedAt, first, { finished: `${id}-100-tablet` });
+    assert.equal(sheet.done.light, 0, `${label}: only printed lines on the ${id}'s paper`);
+    if (id === 'snail') { next = await intoNextRound(page); assert.equal(next.round, 'headline'); next = await toNextRound(page, { load: 'whale', step: 1000 }); }
+  }
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: frames snail-100-tablet and whale-100-tablet saved (item 23)`);
+}
+
+// ---- Curator content (items 21 and 22) -------------------------------------------
+
+async function publishHome(server, change) {
+  const headers = { 'x-admin-key': adminKey, 'Content-Type': 'application/json' };
+  const route = server.base + '/api/admin/curator/pages/home';
+  const current = await (await fetch(server.base + '/api/admin/curator', { headers })).json();
+  const content = { ...getCuratorDefaults('home'), ...change };
+  const saved = await fetch(route, { method: 'PUT', headers, body: JSON.stringify({ revision: current.revision, content }) });
+  assert.equal(saved.status, 200, `the Curator draft was saved (${JSON.stringify(change)})`);
+  const published = await fetch(route + '/publish', { method: 'POST', headers, body: JSON.stringify({ revision: (await saved.json()).revision }) });
+  assert.equal(published.status, 200, 'the Curator draft was published');
+}
+
+// Item 21: the longest title the Curator accepts, and a one-word title.
+async function curatorTitles(server) {
+  const long = ['Draw 123 things with us, friends & more!', 'What\'s next? Paint, doodle, color & mix.', 'Bring 4 markers, 2 pals & 1 big idea!!'];
+  assert.ok(long.every(line => line.length <= 40) && long[0].length === 40 && long.join('\n').length === 120, 'the longest valid title: three lines, 120 characters');
+  await publishHome(server, { title: long.join('\n') });
+  for (const viewport of SIZES) {
+    const label = `${viewport.width}px longest Curator title`;
+    const run = await openPage({ viewport, base: server.base, scale: viewport.width < 600 ? 2 : 1 });
+    const { page } = run;
+    await startRoundZero(page);
+    const first = await measure(page);
+    assert.ok(first.overflow <= 0, `${label}: no horizontal overflow`);
+    const heights = [first.stage.height];
+    const shown = ['headline'];
+    let played = 'skipped';
+    for (let i = 0; i < 2; i += 1) {
+      const next = await toNextRound(page, { load: i === 0 ? 'mona-lisa' : null, step: 1000, limit: 300000 });
+      await page.clock.runFor(500);
+      const seen = await measure(page);
+      heights.push(seen.stage.height);
+      shown.push(next.round);
+      assert.ok(seen.overflow <= 0, `${label}: no horizontal overflow in round ${i + 1}`);
+      assert.ok(Math.abs(seen.caption.height - first.caption.height) <= 0.5, `${label}: caption box unchanged in round ${i + 1}`);
+      if (next.round !== 'headline') {
+        const box = await pictureBox(page, next.round);
+        assert.ok(box && box.h >= 150 && box.w >= 100, `${label}: the picture that plays has a box of at least 150 px`);
+        played = `${next.round} in a ${box.w.toFixed(0)} x ${box.h.toFixed(0)} box`;
+      }
+    }
+    assert.ok(heights.every(height => Math.abs(height - heights[0]) <= 0.5), `${label}: the stage height is the same in rounds 0, 1 and 2 (${heights.join(', ')})`);
+    if (played === 'skipped') assert.deepEqual(shown, ['headline', 'headline', 'headline'], `${label}: a skipped picture slot goes straight to the next headline`);
+    await healthy(run, label, { pictures: true });
+    await run.context.close();
+
+    const still = await openPage({ viewport, base: server.base, reducedMotion: 'reduce' });
+    await still.page.locator('.jam-poster-stage').waitFor();
+    await still.page.waitForFunction(() => document.fonts.check('400 100px Anton') && document.querySelector('.jam-poster-top').width > 200, null, { timeout: 15000 });
+    await pauseClock(still.page);
+    await runUntil(still.page, () => !document.querySelector('.jam-poster-stage').dataset.waiting, { step: 16, limit: 8000, what: 'the still poster' });
+    const stats = await canvasStats(still.page);
+    assert.ok(stats.share <= 0.06, `${label}: under reduced motion ${(stats.share * 100).toFixed(2)}% of the letter interiors are uncovered (at most 6%)`);
+    await frame(still.page, 'long-title-still', viewport);
+    await healthy(still, label);
+    await still.context.close();
+    pass(`${label}: stage ${heights[0]} px in rounds 0, 1 and 2, no overflow, picture slot ${played}; still poster ${(stats.share * 100).toFixed(2)}% uncovered (item 21)`);
+  }
+
+  // A one-word title on a phone: the stage is too low for any picture.
+  await publishHome(server, { title: 'Draw.' });
+  const label = '375px one-word Curator title';
+  const run = await openPage({ viewport: PHONE, base: server.base, scale: 2 });
+  await startRoundZero(run.page);
+  const height = (await measure(run.page)).stage.height;
+  // The pictures are still fetched (their turn comes if the stage ever grows).
+  const shown = await showRounds(run.page, 6, { 0: 'mona-lisa' });
+  assert.ok(shown.every(value => value === 'headline'), `${label}: no picture round ever plays (${shown.join(', ')})`);
+  const last = await measure(run.page);
+  assert.equal(last.stage.height, height, `${label}: the stage keeps its height`);
+  assert.ok(last.overflow <= 0);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: stage ${height} px, six headline rounds, no picture round (item 21)`);
+
+  // The same title on a desktop has room for a picture. Narrowed to a phone in
+  // the middle of the picture, the rest of the round shows the page headline;
+  // widened again, the picture is back.
+  const wide = await openPage({ viewport: DESK, base: server.base });
+  await startRoundZero(wide.page);
+  const next = await toNextRound(wide.page, { load: 'mona-lisa', step: 1000 });
+  assert.equal(next.round, 'mona-lisa', '1280px one-word title: the Mona Lisa has room');
+  const tall = (await measure(wide.page)).stage.height;
+  await wide.page.clock.runFor(8000);
+  await resizeTo(wide.page, PHONE.width, PHONE.height);
+  await wide.page.clock.runFor(300);
+  const small = await stageData(wide.page);
+  assert.deepEqual([small.round, small.waiting, small.error], ['headline', undefined, undefined], 'narrowed mid-picture: the page headline, no error');
+  assert.ok((await canvasStats(wide.page)).share < 0.9, 'narrowed mid-picture: the page headline is replayed to the same moment');
+  assert.ok((await measure(wide.page)).captionText.includes('painting this poster'), 'narrowed mid-picture: the headline caption');
+  await resizeTo(wide.page, DESK.width, DESK.height);
+  await wide.page.clock.runFor(300);
+  assert.equal((await stageData(wide.page)).round, 'mona-lisa', 'widened again: the same picture round');
+  assert.equal((await measure(wide.page)).stage.height, tall);
+  const back = await boxStats(wide.page, await pictureBox(wide.page, 'mona-lisa'));
+  assert.ok(back.coloured > 0.3, `widened again: the picture is replayed (${(back.coloured * 100).toFixed(0)}% coloured)`);
+  assert.equal((await toNextRound(wide.page, { step: 1000 })).round, 'headline');
+  await healthy(wide, 'one-word title, resized', { pictures: true });
+  await wide.context.close();
+  pass(`one-word Curator title at 1280: the Mona Lisa plays in a ${tall} px stage; narrowed to a phone mid-round it gives way to the page headline, and comes back when widened`);
+  await publishHome(server, {});
+}
+
+// Item 22: the picture on every Curator palette (frames for the human review).
+async function curatorPalettes(server) {
+  for (const palette of ['paper', 'acid', 'vermilion']) {
+    await publishHome(server, { palette });
+    for (const viewport of SIZES) {
+      const label = `${viewport.width}px palette ${palette}`;
+      const run = await openPage({ viewport, base: server.base, scale: viewport.width < 600 ? 2 : 1 });
+      const { page } = run;
+      await startRoundZero(page);
+      assert.equal(await page.locator('.jam-masthead').getAttribute('data-palette'), palette, `${label}: the masthead has the palette`);
+      const next = await toNextRound(page, { load: 'mona-lisa', step: 1000 });
+      assert.equal(next.round, 'mona-lisa');
+      await page.clock.runFor(PICTURE['mona-lisa'].seconds * 600);
+      await frame(page, `palette-${palette}`, viewport);
+      // The keyline is drawn in ink on the top canvas, all the way round the paper.
+      const box = await pictureBox(page, 'mona-lisa');
+      const ring = await page.evaluate(({ x, y, w, h }) => {
+        const canvas = document.querySelector('.jam-poster-top');
+        const ctx = canvas.getContext('2d');
+        const k = canvas.width / canvas.clientWidth;
+        const dark = (px, py) => { const [r, g, b, a] = ctx.getImageData(Math.floor(px * k), Math.floor(py * k), 1, 1).data; return a > 120 && r < 90 && g < 90 && b < 90; };
+        let hits = 0;
+        for (let i = 1; i < 10; i += 1) {
+          if (dark(x + (w * i) / 10, y)) hits += 1;
+          if (dark(x + (w * i) / 10, y + h)) hits += 1;
+          if (dark(x, y + (h * i) / 10)) hits += 1;
+          if (dark(x + w, y + (h * i) / 10)) hits += 1;
+        }
+        return hits;
+      }, box);
+      assert.ok(ring >= 30, `${label}: the keyline runs round the paper (${ring} of 36 points)`);
+      const shadow = await page.evaluate(() => getComputedStyle(document.querySelector('.jam-poster-fill')).filter);
+      assert.ok(/drop-shadow/.test(shadow), `${label}: the paper has the print shadow`);
+      await healthy(run, label, { pictures: true });
+      await run.context.close();
+    }
+    pass(`palette ${palette}: frames palette-${palette}-375 and palette-${palette}-1280 saved, keyline and shadow present (item 22)`);
+  }
+  await publishHome(server, {});
 }
 
 // ---- run -----------------------------------------------------------------------
@@ -667,20 +1398,35 @@ try {
   browser = await chromium.launch();
   const timing = {};
   for (const viewport of SIZES) {
-    if (wanted(1, 2, 3, 4, 7)) timing[viewport.width] = (await roundZero(base, viewport)).seconds;
+    if (wanted(1, 2, 3, 4, 5, 6, 7, 'tour')) timing[viewport.width] = (await tour(base, viewport)).seconds;
   }
   if (wanted(4)) await foldCheck(base);
+  if (wanted(4, 'captions')) await captionHeights(base);
   for (const viewport of SIZES) {
     const seconds = timing[viewport.width] || 19;
     if (wanted(10, 11, '8h', '9h')) await midRound(base, viewport, seconds);
+    if (wanted(8, 9, 11, 12, 'mona')) await monaChecks(base, viewport);
     if (wanted(3, 'frames')) await finishedFrame(base, viewport, seconds);
+    if (wanted(13)) await skipOnFailure(base, viewport);
+    if (wanted(14)) await brokenPlan(base, viewport);
     if (wanted(15)) await reducedMotion(base, viewport);
+    if (wanted(16)) await saveData(base, viewport);
     if (wanted(18)) await curatorPreview(base, viewport);
     if (wanted(20)) await startUp(base, viewport);
   }
   if (wanted('fallback')) await readBackBlocked(base, PHONE);
   if (wanted('safety')) await safetyNet(base, PHONE);
-  if (wanted(17)) await killSwitch(main);
+  if (wanted('timeout')) await loadTimeout(base, PHONE);
+  if (wanted(17, 23)) {
+    const { off, some } = await killSwitch(main);
+    if (wanted(17)) for (const viewport of SIZES) await switchedOff(off, some, viewport);
+    if (wanted(23)) await tabletFrames(some);
+  }
+  if (wanted(21, 22)) {
+    const curator = await startServer('curator');
+    if (wanted(21)) await curatorTitles(curator);
+    if (wanted(22)) await curatorPalettes(curator);
+  }
   console.log(`\n${results.length} checks passed. Frames for review: ${shots}`);
 } catch (error) {
   console.error('\nFAIL ' + (error?.stack || error));

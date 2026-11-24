@@ -87,7 +87,13 @@
   display: flex; align-items: center; justify-content: space-between; gap: 10px 18px; flex-wrap: wrap;
   margin-top: clamp(8px, 1.2cqw, 16px); padding-top: 10px; border-top: 2px solid #181916;
 }
-.jam-poster-caption p { flex: 1 1 260px; margin: 0; color: #24251a; font: 560 .92rem/1.4 var(--body-font); }
+/* Every caption variant shares one grid cell, so the box is as tall as the
+   tallest one and never changes when the round does. */
+.jam-captions { flex: 1 1 260px; display: grid; }
+.jam-captions > p { grid-area: 1 / 1; margin: 0; color: #24251a; font: 560 .92rem/1.4 var(--body-font); }
+.jam-captions > p[aria-hidden="true"] { visibility: hidden; }
+.jam-caption-link { display: inline-block; padding-block: 6px; margin-block: -6px; font-weight: 760; }
+.jam-caption-link:focus-visible { outline: 2px solid #181916; outline-offset: 2px; }
 .jam-poster-tools { display: flex; align-items: center; gap: 10px; }
 .jam-inks { display: flex; gap: 2px; }
 .site-page.artwall-home .artwall-main .jam-ink,
@@ -113,7 +119,7 @@
   .jam-sticker { display: none; }
   .jam-masthead .print-deck { max-width: 34ch; }
   .site-page.artwall-home .jam-masthead .print-actions { margin-top: 14px; }
-  .jam-poster-caption p { font-size: .86rem; }
+  .jam-captions > p { font-size: .86rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .jam-poster-stage canvas, .jam-tag, .jam-ink::before { transition: none; }
