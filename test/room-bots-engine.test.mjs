@@ -2325,3 +2325,173 @@ test("a doodle bot lent to a painting goes back to doodling, and leaves with the
   assert.equal(room.bots.size, 0, "handed back as a doodle bot, it leaves at once: doodle is off");
   assertEveryBotStrokeClosed(world.botOps(room));
 });
+
+// ---- The admin switches, and a public room at its cap ---------------------------------------
+
+function publicRoom(world, code, extra = {}, people = 1) {
+  const room = world.room(code, { audience: "kid_safe", ...extra }, people);
+  for (const user of room.users.values()) world.engine.onJoin(room, user);
+  return room;
+}
+
+test("the public switch: off by default; flipped on, the featured rooms with people get bots at once; off, they leave", () => {
+  const world = makeWorld({ seed: 61 });
+  const main = publicRoom(world, "MAIN");
+  const doodle = publicRoom(world, "DOODLE", {}, 4);
+  const empty = world.room("DOODLE2", { audience: "kid_safe" }, 0);
+  const made = publicRoom(world, "MYROOM");
+  const priv = doodleRoom(world, "PRIV02");
+  world.run(60_000);
+  assert.equal(world.botOps(main).length + world.botOps(doodle).length, 0, "off by default: no bot op in a public room");
+  assert.deepEqual([main.bots.size, doodle.bots.size, main.botRun, world.of(main, "bots_state").length], [0, 0, undefined, 0]);
+  assert.equal(priv.bots.size, 3, "a private room's toggle does not depend on the switch");
+
+  world.settings.publicRoomBots = true;
+  world.engine.onSettings(world.settings);
+  // Without a tick: the rooms are told that bots may come, and who is here.
+  assert.equal(main.bots.size, 2);
+  assert.equal(doodle.bots.size, 1, "four people: one bot");
+  assert.deepEqual([lastState(world, main).allowed, lastState(world, main).doodle, lastState(world, main).bots.length], [true, true, 2]);
+  assert.equal(empty.botRun, undefined, "a room with nobody in it is not woken");
+  assert.equal(made.bots.size, 0, "a public room somebody made is never a doodle room");
+  assert.equal(world.of(made, "bots_state").length, 0);
+  world.run(120_000, () => world.botOps(main).length > 0 && world.botOps(doodle).length > 0);
+  assert.ok(world.botOps(main).length > 0 && world.botOps(doodle).length > 0);
+  for (const op of world.botOps(main)) assert.match(op.userId, /^bot:(pip|fern|momo|zed)$/);
+  assert.equal(main.lastActivity, 123456, "a bot never touches what orders the lobby");
+
+  // Off again, in the middle of a stroke: closed, gone, and the rooms are told why.
+  world.run(120_000, () => {
+    const ops = world.botOps(main);
+    return ops.length > 0 && !ops.at(-1).end;
+  });
+  world.settings.publicRoomBots = false;
+  world.engine.onSettings(world.settings);
+  assert.equal(world.botOps(main).at(-1).end, true);
+  assert.deepEqual([main.bots.size, doodle.bots.size, main.botRun, doodle.botRun], [0, 0, undefined, undefined]);
+  assert.deepEqual([lastState(world, main).allowed, lastState(world, main).why, lastState(world, main).bots.length], [false, "public_off", 0]);
+  assert.equal(priv.bots.size, 3, "private rooms are not touched");
+  const held = world.botOps(main).length + world.botOps(doodle).length;
+  world.run(300_000);
+  assert.equal(world.botOps(main).length + world.botOps(doodle).length, held);
+  assertEveryBotStrokeClosed(world.botOps(main));
+});
+
+test("the pause: every bot in every room leaves at once, nothing starts, and lifting it brings doodling back", () => {
+  const world = makeWorld({ seed: 63 });
+  world.settings.publicRoomBots = true;
+  const main = publicRoom(world, "MAIN");
+  const priv = doodleRoom(world, "PRIV03");
+  const results = [];
+  const buddy = world.room("PRIV04");
+  world.run(60_000, () => world.botOps(priv).length > 0);
+  assert.equal(enqueueWhenReady(world, buddy, { botId: "pip", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  world.run(10_000, () => world.botOps(buddy).length > 0);
+  assert.equal(results.length, 0, "a painting is under way");
+
+  world.settings.botsPaused = true;
+  world.engine.onSettings(world.settings);
+  assert.deepEqual([main.bots.size, priv.bots.size, buddy.bots.size], [0, 0, 0]);
+  assert.equal(world.engine.adminStatus().activeRooms, 0);
+  assert.deepEqual([lastState(world, priv).allowed, lastState(world, priv).why], [false, "paused"]);
+  world.tick();
+  assert.deepEqual([results[0].status, results[0].reason], ["canceled", "paused"]);
+  const held = world.stored.length;
+  world.run(120_000);
+  assert.equal(world.stored.length, held, "nothing is drawn while the pause is on");
+  assert.equal(priv.botPrefs.doodle, true, "the room's own toggle is not touched");
+  const late = world.join(priv);
+  world.engine.onJoin(priv, late);
+  assert.equal(priv.bots.size, 0, "a join does not wake a paused engine");
+  for (const list of [world.botOps(main), world.botOps(priv), world.botOps(buddy)]) assertEveryBotStrokeClosed(list);
+
+  world.settings.botsPaused = false;
+  world.engine.onSettings(world.settings);
+  assert.equal(main.bots.size, 2);
+  assert.equal(priv.bots.size, 2);
+  assert.equal(lastState(world, priv).allowed, true);
+  assert.equal(world.run(60_000, () => world.stored.length > held), true);
+});
+
+test("shedForCap: a public room at its cap drops every bot op and nothing else; a private room is not touched", () => {
+  const person = (i) => ({ kind: "draw", strokeId: `p${i}`, points: [{ x: 300 + i, y: 300 }], settings: PERSON_SETTINGS, end: true, userId: "uold", opId: i });
+  const bot = (i, userId = "bot:pip") => ({ kind: "draw", strokeId: `b${i}`, points: [{ x: 900 + i, y: 900 }], settings: PERSON_SETTINGS, end: true, userId, opId: i });
+  const mixed = () => [person(1), bot(2), bot(3, "bot:fern"), person(4), bot(5, "bot:zed:messy"), person(6), bot(7)];
+
+  const world = makeWorld();
+  const pub = world.room("MAIN", { audience: "kid_safe" });
+  pub.history = mixed();
+  pub.hiddenOpIds.add(3).add(4);
+  const gen = pub.historyGen;
+  assert.equal(botOpsIn(pub), 4);
+  world.engine.shedForCap(pub);
+  assert.deepEqual(pub.history.map((op) => op.opId), [1, 4, 6]);
+  assert.equal(pub.historyGen, gen + 1, "one reassign");
+  assert.equal(botOpsIn(pub), 0);
+  assert.equal(world.engine.hasBotPaint(pub), false);
+  assert.equal(peopleOpCount(pub), 3);
+  assert.deepEqual([...pub.hiddenOpIds], [4], "a hidden bot op takes its hidden mark with it; a person's stays hidden");
+  assert.deepEqual([world.recounted, world.snapshotsDropped], [["MAIN"], ["MAIN"]]);
+  assert.equal(world.sent.length, 0, "nothing is re-sent");
+  // Nothing to shed: nothing happens at all.
+  world.engine.shedForCap(pub);
+  assert.equal(pub.historyGen, gen + 1);
+  assert.deepEqual(world.recounted, ["MAIN"]);
+
+  for (const audience of ["friends", "artist_public"]) {
+    const other = world.room(`S${code36()}`, { audience });
+    other.history = mixed();
+    const before = other.historyGen;
+    world.engine.shedForCap(other);
+    assert.equal(other.history.length, 7, audience);
+    assert.equal(other.historyGen, before);
+  }
+  world.engine.shedForCap(null);
+  assert.equal(world.logs.length, 0);
+});
+
+test("shedForCap: at the cap of a public room no person's op is ever trimmed to make room for a bot's", () => {
+  const world = makeWorld({ seed: 65, trimAtCap: true });
+  world.settings.publicRoomBots = true;
+  const room = publicRoom(world, "DOODLE", { cap: 400 });
+  const [user] = room.users.values();
+  // Bots doodle while the room is under half its cap ...
+  let sent = 0;
+  const draw = () => {
+    sent += 1;
+    return world.personOp(room, user, personStroke(`p${sent}`, [{ x: 200 + (sent % 30) * 4, y: 200, pressure: 0.5 }, { x: 204 + (sent % 30) * 4, y: 204, pressure: 0.5 }]));
+  };
+  world.run(240_000, () => botOpsIn(room) >= 20);
+  assert.ok(botOpsIn(room) >= 20);
+  // ... then people fill it in one burst, with a doodle under way when the cap is reached.
+  while (room.history.length < 150) draw();
+  assert.equal(world.run(600_000, () => {
+    const ops = world.botOps(room);
+    return ops.length > 0 && !ops.at(-1).end && room.botRun.jobs.some((job) => job.stroke && job.stroke.sent > 0);
+  }), true, "a bot stroke is open");
+  const openStroke = world.botOps(room).at(-1).strokeId;
+  const botOpsBefore = world.botOps(room).length;
+  assert.ok(room.history.length < 200);
+  while (sent < 420) draw();
+  assert.equal(room.history.some((op) => String(op.userId).startsWith("bot:")), false, "every bot op left the history first");
+  assert.equal(room.history.length, 400);
+  assert.equal(room.history.filter((op) => op.userId === user.id).length, 400, "people's ops: every one that fits");
+  assert.equal(room.history[0].strokeId, "p21", "and only the oldest of those were trimmed");
+  assert.equal(botOpsIn(room), 0);
+  assert.equal(room.bots.size, 0, "the bots left");
+  // The stroke that was open was closed for the clients when the bot ops were
+  // shed: one end op went out, relayed and never stored (its ops were going).
+  const closing = world.of(room, "op").map((message) => message.op).filter((op) => op.strokeId === openStroke && op.end === true);
+  assert.equal(closing.length, 1);
+  assert.deepEqual([closing[0].opId, closing[0].points.length, closing[0].userId.startsWith("bot:")], [undefined, 0, true]);
+  assert.equal(world.botOps(room).length, botOpsBefore, "no bot op was stored after the cap");
+  // Above half the cap the bots stay away; the history only ever holds people's ops now.
+  const stored = world.botOps(room).length;
+  world.run(300_000);
+  assert.equal(world.botOps(room).length, stored);
+  assert.equal(room.bots.size, 0);
+  while (sent < 900) draw();
+  assert.equal(room.history.length, 400);
+  assert.equal(room.history[0].strokeId, "p501");
+  assert.equal(world.logs.length, 0);
+});

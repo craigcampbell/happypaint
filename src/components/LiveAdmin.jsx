@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import AdminLogin from "./AdminLogin";
 import AdminColoringModeration from "./AdminColoringModeration";
 import AdminContactInbox from "./AdminContactInbox";
+import AdminPaintBots from "./AdminPaintBots";
 import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "../utils/adminAuth";
 
 function currentTab() {
@@ -704,6 +705,8 @@ export default function LiveAdmin({ onNavigate }) {
           </div>
         </section>
       ) : null}
+
+      <AdminPaintBots adminKey={adminKey} onUnauthorized={endSession} />
 
       <section className="admin-section">
         <h2>Reports {openReports.length ? <span className="admin-badge">{openReports.length} open</span> : null}</h2>

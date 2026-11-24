@@ -7,6 +7,8 @@
 // every paid or outside service switched off (test/harness/botsServer.mjs).
 // Never point this at a live site.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 import { WebSocketServer } from "ws";
@@ -647,6 +649,139 @@ test("14. Forged author: an op that claims to be a bot's is stamped with the sen
     host.sendBots("state");
     await host.waitFor((message) => message.type === "bots_state", { label: "state" });
     assert.deepEqual(host.last("bots_state").bots, []);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("11. Public switch: off by default; an admin flips it live; bots never move a public number", async () => {
+  const server = await startServer({ OP_RATE_PER_SEC: "5000", OP_RATE_BURST: "5000" });
+  const clients = [];
+  try {
+    const listing = async () => (await (await fetch(`${server.base}/api/rooms/public`, { cache: "no-store" })).json()).rooms;
+    const entryOf = (rooms) => rooms.find((room) => room.code === "DOODLE");
+
+    const person = await joinRoom(server, clients, "DOODLE", { name: "person" });
+    for (let i = 0; i < 3; i += 1) {
+      person.sendOp(personOp(`p${i}`, [{ x: 700 + i * 40, y: 700, pressure: 0.5 }, { x: 720 + i * 40, y: 720, pressure: 0.5 }], i + 1));
+    }
+    await sleep(2000);
+    assert.equal(botOpsOf(person).length, 0, "the switch is off: no bot op");
+    assert.equal(person.all("bots_state").length, 0, "and no bots_state");
+    const before = await listing();
+    assert.deepEqual([entryOf(before).users, entryOf(before).ops], [1, 3]);
+    const lastActivity = entryOf(before).lastActivity;
+    assert.ok(lastActivity > 0);
+
+    // A private room with its own toggle on, for the pause further down.
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    await doodleOn(host);
+
+    // Only an admin may flip it.
+    const refused = await fetch(`${server.base}/api/admin/bots`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ publicRoomBots: true }) });
+    assert.equal(refused.status, 401);
+    const initial = await (await adminFetch(server, "/api/admin/bots")).json();
+    assert.deepEqual(initial.settings, { publicRoomBots: false, botsPaused: false });
+    assert.equal(initial.engine.enabled, true);
+
+    const arrived = nextBotsState(person, (message) => message.bots.length > 0, "bots arrive in DOODLE");
+    const on = await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { publicRoomBots: true } });
+    assert.equal(on.status, 200);
+    assert.deepEqual((await on.json()).settings, { publicRoomBots: true, botsPaused: false });
+    const state = await arrived;
+    assert.deepEqual([state.allowed, state.doodle, state.bots.length], [true, true, 2], "without a restart; one person: two bots");
+    for (const bot of state.bots) assert.match(bot.name, / the bot$/);
+
+    // Bot ops keep arriving, the person stays silent: every public number stays put.
+    await person.waitFor(() => botOpsOf(person).length >= 6, { timeoutMs: 20_000, label: "bot ops in DOODLE" });
+    const during = await listing();
+    assert.deepEqual([entryOf(during).users, entryOf(during).ops, entryOf(during).lastActivity], [1, 3, lastActivity]);
+    assert.deepEqual(during.map((room) => room.code), before.map((room) => room.code), "the lobby order did not move");
+    assert.equal(roster(person).length, 1);
+    const health = await (await fetch(`${server.base}/healthz`, { cache: "no-store" })).json();
+    assert.equal(health.online.painting, 2, "the two people, no bots");
+    const status = await (await adminFetch(server, "/api/admin/bots")).json();
+    const row = status.engine.rooms.find((entry) => entry.code === "DOODLE");
+    assert.deepEqual([row.audience, row.people, row.bots.length, row.mode], ["kid_safe", 1, 2, "doodle"]);
+    assert.ok(status.engine.opsLastMinute > 0);
+    // A spectator sees the strokes and is told nothing about a roster.
+    const spectator = new SimClient(server.wsBase, { room: "DOODLE", name: "spectator", spectate: true });
+    clients.push(spectator);
+    await spectator.connect();
+    await spectator.waitFor((message) => message.type === "op" && isBotOp(message.op), { timeoutMs: 20_000, label: "a bot op reaches a spectator" });
+    assert.equal(spectator.all("bots_state").length, 0);
+    assert.equal(spectator.all("cursor").length, 0);
+
+    // Off: the bots leave within a second.
+    const left = nextBotsState(person, (message) => message.bots.length === 0, "bots leave DOODLE");
+    const offAt = Date.now();
+    await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { publicRoomBots: false } });
+    const gone = await left;
+    assert.ok(Date.now() - offAt < 1000);
+    assert.deepEqual([gone.allowed, gone.why], [false, "public_off"]);
+    await sleep(150);
+    const settled = botOpsOf(person).length;
+    await sleep(1200);
+    assert.equal(botOpsOf(person).length, settled);
+    assertBotStrokesClosed(botOpsOf(person), "DOODLE");
+    assert.ok(botOpsOf(host).length >= 0 && host.last("bots_state").bots.length > 0, "the private room's bots were not touched");
+
+    // The pause stops a private room's bots too.
+    const paused = nextBotsState(host, (message) => message.bots.length === 0, "the pause reaches the private room");
+    await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { botsPaused: true } });
+    assert.deepEqual([(await paused).allowed, (await paused).why], [false, "paused"]);
+    await sleep(150);
+    const hostSettled = botOpsOf(host).length;
+    await sleep(1200);
+    assert.equal(botOpsOf(host).length, hostSettled);
+    host.sendBots("doodle_on");
+    assert.deepEqual(await host.waitFor((message) => message.type === "bots_denied", { label: "refused while paused" }), { type: "bots_denied", action: "doodle_on", reason: "paused" });
+    // What was saved is two booleans in the data folder.
+    assert.deepEqual(JSON.parse(readFileSync(join(server.dataDir, ".site-settings.json"), "utf8")), { version: 1, publicRoomBots: false, botsPaused: true });
+    // Lifted: the room's own toggle is still on, so its bots come back.
+    const back = nextBotsState(host, (message) => message.bots.length > 0, "bots back after the pause");
+    await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { botsPaused: false } });
+    assert.equal((await back).allowed, true);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("12. History cap, public: no person's op is ever trimmed to make room for a bot's", async () => {
+  const server = await startServer({ MAX_PUBLIC_HISTORY: "400", OP_RATE_PER_SEC: "5000", OP_RATE_BURST: "5000" });
+  const clients = [];
+  try {
+    const person = await joinRoom(server, clients, "DOODLE", { name: "person" });
+    const arrived = nextBotsState(person, (message) => message.bots.length > 0, "bots arrive");
+    await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { publicRoomBots: true } });
+    await arrived;
+    // The bots add ops while the room is under half its cap ...
+    await person.waitFor(() => botOpsOf(person).length >= 12, { timeoutMs: 25_000, label: "a dozen bot ops" });
+    // ... then people's ops take it past the cap, in one burst.
+    const total = 450;
+    for (let i = 0; i < total; i += 1) {
+      person.sendOp(personOp(`p${i}`, [{ x: 3500 + (i % 25) * 8, y: 2200 + Math.floor(i / 25) * 8, pressure: 0.5 }, { x: 3503 + (i % 25) * 8, y: 2203 + Math.floor(i / 25) * 8, pressure: 0.5 }], i + 1));
+    }
+    const fresh = await joinRoom(server, clients, "DOODLE", { name: "fresh" });
+    const seen = () => [...fresh.last("history").ops, ...fresh.all("op").map((message) => message.op)];
+    await fresh.waitFor(() => seen().some((op) => op.strokeId === `p${total - 1}`), { timeoutMs: 10_000, label: "the last op" });
+    await sleep(300);
+    // Ask again with a clean join: the history is exactly the newest 400 people's ops.
+    const joiner = await joinRoom(server, clients, "DOODLE", { name: "joiner" });
+    const history = joiner.last("history").ops;
+    assert.equal(history.some(isBotOp), false, "no bot op is left");
+    assert.equal(history.length, 400);
+    assert.equal(history.filter((op) => op.userId === person.connected.userId).length, 400, "every one of them a person's");
+    assert.equal(history[0].strokeId, `p${total - 400}`);
+    assert.equal(history.at(-1).strokeId, `p${total - 1}`);
+    // The bots stay away above half the cap, and the lobby counts people's ops.
+    await sleep(1500);
+    assert.equal(joiner.all("op").filter((message) => isBotOp(message.op)).length, 0);
+    assert.equal(person.last("bots_state").bots.length, 0);
+    const lobby = await (await fetch(`${server.base}/api/rooms/public`, { cache: "no-store" })).json();
+    assert.equal(lobby.rooms.find((room) => room.code === "DOODLE").ops, 400);
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();

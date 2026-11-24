@@ -60,6 +60,7 @@ import {
 import { questMissions, questSetFor } from './server/questDeck.js';
 import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js';
 import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps } from './server/roomBots.js';
+import { createSiteSettings } from './server/siteSettings.js';
 import { isReservedBotName } from './src/utils/botIdentity.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -7537,16 +7538,22 @@ economy.registerRoutes(app);
 // ROOM_BOTS=off switches the whole engine off. The engine is created even
 // then: the hooks that keep counts honest must work for bot ops already in a
 // room. The test knobs (BOT_TICK_MS and friends) are read under NODE_ENV=test only.
+// The two admin switches (doodle bots in public rooms, off by default; pause
+// every bot) live in DATA_DIR/.site-settings.json and reach the engine live.
+const siteSettings = createSiteSettings({ dataDir: DATA_DIR, onChange: (settings) => roomBots?.onSettings(settings) });
 roomBots = createRoomBots({
   rooms,
   enabled: process.env.ROOM_BOTS !== 'off',
   env: process.env.NODE_ENV === 'test' ? process.env : {},
+  settings: () => siteSettings.get(),
   appendRoomOp, broadcast, catchup,
   visibleHistory, historyCapFor, recountFrameOps, invalidateRoomSnapshot, persistRoom,
   isHost, inkEnforcedFor, isFlagRoom, wipePersonKey, rateOk,
   isFeatured: (code) => FEATURED_CODES.has(code),
   isShuttingDown: () => shuttingDown,
 });
+// GET and PUT /api/admin/bots (after the JSON body parser above).
+roomBots.registerRoutes(app, { adminGuard, siteSettings });
 
 app.get('/api/artworks', async (req, res) => {
   res.set('Cache-Control', 'no-store');
