@@ -11451,6 +11451,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     persistEconomy,
     focusUser,
     hasCursor: (id) => userPosRef.current.has(id),
+    // True while a history frame is still being replayed onto the canvas.
+    replayActive: () => historyReplayActiveRef.current,
   };
   // Smudge blends the paint already on the canvas, it carries no pigment, so it
   // shows a Strength control instead of a color + opacity + variation. The

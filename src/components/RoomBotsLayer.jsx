@@ -267,7 +267,7 @@ function wantsLessMotion() {
   }
 }
 
-function EndCard({ messy, myId, isHost, connected, onAgain, onDone }) {
+function EndCard({ messy, myId, isHost, connected, restoring, onAgain, onDone }) {
   const left = useMsLeft(messy);
   const [calm] = useState(wantsLessMotion);
   const cardRef = useCardFocus(onDone);
@@ -344,7 +344,11 @@ function EndCard({ messy, myId, isHost, connected, onAgain, onDone }) {
           </ol>
         ) : null}
         {drops > 0 ? <p className="rb-drops">+{drops} play {drops === 1 ? "Drop" : "Drops"}</p> : null}
-        <p className="rb-fine">Your picture is back the way it was.</p>
+        {/* A room with thousands of strokes takes a while to repaint, and the
+            canvas takes no new stroke until it has: say so while it lasts. */}
+        <p className="rb-fine" aria-live="polite">
+          {restoring ? "Putting your picture back. You can paint again in a moment." : "Your picture is back the way it was."}
+        </p>
         <div className="rb-card-actions">
           {freshRoom ? (
             <a className="button-link primary-action" href={PLAY_PATH}>Open a fresh room</a>
@@ -418,6 +422,7 @@ export default function RoomBotsLayer({ bots, myId, isHost, roomId, ready }) {
           myId={myId}
           isHost={isHost}
           connected={bots.connected}
+          restoring={Boolean(bots.restoring)}
           onAgain={bots.startMessy}
           onDone={() => setClosedRound(messy.roundId)}
         />

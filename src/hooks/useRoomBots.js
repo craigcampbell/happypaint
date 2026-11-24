@@ -46,6 +46,10 @@ const SWAP_CONFIRM_MS = 3000;
 // A round we stopped hearing about (the connection dropped) does not hold
 // Undo hostage for ever.
 const ROUND_STALE_MS = 15000;
+// While the picture is being put back the end card says so. How often the
+// studio is asked whether it has finished, and when to stop asking.
+const RESTORE_POLL_MS = 250;
+const RESTORE_MAX_MS = 120000;
 
 function joinNames(names) {
   if (names.length <= 1) return names[0] || "";
@@ -70,6 +74,10 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
   const [cardDismissed, setCardDismissed] = useState(false);
   const [shield, setShield] = useState(false);
   const [notice, setNotice] = useState(null); // the last refusal, for the panel
+  // True from a round's result until the picture is back on this screen. In
+  // a room with thousands of strokes that takes a while, and the canvas
+  // takes no new stroke meanwhile.
+  const [restoring, setRestoring] = useState(false);
 
   // Messages arrive between renders, so what the handlers decide on lives in
   // a ref and the state above only mirrors it for the screen.
@@ -86,11 +94,13 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     panelOpen: false,
     shieldTimer: 0,
     swapTimer: 0,
+    restore: null, // { timer, since, sawHistory } while the picture is being put back
   }).current;
 
   useEffect(() => () => {
     window.clearTimeout(live.shieldTimer);
     window.clearTimeout(live.swapTimer);
+    window.clearInterval(live.restore?.timer);
   }, [live]);
 
   const api = () => apiRef.current || {};
@@ -117,6 +127,32 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     setShield(true);
     window.clearTimeout(live.shieldTimer);
     live.shieldTimer = window.setTimeout(lowerShield, ms);
+  };
+
+  const endRestore = () => {
+    if (!live.restore) return;
+    window.clearInterval(live.restore.timer);
+    live.restore = null;
+    setRestoring(false);
+  };
+
+  // The round's result said the room is being sent again. The picture is back
+  // once that history has arrived and the studio has finished replaying it.
+  // The studio is asked, not told: its replay has many ways to end (done,
+  // superseded, refused) and all of them leave "not replaying" behind.
+  const beginRestore = () => {
+    endRestore();
+    const restore = { timer: 0, since: Date.now(), sawHistory: false };
+    restore.timer = window.setInterval(() => {
+      const waited = Date.now() - restore.since;
+      const replaying = Boolean(api().replayActive?.());
+      // No history ever came (the reload went to a connection that dropped):
+      // the shield's own wait is the limit, there is nothing to watch.
+      const settled = restore.sawHistory ? !replaying : waited >= SHIELD_AFTER_DONE_MS && !replaying;
+      if (settled || waited >= RESTORE_MAX_MS) endRestore();
+    }, RESTORE_POLL_MS);
+    live.restore = restore;
+    setRestoring(true);
   };
 
   // Give back the brush and size the player had before the round. The brush
@@ -151,6 +187,7 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     setMessy(null);
     setNotice(null);
     lowerShield();
+    endRestore(); // the join curtain covers a reconnect's own reload
     // A round's eraser stays in hand across a dropped connection only if the
     // server says the round is still on. It says so right after the join; if
     // nothing comes, the round is over and the player's brush comes back.
@@ -163,6 +200,7 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
   };
 
   const onHistory = () => {
+    if (live.restore) live.restore.sawHistory = true;
     if (!live.reloadPending) return;
     // The picture the round left behind is being replaced: nothing in the
     // undo stacks matches it any more. The canvas refuses new strokes by
@@ -271,6 +309,7 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
         // again when the reload lands (a snapshot could slip in between).
         raiseShield(SHIELD_AFTER_DONE_MS);
         studio.clearUndo?.();
+        beginRestore();
       } else {
         live.reloadPending = false;
         lowerShield();
@@ -378,6 +417,7 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     roundLive: messy?.phase === "playing" || messy?.phase === "sweeping",
     connected: Boolean(connected),
     shield,
+    restoring,
     notice,
     panelOpen,
     openPanel,
