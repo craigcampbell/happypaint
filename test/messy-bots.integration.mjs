@@ -1515,3 +1515,30 @@ test("15. Wall label: a post saved before the label existed shows none", async (
     await server.stop();
   }
 });
+
+// ---- Configuration -------------------------------------------------------------------------
+
+test("The bot test knobs change nothing unless NODE_ENV is 'test'", async () => {
+  // The harness sets every knob (a 150 ms countdown, a 2.5 s round, bots 25 times faster).
+  // A server that is not under test must run on its real numbers whatever the environment says.
+  for (const mode of ["production", ""]) {
+    const server = await startServer({ NODE_ENV: mode, MESSY_MAX_ROOM_OPS: "1" });
+    const clients = [];
+    try {
+      const host = await joinRoom(server, clients, freshCode("KN"), { name: "host" });
+      host.sendOp(personOp("one", shortLine(300, 300)));
+      host.sendOp(personOp("two", shortLine(300, 500), 2));
+      host.sendBots("messy_start");
+      const countdown = await waitPhase(host, "countdown");
+      assert.deepEqual([countdown.msLeft, countdown.totalMs], [4000, 4000], `NODE_ENV=${JSON.stringify(mode)}: the real countdown`);
+      assert.equal(host.all("bots_denied").length, 0, "two strokes are not 'too big': MESSY_MAX_ROOM_OPS was ignored");
+      await sleep(600);
+      assert.equal(roundStates(host).at(-1).phase, "countdown", "still counting down after 600 ms");
+      host.sendBots("messy_stop");
+      assert.equal((await waitPhase(host, "done")).result.outcome, "stopped");
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+      await server.stop();
+    }
+  }
+});
