@@ -77,8 +77,10 @@
    or after the safety net has stopped the poster. */
 .jam-poster-stage[data-waiting="true"] .jam-tag,
 .jam-poster-stage[data-error="true"] .jam-tag { opacity: 0; }
-/* A finished poster is shown clean: the painters have left it. */
-.jam-poster-stage[data-parked="true"] .jam-tag { opacity: 0; transition-delay: .8s; }
+/* A painter that has stepped aside (waiting for the others, or finished) takes
+   its name tag with it, so no label rests on the caption below the stage, and
+   a finished poster is shown clean: the painters have left it. */
+.jam-tag[data-idle] { opacity: 0; transition-delay: .4s; }
 
 .jam-poster-caption {
   display: flex; align-items: center; justify-content: space-between; gap: 10px 18px; flex-wrap: wrap;

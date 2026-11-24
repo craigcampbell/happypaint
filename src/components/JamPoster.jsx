@@ -442,7 +442,7 @@ function painters(view, phases, fillers, unit, tagWidths) {
       if (item.job && item.job.paint !== undefined) item.job.color = inkOf(BOTS[index], item.job.paint);
     }
     const segments = flattenPainter(items, starts[index], parks[index], unit);
-    return { segments, index: 0, used: 0, at: segments[0].from };
+    return { segments, index: 0, used: 0, at: segments[0].from, park: parks[index] };
   });
   return { bots, barriers, makespan };
 }
@@ -660,6 +660,12 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         tag.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
         const held = Math.min(0, width - tagWidths[index] - x).toFixed(1);
         if (tag.held !== held) tag.lastChild.style.transform = `translateX(${tag.held = held}px)`;
+        // A painter with nothing to do stands at its parking spot, where its
+        // label hangs over the caption: the tag is put away (CSS) until the
+        // painter sets off again. Waiting there, or finished.
+        const segment = bot.segments[bot.index];
+        const idle = !segment || (segment.from === bot.park && segment.to === bot.park);
+        if (tag.idle !== idle) tag.toggleAttribute('data-idle', tag.idle = idle);
       });
     };
 
@@ -699,7 +705,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         left -= step;
       }
       placeTags();
-      // The painting is finished: the painters leave the poster (CSS fades the tags).
+      // The painting is finished: every painter has left the poster (its tag is put away, see placeTags).
       if (!busy) host.dataset.parked = 'true';
       const phase = String(state.barriers.filter(time => time <= state.clock + 1e-6).length);
       if (host.dataset.phase !== phase) host.dataset.phase = phase;

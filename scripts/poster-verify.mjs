@@ -320,9 +320,11 @@ const measure = page => page.evaluate(() => {
 // Where every name tag is. `label` is the pill with the words, `pointer` the
 // arrow; the tag's own box starts at the arrow's tip (`left`), and a label
 // that has room begins 13 px to the right of it.
+// `above`: how far the tag's corner (the marker) is above the stage's bottom edge.
 const tagSample = page => page.evaluate(() => [...document.querySelectorAll('.jam-tag')].map((tag) => {
-  const rect = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
-  return { text: tag.textContent, ...rect(tag), label: rect(tag.querySelector('b')), pointer: rect(tag.querySelector('svg')), opacity: Number(getComputedStyle(tag).opacity) };
+  const r = node => node.getBoundingClientRect();
+  const rect = (node) => { const { left, right, top, bottom } = r(node); return { left, right, top, bottom }; };
+  return { text: tag.textContent, ...rect(tag), label: rect(tag.querySelector('b')), pointer: rect(tag.querySelector('svg')), opacity: Number(getComputedStyle(tag).opacity), idle: tag.hasAttribute('data-idle'), above: tag.parentNode.getBoundingClientRect().bottom - r(tag).top };
 }));
 // The rule a label follows, with no memory of where it was: beside its pointer
 // while that fits, otherwise held against the stage's right edge (it slides
@@ -466,11 +468,12 @@ async function parkedApart(page, viewport, label) {
   }
 }
 
-// A finished round: the stage says so, the painters' tags fade away (in real
-// time: CSS transitions do not follow the faked clock) and the poster is shown
-// clean for the rest of the hold.
+// A finished round: the stage says so, every painter has put its tag away
+// (data-idle), the tags fade (in real time: CSS transitions do not follow the
+// faked clock) and the poster is shown clean for the rest of the hold.
 async function leftClean(page, label) {
   assert.equal((await stageData(page)).parked, 'true', `${label}: the finished stage has data-parked`);
+  assert.ok((await tagSample(page)).every(tag => tag.idle), `${label}: every tag of a finished round is put away (data-idle)`);
   await waitReal(async () => (await tagSample(page)).every(tag => tag.opacity < 0.02), `${label}: the parked tags to fade`, 6000);
 }
 // Parked in a picture round, no tag lies on the line of type: neither a label
@@ -585,15 +588,31 @@ async function tour(base, viewport) {
   assert.equal((await canvasStats(page)).share, 1, `${label}: the letters start as paper`);
 
   // Item 7: sample the tags through round 0 and the Mona Lisa round.
+  // A painter that stands at its parking spot (8 px above the stage's bottom
+  // edge, or 30 px in the upper of two rows: its label hangs over the
+  // caption's rule) has its tag put away: a tag found resting there in two
+  // samples running carries data-idle, and only a tag down there ever does.
   const samples = [];
   let held = 0;
+  let idle = 0;
+  const resting = new Map();
   const sample = async () => {
     for (const tag of await tagSample(page)) {
+      const was = resting.get(tag.text);
+      resting.set(tag.text, tag);
+      const low = [8, 30].some(up => Math.abs(tag.above - up) <= 0.6);
+      if (tag.idle) {
+        idle += 1;
+        assert.ok(low, `${label}: "${tag.text}" is put away only at its parking spot (it is ${tag.above.toFixed(1)} px above the stage's bottom edge)`);
+      } else if (low && was && was.left === tag.left && was.top === tag.top) {
+        assert.fail(`${label}: "${tag.text}" rests at its parking spot with its tag still shown`);
+      }
       if (tag.opacity < 0.05) continue;
       samples.push(tag);
       if (labelPlace(tag, first.stage, label) === 'held') held += 1;
       // A label hangs at most as low as a parked one (27 px under the stage), never over the caption's words.
-      assert.ok(tag.label.bottom <= first.stage.bottom + 27, `${label}: the label "${tag.text}" stays off the caption (${(tag.label.bottom - first.stage.bottom).toFixed(1)} px under the stage)`);
+      const under = tag.label.bottom - tag.top - tag.above; // against the stage where it is now: taking a frame can scroll the page
+      assert.ok(under <= 27, `${label}: the label "${tag.text}" stays off the caption (${under.toFixed(1)} px under the stage)`);
     }
   };
   await page.clock.runFor(3000);
@@ -632,6 +651,7 @@ async function tour(base, viewport) {
   const finale = (phaseAt('4') - phaseAt('3')) / 1000;
   assert.ok(finale >= 4, `${label}: the dark lines and the eyes took ${finale.toFixed(1)} s (at least 4)`);
   if (phone) assert.ok(held > 0 && samples.length > 500, `${label}: tags sampled through both rounds (${samples.length})`);
+  assert.ok(idle > 20, `${label}: painters waited at their parking spots with their tags put away (${idle} samples)`);
   pass(`${label}: Mona Lisa in ${mona.seconds.toFixed(1)} s, phases in order, finale ${finale.toFixed(1)} s, ${(mona.done.coloured * 100).toFixed(1)}% coloured, heights hold${phone ? `, ${samples.length} tag samples: every label inside the stage, beside its pointer or held at the edge (${held}), never anywhere else` : ''}; parked tags keep off the type and fade (items 4, 5${phone ? ', 7' : ''})`);
   assert.ok(mona.whole.share <= 0.04, `${label}: the line PAINT WITH US. is coloured too (${(mona.whole.share * 100).toFixed(2)}% of everything opaque is still paper)`);
 
