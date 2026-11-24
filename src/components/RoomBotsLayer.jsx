@@ -26,6 +26,11 @@ const STOPPED_LINES = {
   paused: "The paint bots are having a rest right now.",
 };
 
+// A round that stopped for one of these would stop the same way again in
+// this room: the end card offers a fresh room instead of "Play again".
+const FRESH_ROOM_REASONS = new Set(["no_room", "full"]);
+const PLAY_PATH = "/play/messy-bots";
+
 // "Play again" waits out the server's short pause between rounds, so the
 // button never answers with a refusal.
 const PLAY_AGAIN_AFTER_MS = 5500;
@@ -224,6 +229,9 @@ function EndCard({ messy, myId, isHost, connected, onAgain, onDone }) {
   const people = played ? rows.filter((row) => !row.bot) : [];
   const helper = played ? rows.find((row) => row.bot && row.count > 0) : null;
   const drops = Number(result.drops) || 0;
+  // No room for a mess here, or the room is full of paint: playing again in
+  // this room would end the same way, so the way on is a fresh room.
+  const freshRoom = outcome === "stopped" && FRESH_ROOM_REASONS.has(result.reason);
   // The server leaves a few seconds between rounds; the button waits them out.
   const totalMs = Number(messy.totalMs) || 0;
   const tooSoon = totalMs >= PLAY_AGAIN_AFTER_MS + 1000 && totalMs - left < PLAY_AGAIN_AFTER_MS;
@@ -269,7 +277,9 @@ function EndCard({ messy, myId, isHost, connected, onAgain, onDone }) {
         {drops > 0 ? <p className="rb-drops">+{drops} play {drops === 1 ? "Drop" : "Drops"}</p> : null}
         <p className="rb-fine">Your picture is back the way it was.</p>
         <div className="rb-card-actions">
-          {isHost ? (
+          {freshRoom ? (
+            <a className="button-link primary-action" href={PLAY_PATH}>Open a fresh room</a>
+          ) : isHost ? (
             <button type="button" className="primary-action" onClick={onAgain} disabled={!connected || tooSoon}>
               Play again
             </button>

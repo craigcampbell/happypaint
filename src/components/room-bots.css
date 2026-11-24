@@ -164,6 +164,14 @@ button.rb-hud-stop {
 .rb-card .rb-drops { font-weight: 900; color: #16654a; }
 .rb-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .rb-card-actions button { flex: 1 1 130px; min-height: 46px; }
+.rb-card-actions a.button-link {
+  flex: 1 1 130px;
+  min-height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
 .rb-rows {
   display: grid;
   gap: 4px;
