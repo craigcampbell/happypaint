@@ -1128,7 +1128,9 @@ test('spreadPicture: a coloring page lasts as long as its round', async () => {
       const report = `80% of the page at ${(plain.when(0.8) * 100).toFixed(0)}% of the round before, ${(spread.when(0.8) * 100).toFixed(0)}% now`;
       assert.ok(spread.when(0.8) >= 0.62, `${where}: ${report}`);
       assert.ok(spread.when(0.8) >= plain.when(0.8) - 0.03, `${where}: ${report}`); // (the whale was never front-loaded on a phone)
-      assert.ok(spread.when(0.5) >= plain.when(0.5) && spread.when(0.5) >= 0.3, `${where}: half the page at ${(spread.when(0.5) * 100).toFixed(0)}% of the round (${(plain.when(0.5) * 100).toFixed(0)}% before)`);
+      // (Dealt in thirds. In halves, half the snail was down 36% of the way through its round on a desktop.)
+      assert.ok(spread.when(0.5) >= plain.when(0.5) && spread.when(0.5) >= 0.39, `${where}: half the page at ${(spread.when(0.5) * 100).toFixed(0)}% of the round (${(plain.when(0.5) * 100).toFixed(0)}% before)`);
+      assert.ok(spread.when(0.95) >= 0.85, `${where}: the last of the page at ${(spread.when(0.95) * 100).toFixed(0)}% of the round`);
       assert.ok(spread.makespan <= 1.1 * plain.makespan, `${where}: makespan ${spread.makespan.toFixed(0)} against ${plain.makespan.toFixed(0)}`);
     }
   }

@@ -401,7 +401,10 @@ function letterJobs(glyph, rand) {
 // Four name tags side by side need this much room; a narrower stage (every
 // phone) parks them in two rows.
 const oneRow = (widths, width) => widths.reduce((sum, w) => sum + w, 40) <= width;
-const PARK_STRIP = 36; // px kept clear under a picture's line of type for the upper of two rows
+// px kept clear under a picture's line of type on such a stage: the upper of
+// two parked rows stands there while its tags fade, and the label of a painter
+// colouring that line (it hangs 33 px below the marker) stays off the caption.
+const PARK_STRIP = 36;
 
 // Where the painters step aside when they have nothing to do, so the name tags
 // do not cover the poster: along the bottom edge, where a label hangs below
@@ -409,6 +412,7 @@ const PARK_STRIP = 36; // px kept clear under a picture's line of type for the u
 // one's "the bot". Two rows are laid like bricks: the upper labels sit just
 // above the lower ones and a step to the right, clear of the lower pointers,
 // under the last line of type (a picture round keeps PARK_STRIP free there).
+// A painter that stands at its spot has its tag put away (placeTags).
 function parkSpots(view, widths) {
   const spots = BOTS.map(() => [0, 0]);
   const y = view.height - 8;

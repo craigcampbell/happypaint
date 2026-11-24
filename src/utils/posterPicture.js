@@ -123,17 +123,19 @@ export function picturePhases(scene, box, finale, rand, beats = 0) {
 // finished a third of the way into the round. This deals the work out instead.
 //   perPainter[bot]  that painter's regions (picturePhases(...)[0][bot])
 //   fillers          everything else, in the order it is offered
-// Each painter colours the first half of its regions, then goes to the type
-// for half of its share of it, then comes back for the rest; the two painters
-// with the least to colour on the page begin with a quarter of their type, so
-// the round opens on the page and on the type at once. The type that is left
+// Each painter colours a third of its regions, then goes to the type for a
+// third of its share of it, and so on, three times over (dealt in halves, the
+// second half of the page still came early: four fifths of the snail were
+// down half way through its round on a phone); the two painters with the
+// least to colour on the page begin with a sixth of their type, so the round
+// opens on the page and on the type at once. The type that is left
 // over is handed out by the scheduler as before. Where one painter holds
 // so much of the page that the others would stand idle, their regions are
 // drawn more slowly instead (`slow`, at most twice as slowly). Costs here are ink only
 // (travel is the scheduler's business), and a job is only ever moved or
 // slowed, never changed. Returns { lists, fillers }: lists[bot] to use as
 // phases[0][bot], and the fillers not dealt.
-const HALVES = 2;
+const PARTS = 3;
 const inkOf = job => (job.slow || 1) * job.strokes.reduce((sum, { points }) => {
   let length = 0;
   for (let i = 1; i < points.length; i += 1) length += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
@@ -160,8 +162,8 @@ export function spreadPicture(perPainter, fillers) {
       if (candidate.next < candidate.jobs.length && (!painter || candidate.clock < painter.clock)) painter = candidate;
     }
     if (!painter) break;
-    // The type this painter should have coloured before its next region: none in the first half of its regions, half of its share after that.
-    const due = (painter.share * (painter.lead + Math.floor((HALVES * painter.done) / painter.own))) / HALVES;
+    // The type this painter should have coloured before its next region: none in the first third of its regions, a third of its share after that, then two thirds.
+    const due = (painter.share * (painter.lead + Math.floor((PARTS * painter.done) / painter.own))) / PARTS;
     if (queue.length && painter.took + inkOf(queue[0]) / 2 < due) {
       const cost = inkOf(queue[0]);
       painter.list.push(queue.shift());
