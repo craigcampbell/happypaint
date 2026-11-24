@@ -2,7 +2,7 @@
 //
 //   node --test test/bot-doodles.test.mjs
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
@@ -463,11 +463,16 @@ test("seeded is a repeatable stream of numbers from 0 up to 1", () => {
     assert.ok(value >= 0 && value < 1);
   }
   assert.equal(differs, true);
-  // The same generator the homepage bots use (src/components/JamPoster.jsx).
-  const poster = readFileSync(new URL("../src/components/JamPoster.jsx", import.meta.url), "utf8");
+  // The same generator the homepage bots use. It has lived in the poster
+  // component and, since the homepage work, in the poster's shared stroke
+  // maths: whichever of the two this tree has.
+  const HOMES = ["../src/utils/posterStrokes.js", "../src/components/JamPoster.jsx"];
+  const sources = HOMES.map((path) => new URL(path, import.meta.url)).filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
+  const poster = sources.find((text) => text.includes("function seeded(seed) {"));
+  assert.ok(poster, `seeded found in one of ${HOMES.join(", ")}`);
   const start = poster.indexOf("function seeded(seed) {");
   const end = poster.indexOf("\n}\n", start);
-  assert.ok(start > 0 && end > start, "seeded found in JamPoster.jsx");
+  assert.ok(end > start, "the end of seeded found");
   const theirs = new Function(`${poster.slice(start, end + 2)}; return seeded;`)();
   const mine = seeded(987654321);
   const posterStream = theirs(987654321);
