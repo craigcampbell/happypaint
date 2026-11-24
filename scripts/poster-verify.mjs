@@ -110,7 +110,7 @@ async function stopServers() {
 // listens (mutation and performance observers, font events), so it adds no
 // work of its own to the frames it measures.
 function probe() {
-  const log = { events: [], flips: [], longtasks: [], fontAt: 0, placedAt: 0, movedAt: 0, corner: 0 };
+  const log = { events: [], longtasks: [], fontAt: 0, placedAt: 0, movedAt: 0, corner: 0 };
   window.__poster = log;
   const tagsPlaced = () => { const tags = [...document.querySelectorAll('.jam-tag')]; return tags.length > 0 && tags.every(tag => tag.style.transform); };
   let placed = '';
@@ -133,14 +133,11 @@ function probe() {
           if (!tagsPlaced() && document.querySelector('.jam-tag')) log.corner += 1;
           if (!log.placedAt && tagsPlaced()) { log.placedAt = t; placed = [...document.querySelectorAll('.jam-tag')].map(tag => tag.style.transform).join('|'); }
         }
-      } else if (record.attributeName === 'data-flip') {
-        // A label changing sides: when, to which side, and where the tag then is.
-        if (node.classList.contains('jam-tag')) log.flips.push({ t, tag: node.textContent, left: node.dataset.flip === 'true', x: Number(/translate\(([-\d.]+)px/.exec(node.style.transform)?.[1]), width: node.offsetWidth });
       } else if (node.classList.contains('jam-tag') && log.placedAt && !log.movedAt) {
         if ([...document.querySelectorAll('.jam-tag')].map(tag => tag.style.transform).join('|') !== placed) log.movedAt = t;
       }
     }
-  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-waiting', 'data-fading', 'data-round', 'data-phase', 'data-error', 'data-pictures', 'data-flip', 'style'] });
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-waiting', 'data-fading', 'data-round', 'data-phase', 'data-error', 'data-pictures', 'data-parked', 'style'] });
   try {
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) log.longtasks.push({ start: entry.startTime, duration: entry.duration });
@@ -319,12 +316,26 @@ const measure = page => page.evaluate(() => {
   };
 });
 
-// Every tag that can be seen lies inside the viewport, left to right.
-// `label` is the pill with the words, `pointer` the arrow.
+// Where every name tag is. `label` is the pill with the words, `pointer` the
+// arrow; the tag's own box starts at the arrow's tip (`left`), and a label
+// that has room begins 13 px to the right of it.
 const tagSample = page => page.evaluate(() => [...document.querySelectorAll('.jam-tag')].map((tag) => {
   const rect = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
-  return { text: tag.textContent, ...rect(tag), label: rect(tag.querySelector('b')), pointer: rect(tag.querySelector('svg')), flip: tag.dataset.flip === 'true', opacity: Number(getComputedStyle(tag).opacity) };
+  return { text: tag.textContent, ...rect(tag), label: rect(tag.querySelector('b')), pointer: rect(tag.querySelector('svg')), opacity: Number(getComputedStyle(tag).opacity) };
 }));
+// The rule a label follows, with no memory of where it was: beside its pointer
+// while that fits, otherwise held against the stage's right edge (it slides
+// under the pointer). Its position is a function of the marker's alone, so a
+// label can never jump from one side to the other. Returns 'free' or 'held'.
+function labelPlace(tag, stage, what) {
+  assert.ok(tag.label.left >= stage.left - 0.6 && tag.label.right <= stage.right + 0.6, `${what}: the label "${tag.text}" is inside the stage (${tag.label.left.toFixed(1)} to ${tag.label.right.toFixed(1)} of ${stage.left} to ${stage.right})`);
+  // The arrow's tip is the tag's own corner and never leaves the stage (at the very edge the arrow's 14 px body stands in the gutter).
+  assert.ok(tag.left >= stage.left - 0.6 && tag.left <= stage.right + 0.6 && Math.abs(tag.pointer.left - (tag.left - 2)) <= 0.6, `${what}: the pointer of "${tag.text}" is at its marker, on the stage (tip ${tag.left.toFixed(1)}, arrow from ${tag.pointer.left.toFixed(1)})`);
+  const free = Math.abs(tag.label.left - (tag.left + 13)) <= 0.6;
+  const held = tag.label.left < tag.left + 13 && Math.abs(tag.label.right - stage.right) <= 0.6;
+  assert.ok(free || held, `${what}: the label "${tag.text}" is beside its pointer or held at the stage's edge (pointer ${tag.left.toFixed(1)}, label ${tag.label.left.toFixed(1)} to ${tag.label.right.toFixed(1)}, edge ${stage.right})`);
+  return held ? 'held' : 'free';
+}
 const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
 
 const frame = (page, name, viewport) => page.locator('.jam-masthead').screenshot({ path: join(shots, `${name}-${viewport.width}.png`) });
@@ -384,15 +395,20 @@ async function pictureBox(page, id) {
     const ctx = document.createElement('canvas').getContext('2d');
     ctx.font = '400 100px Anton';
     const stage = document.querySelector('.jam-poster-stage');
-    return { cap: ctx.measureText('H').actualBoundingBoxAscent, widths: texts.map(text => ctx.measureText(text).width), width: stage.clientWidth, height: stage.clientHeight };
+    // The component's own rule (JamPoster.jsx, oneRow and PARK_STRIP): four tags that do not fit side by side wait in two rows.
+    const tags = [0, 1, 2, 3].map(i => document.querySelectorAll('.jam-tag')[i]?.offsetWidth || 110);
+    return {
+      cap: ctx.measureText('H').actualBoundingBoxAscent, widths: texts.map(text => ctx.measureText(text).width), width: stage.clientWidth, height: stage.clientHeight,
+      park: tags.reduce((sum, w) => sum + w, 40) <= stage.clientWidth ? 0 : 36,
+    };
   }, [upper, ...upper.split(' ')]);
   const widths = Object.fromEntries([upper, ...upper.split(' ')].map((text, i) => [text, seen.widths[i]]));
   const plan = (await entry.load()).default;
   const fit = pictureLayout({
     width: seen.width, height: seen.height, aspect: plan.w / plan.h, words: entry.words,
-    measure: (text, size) => ({ width: (widths[text] * size) / 100, cap: (seen.cap * size) / 100 }),
+    measure: (text, size) => ({ width: (widths[text] * size) / 100, cap: (seen.cap * size) / 100 }), park: seen.park,
   });
-  return fit && { ...fit.box, rows: fit.rows, narrow: fit.narrow, stage: { width: seen.width, height: seen.height } };
+  return fit && { ...fit.box, rows: fit.rows, narrow: fit.narrow, park: seen.park, stage: { width: seen.width, height: seen.height } };
 }
 
 // What is painted inside a box of the stage (CSS px), on both canvases. The
@@ -449,6 +465,25 @@ async function parkedApart(page, viewport, label) {
   }
 }
 
+// A finished round: the stage says so, the painters' tags fade away (in real
+// time: CSS transitions do not follow the faked clock) and the poster is shown
+// clean for the rest of the hold.
+async function leftClean(page, label) {
+  assert.equal((await stageData(page)).parked, 'true', `${label}: the finished stage has data-parked`);
+  await waitReal(async () => (await tagSample(page)).every(tag => tag.opacity < 0.02), `${label}: the parked tags to fade`, 6000);
+}
+// Parked in a picture round, no tag lies on the line of type: neither a label
+// nor a pointer touches a row's letters (the row's box, cap height by width).
+async function offTheType(page, box, label) {
+  const stage = (await measure(page)).stage;
+  for (const tag of await tagSample(page)) {
+    for (const row of box.rows) {
+      const letters = { left: stage.left + row.x, right: stage.left + row.x + row.width, top: stage.top + row.baseline - row.capHeight, bottom: stage.top + row.baseline };
+      assert.ok(apart(tag.label, letters) && apart(tag.pointer, letters), `${label}: the parked tag "${tag.text}" keeps off "${row.text}" (label ${tag.label.top.toFixed(1)} to ${tag.label.bottom.toFixed(1)}, pointer from ${tag.pointer.top.toFixed(1)}, letters end at ${letters.bottom.toFixed(1)})`);
+    }
+  }
+}
+
 // The caption link of a sheet round, if one can be seen.
 const captionLink = page => page.evaluate(() => {
   const link = [...document.querySelectorAll('.jam-caption-link')].find(node => getComputedStyle(node).visibility !== 'hidden');
@@ -464,6 +499,7 @@ async function pictureRound(run, viewport, base, id, startedAt, first, { each = 
   const label = `${viewport.width}px ${id}`;
   const shot = name => page.locator('.jam-masthead').screenshot({ path: join(shots, `${name}${suffix}-${viewport.width}.png`) });
   assert.equal((await stageData(page)).round, id, `${label}: data-round`);
+  assert.equal((await stageData(page)).parked, undefined, `${label}: a new round is not parked`);
   const seen = await measure(page);
   assert.ok(Math.abs(seen.stage.height - first.stage.height) <= 0.5, `${label}: stage height ${seen.stage.height} is round 0's ${first.stage.height}`);
   assert.ok(Math.abs(seen.caption.height - first.caption.height) <= 0.5, `${label}: caption box height ${seen.caption.height} is round 0's ${first.caption.height}`);
@@ -511,8 +547,11 @@ async function pictureRound(run, viewport, base, id, startedAt, first, { each = 
     if (phaseShot && (await stageData(page)).phase === phaseShot[0]) { await shot(phaseShot[1]); phaseShot = null; }
   }
   const shotAt = await now(page);
-  if (finished) await shot(finished);
   await parkedApart(page, viewport, label);
+  await offTheType(page, box, label);
+  if (box.narrow && viewport.width < 600) assert.ok(box.park > 0 && box.rows[0].baseline <= box.stage.height - box.park + 0.01, `${label}: a strip of ${box.park} px is kept under the type for the parked tags`);
+  await leftClean(page, label);
+  if (finished) await shot(finished);
   const done = await boxStats(page, box);
   const whole = await canvasStats(page); // the paper and the type together
   const doneAt = await toRoundEnd(page, { step: 500 });
@@ -546,13 +585,12 @@ async function tour(base, viewport) {
 
   // Item 7: sample the tags through round 0 and the Mona Lisa round.
   const samples = [];
-  let flips = 0;
+  let held = 0;
   const sample = async () => {
     for (const tag of await tagSample(page)) {
       if (tag.opacity < 0.05) continue;
       samples.push(tag);
-      if (tag.flip) flips += 1;
-      assert.ok(tag.left >= -0.5 && tag.right <= viewport.width + 0.5, `${label}: tag "${tag.text}" stays inside the viewport (${tag.left.toFixed(1)} to ${tag.right.toFixed(1)})`);
+      if (labelPlace(tag, first.stage, label) === 'held') held += 1;
       // A label hangs at most as low as a parked one (27 px under the stage), never over the caption's words.
       assert.ok(tag.label.bottom <= first.stage.bottom + 27, `${label}: the label "${tag.text}" stays off the caption (${(tag.label.bottom - first.stage.bottom).toFixed(1)} px under the stage)`);
     }
@@ -564,11 +602,12 @@ async function tour(base, viewport) {
   const doneAt = await toRoundEnd(page, { load: 'mona-lisa', step: 250, each: sample });
   const seconds = (doneAt - startedAt) / 1000;
   assert.ok(samples.length > 100, `${label}: tags were sampled (${samples.length})`);
-  if (phone) assert.ok(flips > 0, `${label}: at least one tag hung to the left of its pointer`);
+  if (phone) assert.ok(held > 0, `${label}: at least one label was held at the stage's right edge`);
   assert.deepEqual(pictureRequests(run.seen).map(url => url.replace(/-[\w-]{6,}\.js$/, '.js')).sort(), ['/assets/monaLisa.js', '/assets/posterPicture.js'], `${label}: round 0 fetched the Mona Lisa plan and the code that reads it, nothing else`);
 
-  // The painters have stepped aside: every label can be read in full.
+  // The painters have stepped aside, no tag on another, and the stage says the round is finished.
   await parkedApart(page, viewport, label);
+  assert.equal((await stageData(page)).parked, 'true', `${label}: the finished stage has data-parked`);
 
   // Item 3. The fade has just begun; the canvases still hold the finished round.
   const finished = await canvasStats(page);
@@ -591,24 +630,8 @@ async function tour(base, viewport) {
   const phaseAt = value => mona.log.find(event => event.name === 'data-phase' && event.value === value).t;
   const finale = (phaseAt('4') - phaseAt('3')) / 1000;
   assert.ok(finale >= 4, `${label}: the dark lines and the eyes took ${finale.toFixed(1)} s (at least 4)`);
-  if (phone) assert.ok(flips > 0 && samples.length > 500, `${label}: tags sampled through both rounds (${samples.length})`);
-  // No label flickers from side to side: once it hangs on the left it comes
-  // back to the right only when its marker has been away from the edge for
-  // 0.7 s, or has gone so far left that the label would leave the stage. (When
-  // a round's painting ends every tag takes its natural side at once.)
-  const sides = (await page.evaluate(() => window.__poster.flips)).filter(flip => flip.t < mona.doneAt - 50 && !(flip.t >= doneAt - 50 && flip.t < next.startedAt));
-  let hasty = 0;
-  for (const name of BOT_TAGS) {
-    const mine = sides.filter(flip => flip.tag === name);
-    mine.forEach((flip, i) => {
-      if (flip.left || !i || !mine[i - 1].left) return;
-      const quick = flip.t - mine[i - 1].t < 680;
-      if (quick) hasty += 1;
-      assert.ok(!quick || flip.x < flip.width + 0.5, `${label}: "${name}" came back to the right ${(flip.t - mine[i - 1].t).toFixed(0)} ms after it went left, with room to stay (x ${flip.x})`);
-    });
-  }
-  if (phone) assert.ok(sides.length >= 2, `${label}: labels changed sides (${sides.length} times)`);
-  pass(`${label}: Mona Lisa in ${mona.seconds.toFixed(1)} s, phases in order, finale ${finale.toFixed(1)} s, ${(mona.done.coloured * 100).toFixed(1)}% coloured, heights hold${phone ? `, ${samples.length} tag samples inside the viewport, ${sides.length} side changes of a label and none back within 0.7 s unless forced (${hasty})` : ''} (items 4, 5${phone ? ', 7' : ''})`);
+  if (phone) assert.ok(held > 0 && samples.length > 500, `${label}: tags sampled through both rounds (${samples.length})`);
+  pass(`${label}: Mona Lisa in ${mona.seconds.toFixed(1)} s, phases in order, finale ${finale.toFixed(1)} s, ${(mona.done.coloured * 100).toFixed(1)}% coloured, heights hold${phone ? `, ${samples.length} tag samples: every label inside the stage, beside its pointer or held at the edge (${held}), never anywhere else` : ''}; parked tags keep off the type and fade (items 4, 5${phone ? ', 7' : ''})`);
   assert.ok(mona.whole.share <= 0.04, `${label}: the line PAINT WITH US. is coloured too (${(mona.whole.share * 100).toFixed(2)}% of everything opaque is still paper)`);
 
   // Item 6: a headline, the snail, a headline, the whale.
@@ -736,6 +759,7 @@ async function finishedFrame(base, viewport, seconds) {
   const run = await openPage({ viewport, base, scale: viewport.width < 600 ? 2 : 1 });
   await startRoundZero(run.page);
   await run.page.clock.runFor(Math.round(seconds * 1000) + 800);
+  await leftClean(run.page, `${viewport.width}px finished frame`);
   await frame(run.page, 'r0-100', viewport);
   await healthy(run, `${viewport.width}px finished frame`, { pictures: true });
   await run.context.close();

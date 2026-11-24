@@ -52,7 +52,6 @@ const LETTER_BRUSH = 0.09; // marker width for letters, in em
 const LETTER_TOUCH = 0.05; // the finer marker that closes what the first one left
 const SLICE_MS = 16; // working out letter fills: no new letter is begun in a task that has already run this long
 const LOAD_TIMEOUT_MS = 12000; // a picture that has not arrived by then is passed over
-const FLIP_HOLD_MS = 700; // a name tag that has swung to the left of its pointer stays there this long after the marker leaves the edge
 const PROBE_TIMEOUT_MS = 4000; // how long the question "is the real sheet there?" may take
 const FIRST = { kind: 'headline', index: 0 }; // the round that shows the page's own headline
 
@@ -393,15 +392,18 @@ function letterJobs(glyph, rand) {
   return [job('fill', rand() < 0.62 ? 0 : 1, strokes, rand)];
 }
 
+// Four name tags side by side need this much room; a narrower stage (every
+// phone) parks them in two rows.
+const oneRow = (widths, width) => widths.reduce((sum, w) => sum + w, 40) <= width;
+const PARK_STRIP = 36; // px kept clear under a picture's line of type for the upper of two rows
+
 // Where the painters step aside when they have nothing to do, so the name tags
 // do not cover the poster: along the bottom edge, where a label hangs below
 // the stage, spaced by the tags' own widths so that no tag covers another
-// one's "the bot". A stage too narrow for four tags side by side (every
-// phone) gets two rows, laid like bricks: the upper labels sit just above the
-// lower ones and a step to the right, clear of the lower pointers, so they
-// cover only the foot of the bottom line of type.
-function parkSpots(view, tagWidths) {
-  const widths = BOTS.map((_, index) => tagWidths[index] || 110);
+// one's "the bot". Two rows are laid like bricks: the upper labels sit just
+// above the lower ones and a step to the right, clear of the lower pointers,
+// under the last line of type (a picture round keeps PARK_STRIP free there).
+function parkSpots(view, widths) {
   const spots = BOTS.map(() => [0, 0]);
   const y = view.height - 8;
   const place = (members) => {
@@ -414,7 +416,7 @@ function parkSpots(view, tagWidths) {
     }
   };
   const all = BOTS.map((_, index) => index);
-  if (widths.reduce((sum, width) => sum + width, 0) + 8 * (all.length + 1) <= view.width) place(all);
+  if (oneRow(widths, view.width)) place(all);
   else {
     place(all.filter(index => index % 2 === 0));
     // A label is 20 px tall and starts 13 px below and to the right of its pointer's tip.
@@ -441,11 +443,15 @@ function painters(view, phases, fillers, unit, tagWidths) {
 
 // Everything the painters do besides a picture, in the order it is offered:
 // the letters, margin drawings, freestyle doodles and the underline. In a
-// picture round nothing of it is ever placed on the paper.
-function fillerJobs(view, rand) {
+// picture round nothing of it is ever placed on the paper. `unit` is the page
+// headline's type size.
+function fillerJobs(view, rand, unit) {
   const paper = view.picture?.box;
   // The picture above one line of type: no room for margin drawings or an underline.
   const stacked = paper && view.narrow;
+  // What a freestyle doodle keeps clear of in a picture round: the paper and
+  // its print shadow, the type, and the doodles already placed.
+  const taken = paper ? [paper, ...view.rows.map(row => ({ x: row.x, y: row.baseline - row.capHeight, w: row.width, h: row.capHeight }))] : [];
   const fillers = [];
   const order = view.glyphs.map(glyph => ({ glyph, key: rand() })).sort((a, b) => a.key - b.key);
   for (const { glyph } of order) fillers.push(...letterJobs(glyph, rand));
@@ -455,26 +461,29 @@ function fillerJobs(view, rand) {
     const gap = (paper ? paper.x - 12 : view.width) - (row.x + row.width);
     const box = Math.min(gap * 0.7, row.capHeight * 0.78);
     if (box < 46) continue;
-    fillers.push(doodle(DOODLES[Math.floor(rand() * DOODLES.length)](), row.x + row.width + (gap - box) * 0.5,
-      row.baseline - row.capHeight + (row.capHeight - box) * 0.5, box, Math.max(3.5, box * 0.05), 'tag', rand));
+    const spot = { x: row.x + row.width + (gap - box) * 0.5, y: row.baseline - row.capHeight + (row.capHeight - box) * 0.5, w: box, h: box };
+    if (paper) taken.push(spot);
+    fillers.push(doodle(DOODLES[Math.floor(rand() * DOODLES.length)](), spot.x, spot.y, box, Math.max(3.5, box * 0.05), 'tag', rand));
   }
 
   // Freestyle: the painters also draw whatever, wherever. Kept small and thin
   // so the headline underneath stays readable. Beside a picture it is one
-  // doodle each, wherever a few tries find a spot clear of the paper.
+  // doodle each, never a speck (28 px at least) and never a loose line, and
+  // only where a few tries find a clear spot: better none than one on the type.
   BOTS.forEach(() => {
     const count = paper ? 1 : 2 + Math.floor(rand() * 2);
     for (let i = 0; i < count; i += 1) {
       let spot = null;
       for (let tries = paper ? 12 : 1; tries && !spot; tries -= 1) {
-        const box = view.mean * (0.2 + rand() * 0.2);
+        const box = Math.max(paper ? 28 : 0, unit * (0.2 + rand() * 0.2));
         const x = rand() * Math.max(1, view.width - box);
         const y = rand() * Math.max(1, view.height - box);
-        if (!paper || x > paper.x + paper.w + 6 || x + box < paper.x - 6 || y > paper.y + paper.h + 6 || y + box < paper.y - 6) spot = { box, x, y };
+        if (taken.every(rect => x > rect.x + rect.w + 14 || x + box < rect.x - 14 || y > rect.y + rect.h + 14 || y + box < rect.y - 14)) spot = { x, y, w: box, h: box };
       }
       if (!spot) continue;
-      const shapes = rand() < 0.3 ? wander(rand) : DOODLES[Math.floor(rand() * DOODLES.length)]();
-      fillers.push(doodle(shapes, spot.x, spot.y, spot.box, Math.max(3, spot.box * 0.055), rand() < 0.5 ? 'tag' : 0, rand));
+      if (paper) taken.push(spot);
+      const shapes = !paper && rand() < 0.3 ? wander(rand) : DOODLES[Math.floor(rand() * DOODLES.length)]();
+      fillers.push(doodle(shapes, spot.x, spot.y, spot.w, Math.max(3, spot.w * 0.055), rand() < 0.5 ? 'tag' : 0, rand));
     }
   });
 
@@ -484,7 +493,7 @@ function fillerJobs(view, rand) {
 }
 
 function headlineJobs(view, seed, tagWidths) {
-  const { bots, barriers } = painters(view, [], fillerJobs(view, seeded(seed)), view.mean, tagWidths);
+  const { bots, barriers } = painters(view, [], fillerJobs(view, seeded(seed), view.mean), view.mean, tagWidths);
   return { bots, barriers, rate: Math.max(1, view.mean * PACE) };
 }
 
@@ -497,7 +506,7 @@ function pictureJobs(view, seed, tagWidths, unit) {
   const rand = seeded(seed);
   const { box, scene, entry } = view.picture;
   const phases = pictureKit.picturePhases(scene, box, entry.finale, rand);
-  const { bots, barriers, makespan } = painters(view, phases, fillerJobs(view, rand), unit, tagWidths);
+  const { bots, barriers, makespan } = painters(view, phases, fillerJobs(view, rand, unit), unit, tagWidths);
   const natural = unit * PACE;
   return { bots, barriers, rate: Math.max(1, Math.min(2 * natural, Math.max(0.5 * natural, makespan / entry.seconds))) };
 }
@@ -544,7 +553,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     };
     engine.current = state;
     const instant = () => preview || motion.matches;
-    let tagWidths = [];
+    let tagWidths = BOTS.map(() => 110);
     let lastWidth = 0;
     let warmedFor = 0; // the start() token whose letters have been through the warm-up
 
@@ -575,7 +584,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     // Where a loaded picture and its line of type go on a stage that size (null: no room).
     const placed = (entry, width, height) => {
       const { scene } = pictureCache.get(entry.id);
-      return pictureKit.pictureLayout({ width, height, aspect: scene.w / scene.h, words: entry.words, measure });
+      return pictureKit.pictureLayout({ width, height, aspect: scene.w / scene.h, words: entry.words, measure, park: oneRow(tagWidths, width) ? 0 : PARK_STRIP });
     };
 
     const stroke = (ctx, from, to, color, width) => {
@@ -626,30 +635,21 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
       }
     };
 
-    // Name tags follow the markers. Near the right edge a tag hangs to the left
-    // of its pointer, so the words "the bot" are never clipped. `settled`: the
-    // painters have stepped aside, every tag takes its natural side at once.
-    const nearEdgeAt = BOTS.map(() => 0); // per tag: when its marker was last near the right edge
-    const placeTags = (settled = false) => {
+    // Name tags follow the markers. A label that would run past the right edge
+    // is held at the edge and slides under its pointer instead, so the words
+    // "the bot" are never clipped and no label ever jumps from side to side.
+    const placeTags = () => {
       const { width, height } = state.view;
-      const now = performance.now();
       state.bots.forEach((bot, index) => {
         const tag = tags.current[index];
         if (!tag) return;
-        const w = tagWidths[index] || 110;
         // A curved hop may swing a little past the stage; the tag stays on it,
         // and never hangs lower than a parked one, over the caption.
         const x = Math.min(width, Math.max(0, bot.at[0]));
         const y = Math.min(height - 8, bot.at[1]);
-        const was = tag.dataset.flip === 'true';
-        let flip = x + w > width - (was ? 24 : 0); // 24 px of hysteresis: no flutter at the threshold
-        // A marker that works near the edge crosses that line again and again.
-        // Its label stays on the left for a moment after it leaves (while it
-        // still fits there), instead of jumping from side to side.
-        if (flip) nearEdgeAt[index] = now;
-        else if (was && !settled && x >= w && now - nearEdgeAt[index] < FLIP_HOLD_MS) flip = true;
-        if (flip !== was) { if (flip) tag.dataset.flip = 'true'; else delete tag.dataset.flip; }
-        tag.style.transform = `translate(${(flip ? x - w : x).toFixed(1)}px, ${y.toFixed(1)}px)`;
+        tag.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+        const held = Math.min(0, width - tagWidths[index] - x).toFixed(1);
+        if (tag.held !== held) tag.lastChild.style.transform = `translateX(${tag.held = held}px)`;
       });
     };
 
@@ -688,7 +688,9 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         state.clock += step;
         left -= step;
       }
-      placeTags(!busy);
+      placeTags();
+      // The painting is finished: the painters leave the poster (CSS fades the tags).
+      if (!busy) host.dataset.parked = 'true';
       const phase = String(state.barriers.filter(time => time <= state.clock + 1e-6).length);
       if (host.dataset.phase !== phase) host.dataset.phase = phase;
       return busy;
@@ -720,7 +722,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         state.bots = planned.bots;
         state.barriers = planned.barriers;
         state.rate = planned.rate;
-        placeTags(true);
+        placeTags();
         if (instant()) { advance(Infinity); state.elapsed = 0; return; }
         if (state.forward > 0 && !advance(state.forward * state.rate)) state.doneAt = performance.now();
       } catch {
@@ -739,6 +741,8 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
       state.token += 1;
       const { token } = state;
       state.forward = fastForward;
+      tagWidths = BOTS.map((_, index) => tags.current[index]?.offsetWidth || 110); // one layout read per start, never per frame
+      delete host.dataset.parked;
       // The page's own headline sets the poster's height; later lines are
       // fitted inside it so nothing below the poster ever jumps.
       const base = layout(topCtx, headlines[0], width);
@@ -765,7 +769,6 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
       host.dataset.round = view.picture ? round.entry.id : 'headline';
       setShown(host.dataset.round);
       paintBase();
-      tagWidths = tags.current.map(node => node?.offsetWidth || 110); // one layout read per start, never per frame
       state.bots = [];
       state.barriers = [];
       state.clock = 0;

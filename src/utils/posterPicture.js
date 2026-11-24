@@ -113,12 +113,14 @@ export function picturePhases(scene, box, finale, rand) {
 //   aspect   the picture's width / height
 //   words    the message, e.g. 'Paint with us.' (printed in capitals)
 //   measure  (text, size) -> { width, cap } for the poster face at that size
+//   park     px to keep clear under the type of a narrow stage, for name tags
+//            that wait there in two rows (0: they fit in one, below the stage)
 // A narrow stage stacks the picture above one line of type; a wide one puts
 // the picture on the right, under half the width, beside one word per row.
 // Returns { narrow, box: { x, y, w, h }, rows } with rows shaped like the
 // headline's ({ text, size, x, baseline, width, capHeight }), or null when the
 // picture would come out smaller than PICTURE_MIN.
-export function pictureLayout({ width, height, aspect, words, measure }) {
+export function pictureLayout({ width, height, aspect, words, measure, park = 0 }) {
   const narrow = width < 620;
   const pad = Math.max(10, 0.025 * width);
   const text = words.toUpperCase().trim();
@@ -127,7 +129,7 @@ export function pictureLayout({ width, height, aspect, words, measure }) {
   if (narrow) {
     const size = Math.min(0.24 * width, ((width - 2 * pad) / measure(text, 100).width) * 100);
     const type = measure(text, size);
-    const bottom = Math.max(6, 0.12 * size); // room for the print shadow under the type
+    const bottom = Math.max(6, park, 0.12 * size); // room for the print shadow under the type
     const gap = Math.max(10, 0.2 * size);
     const top = Math.max(6, 0.02 * width);
     let ph = height - top - gap - type.cap - bottom;

@@ -416,11 +416,15 @@ const anton = (text, size) => {
 };
 const MONA = 672 / 1000;
 const SHEET = 1080 / 1400;
-const fitted = (width, height, aspect, words) => pictureLayout({ width, height, aspect, words, measure: anton });
+const fitted = (width, height, aspect, words, park) => pictureLayout({ width, height, aspect, words, measure: anton, park });
+// What a phone keeps clear under the type: its four name tags wait there in two rows (JamPoster.jsx, PARK_STRIP).
+const STRIP = 36;
 const near = (actual, expected, what) => assert.ok(Math.abs(actual - expected) <= 1, `${what}: ${actual.toFixed(2)}, expected ${expected} to within 1 px`);
 
 test('9. pictureLayout: the picture and its line of type fit the stage', () => {
-  // The phone stage of the layout table: the picture above one line of type.
+  // A narrow stage that holds the four name tags side by side (a small tablet
+  // would; the numbers are the layout table's phone stage without the strip):
+  // the picture above one line of type.
   let fit = fitted(362, 416, MONA, 'Paint with us.');
   assert.equal(fit.narrow, true);
   near(fit.box.w, 226, 'Mona Lisa box width at 362');
@@ -435,6 +439,27 @@ test('9. pictureLayout: the picture and its line of type fit the stage', () => {
   near(fit.box.w, 261, 'sheet box width at 362');
   near(fit.box.h, 339, 'sheet box height at 362');
   near(fit.rows[0].size, 59, 'strip type size');
+
+  // A phone: the same, with a strip kept clear under the type for the name
+  // tags that wait there in two rows. The picture gives up the height.
+  fit = fitted(362, 416, MONA, 'Paint with us.', STRIP);
+  near(fit.box.w, 207, 'Mona Lisa box width at 362, with the strip');
+  near(fit.box.h, 307, 'Mona Lisa box height at 362, with the strip');
+  near(fit.rows[0].size, 62, 'strip type size');
+  near(fit.rows[0].baseline, 416 - STRIP, 'the type stands on the strip');
+  near(fit.box.x + fit.box.w / 2, 181, 'the picture is centred');
+  fit = fitted(362, 416, SHEET, 'Color with us.', STRIP);
+  near(fit.box.w, 239, 'sheet box width at 362, with the strip');
+  near(fit.box.h, 310, 'sheet box height at 362, with the strip');
+  fit = fitted(292, 333, MONA, 'Paint with us.', STRIP);
+  near(fit.box.w, 161, 'Mona Lisa box width at 292, with the strip');
+  near(fit.box.h, 239, 'Mona Lisa box height at 292, with the strip');
+  fit = fitted(347, 396, SHEET, 'Color with us.', STRIP);
+  near(fit.box.w, 226, 'sheet box width at 347, with the strip');
+  near(fit.box.h, 293, 'sheet box height at 347, with the strip');
+  // A strip no taller than the room the type's shadow has anyway changes nothing.
+  assert.deepEqual(fitted(362, 416, MONA, 'Paint with us.', 5), fitted(362, 416, MONA, 'Paint with us.'));
+  assert.deepEqual(fitted(362, 416, MONA, 'Paint with us.', 0), fitted(362, 416, MONA, 'Paint with us.'));
 
   // The desktop stage: three words on the left, the picture on the right.
   fit = fitted(755, 457, MONA, 'Paint with us.');
@@ -451,11 +476,16 @@ test('9. pictureLayout: the picture and its line of type fit the stage', () => {
   assert.deepEqual(fit.rows.map(row => row.text), ['COLOR', 'WITH', 'US.']);
   [125, 145, 145].forEach((size, i) => near(fit.rows[i].size, size, `row ${i}`));
 
-  // Every stage of the layout table, both kinds of picture.
-  for (const [width, height] of [[292, 333], [362, 416], [441, 504], [604, 693], [755, 457], [840, 508]]) {
+  // The strip is for stacked type only: a wide stage ignores it.
+  assert.deepEqual(fitted(755, 457, MONA, 'Paint with us.', STRIP), fitted(755, 457, MONA, 'Paint with us.'));
+
+  // Every stage of the layout table, both kinds of picture, with and without the strip.
+  for (const [width, height, park] of [[292, 333, STRIP], [347, 396, STRIP], [362, 416, STRIP], [402, 463, STRIP], [292, 333], [362, 416], [441, 504], [604, 693], [755, 457], [840, 508]]) {
     for (const [aspect, words] of [[MONA, 'Paint with us.'], [SHEET, 'Color with us.']]) {
-      const where = `${width} x ${height}, aspect ${aspect.toFixed(3)}`;
-      const { narrow, box, rows } = fitted(width, height, aspect, words);
+      const where = `${width} x ${height}, aspect ${aspect.toFixed(3)}${park ? ', strip' : ''}`;
+      const { narrow, box, rows } = fitted(width, height, aspect, words, park);
+      // Name tags parked in two rows reach 31 px up from the stage's bottom edge: the type, its outline and its print shadow end above them.
+      if (park) assert.ok(rows[0].baseline <= height - park + 1e-9, `${where}: the type leaves the strip free (baseline ${rows[0].baseline.toFixed(1)})`);
       assert.equal(narrow, width < 620, where);
       assert.ok(Math.abs(box.w / box.h - aspect) < 1e-9, `${where}: the picture keeps its proportions`);
       assert.ok(box.w >= PICTURE_MIN.w && box.h >= PICTURE_MIN.h, `${where}: big enough to show`);
