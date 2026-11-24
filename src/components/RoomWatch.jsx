@@ -5,6 +5,7 @@ import { adminRoomCode } from "../utils/adminRoomCode";
 import AdminLogin from "./AdminLogin";
 import AdminFeaturedRooms from "./AdminFeaturedRooms";
 import { clearAdminToken, getAdminToken } from "../utils/adminAuth";
+import { botFromUserId } from "../utils/botIdentity";
 
 // One row in the stroke list. A freehand stroke arrives as many small draw ops
 // that share a strokeId, so they collapse into ONE row (which is what a
@@ -63,6 +64,7 @@ export default function RoomWatch({ roomCode = "", onNavigate }) {
   const [denied, setDenied] = useState("");
   const [room, setRoom] = useState(null);
   const [users, setUsers] = useState([]);
+  const [bots, setBots] = useState([]); // paint bots in the room: never people, never counted
   const [chat, setChat] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [modLog, setModLog] = useState([]);
@@ -150,7 +152,11 @@ export default function RoomWatch({ roomCode = "", onNavigate }) {
   }, []);
 
   const onModState = useCallback((partial) => {
-    if (partial.room) setRoom((prev) => ({ ...prev, ...partial.room }));
+    if (partial.room) {
+      setRoom((prev) => ({ ...prev, ...partial.room }));
+      setBots([]); // a fresh connection: the server says again which bots are here
+    }
+    if (partial.bots) setBots(partial.bots);
     if (partial.users) {
       setUsers(partial.users);
       setRoom((prev) => ({ ...prev, painterCount: partial.users.length }));
@@ -192,7 +198,7 @@ export default function RoomWatch({ roomCode = "", onNavigate }) {
     users.forEach((u) => namesRef.current.set(u.id, u.name));
   }, [users]);
 
-  const nameOf = (userId) => namesRef.current.get(userId) || (userId === "admin" ? "a moderator" : userId || "?");
+  const nameOf = (userId) => namesRef.current.get(userId) || botFromUserId(userId)?.name || (userId === "admin" ? "a moderator" : userId || "?");
 
   // Sign-in lives in <AdminLogin> (key + authenticator code -> session token).
   const onAuthed = (token) => {
@@ -428,6 +434,19 @@ export default function RoomWatch({ roomCode = "", onNavigate }) {
                       onClick={() => { if (window.confirm(`Remove ${u.name} from this room?`)) send({ type: "kick", targetId: u.id }); }}
                     >
                       Remove
+                    </button>
+                  </span>
+                </div>
+              ))}
+              {bots.map((bot) => (
+                <div key={bot.id} className="watch-row">
+                  <span className="watch-row-main">
+                    <strong style={{ color: bot.color || undefined }}>{bot.name}</strong>
+                    <small>paint bot</small>
+                  </span>
+                  <span className="watch-row-actions">
+                    <button type="button" onClick={() => send({ type: "kick", targetId: bot.id })}>
+                      Send home
                     </button>
                   </span>
                 </div>

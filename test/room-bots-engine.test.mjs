@@ -1883,6 +1883,19 @@ test("doodle: a person arriving makes one of the bots draw soon", () => {
   world.engine.onJoin(room, world.join(room));
   assert.equal(world.run(13_000, () => world.botOps(room).length > drawn), true, "a doodle within moments of the join");
   assert.ok(world.time - arrived >= 4800);
+  // More arrivals straight after do not hurry the bot along again: its next
+  // doodle keeps to the ordinary gap.
+  world.run(60_000, () => room.botRun.jobs.length === 0);
+  const finished = world.time;
+  const after = world.botOps(room).length;
+  for (let i = 0; i < 3; i += 1) {
+    world.run(2000);
+    world.engine.onJoin(room, world.join(room));
+  }
+  world.run(26_000);
+  assert.equal(world.botOps(room).length, after, "no second greeting within the shortest gap");
+  assert.equal(world.run(60_000, () => world.botOps(room).length > after), true);
+  assert.ok(world.time - finished >= 34_000);
 });
 
 test("doodle: never over paint. Ten minutes beside marker, paint, oil and glow strokes", () => {
@@ -2494,4 +2507,54 @@ test("shedForCap: at the cap of a public room no person's op is ever trimmed to 
   assert.equal(room.history.length, 400);
   assert.equal(room.history[0].strokeId, "p501");
   assert.equal(world.logs.length, 0);
+});
+
+// ---- Moderation ----------------------------------------------------------------------------------
+
+test("moderation: a hidden or removed bot stroke puts the bots to rest; a person's op does not", () => {
+  const world = makeWorld({ seed: 71 });
+  const room = doodleRoom(world, "MODR01");
+  const [user] = room.users.values();
+  world.run(60_000, () => world.botOps(room).some((op) => op.end));
+  const person = world.personOp(room, user, personStroke("mine", line(3700, 2300, 3760, 2300)));
+  const botOpId = world.botOps(room)[0].opId;
+
+  // What server.js hands over is whatever a client sent: none of this may throw or act.
+  for (const ids of [[person.opId], [], null, undefined, "7", [NaN, "x", {}], [999_999]]) {
+    world.engine.noteModerated(room, ids);
+  }
+  assert.equal(room.bots.size, 3, "a person's op, or nothing at all: the bots carry on");
+  assert.equal(world.logs.length, 0);
+
+  world.engine.noteModerated(room, [person.opId, String(botOpId)]);
+  assert.equal(room.bots.size, 0);
+  assert.equal(room.botRun, undefined);
+  assert.deepEqual([lastState(world, room).doodle, lastState(world, room).resting], [true, true]);
+  assert.ok(world.engine.internals.quietUntil(room) >= world.time + 599_000);
+  assertEveryBotStrokeClosed(world.botOps(room));
+
+  // A room with no bot paint: nothing to look up, nothing happens.
+  const plain = world.room("MODR02");
+  const [other] = plain.users.values();
+  const drawn = world.personOp(plain, other, personStroke("p", line(500, 500, 560, 500)));
+  world.engine.noteModerated(plain, [drawn.opId]);
+  assert.equal(world.engine.internals.quietUntil(plain), 0);
+  world.engine.noteModerated(null, [1]);
+});
+
+test("moderation: removing a bot sends every bot home, and says so", () => {
+  const world = makeWorld({ seed: 73 });
+  const room = doodleRoom(world, "MODR03", {}, 2);
+  assert.equal(world.engine.isBot("bot:pip"), true);
+  assert.equal(world.engine.isBot("bot:pip:messy"), true);
+  for (const id of ["upip", "admin", "", null, undefined, 7, "robot:pip"]) assert.equal(world.engine.isBot(id), false);
+  assert.equal(world.engine.sendHome(room, "a moderator"), true);
+  assert.equal(room.bots.size, 0);
+  assert.equal(room.botPrefs.doodle, false);
+  assert.deepEqual(world.persisted, ["MODR03"]);
+  assert.deepEqual([lastState(world, room).doodle, lastState(world, room).bots.length], [false, 0]);
+  // Asked again with nothing to send home: still true, nothing saved twice.
+  assert.equal(world.engine.sendHome(room, "a moderator"), true);
+  assert.deepEqual(world.persisted, ["MODR03"]);
+  assert.equal(world.engine.sendHome(null), false);
 });

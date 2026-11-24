@@ -1945,10 +1945,11 @@ export function createRoomBots(deps) {
     }
   }
 
-  // A person arrived where bots are doodling: one of them draws soon.
+  // A person arrived where bots are doodling: one of them draws soon. At most
+  // once per shortest gap, so a stream of arrivals does not hurry the bots along.
   function greet(room, run, now) {
     const state = run.doodle;
-    if (!state) {
+    if (!state || now - (state.greetedAt || -Infinity) < doodleMode(room).gapMs[0] / pace) {
       return;
     }
     let soonest = null;
@@ -1957,11 +1958,11 @@ export function createRoomBots(deps) {
         soonest = charId;
       }
     }
-    if (soonest !== null) {
-      const soon = now + between(rnd, doodleMode(room).firstMs) / pace;
-      if (state.next.get(soonest) > soon) {
-        state.next.set(soonest, soon);
-      }
+    // Only when no bot was about to draw anyway.
+    const mode = doodleMode(room);
+    if (soonest !== null && state.next.get(soonest) > now + mode.firstMs[1] / pace) {
+      state.next.set(soonest, now + between(rnd, mode.firstMs) / pace);
+      state.greetedAt = now;
     }
   }
 

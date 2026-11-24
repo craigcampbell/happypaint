@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { WebSocket } from "ws";
+
 import { SimClient } from "./client.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -189,4 +191,48 @@ export function adminFetch(server, path, { method = "GET", body } = {}) {
     headers: { "x-admin-key": ADMIN_KEY, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
   });
+}
+
+// A moderator's "glass room" socket (/watch/CODE): the same mailbox as a
+// SimClient, but it joins with modwatch=1 and proves itself with the admin key
+// in its first frame. It is never in the roster and never counted.
+export class ModWatchClient extends SimClient {
+  connect({ timeoutMs = 4000 } = {}) {
+    this.ws = new WebSocket(`${this.baseUrl}/ws?room=${encodeURIComponent(this.room)}&modwatch=1`);
+    this.ws.on("message", (raw) => {
+      let message;
+      try {
+        message = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      this.messages.push(message);
+      if (message.type === "connected") this.connected = message;
+      this._drainWaiters();
+    });
+    this.ws.on("close", (code, reason) => {
+      this.closed = true;
+      this.closeInfo = { code, reason: reason ? reason.toString() : "" };
+      this._drainWaiters();
+    });
+    this.ws.on("error", () => { /* the close handler reports the outcome */ });
+    return new Promise((resolveConnected, reject) => {
+      this.ws.once("open", () => {
+        this.ws.send(JSON.stringify({ type: "mod_auth", key: ADMIN_KEY }));
+        this.waitFor((message) => message.type === "connected" || message.type === "mod_denied", { timeoutMs })
+          .then((message) => (message.type === "connected" ? resolveConnected(message) : reject(new Error(`moderator refused: ${message.reason}`))))
+          .catch(reject);
+      });
+      this.ws.once("error", (error) => reject(new Error(`moderator socket error before open: ${error.message}`)));
+    });
+  }
+}
+
+// Start watching a room as a moderator and wait for its picture.
+export async function watchRoom(server, clients, room) {
+  const moderator = new ModWatchClient(server.wsBase, { room, name: "moderator" });
+  clients.push(moderator);
+  await moderator.connect();
+  await moderator.waitFor((message) => message.type === "history", { timeoutMs: 8000, label: `the moderator's history of ${room}` });
+  return moderator;
 }

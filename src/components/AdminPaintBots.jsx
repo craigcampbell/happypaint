@@ -81,6 +81,8 @@ export default function AdminPaintBots({ adminKey, onUnauthorized }) {
     };
   }, [load]);
 
+  // While a save is in flight the switches ignore presses but stay enabled:
+  // a disabled button would drop the keyboard focus it was pressed with.
   async function flip(key) {
     if (saving || !report) return;
     setSaving(key);
@@ -125,7 +127,8 @@ export default function AdminPaintBots({ adminKey, onUnauthorized }) {
                     aria-pressed={on}
                     aria-labelledby={`paint-bots-${item.key}-label paint-bots-${item.key}-state`}
                     aria-describedby={`paint-bots-${item.key}-help`}
-                    disabled={!engine.enabled || !!saving}
+                    disabled={!engine.enabled}
+                    aria-disabled={saving ? true : undefined}
                     onClick={() => flip(item.key)}
                   >
                     <span id={`paint-bots-${item.key}-state`}>{on ? "On" : "Off"}</span>
@@ -138,7 +141,7 @@ export default function AdminPaintBots({ adminKey, onUnauthorized }) {
           <p className="paint-bots-status" role="status">{statusLine(engine)}</p>
           {loadFailed ? <p className="admin-muted">Could not check the bots. Trying again soon.</p> : null}
           {rooms.length ? (
-            <div className="paint-bots-table-wrap">
+            <div className="paint-bots-table-wrap" role="region" aria-label="Rooms with paint bots" tabIndex={0}>
               <table className="paint-bots-table">
                 <thead>
                   <tr>
@@ -155,7 +158,11 @@ export default function AdminPaintBots({ adminKey, onUnauthorized }) {
                       <th scope="row">{room.code}</th>
                       <td>{room.audience === "friends" ? "private" : "public"}</td>
                       <td>{room.people}</td>
-                      <td>{Array.isArray(room.bots) ? room.bots.join(", ") : ""}</td>
+                      <td>
+                        {(Array.isArray(room.bots) ? room.bots : []).map((name) => (
+                          <span key={name} className="paint-bots-name">{name}</span>
+                        ))}
+                      </td>
                       <td>{MODES[room.mode] || "doodling"}</td>
                     </tr>
                   ))}

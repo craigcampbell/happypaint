@@ -59,7 +59,7 @@ import {
 } from './server/sketchbooks.js';
 import { questMissions, questSetFor } from './server/questDeck.js';
 import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js';
-import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps } from './server/roomBots.js';
+import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps } from './server/roomBots.js';
 import { createSiteSettings } from './server/siteSettings.js';
 import { isReservedBotName } from './src/utils/botIdentity.js';
 
@@ -3800,22 +3800,28 @@ function broadcast(roomId, message, exceptId = null) {
     const t = message.type;
     // (chat_history rides only a moderator's reset/undo, the same projection
     // a spectator already gets on join.)
-    if (t !== 'op' && t !== 'clear' && t !== 'sheet' && t !== 'history'
-      && t !== 'chat' && t !== 'chat_history' && t !== 'chat_react' && t !== 'hype' && t !== 'chat_doodle_removed'
-      && t !== 'seasonal_prompt') return; // seasonal_prompt: server-authored, safe for previews
-    if (room.animationEnabled) {
+    // A flag, not an early return: whatever spectators may not see, the
+    // moderator watchers below still get. (A /watch page opens a spectator
+    // preview of its own room, so a return here left moderators of a public
+    // room without roster, lock and paint-bot updates.)
+    let show = t === 'op' || t === 'clear' || t === 'sheet' || t === 'history'
+      || t === 'chat' || t === 'chat_history' || t === 'chat_react' || t === 'hype' || t === 'chat_doodle_removed'
+      || t === 'seasonal_prompt'; // seasonal_prompt: server-authored, safe for previews
+    if (show && room.animationEnabled) {
       // A history rebuild carries every frame's ops, a spectator's single
       // canvas would smear them together. Skip it; the tile catches up on hop.
-      if (t === 'history') return;
       const firstId = room.frames[0] && room.frames[0].id;
-      if (t === 'op' && message.op && opFrameId(room, message.op) !== firstId) return;
-      if (t === 'clear' && message.frameId && message.frameId !== firstId) return;
+      if (t === 'history') show = false;
+      else if (t === 'op' && message.op && opFrameId(room, message.op) !== firstId) show = false;
+      else if (t === 'clear' && message.frameId && message.frameId !== firstId) show = false;
     }
-    room.spectators.forEach((sws) => {
-      if (sws.readyState === 1 && !catchup.routeGatedBroadcast(sws, room, message, data)) {
-        sendReliable(sws, data, { durable: !EPHEMERAL_BROADCAST_TYPES.has(message.type) });
-      }
-    });
+    if (show) {
+      room.spectators.forEach((sws) => {
+        if (sws.readyState === 1 && !catchup.routeGatedBroadcast(sws, room, message, data)) {
+          sendReliable(sws, data, { durable: !EPHEMERAL_BROADCAST_TYPES.has(message.type) });
+        }
+      });
+    }
   }
   // Moderator watchers ("glass room") are the operator's eyes: they get everything
   // a member would, roster, chat, alerts, the mural, because seeing it is the
@@ -4843,6 +4849,7 @@ wss.on('connection', async (ws, req) => {
         }
         if (live.chat.length) ws.send(JSON.stringify(chatHistoryMsg(live)));
         ws.send(JSON.stringify({ type: 'mod_log', entries: live.modLog.slice(0, 40) }));
+        roomBots?.onWatcherJoin(ws, live); // which paint bots are here (never part of the roster above)
         return;
       }
 
@@ -7163,7 +7170,11 @@ wss.on('connection', async (ws, req) => {
 
         const implicated = opIdsInRange(room, sinceOpId, toOpIdEff);
         if (!implicated.length) break;
-        const culpritOp = room.history.find((op) => implicated.includes(op.opId));
+        // A flag is never pinned on a paint bot: the author named is the first
+        // PERSON whose op is in the range, and only people's ops are ever
+        // auto-hidden. (The report below still lists every implicated op.)
+        const flagged = splitBotOps(room, implicated);
+        const culpritOp = flagged.people.length ? room.history.find((op) => op.opId === flagged.people[0]) : null;
         const offender = culpritOp ? room.users.get(culpritOp.userId) : null;
 
         // Tier 1: alert hosts once per implicated op (non-destructive).
@@ -7229,7 +7240,10 @@ wss.on('connection', async (ws, req) => {
         ).length;
         const corroborated = flaggers.size >= 2 || (flaggers.size >= 1 && humanReports >= 1);
         if (corroborated) {
-          const toHide = implicated.filter((opId) => !room.hiddenOpIds.has(opId));
+          // Paint bots leave for ten minutes whenever a flag is corroborated,
+          // even when nothing of a person's ends up hidden.
+          roomBots?.rest(room, 'flag');
+          const toHide = flagged.people.filter((opId) => !room.hiddenOpIds.has(opId));
           if (toHide.length) {
             toHide.forEach((opId) => room.hiddenOpIds.add(opId)); room.hiddenGen = (room.hiddenGen || 0) + 1;
             invalidateRoomSnapshot(room); // baked pixels may include the hidden ops
@@ -8117,6 +8131,7 @@ function normalizeOpIds(opIds) {
 
 // Reversible hide: the ops stay in history but drop out of replay.
 function moderateHideOps(room, actor, opIds) {
+  roomBots?.noteModerated(room, opIds); // a bot's stroke was hidden: the bots rest for a while
   const ids = normalizeOpIds(opIds);
   if (!ids.length) return 0;
   ids.forEach((opId) => room.hiddenOpIds.add(opId));
@@ -8144,6 +8159,7 @@ function moderateRestoreOps(room, actor, opIds) {
 
 // Permanent removal, the op leaves history entirely.
 function moderateRemoveOps(room, actor, opIds) {
+  roomBots?.noteModerated(room, opIds); // before the removal, while the ops can still be looked up
   const ids = new Set(normalizeOpIds(opIds));
   if (!ids.size) return 0;
   room.history = room.history.filter((op) => !ids.has(op.opId));
@@ -8159,6 +8175,11 @@ function moderateRemoveOps(room, actor, opIds) {
 }
 
 function moderateKick(room, actor, targetId, allowHost = false) {
+  // "Removing" a paint bot sends every bot in the room home (a bot is never in room.users).
+  if (roomBots?.isBot(targetId)) {
+    noteMod(room, 'bots_home', actor);
+    return roomBots.sendHome(room, actor.name);
+  }
   const target = room.users.get(targetId);
   if (!target || target.id === actor.id) return false;
   if (!allowHost && isHost(room, target)) return false; // hosts don't kick hosts
