@@ -457,6 +457,9 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
   const sendPhoneStart = useCallback(() => send({ type: "phone_start" }), [send]);
   const sendPhoneSubmit = useCallback((payload) => send({ type: "phone_submit", ...payload }), [send]);
   const sendPhoneSkip = useCallback(() => send({ type: "phone_skip" }), [send]);
+  // Paint bots and the Messy Bots round: one message type, the action says what
+  // is asked for (state, doodle_on, doodle_off, home, messy_start, messy_stop).
+  const sendBots = useCallback((action) => send({ type: "bots", action }), [send]);
 
   // Moderation: report whether we can run the in-browser watcher, flag a region,
   // and (host-only, enforced server-side) reversibly hide / restore / remove ops.
@@ -482,5 +485,6 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
     sendProductionCreate, sendProductionAddSegment, sendProductionRename,
     sendFramePresence, sendBeacon, sendCheer,
     sendWatcherAck, sendFlag, sendModHide, sendModRestore, sendModRemove,
+    sendBots,
   };
 }

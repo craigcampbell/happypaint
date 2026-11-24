@@ -159,6 +159,8 @@ import KeepColoringVersion from "./components/KeepColoringVersion";
 import GameHud from "./components/GameHud";
 import WipeCountdown from "./components/WipeCountdown";
 import DrawPhonePanel from "./components/DrawPhonePanel";
+import { useRoomBots } from "./hooks/useRoomBots";
+import RoomBotsLayer, { BotRosterRows } from "./components/RoomBotsLayer";
 import CanvasChat from "./components/CanvasChat";
 import { HYPES } from "./utils/hypes";
 import { evictPageImage } from "./utils/pageImageCache";
@@ -1404,6 +1406,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // Async op assets (image dataURLs) still decoding when a scene's history
   // finishes replaying, hydration isn't "done" until these settle.
   const pendingAssetLoadsRef = useRef([]);
+  // Paint bots and the Messy Bots round (hooks/useRoomBots). The first ref is
+  // the hook's latest result, for code above the hook call (undo, the message
+  // handler); the second is filled every render with what the hook may use.
+  const roomBotsRef = useRef(null);
+  const roomBotsApiRef = useRef({});
   // Scenes: a film is pages ("scenes") of up to 8 frames; only the ACTIVE
   // scene's frames are hydrated as canvases, paging swaps them via
   // scene_fetch, so memory stays at one scene's worth (~30s of film per room).
@@ -2050,6 +2057,32 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     syncZoomLabel();
   };
 
+  // Bring one world rectangle (a Messy Bots play area) wholly into view,
+  // upright, with some table left around it. The round's HUD floats over the
+  // top of the canvas and the quick bar over the bottom, and paint under
+  // either cannot be reached, so the rectangle is centred in what is left
+  // between them.
+  const fitViewToRect = (rect) => {
+    if (!rect || !(rect.w > 0) || !(rect.h > 0)) {
+      return;
+    }
+    const { w, h } = getViewportSize();
+    const compact = layoutTierRef.current !== "desktop";
+    const top = compact ? 160 : 112; // the HUD (below the rooms FAB on compact tiers)
+    const bottom = compact ? 140 : 76; // the quick bar and the zoom buttons above it
+    const room = Math.max(120, h - top - bottom);
+    const scale = Math.min(w / rect.w, room / rect.h) * 0.86;
+    viewRef.current = {
+      scale,
+      tx: w / 2 - (rect.x + rect.w / 2) * scale,
+      ty: top + room / 2 - (rect.y + rect.h / 2) * scale,
+      rot: 0,
+    };
+    clampView(viewRef.current);
+    syncZoomLabel();
+    blitToDisplay();
+  };
+
   // Blit the document through the current view: a neutral backdrop (the "table"),
   // a white mural page, then the composited drawing, with a soft page border.
   const blitToDisplay = useCallback(() => {
@@ -2686,6 +2719,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   );
 
   const undo = useCallback(() => {
+    if (roomBotsRef.current?.blockUndo()) return; // a Messy Bots round is on
     if (historyReplayActiveRef.current || isExportingVideoRef.current) return;
     if (paintGate("undo")) return; // artist-studio watchers: local pixels stay shared-truth only
     const previous = historyRef.current.pop();
@@ -2698,6 +2732,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   }, [applySnapshot, captureInverse, markChanged, paintGate]);
 
   const redo = useCallback(() => {
+    if (roomBotsRef.current?.blockUndo()) return;
     if (historyReplayActiveRef.current || isExportingVideoRef.current) return;
     if (paintGate("redo")) return;
     const next = redoRef.current.pop();
@@ -8635,6 +8670,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         deferredMpMessagesRef.current.push(data);
         return;
       }
+      // Paint bots and the Messy Bots round keep their own state (useRoomBots).
+      if (roomBotsRef.current?.onMessage(data)) return;
       switch (data.type) {
         case "connected": {
           // We're IN. A sign-in gate raised by an earlier (guest) attempt is
@@ -10099,6 +10136,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   }, [handleMpMessage]);
 
   const mp = useMultiplayer(roomId, handleMpMessage, session?.access_token, authSettled && !initialLocal);
+  const roomBots = useRoomBots({ send: mp.sendBots, connected: mp.connected, isHost: isRoomHost, audience: roomAudience, apiRef: roomBotsApiRef });
+  roomBotsRef.current = roomBots;
 
   // Join curtain: the socket is up. The handshake and the history frame that
   // hydrate the canvas still have to land (steps 2 and 3, in handleMpMessage).
@@ -11372,6 +11411,27 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const penToolOn = penMode && !handTool && selectedTool === "brush";
   const isPaintActive = !handTool && selectedTool === "brush" && selectedBrush !== "eraser";
   const isEraserActive = !handTool && selectedTool === "brush" && selectedBrush === "eraser";
+  // What the paint bots hook may do to the studio, refreshed every render so
+  // it always acts on the current tool, size and view.
+  roomBotsApiRef.current = {
+    showToast,
+    activateEraser,
+    activatePaint,
+    eraserActive: isEraserActive,
+    brushSize,
+    setBrushSize,
+    abortActiveStroke,
+    fitViewToRect,
+    clearUndo: () => {
+      historyRef.current = [];
+      redoRef.current = [];
+      updateHistoryCounts();
+    },
+    economyRef,
+    persistEconomy,
+    focusUser,
+    hasCursor: (id) => userPosRef.current.has(id),
+  };
   // Smudge blends the paint already on the canvas, it carries no pigment, so it
   // shows a Strength control instead of a color + opacity + variation. The
   // eraser likewise ignores color (it cuts to transparent).
@@ -12459,6 +12519,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 onSkip={() => mpRef.current?.sendPhoneSkip?.()}
               />
             ) : null}
+            <RoomBotsLayer bots={roomBots} myId={mp.self?.id} isHost={isRoomHost} roomId={roomId} ready={joinStep >= 3} />
 
             {/* Joining a room used to be a white rectangle for as long as the
                 socket, the handshake and everyone's art took to arrive. Last
@@ -12912,6 +12973,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                         </span>
                       );
                     })}
+                    <BotRosterRows bots={roomBots.list} onFind={roomBots.find} />
                   </div>
                 ) : null}
               </>
@@ -13019,6 +13081,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               🎬 Timelapse
             </button>
             {postcardAvailable && <button type="button" onClick={openPostcard}>Art postcard</button>}
+            {roomBots.available && !initialLocal ? <button type="button" onClick={roomBots.openPanel}>🤖 Paint bots</button> : null}
             <button type="button" onClick={exportPng}>
               Export
             </button>
