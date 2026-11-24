@@ -609,17 +609,19 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     // Name tags follow the markers. Near the right edge a tag hangs to the left
     // of its pointer, so the words "the bot" are never clipped.
     const placeTags = () => {
-      const { width } = state.view;
+      const { width, height } = state.view;
       state.bots.forEach((bot, index) => {
         const tag = tags.current[index];
         if (!tag) return;
         const w = tagWidths[index] || 110;
-        // A curved hop may swing a little past the stage; the tag stays on it.
+        // A curved hop may swing a little past the stage; the tag stays on it,
+        // and never hangs lower than a parked one, over the caption.
         const x = Math.min(width, Math.max(0, bot.at[0]));
+        const y = Math.min(height - 8, bot.at[1]);
         const was = tag.dataset.flip === 'true';
         const flip = x + w > width - (was ? 24 : 0); // 24 px of hysteresis: no flutter at the threshold
         if (flip !== was) { if (flip) tag.dataset.flip = 'true'; else delete tag.dataset.flip; }
-        tag.style.transform = `translate(${(flip ? x - w : x).toFixed(1)}px, ${bot.at[1].toFixed(1)}px)`;
+        tag.style.transform = `translate(${(flip ? x - w : x).toFixed(1)}px, ${y.toFixed(1)}px)`;
       });
     };
 

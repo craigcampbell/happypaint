@@ -540,6 +540,8 @@ async function tour(base, viewport) {
       samples.push(tag);
       if (tag.flip) flips += 1;
       assert.ok(tag.left >= -0.5 && tag.right <= viewport.width + 0.5, `${label}: tag "${tag.text}" stays inside the viewport (${tag.left.toFixed(1)} to ${tag.right.toFixed(1)})`);
+      // A label hangs at most as low as a parked one (27 px under the stage), never over the caption's words.
+      assert.ok(tag.label.bottom <= first.stage.bottom + 27, `${label}: the label "${tag.text}" stays off the caption (${(tag.label.bottom - first.stage.bottom).toFixed(1)} px under the stage)`);
     }
   };
   await page.clock.runFor(3000);
