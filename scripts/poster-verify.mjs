@@ -22,7 +22,8 @@
 // main server has no coloring library, so its sheet rounds show no link; a
 // second server with one covers the link (ONLY=link: the link halves of 6 and
 // 12, and 19).
-// Other ONLY names: tour (1 to 7), mona (8, 9, 11, 12), captions, frames.
+// Other ONLY names: tour (1 to 7), mona (8, 9, 11, 12), captions, frames,
+// calm (reduced motion switched on mid-round, on the real clock).
 /* eslint-env browser */ // the functions handed to the page run in the browser
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -802,6 +803,43 @@ async function reducedMotion(base, viewport) {
   pass(`${label}: finished headline, no tags, no pause button, unchanged after 120 s (item 15)`);
 }
 
+// "Reduce motion" switched on while the poster paints, on the real clock: the
+// finished page headline, at once. A faked clock that stands still hides the
+// way this went wrong: Chromium sends no change event for a media query whose
+// answer the page reads on every frame, so a poster that waited for the event
+// stayed frozen half painted. Switched off again, the painting goes on.
+// The page is left alone for a second after the switch: a question from here
+// that needs the page's layout makes the browser work the change out early
+// and send the event after all, and the check would pass on a poster that
+// freezes for a real visitor.
+async function motionLive(base, viewport) {
+  const label = `${viewport.width}px reduced motion switched on while painting (real clock)`;
+  const run = await openPage({ viewport, base, clock: false });
+  const { page } = run;
+  await page.waitForFunction(() => document.fonts.check('400 100px Anton') && document.querySelector('.jam-poster-stage')?.dataset.round && !document.querySelector('.jam-poster-stage').dataset.waiting, null, { timeout: 15000 });
+  await new Promise(done => setTimeout(done, 2500));
+  const before = await canvasStats(page);
+  assert.ok(before.share > 0.15 && (await measure(page)).tags.length === 4, `${label}: the poster is being painted (${(before.share * 100).toFixed(0)}% paper left)`);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await new Promise(done => setTimeout(done, 1000));
+  const calm = await measure(page);
+  assert.equal(calm.still, 'true', `${label}: the still poster a second after the switch`);
+  const still = await canvasStats(page);
+  assert.equal((await stageData(page)).round, 'headline', `${label}: the page headline`);
+  assert.deepEqual([calm.tags.length, calm.pause], [0, 0], `${label}: no tags and no pause button`);
+  assert.ok(still.share <= 0.04, `${label}: the headline is finished (${(still.share * 100).toFixed(2)}% paper)`);
+  await new Promise(done => setTimeout(done, 600));
+  assert.equal((await canvasStats(page)).hash, still.hash, `${label}: nothing moves any more`);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await new Promise(done => setTimeout(done, 1000));
+  const moving = (await canvasStats(page)).hash;
+  assert.ok((await measure(page)).tags.length === 4 && (await canvasStats(page)).share > 0.15, `${label}: the painting starts again within a second`);
+  await waitReal(async () => (await canvasStats(page)).hash !== moving, `${label}: the painting to go on`, 3000);
+  await healthy(run, label);
+  await run.context.close();
+  pass(`${label}: the finished headline within a second (${(before.share * 100).toFixed(0)}% of the paper was still bare), still for 0.6 s, painting again when motion comes back (item 15)`);
+}
+
 // Item 18.
 async function curatorPreview(base, viewport) {
   const label = `${viewport.width}px Curator preview`;
@@ -1130,6 +1168,9 @@ async function monaChecks(base, viewport) {
   // Reduced motion switched on in the middle of the picture: the finished page
   // headline at once; switched off again, the picture round is taken up again.
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  // A frame of the painting poster runs before anything is looked at: the
+  // poster must notice the change itself (see motionLive).
+  await page.clock.runFor(100);
   await waitReal(async () => (await measure(page)).still === 'true', 'the still poster');
   const calm = await measure(page);
   assert.equal((await stageData(page)).round, 'headline', `${label}: reduced motion shows the page headline`);
@@ -1768,6 +1809,7 @@ try {
     if (wanted(13)) await skipOnFailure(base, viewport);
     if (wanted(14)) await brokenPlan(base, viewport);
     if (wanted(15)) await reducedMotion(base, viewport);
+    if (wanted(15, 'calm')) await motionLive(base, viewport);
     if (wanted(16)) await saveData(base, viewport);
     if (wanted(18)) await curatorPreview(base, viewport);
     if (wanted(20)) await startUp(base, viewport);

@@ -558,10 +558,11 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     const state = {
       view: null, bots: [], n: 0, cursor: 0, round: FIRST, seed: 7, rate: 0, clock: 0, barriers: [], unit: 0,
       elapsed: 0, doneAt: 0, prepared: false, waiting: 0, token: 0, forward: 0, settle: 0, broken: false,
-      visible: true, raf: 0, last: 0, strokes: [], disposed: false, fading: 0,
+      visible: true, raf: 0, last: 0, strokes: [], disposed: false, fading: 0, calm: preview || motion.matches,
     };
     engine.current = state;
-    const instant = () => preview || motion.matches;
+    // state.calm: the still poster (the Curator preview, reduced motion). Only
+    // motionChanged ever asks the browser again.
     let tagWidths = BOTS.map(() => 110);
     let lastWidth = 0;
     let warmedFor = 0; // the start() token whose letters have been through the warm-up
@@ -732,7 +733,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         state.barriers = planned.barriers;
         state.rate = planned.rate;
         placeTags();
-        if (instant()) { advance(Infinity); state.elapsed = 0; return; }
+        if (state.calm) { advance(Infinity); state.elapsed = 0; return; }
         if (state.forward > 0 && !advance(state.forward * state.rate)) state.doneAt = performance.now();
       } catch {
         stumble();
@@ -755,7 +756,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
       // The page's own headline sets the poster's height; later lines are
       // fitted inside it so nothing below the poster ever jumps.
       const base = layout(topCtx, headlines[0], width);
-      const round = instant() ? FIRST : state.round;
+      const round = state.calm ? FIRST : state.round;
       let view = base;
       if (round.kind === 'picture') {
         // No room after a resize: the page headline for the rest of this round.
@@ -836,9 +837,11 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
       state.raf = 0;
       if (state.disposed || state.broken) return;
       try {
+        motionChanged();
+        if (state.calm) return; // a still poster asks for no frames
         const delta = Math.min(50, now - (state.last || now));
         state.last = now;
-        if (state.view && state.visible && !document.hidden && !pausedRef.current && !instant() && !state.waiting) {
+        if (state.view && state.visible && !document.hidden && !pausedRef.current && !state.waiting) {
           if (state.doneAt) {
             if (now - state.doneAt > HOLD_MS && !state.fading) {
               host.dataset.fading = 'true';
@@ -879,16 +882,28 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
         fail(); // the poster keeps whatever is painted and stops asking for frames
         return;
       }
-      state.raf = window.requestAnimationFrame(tick);
+      if (!state.raf) state.raf = window.requestAnimationFrame(tick);
     };
+
+    // Has the visitor's "reduce motion" setting changed? Asked on every frame
+    // and on every resize as well as when the browser says so: Chromium sends
+    // no change event for a query whose answer the page read first, and a
+    // painting poster would stay frozen half painted. When it has: the still
+    // headline, or the round from its beginning.
+    function motionChanged() {
+      if ((preview || motion.matches) === state.calm) return;
+      state.calm = !state.calm;
+      state.elapsed = 0;
+      begin();
+    }
 
     const begin = () => {
       if (state.disposed) return;
       // The observer's first callback can arrive after this; it is not a resize.
       lastWidth = host.clientWidth;
       start(state.elapsed);
-      setStill(instant());
-      if (!state.raf && !instant() && !state.broken) state.raf = window.requestAnimationFrame(tick);
+      setStill(state.calm);
+      if (!state.raf && !state.calm && !state.broken) state.raf = window.requestAnimationFrame(tick);
     };
 
     // Wait for the poster face so the first frame is not drawn in a fallback.
@@ -896,6 +911,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     Promise.race([fonts, new Promise(resolve => window.setTimeout(resolve, 1800))]).then(begin);
 
     const resize = new ResizeObserver(() => {
+      motionChanged();
       const width = host.clientWidth;
       if (!state.view || Math.abs(width - lastWidth) < 1) { lastWidth = width; return; }
       lastWidth = width;
@@ -906,7 +922,6 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     // only the latest says where the poster is now.
     const watcher = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => { state.visible = entries[entries.length - 1].isIntersecting; }) : null;
     watcher?.observe(host);
-    const motionChanged = () => { state.elapsed = 0; begin(); };
     motion.addEventListener('change', motionChanged);
 
     // The visitor's own marker. Vertical swipes still scroll the page on touch.
