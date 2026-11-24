@@ -39,7 +39,7 @@ export const DOODLE_BOX = { min: 220, max: 420 };
 // The widest turn (radians, either way) a doodle may be given when it is placed.
 export const DOODLE_MAX_ROT = 0.14;
 export const WANDER_BOX = { w: 600, h: 350 };
-export const MESS_BOX = { minW: 380, maxW: 480, minH: 280, maxH: 360 };
+export const MESS_BOX = { minW: 400, maxW: 480, minH: 300, maxH: 360 };
 
 /** The seeded random source the homepage bots use (mulberry32, JamPoster.jsx). */
 export function seeded(seed) {
@@ -320,14 +320,36 @@ export const DOODLES = {
 // One stroke each. A scribble may loop over itself: a stroke is built in one
 // buffer and lands once, so its loops cover nothing that was there before it.
 
+// Stretch [x, y] pairs so they reach from edge to edge of the unit box, less
+// a small margin. A scribble that fills its box is as large on a phone as the
+// box allows: on a 375 px screen the play area is drawn at a fifth of its
+// size, and a scribble that used two thirds of its box was under 70 px there.
+const MESS_MARGIN = 0.03;
+
+function fillBox(points, margin = MESS_MARGIN) {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const [x, y] of points) {
+    x0 = Math.min(x0, x);
+    y0 = Math.min(y0, y);
+    x1 = Math.max(x1, x);
+    y1 = Math.max(y1, y);
+  }
+  const sx = x1 > x0 ? (1 - 2 * margin) / (x1 - x0) : 1;
+  const sy = y1 > y0 ? (1 - 2 * margin) / (y1 - y0) : 1;
+  return points.map(([x, y]) => [margin + (x - x0) * sx, margin + (y - y0) * sy]);
+}
+
 function scribble(points, tension = 1 / 6) {
-  return [{ nodes: smooth(points, { tension }), closed: false, taper: false }];
+  return [{ nodes: smooth(fillBox(points), { tension }), closed: false, taper: false }];
 }
 
 export const MESSES = {
   // Loops rolling along a wavy line.
   coil(rnd) {
-    const loops = 8 + Math.floor(rnd() * 2);
+    const loops = 6 + Math.floor(rnd() * 2);
     const phase = rnd() * TAU;
     const waves = 0.8 + rnd() * 0.6;
     const flip = rnd() < 0.5 ? 1 : -1;
@@ -349,7 +371,7 @@ export const MESSES = {
   tangle(rnd) {
     const points = [];
     let angle = rnd() * TAU;
-    for (let i = 0; i < 18; i += 1) {
+    for (let i = 0; i < 13; i += 1) {
       const radius = 0.16 + rnd() * 0.24;
       points.push([0.5 + Math.cos(angle) * radius * 1.05, 0.5 + Math.sin(angle) * radius]);
       angle += 1.9 + rnd() * 1.5;
@@ -359,7 +381,7 @@ export const MESSES = {
 
   // A wobbly spiral.
   swirl(rnd) {
-    const turns = 3.9 + rnd() * 0.5;
+    const turns = 3.3 + rnd() * 0.5;
     const direction = rnd() < 0.5 ? 1 : -1;
     const start = rnd() * TAU;
     const wobbles = Math.round(turns * (4.3 + rnd()));
@@ -376,16 +398,16 @@ export const MESSES = {
 
   // A spiky star-burst outline.
   splat(rnd) {
-    const spikes = 14 + Math.floor(rnd() * 3);
+    const spikes = 11 + Math.floor(rnd() * 3);
     const start = rnd() * TAU;
-    const nodes = [];
+    const points = [];
     for (let i = 0; i <= spikes * 2; i += 1) {
       const out = i % 2 === 0;
       const radius = out ? 0.38 + rnd() * 0.07 : 0.12 + rnd() * 0.08;
       const angle = start + (TAU * i) / (spikes * 2);
-      nodes.push(node(0.5 + Math.cos(angle) * radius, 0.5 + Math.sin(angle) * radius));
+      points.push([0.5 + Math.cos(angle) * radius, 0.5 + Math.sin(angle) * radius]);
     }
-    return [{ nodes, closed: false, taper: false }];
+    return [{ nodes: corners(fillBox(points)), closed: false, taper: false }];
   },
 };
 

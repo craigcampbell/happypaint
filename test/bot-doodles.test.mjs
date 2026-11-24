@@ -223,9 +223,25 @@ test("mess is one scribble inside its box with plenty to rub out", () => {
         spots.add(placed[0].points, 30);
         assert.ok(spots.total >= 60, `${name} seed ${seed} in ${box.w} x ${box.h}: ${spots.total} spots`);
         assert.ok(placed[0].points.length <= 2000);
+        // A scribble fills its box. The play area is 1600 px and a 375 px
+        // phone shows it at about 0.196 screen px per world px, so a scribble
+        // must be at least 357 px across (70 px on that screen) before its
+        // line width is even counted.
+        let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
+        for (const point of placed[0].points) {
+          x0 = Math.min(x0, point.x); x1 = Math.max(x1, point.x);
+          y0 = Math.min(y0, point.y); y1 = Math.max(y1, point.y);
+        }
+        assert.ok(x1 - x0 >= 0.92 * box.w, `${name} seed ${seed}: ${x1 - x0} px wide in a ${box.w} px box`);
+        assert.ok(y1 - y0 >= 0.92 * box.h, `${name} seed ${seed}: ${y1 - y0} px tall in a ${box.h} px box`);
+        assert.ok((Math.max(x1 - x0, y1 - y0) + 26) * 0.196 >= 70, `${name} seed ${seed}: under 70 px on a phone`);
+        // ...and stays a size the round's budgets were made for (5.5): no
+        // more than 16 ops to draw at 240 ms an op.
+        assert.ok(timeStroke(placed[0].points, SPEEDS.mess).durationMs <= 3400, `${name} seed ${seed}: ${timeStroke(placed[0].points, SPEEDS.mess).durationMs} ms`);
       }
     }
   }
+  assert.deepEqual(MESS_BOX, { minW: 400, maxW: 480, minH: 300, maxH: 360 });
 });
 
 test("timeStroke paces a stroke like a hand", () => {
