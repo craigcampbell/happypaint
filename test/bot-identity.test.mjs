@@ -82,6 +82,11 @@ test("names that read like a bot's are reserved", () => {
     "Cool B0t", "R0B0T5", "Momo B07", "DRAWESOME!",
     // Full-width letters, accents, invisible characters and look-alike letters.
     "\uff42\uff4f\uff54", "b\u00f3t", "b\u200bot", "bo\u200dt", "b\u043et", "\u0432\u043e\u0442",
+    // The robot face, small capitals, letters with a stroke, more look-alike digits and sign letters.
+    "Pip \u{1f916}", "\u{1f916}", "Mia\u{1f916}",
+    "\u1d18\u026a\u1d18 \u1d1b\u029c\u1d07 \u0299\u1d0f\u1d1b", "\u0299\u1d0f\u1d1b", "\u0280\u1d0f\u0299\u1d0f\u1d1b Rita",
+    "Pip the b\u00f8t", "B\u00d8T", "Pip the 6ot", "Pip the 8ot", "Zed the 607", "bo+", "b\u04e9t", "\u0180o\u0167",
+    "\u{1f171}\u{1f17e}\u{1f163}", "\u{1f1e7}\u{1f1f4}\u{1f1f9}",
   ];
   for (const name of reserved) {
     assert.equal(isReservedBotName(name), true, `${JSON.stringify(name)} should be reserved`);
@@ -95,6 +100,7 @@ test("ordinary names are not reserved", () => {
     // The other characters' plain names, and everyday names near the words.
     "Momo", "Zed", "Mia", "Neon Fox", "Bottle", "Robota", "Sabot", "Roberta", "Bo", "Bob", "Bob07", "TALBOT",
     "Paint Fan", "Messy Mia", "Draw Some", "Awesome Sam", "Rob", "Otto", "Tobi", "Ziggy 3000", "Zo\u00eb", "\u041c\u0438\u0448\u0430",
+    "Bj\u00f8rn", "S\u00f8ren", "Mia 68", "Sam 2006", "Tom+Mia", "Abb\u00f8t", "\u1d0d\u026a\u1d00", "Rob 8", "Fox \u{1f98a}", "Kai \u{1f1ef}\u{1f1f5}",
     "", "   ",
   ];
   for (const name of fine) {
