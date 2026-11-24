@@ -337,7 +337,8 @@ button.rb-toggle.is-on { background: #16654a; color: #ffffff; }
 .rb-panel-wide { width: 100%; min-height: 46px; }
 .rb-game { display: grid; gap: 6px; padding-top: 4px; border-top: 1px dashed #c3cdd7; }
 .rb-game > .rb-panel-wide { margin-top: 8px; }
-.rb-fresh { min-height: 40px; margin-top: 6px; }
+/* A finger-sized target, like the same link on the end card. */
+.rb-fresh { min-height: 46px; margin-top: 6px; }
 .rb-panel button:focus-visible,
 .rb-panel a:focus-visible,
 .rb-card button:focus-visible,
