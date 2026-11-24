@@ -6,13 +6,18 @@
 // DATA_DIR and every paid or outside service switched off
 // (test/harness/botsServer.mjs). Never point this at a live site.
 //
-// The items are numbered as in the feature's test plan. The round itself
-// (items 1 to 13 and 15 to 20) arrives with server/messyBots.js; item 14 is
-// here already, without its end-of-round part.
+// The items are numbered as in the feature's test plan: the round (1 to 9 and
+// 16 to 20) and moderation (14). The "Play Messy Bots" entry point (10 to 13)
+// and the Wall label (15) arrive with their own steps.
+//
+// The test servers run their bots 25 times faster than a real one, with a
+// 150 ms countdown, a 2.5 s round and a 600 ms result (botsServer.mjs); a
+// test that has to act inside a round asks for a longer one.
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import test from "node:test";
 
-import { brushSettings } from "../server/botDoodles.js";
+import { MESS_INKS, brushSettings } from "../server/botDoodles.js";
 import { adminFetch, freshCode, joinRoom, roster, sleep, startServer, watchRoom } from "./harness/botsServer.mjs";
 import { SimClient } from "./harness/client.mjs";
 
@@ -38,6 +43,743 @@ async function doodleOn(host) {
 function personOp(strokeId, points, seed = 1) {
   return { kind: "draw", strokeId, end: true, points, settings: brushSettings("marker", "#225577", 12, seed) };
 }
+
+// ---- The round ----------------------------------------------------------------------
+
+const PAGE = { w: 4000, h: 2500 };
+const FAST_OPS = { OP_RATE_PER_SEC: "5000", OP_RATE_BURST: "5000" };
+const RUBBER = { brush: "eraser", color: "#000000", size: 120, opacity: 1, variation: 0, seed: 3 };
+const ENGINE_COMPLAINT = /\[(room-bots|messy-bots)\]/; // what the engine writes when something goes wrong
+const isGameOp = (op) => /^bot:(pip|fern|momo|zed):messy$/.test(String(op.userId));
+const isMessOp = (op) => isGameOp(op) && op.settings.brush !== "eraser";
+const opsOf = (client) => client.all("op").map((message) => message.op);
+
+function rubOp(strokeId, points, end = true) {
+  const op = { kind: "draw", strokeId, points: points.map((point) => ({ x: point.x, y: point.y, pressure: 0.5 })), settings: RUBBER };
+  if (end) op.end = true;
+  return op;
+}
+
+function shortLine(x, y, length = 40) {
+  return [{ x, y, pressure: 0.5 }, { x: x + length / 2, y: y + 6, pressure: 0.5 }, { x: x + length, y, pressure: 0.5 }];
+}
+
+// The round as a client has heard it so far: every non-empty messy_state.
+function roundStates(client) {
+  return client.all("messy_state").map((message) => message.messy).filter(Boolean);
+}
+
+// Wait for the round to reach a phase, looking only at messages from index `after` on.
+async function waitPhase(client, phase, { timeoutMs = 15_000, after = 0 } = {}) {
+  const message = await client.waitFor(
+    (entry) => entry.type === "messy_state" && Boolean(entry.messy) && entry.messy.phase === phase && client.messages.indexOf(entry) >= after,
+    { timeoutMs, label: `the round to reach "${phase}"` },
+  );
+  return message.messy;
+}
+
+// The newest progress a client holds: a messy_state or a messy_tick.
+function progressOf(client) {
+  for (let i = client.messages.length - 1; i >= 0; i -= 1) {
+    const message = client.messages[i];
+    if (message.type === "messy_tick") return message;
+    if (message.type === "messy_state" && message.messy) return message.messy;
+  }
+  return null;
+}
+
+function scoreOf(client, id = client.connected.userId) {
+  const progress = progressOf(client);
+  const row = progress ? progress.scores.find((entry) => entry.id === id) : null;
+  return row ? row.count : 0;
+}
+
+// Mess strokes a client has seen finished: [{ strokeId, points }].
+function finishedMess(client) {
+  const strokes = new Map();
+  for (const op of opsOf(client).filter(isMessOp)) {
+    if (!strokes.has(op.strokeId)) strokes.set(op.strokeId, { strokeId: op.strokeId, points: [], end: false });
+    const stroke = strokes.get(op.strokeId);
+    stroke.points.push(...op.points);
+    if (op.end) stroke.end = true;
+  }
+  return [...strokes.values()].filter((stroke) => stroke.end && stroke.points.length >= 20);
+}
+
+// The history a fresh joiner is given.
+async function historyOf(server, clients, room, name = "joiner") {
+  const joiner = await joinRoom(server, clients, room, { name });
+  const ops = joiner.last("history").ops;
+  await joiner.close();
+  return ops;
+}
+
+async function untilClosed(child) {
+  if (child.exitCode == null && child.signalCode == null) await once(child, "exit");
+}
+
+test("1. Phases: countdown, playing, sweeping, done; two bots make mess in mess colours inside a square play area", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    assert.equal((await host.waitFor((message) => message.type === "bots_state", { label: "bots_state at join" })).canPlay, true);
+    host.sendBots("messy_start");
+    const done = await waitPhase(host, "done");
+    const states = roundStates(host);
+    const phases = states.map((state) => state.phase).filter((phase, index, list) => phase !== list[index - 1]);
+    assert.deepEqual(phases, ["countdown", "playing", "sweeping", "done"]);
+    assert.equal(new Set(states.map((state) => state.roundId)).size, 1);
+    assert.match(done.roundId, /^mb[0-9a-z]+$/);
+    assert.equal(done.startedBy, host.connected.userName);
+    for (const state of states) {
+      assert.equal(Number.isInteger(state.msLeft) && state.msLeft >= 0 && state.msLeft <= state.totalMs, true, "msLeft is time left in the phase, never a clock time");
+    }
+    assert.deepEqual([states[0].msLeft, states[0].totalMs], [150, 150]);
+    const playing = states.find((state) => state.phase === "playing");
+    assert.deepEqual([playing.msLeft, playing.totalMs], [2500, 2500]);
+
+    // The play area: a square of at most 1600 px, inside the page.
+    const { area } = playing;
+    assert.ok(area.w === area.h && area.w <= 1600 && area.w >= 1000, JSON.stringify(area));
+    assert.ok(area.x >= 0 && area.y >= 0 && area.x + area.w <= PAGE.w && area.y + area.h <= PAGE.h);
+    assert.deepEqual(area, { x: 1200, y: 450, w: 1600, h: 1600 }, "on an empty page: the middle");
+
+    // The round's bots: labelled, under game ids, in the bots roster and nowhere else.
+    const cast = host.all("bots_state").find((message) => message.bots.length === 3).bots;
+    assert.deepEqual(cast.map((bot) => bot.role).sort(), ["helper", "messy", "messy"]);
+    for (const bot of cast) {
+      assert.match(bot.id, /^bot:(pip|fern|momo|zed):messy$/);
+      assert.match(bot.name, / the bot$/);
+    }
+    assert.equal(roster(host).length, 1, "the roster of people is people");
+    assert.equal(roster(host).some((user) => String(user.id).startsWith("bot:")), false);
+
+    // The mess: ordinary draw ops by exactly two of them, in mess colours, inside the area.
+    const mess = opsOf(host).filter(isMessOp);
+    assert.ok(mess.length > 10, `${mess.length} mess ops`);
+    assert.deepEqual([...new Set(mess.map((op) => op.userId))].sort(), cast.filter((bot) => bot.role === "messy").map((bot) => bot.id).sort());
+    for (const op of mess) {
+      assert.ok(MESS_INKS.includes(op.settings.color), op.settings.color);
+      assert.equal(op.kind, "draw");
+      assert.equal(op.settings.v, 3);
+      assert.equal(Number.isInteger(op.settings.seed), true);
+      assert.equal(typeof op.layerId, "string");
+      for (const point of op.points) {
+        assert.ok(point.x >= area.x && point.x <= area.x + area.w && point.y >= area.y && point.y <= area.y + area.h);
+      }
+    }
+    assert.equal(opsOf(host).every((op) => isGameOp(op)), true, "nobody else drew");
+    assert.ok(host.all("cursor").length > 0);
+    for (const cursor of host.all("cursor")) assert.match(cursor.name, / the bot$/);
+
+    // The result. Nobody rubbed anything out, so the helper's 45% is all that was cleaned: a loss.
+    assert.ok(done.spots.total > 100, `${done.spots.total} spots`);
+    assert.ok(done.spots.left > 0 && done.spots.left < done.spots.total);
+    assert.deepEqual(done.result, { outcome: "loss", reason: null, cleanedPct: Math.round(100 * (1 - done.spots.left / done.spots.total)), drops: 1, reload: true });
+    assert.deepEqual(done.scores.map((row) => [row.id, row.count > 0, row.bot === true]), [[host.connected.userId, false, false], [cast.find((bot) => bot.role === "helper").id, true, true]]);
+
+    // The page comes back empty, the bots leave, and the result comes down.
+    const doneAt = host.messages.findIndex((message) => message.type === "messy_state" && message.messy && message.messy.phase === "done");
+    const reload = await host.waitFor((message) => message.type === "history" && host.messages.indexOf(message) > doneAt, { timeoutMs: 6000, label: "the reload, after the result" });
+    assert.deepEqual(reload.ops, []);
+    assert.equal(host.all("history").length, 2, "one picture at the join, one at the end of the round");
+    assert.deepEqual(host.last("bots_state").bots, []);
+    await host.waitFor((message) => message.type === "messy_state" && message.messy === null, { timeoutMs: 4000, label: "the result coming down" });
+    assert.deepEqual(await historyOf(server, clients, host.room), []);
+    // Never counted as people anywhere.
+    const health = await (await fetch(`${server.base}/healthz`)).json();
+    assert.equal(health.online.painting, 1);
+    assert.equal(ENGINE_COMPLAINT.test(server.output()), false, "the engine logged no error");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("2. Scoring: rubbing the mess out with the eraser lowers the mess left and raises your count; a marker scores nothing", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "9000", ...FAST_OPS });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 2, { timeoutMs: 8000, label: "two finished scribbles" });
+    const [first, second] = finishedMess(host);
+
+    // A marker along a scribble: paint. A second later the count is still nought.
+    host.sendOp(personOp("paint-over", first.points.slice(0, 40)));
+    await sleep(1100);
+    assert.equal(scoreOf(host), 0);
+
+    // The eraser along the other scribble, in three ops of one stroke.
+    const before = progressOf(host);
+    const third = Math.ceil(second.points.length / 3);
+    host.sendOp(rubOp("rub", second.points.slice(0, third), false));
+    host.sendOp(rubOp("rub", second.points.slice(third, third * 2), false));
+    host.sendOp(rubOp("rub", second.points.slice(third * 2), true));
+    await host.waitFor(() => scoreOf(host) > 0, { timeoutMs: 4000, label: "the count to rise" });
+    await sleep(700);
+    const after = progressOf(host);
+    const mine = scoreOf(host);
+    assert.ok(mine >= 20, `${mine} spots for a whole scribble`);
+    assert.ok(after.spots.total - after.spots.left >= (before.spots.total - before.spots.left) + mine, "the mess left fell by at least what was rubbed out");
+    // Progress comes as messy_tick messages between the phase changes, two a second at most.
+    const ticks = host.all("messy_tick");
+    assert.ok(ticks.length >= 2);
+    assert.deepEqual(Object.keys(ticks[0]).sort(), ["msLeft", "roundId", "scores", "spots", "type"]);
+    const playedFor = 9000 - ticks.at(-1).msLeft;
+    assert.ok(ticks.length <= playedFor / 500 + 2, `${ticks.length} ticks in ${playedFor} ms`);
+    // Rubbing the same line again scores nothing more.
+    host.sendOp(rubOp("rub-again", second.points.slice(0, third)));
+    await sleep(900);
+    assert.equal(scoreOf(host), mine);
+    host.sendBots("messy_stop");
+    const done = await waitPhase(host, "done");
+    assert.equal(done.scores.find((row) => row.id === host.connected.userId).count, mine);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("3. Helper: alone, the helper rubs out some of the mess but never more than 45% of it; with five people it rubs out none", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const solo = await joinRoom(server, clients, freshCode("MB"), { name: "solo" });
+    solo.sendBots("messy_start");
+    const alone = await waitPhase(solo, "done");
+    const helperAlone = alone.scores.find((row) => row.bot === true);
+    assert.deepEqual([helperAlone.role, / the bot$/.test(helperAlone.name)], ["helper", true]);
+    assert.ok(helperAlone.count > 0, "the helper helped");
+    assert.ok(helperAlone.count <= 0.45 * alone.spots.total, `${helperAlone.count} of ${alone.spots.total}`);
+    // During the round too: the helper is never ahead of its share.
+    for (const tick of solo.all("messy_tick")) {
+      assert.ok(tick.scores.find((row) => row.bot === true).count <= 0.45 * tick.spots.total);
+    }
+
+    const room = freshCode("MB");
+    const five = [];
+    for (let i = 0; i < 5; i += 1) five.push(await joinRoom(server, clients, room, { name: `p${i}`, userKey: `messy-device-${i}-key` }));
+    five[0].sendBots("messy_start");
+    const crowd = await waitPhase(five[0], "done");
+    assert.ok(crowd.spots.total > 100);
+    assert.equal(crowd.scores.find((row) => row.bot === true).count, 0, "five people need no helper");
+    assert.equal(crowd.scores.length, 6, "five people and the helper");
+    assert.equal(crowd.spots.left, crowd.spots.total, "nobody rubbed anything out");
+    assert.deepEqual([crowd.result.outcome, crowd.result.drops], ["loss", 1]);
+    assert.equal(opsOf(five[1]).filter((op) => isGameOp(op) && op.settings.brush === "eraser").length > 0, true, "the bots still sweep up at the end");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("4. Removal: after a round the room holds what was there before and what people painted, no bot op and no eraser stroke of the round", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "6000", ...FAST_OPS });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    // A: a picture from before the round, in a corner of the page.
+    for (let i = 0; i < 4; i += 1) host.sendOp(personOp(`before-${i}`, shortLine(200, 200 + i * 60, 300), i + 1));
+    await member.waitFor(() => opsOf(member).filter((op) => /^before-/.test(op.strokeId)).length === 4, { label: "the picture from before" });
+
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 1, { timeoutMs: 8000, label: "a finished scribble" });
+    const [scribble] = finishedMess(host);
+    // B: paint. E: eraser strokes, over the mess and over the old picture.
+    member.sendOp(personOp("painted-in-round", shortLine(300, 2200, 400), 9));
+    host.sendOp(rubOp("rub-mess", scribble.points.slice(0, 40)));
+    member.sendOp(rubOp("rub-old-picture", shortLine(200, 200, 300)));
+    // One eraser stroke is still going when the round ends.
+    host.sendOp(rubOp("rub-open", scribble.points.slice(40, 60), false));
+    await member.waitFor((message) => message.type === "op" && message.op.strokeId === "rub-open", { label: "the open eraser stroke" });
+    await host.waitFor(() => scoreOf(host) > 0, { timeoutMs: 4000, label: "the rub to count" });
+
+    const mark = { host: host.messages.length, member: member.messages.length };
+    host.sendBots("messy_stop");
+    const done = await waitPhase(host, "done");
+    assert.deepEqual([done.result.outcome, done.result.reason, done.result.reload], ["stopped", "host", true]);
+    // Its last ops arrive after the end: they belong to a stroke the round took out.
+    host.sendOp(rubOp("rub-open", scribble.points.slice(60, 80), false));
+    host.sendOp(rubOp("rub-open", scribble.points.slice(80, 90), true));
+
+    // Both members get the room again, after the result.
+    for (const [client, from] of [[host, mark.host], [member, mark.member]]) {
+      const reload = await client.waitFor((message) => message.type === "history" && client.messages.indexOf(message) >= from, { timeoutMs: 6000, label: "the reload" });
+      const result = client.messages.find((message, index) => index >= from && message.type === "messy_state" && message.messy && message.messy.phase === "done");
+      assert.ok(client.messages.indexOf(result) < client.messages.indexOf(reload), "the result first, then the picture");
+      assert.deepEqual(reload.ops.map((op) => op.strokeId), ["before-0", "before-1", "before-2", "before-3", "painted-in-round"]);
+      assert.equal(reload.ops.some((op) => String(op.userId).startsWith("bot:")), false);
+    }
+    await sleep(400);
+    assert.equal(opsOf(member).some((op, index) => op.strokeId === "rub-open" && member.messages.indexOf(member.all("op")[index]) >= mark.member), false, "the tail of the round's eraser stroke is relayed to nobody");
+    // A new joiner's history is the same.
+    const fresh = await historyOf(server, clients, host.room);
+    assert.deepEqual(fresh.map((op) => op.strokeId), ["before-0", "before-1", "before-2", "before-3", "painted-in-round"]);
+    assert.deepEqual(fresh.map((op) => op.opId), host.last("history").ops.map((op) => op.opId));
+    // A stroke begun after the round is an ordinary stroke again.
+    host.sendOp(rubOp("rub-after", shortLine(200, 320, 100)));
+    await member.waitFor((message) => message.type === "op" && message.op.strokeId === "rub-after", { label: "an eraser stroke after the round" });
+    assert.equal(ENGINE_COMPLAINT.test(server.output()), false, "the engine logged no error");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("5. Joining mid-round: the joiner is told the round is on, and their picture holds the mess", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "6000" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 1, { timeoutMs: 8000, label: "a finished scribble" });
+    const joiner = await joinRoom(server, clients, host.room, { name: "joiner" });
+    const told = (await joiner.waitFor((message) => message.type === "messy_state", { label: "the joiner's messy_state" })).messy;
+    assert.equal(told.phase, "playing");
+    assert.equal(told.roundId, roundStates(host)[0].roundId);
+    assert.ok(told.msLeft > 0 && told.msLeft < 6000);
+    assert.ok(joiner.last("history").ops.filter(isMessOp).length > 0, "the history holds the mess");
+    assert.equal((await joiner.waitFor((message) => message.type === "bots_state", { label: "the joiner's bots_state" })).bots.length, 3);
+    assert.equal(roster(joiner).length, 2);
+    // Both see the round out, and both get a clean page back.
+    const mark = joiner.messages.length;
+    await waitPhase(joiner, "done", { after: mark });
+    const reload = await joiner.waitFor((message) => message.type === "history" && joiner.messages.indexOf(message) >= mark, { timeoutMs: 6000, label: "the joiner's reload" });
+    assert.deepEqual(reload.ops, []);
+    // Someone who arrives after the end sees the result with nothing to reload, and no reward.
+    const late = await joinRoom(server, clients, host.room, { name: "late" });
+    const result = (await late.waitFor((message) => message.type === "messy_state", { label: "the late joiner's messy_state" })).messy;
+    assert.deepEqual([result.phase, result.result.reload, result.result.drops], ["done", false, 0]);
+    assert.deepEqual(late.last("history").ops, []);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("6. Refusals: who may start a round, and when", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "4000" });
+  const clients = [];
+  const refusal = async (client, action = "messy_start") => {
+    const from = client.messages.length;
+    client.sendBots(action);
+    return (await client.waitFor((message) => message.type === "bots_denied" && client.messages.indexOf(message) >= from, { label: `a refusal of ${action}` })).reason;
+  };
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    assert.equal(await refusal(member), "not_host");
+    // A public room: played in private rooms.
+    const visitor = await joinRoom(server, clients, "DOODLE", { name: "visitor" });
+    assert.equal(await refusal(visitor), "not_private");
+    // A locked room.
+    const locker = await joinRoom(server, clients, freshCode("MB"), { name: "locker" });
+    locker.send({ type: "lock" });
+    await locker.waitFor((message) => message.type === "room_state" && message.locked === true, { label: "the lock" });
+    assert.equal(await refusal(locker), "locked");
+    // While a member's wipe countdown runs.
+    member.send({ type: "wipe_request" });
+    const wipe = await host.waitFor((message) => message.type === "wipe_req" && Boolean(message.req), { label: "the wipe countdown" });
+    assert.equal(await refusal(host), "busy");
+    member.send({ type: "wipe_cancel", id: wipe.req.id });
+    await host.waitFor((message) => message.type === "wipe_req" && Boolean(message.ended), { label: "the countdown called off" });
+
+    // The host starts a round; a second start is refused while it runs.
+    host.sendBots("messy_start");
+    await waitPhase(host, "countdown");
+    assert.equal(await refusal(host), "busy");
+    await waitPhase(host, "playing");
+    assert.equal(await refusal(host), "busy");
+    assert.equal(await refusal(member), "not_host");
+    assert.equal(await refusal(member, "messy_stop"), "not_host");
+    // Straight after a round: a breather.
+    host.sendBots("messy_stop");
+    await waitPhase(host, "done");
+    assert.equal(await refusal(host), "cooldown");
+    await sleep(5200);
+    const mark = host.messages.length;
+    host.sendBots("messy_start");
+    assert.equal((await waitPhase(host, "countdown", { after: mark })).phase, "countdown", "play again after five seconds");
+    host.sendBots("messy_stop");
+    await waitPhase(host, "done", { after: mark });
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+  // A picture too big for the reload at the end.
+  const small = await startServer({ MESSY_MAX_ROOM_OPS: "5" });
+  const others = [];
+  try {
+    const host = await joinRoom(small, others, freshCode("MB"), { name: "host" });
+    const watcher = await joinRoom(small, others, host.room, { name: "watcher" });
+    for (let i = 0; i < 6; i += 1) host.sendOp(personOp(`s${i}`, shortLine(200, 200 + i * 40, 200), i + 1));
+    await watcher.waitFor(() => opsOf(watcher).length === 6, { label: "six ops" });
+    host.sendBots("messy_start");
+    assert.deepEqual(await host.waitFor((message) => message.type === "bots_denied", { label: "too big" }), { type: "bots_denied", action: "messy_start", reason: "too_big" });
+    host.sendBots("state");
+    const state = await host.waitFor(fromNow(host, (message) => message.type === "bots_state"), { label: "the state" });
+    assert.deepEqual([state.canPlay, state.playWhy], [false, "too_big"]);
+  } finally {
+    await Promise.all(others.map((client) => client.close()));
+    await small.stop();
+  }
+});
+
+test("7. Clear in a round: the round stops as 'changed', and an undo-clear brings back no mess and no eraser stroke of the round", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "6000", ...FAST_OPS });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    host.sendOp(personOp("before", shortLine(200, 200, 300)));
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 1, { timeoutMs: 8000, label: "a finished scribble" });
+    member.sendOp(personOp("painted-in-round", shortLine(300, 2200, 400), 9));
+    member.sendOp(rubOp("rub-old-picture", shortLine(200, 200, 300)));
+    host.sendOp(rubOp("rub-mess", finishedMess(host)[0].points.slice(0, 40)));
+    await host.waitFor((message) => message.type === "op" && message.op.strokeId === "rub-old-picture", { label: "the member's rub" });
+    await sleep(200);
+
+    const mark = host.messages.length;
+    host.send({ type: "clear" });
+    const done = await waitPhase(host, "done", { after: mark });
+    assert.deepEqual([done.result.outcome, done.result.reason, done.result.drops], ["stopped", "changed", 0]);
+    assert.equal(done.result.reload, false, "a cleared room holds nothing of the round: no second reload");
+    await sleep(300);
+    assert.equal(host.messages.slice(mark).some((message) => message.type === "history"), false);
+    assert.equal(member.messages.some((message) => message.type === "clear"), true);
+    assert.deepEqual(await historyOf(server, clients, host.room), []);
+
+    // Bring it back: the picture from before and what was painted, nothing of the round.
+    host.send({ type: "undo_clear" });
+    const restored = await host.waitFor((message) => message.type === "history" && host.messages.indexOf(message) >= mark, { timeoutMs: 6000, label: "the restored picture" });
+    assert.deepEqual(restored.ops.map((op) => op.strokeId), ["before", "painted-in-round"]);
+    assert.equal(restored.ops.some((op) => String(op.userId).startsWith("bot:")), false);
+    assert.deepEqual((await historyOf(server, clients, host.room)).map((op) => op.strokeId), ["before", "painted-in-round"]);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("8, 9. Stop and wipe requests: the host stops a round; a member's wipe request is refused while one runs", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "6000" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "countdown");
+    // 9. From the first moment of the countdown to the end of the sweep.
+    member.send({ type: "wipe_request" });
+    assert.deepEqual(await member.waitFor((message) => message.type === "wipe_req_denied", { label: "the refusal" }), { type: "wipe_req_denied", reason: "game" });
+    await waitPhase(host, "playing");
+    await host.waitFor(() => opsOf(host).filter(isMessOp).length >= 5, { timeoutMs: 8000, label: "mess" });
+    member.send({ type: "wipe_request" });
+    await member.waitFor(() => member.all("wipe_req_denied").length === 2, { label: "the second refusal" });
+    assert.equal(member.last("wipe_req_denied").reason, "game");
+    assert.equal(host.all("wipe_req").length, 0, "no countdown was started");
+
+    // 8. messy_stop.
+    const mark = host.messages.length;
+    host.sendBots("messy_stop");
+    const done = await waitPhase(host, "done", { after: mark });
+    assert.deepEqual([done.result.outcome, done.result.reason, done.result.drops, done.result.reload], ["stopped", "host", 0, true]);
+    const reload = await host.waitFor((message) => message.type === "history" && host.messages.indexOf(message) >= mark, { timeoutMs: 6000, label: "the reload" });
+    assert.deepEqual(reload.ops, []);
+    assert.deepEqual(host.last("bots_state").bots, []);
+    await sleep(300);
+    const settled = opsOf(host).length;
+    await sleep(800);
+    assert.equal(opsOf(host).length, settled, "no bot op after the stop");
+    assert.deepEqual(await historyOf(server, clients, host.room), []);
+    // Once the round is over a wipe can be asked for again.
+    member.send({ type: "wipe_request" });
+    await host.waitFor((message) => message.type === "wipe_req" && Boolean(message.req), { label: "a wipe countdown after the round" });
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("16. Rubbing a scribble in progress: the bot's stroke is finished before the eraser op, and what was rubbed counts", async () => {
+  // Slower bots, so a scribble is still being drawn when the eraser reaches it.
+  const server = await startServer({ BOT_PACE: "4", MESSY_ROUND_MS: "20000", ...FAST_OPS });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const witness = await joinRoom(server, clients, host.room, { name: "witness" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    let proven = null;
+    for (let attempt = 0; attempt < 8 && !proven; attempt += 1) {
+      // The next mess stroke, as soon as its first two ops are in.
+      const seen = new Set(opsOf(host).filter(isMessOp).map((op) => op.strokeId));
+      const firstOp = (await host.waitFor((message) => message.type === "op" && isMessOp(message.op) && !seen.has(message.op.strokeId), { timeoutMs: 10_000, label: "a new mess stroke" })).op;
+      await host.waitFor(() => opsOf(host).filter((op) => op.strokeId === firstOp.strokeId).length >= 2, { timeoutMs: 4000, label: "its second op" });
+      const drawn = opsOf(host).filter((op) => op.strokeId === firstOp.strokeId);
+      if (drawn.some((op) => op.end)) continue;
+      const strokeId = `rub-wet-${attempt}`;
+      host.sendOp(rubOp(strokeId, drawn.flatMap((op) => op.points), false));
+      const rubSeen = await witness.waitFor((message) => message.type === "op" && message.op.strokeId === strokeId, { timeoutMs: 4000, label: "the eraser op at the witness" });
+      const ends = witness.all("op").filter((message) => message.op.strokeId === firstOp.strokeId && message.op.end === true);
+      assert.equal(ends.length, 1, "the bot's stroke was finished");
+      assert.ok(witness.messages.indexOf(ends[0]) < witness.messages.indexOf(rubSeen), "and its end op reached the witness before the eraser op");
+      // Closed by the yield (an end op with no points), not by running its course.
+      if (ends[0].op.points.length === 0) proven = { strokeId: firstOp.strokeId, rubOpId: rubSeen.op.opId, endOpId: ends[0].op.opId };
+    }
+    assert.ok(proven, "a scribble was caught while it was still being drawn");
+    assert.ok(proven.endOpId < proven.rubOpId, "stored in that order too");
+    // The mess under the eraser was on everybody's page, so it counts.
+    await host.waitFor(() => scoreOf(host) > 0, { timeoutMs: 4000, label: "the count to rise" });
+    // Nothing more of that scribble is drawn.
+    await sleep(600);
+    const last = witness.all("op").filter((message) => message.op.strokeId === proven.strokeId).at(-1);
+    assert.equal(last.op.end, true);
+    host.sendBots("messy_stop");
+    await waitPhase(host, "done");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("17. A crash in a round: after a kill the room loads without the mess and without the round's eraser strokes", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "20000", ...FAST_OPS });
+  const clients = [];
+  let restarted = null;
+  try {
+    const room = freshCode("MB");
+    const host = await joinRoom(server, clients, room, { name: "host" });
+    const member = await joinRoom(server, clients, room, { name: "member" });
+    for (let i = 0; i < 3; i += 1) host.sendOp(personOp(`before-${i}`, shortLine(200, 200 + i * 60, 300), i + 1));
+    await member.waitFor(() => opsOf(member).filter((op) => /^before-/.test(op.strokeId)).length === 3, { label: "the picture from before" });
+    // An eraser stroke begun before the round and still going: somebody's real correction.
+    member.sendOp(rubOp("early-rub", shortLine(250, 200, 60), false));
+    await host.waitFor((message) => message.type === "op" && message.op.strokeId === "early-rub", { label: "the early rub" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 2, { timeoutMs: 8000, label: "two finished scribbles" });
+    member.sendOp(rubOp("early-rub", shortLine(310, 200, 60), true));
+    member.sendOp(personOp("painted-in-round", shortLine(300, 2200, 400), 9));
+    host.sendOp(rubOp("rub-mess", finishedMess(host)[0].points.slice(0, 40)));
+    member.sendOp(rubOp("rub-old-picture", shortLine(200, 260, 300)));
+    await host.waitFor((message) => message.type === "op" && message.op.strokeId === "rub-old-picture", { label: "the round's rubs" });
+    await member.waitFor(() => opsOf(member).filter(isMessOp).length > 10, { timeoutMs: 8000, label: "a good deal of mess" });
+    // The op log is written every two and a half seconds.
+    await sleep(3200);
+    assert.equal(progressOf(host).phase || "playing", "playing", "the round is still on when the server dies");
+
+    server.child.kill("SIGKILL");
+    await untilClosed(server.child);
+    restarted = await startServer({}, { dataDir: server.dataDir });
+    const again = [];
+    try {
+      const history = await historyOf(restarted, again, room);
+      assert.deepEqual(history.map((op) => op.strokeId), ["before-0", "before-1", "before-2", "early-rub", "early-rub", "painted-in-round"]);
+      assert.equal(history.some((op) => String(op.userId).startsWith("bot:")), false);
+      // No round is on, and one can be started.
+      const back = await joinRoom(restarted, again, room, { name: "back" });
+      assert.equal(back.all("messy_state").length, 0);
+      assert.equal((await back.waitFor((message) => message.type === "bots_state", { label: "bots_state" })).bots.length, 0);
+    } finally {
+      await Promise.all(again.map((client) => client.close()));
+    }
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    if (restarted) await restarted.stop();
+    else await server.stop();
+  }
+});
+
+test("A graceful restart in a round: the round's ops are out of the history before the final save, and the server exits cleanly", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "20000", ...FAST_OPS });
+  const clients = [];
+  let restarted = null;
+  try {
+    const room = freshCode("MB");
+    const host = await joinRoom(server, clients, room, { name: "host" });
+    const member = await joinRoom(server, clients, room, { name: "member" });
+    for (let i = 0; i < 3; i += 1) host.sendOp(personOp(`before-${i}`, shortLine(200, 200 + i * 60, 300), i + 1));
+    await member.waitFor(() => opsOf(member).filter((op) => /^before-/.test(op.strokeId)).length === 3, { label: "the picture from before" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => finishedMess(host).length >= 2, { timeoutMs: 8000, label: "two finished scribbles" });
+    member.sendOp(personOp("painted-in-round", shortLine(300, 2200, 400), 9));
+    member.sendOp(rubOp("rub-old-picture", shortLine(200, 260, 300)));
+    host.sendOp(rubOp("rub-mess", finishedMess(host)[0].points.slice(0, 40)));
+    await host.waitFor((message) => message.type === "op" && message.op.strokeId === "rub-old-picture", { label: "the round's rubs" });
+    // Stop the server while a mess stroke is being drawn.
+    await host.waitFor(() => {
+      const last = opsOf(host).filter(isMessOp).at(-1);
+      return Boolean(last) && !last.end;
+    }, { timeoutMs: 8000, label: "an open mess stroke" });
+    const startedAt = Date.now();
+    const exitCode = await server.stop({ keep: true });
+    assert.equal(exitCode, 0);
+    assert.ok(Date.now() - startedAt < 8000, `shutdown took ${Date.now() - startedAt} ms`);
+
+    restarted = await startServer({}, { dataDir: server.dataDir });
+    const again = [];
+    try {
+      const history = await historyOf(restarted, again, room);
+      assert.deepEqual(history.map((op) => op.strokeId), ["before-0", "before-1", "before-2", "painted-in-round"]);
+      assert.equal(history.some((op) => String(op.userId).startsWith("bot:")), false);
+    } finally {
+      await Promise.all(again.map((client) => client.close()));
+    }
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    if (restarted) await restarted.stop();
+    else await server.stop();
+  }
+});
+
+test("18. Reconnect keeps the count: the spots belong to the person, the row's id to their new session", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "12000", ...FAST_OPS });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const guest = await joinRoom(server, clients, host.room, { name: "guest", userKey: "reconnect-device-key-1" });
+    host.sendBots("messy_start");
+    await waitPhase(guest, "playing");
+    await guest.waitFor(() => finishedMess(guest).length >= 1, { timeoutMs: 8000, label: "a finished scribble" });
+    guest.sendOp(rubOp("rub", finishedMess(guest)[0].points));
+    await guest.waitFor(() => scoreOf(guest) > 0, { timeoutMs: 4000, label: "the count to rise" });
+    await sleep(700);
+    const count = scoreOf(guest);
+    const oldId = guest.connected.userId;
+
+    await guest.close();
+    await host.waitFor((message) => message.type === "userLeft", { label: "the guest leaving" });
+    await sleep(700);
+    const gone = progressOf(host).scores.find((row) => row.count === count && !row.bot);
+    assert.equal(gone.id, null, "a person who has left keeps the row, with no id");
+
+    const back = await joinRoom(server, clients, host.room, { name: "guest again", userKey: "reconnect-device-key-1" });
+    const told = (await back.waitFor((message) => message.type === "messy_state", { label: "the round at rejoin" })).messy;
+    assert.equal(told.phase, "playing");
+    const row = told.scores.find((entry) => entry.id === back.connected.userId);
+    assert.ok(row, "the row carries the new session id");
+    assert.equal(row.count, count);
+    assert.notEqual(back.connected.userId, oldId);
+    assert.equal(told.scores.filter((entry) => !entry.bot).length, 2, "one row per person, not per socket");
+    host.sendBots("messy_stop");
+    await waitPhase(host, "done");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("19. A round never trims the room: 256 ops before the cap it ends as 'full', and the oldest op is still there", async () => {
+  const server = await startServer({ MAX_HISTORY: "700", MESSY_ROUND_MS: "20000", ...FAST_OPS });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const witness = await joinRoom(server, clients, host.room, { name: "witness" });
+    for (let i = 0; i < 100; i += 1) host.sendOp(personOp(`before-${i}`, shortLine(100 + (i % 10) * 60, 100 + Math.floor(i / 10) * 30, 40), i + 1));
+    await witness.waitFor(() => opsOf(witness).length === 100, { timeoutMs: 6000, label: "a hundred ops" });
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    // Scripted eraser strokes, far from the play area, until the round calls it.
+    let sent = 0;
+    while (!roundStates(host).some((state) => state.phase === "done") && sent < 600) {
+      for (let i = 0; i < 20; i += 1) {
+        host.sendOp(rubOp(`e-${sent}`, shortLine(3600, 2300, 40)));
+        sent += 1;
+      }
+      await sleep(40);
+    }
+    const done = await waitPhase(host, "done");
+    assert.deepEqual([done.result.outcome, done.result.reason, done.result.reload], ["stopped", "full", true]);
+    await sleep(500);
+    // Everything of the round is gone again; nothing from before it was trimmed.
+    const history = await historyOf(server, clients, host.room);
+    assert.equal(history[0].strokeId, "before-0", "the first pre-round op is still the first op");
+    assert.deepEqual(history.slice(0, 100).map((op) => op.strokeId), Array.from({ length: 100 }, (_, i) => `before-${i}`));
+    assert.equal(history.some((op) => String(op.userId).startsWith("bot:")), false);
+    // What is left besides is only what was sent after the round had ended.
+    assert.ok(history.length < 100 + sent - 150, `${history.length} ops left of ${100 + sent}`);
+    const people = opsOf(witness).filter((op) => /^e-/.test(op.strokeId)).length;
+    const bots = opsOf(witness).filter(isGameOp).length;
+    assert.ok(100 + people + bots >= 444, "the room did reach 256 ops from its cap");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("20. Animation switched on mid-round: the round stops as 'changed', and the members get a resync, not a history frame", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "6000" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    host.sendBots("messy_start");
+    await waitPhase(member, "playing");
+    await member.waitFor(() => opsOf(member).filter(isMessOp).length >= 5, { timeoutMs: 8000, label: "mess" });
+    const mark = member.messages.length;
+    host.send({ type: "set_animation", enabled: true });
+    const done = await waitPhase(member, "done", { after: mark });
+    assert.deepEqual([done.result.outcome, done.result.reason, done.result.reload], ["stopped", "changed", true]);
+    await member.waitFor((message) => message.type === "resync" && member.messages.indexOf(message) >= mark, { timeoutMs: 4000, label: "the resync" });
+    await sleep(300);
+    const since = member.messages.slice(mark).map((message) => message.type);
+    assert.equal(since.includes("history"), false, "scene-paged clients are never sent a whole-room history frame");
+    assert.ok(since.indexOf("messy_state") < since.indexOf("resync"));
+    assert.equal(member.last("bots_state").bots.length, 0);
+    assert.deepEqual([member.last("bots_state").allowed, member.last("bots_state").why], [false, "room_kind"]);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("14. Moderation: at the end of a round a moderator gets the result and the same reload the members do", async () => {
+  const server = await startServer({ MESSY_ROUND_MS: "5000" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    host.sendOp(personOp("before", shortLine(200, 200, 300)));
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing");
+    await host.waitFor(() => opsOf(host).filter(isMessOp).length >= 5, { timeoutMs: 8000, label: "mess" });
+    // A moderator opens the room in the middle of the round: told about the bots and the round.
+    const moderator = await watchRoom(server, clients, host.room);
+    assert.equal((await moderator.waitFor((message) => message.type === "bots_state", { label: "the moderator's bots_state" })).bots.length, 3);
+    assert.equal((await moderator.waitFor((message) => message.type === "messy_state", { label: "the moderator's messy_state" })).messy.phase, "playing");
+    assert.ok(moderator.last("history").ops.some(isMessOp));
+    assert.equal(roster(host).length, 1, "a moderator is not a player");
+    const mark = moderator.messages.length;
+    const done = await waitPhase(moderator, "done", { after: mark });
+    assert.equal(done.result.reload, true);
+    const reload = await moderator.waitFor((message) => message.type === "history" && moderator.messages.indexOf(message) >= mark, { timeoutMs: 6000, label: "the moderator's reload" });
+    assert.deepEqual(reload.ops.map((op) => op.strokeId), ["before"]);
+    assert.equal(done.scores.filter((row) => !row.bot).length, 1);
+    // A moderator sending a bot home stops a round too.
+    await sleep(5200);
+    const again = host.messages.length;
+    host.sendBots("messy_start");
+    await waitPhase(host, "playing", { after: again });
+    const cast = host.last("bots_state").bots;
+    moderator.send({ type: "kick", targetId: cast[0].id });
+    const stopped = await waitPhase(host, "done", { after: again });
+    assert.deepEqual([stopped.result.outcome, stopped.result.reason], ["stopped", "host"]);
+    assert.equal(host.closed, false);
+    assert.equal(host.all("kicked").length, 0);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
 
 test("14. Moderation: a moderator sees the bots and can send them home", async () => {
   const server = await startServer();
