@@ -799,8 +799,8 @@ test("bots_state: a private room's joiner is told bots may come; a public room a
       allowed: true,
       why: null,
       doodle: false,
-      canPlay: false,
-      playWhy: "off",
+      canPlay: true, // Messy Bots can be started in a plain private room
+      playWhy: null,
       invite: false,
       solo: false,
       resting: false,
@@ -847,7 +847,7 @@ test("17. Fresh state on request: a member's state action sees a lock that pushe
     member.sendBots("state");
     await member.waitFor(() => member.all("bots_state").length === 2, { label: "the answer to state" });
     const state = member.last("bots_state");
-    assert.deepEqual([state.allowed, state.why, state.canPlay], [false, "locked", false]);
+    assert.deepEqual([state.allowed, state.why, state.canPlay, state.playWhy], [false, "locked", false, "locked"]);
     assert.equal(host.all("bots_state").length, 1, "the answer goes to the sender only");
 
     // What a member may not start is refused; nonsense is ignored; the socket stays open.
@@ -857,7 +857,7 @@ test("17. Fresh state on request: a member's state action sees a lock that pushe
     await sleep(300);
     assert.equal(member.closed, false);
     assert.equal(member.all("bots_state").length, 2);
-    assert.deepEqual(member.all("bots_denied").map((message) => [message.action, message.reason]), [["doodle_on", "not_host"], ["messy_start", "off"]]);
+    assert.deepEqual(member.all("bots_denied").map((message) => [message.action, message.reason]), [["doodle_on", "not_host"], ["messy_start", "not_host"]]);
 
     // Twelve bots messages a minute per socket, whatever they ask; the thirteenth is refused.
     // Five were sent above, so seven of the next twelve are answered.

@@ -30,6 +30,7 @@ import {
   DOODLES, DOODLE_BOX, DOODLE_MAX_ROT, DOODLE_SPACING, SPEEDS, WANDER_BOX,
   brushSettings, doodleBrush, isSkinLikeHex, placeStrokes, seeded, timeStroke, wanderLine,
 } from './botDoodles.js';
+import { createMessyBots } from './messyBots.js';
 
 // ---- The numbers the engine runs on (spec section 8.1) ---------------------------
 
@@ -678,6 +679,7 @@ function checkPainting(job) {
  *     env,                        test knobs (BOT_TICK_MS, BOT_PACE, ...), or {}
  *     settings,                   () => { publicRoomBots, botsPaused }
  *     appendRoomOp, broadcast, historyCapFor, visibleHistory, persistRoom,
+ *     catchup,                    sendRoomCatchUp(ws, room, 'full'): the reload after a round
  *     recountFrameOps, invalidateRoomSnapshot, isHost, wipePersonKey,
  *     isFeatured, isFlagRoom, inkEnforcedFor, isShuttingDown, rateOk,
  *     now, random, autoStart, buildClock, log    optional, for tests
@@ -713,7 +715,7 @@ export function createRoomBots(deps) {
   const pendingDone = []; // painting callbacks waiting for the next tick
   const hiddenCounts = new WeakMap(); // room -> how many of its ops are hidden
   const ownRate = new Map(); // the fallback limiter's hits, when no rateOk was given
-  // The Messy Bots round (server/messyBots.js) plugs in here in a later step.
+  // The Messy Bots round (server/messyBots.js) plugs in here, at the end of this function.
   const parts = { round: null };
   let timer = null;
   let stopped = false;
@@ -1561,6 +1563,11 @@ export function createRoomBots(deps) {
   function failRoom(room, error) {
     log(`[room-bots] a room's bots were sent home after an error: ${error && error.message ? error.message : error}`);
     try {
+      stopRound(room, 'paused'); // a round is finished properly: its ops leave the history
+    } catch {
+      // The bots still go home below.
+    }
+    try {
       sendBotsAway(room, 'error');
     } catch {
       // Fall through to the plain reset below.
@@ -2116,11 +2123,14 @@ export function createRoomBots(deps) {
     }
     // 1. Bots never outstay the people, or a room that is gone.
     if (room.users.size === 0 || deps.rooms.get(room.code) !== room) {
+      stopRound(room, 'empty');
       quit(room, 'empty');
       return;
     }
-    // 2. A room that changed kind (locked, a sheet, a new layer, ...) loses its bots at once.
+    // 2. A room that changed kind (locked, a sheet, a new layer, ...) loses its
+    //    bots at once, and a round there stops.
     if (botBlockReason(room, blockDeps)) {
+      stopRound(room, 'changed');
       if (run.jobs.length > 0 || room.bots.size > 0) {
         sendBotsAway(room, 'room_kind');
       } else {
@@ -2144,7 +2154,10 @@ export function createRoomBots(deps) {
         advanceJob(room, run, job, now);
       }
     }
-    // 5. The Messy Bots round step goes here (server/messyBots.js, a later step).
+    // 5. A Messy Bots round, when one is on (server/messyBots.js).
+    if (room.messy && parts.round) {
+      parts.round.step(room, run, now);
+    }
     // 6. Doodle mode: who is here, and whose turn it is to draw.
     doodleStep(room, run, now);
     penStep(room, run, now);
@@ -2161,6 +2174,9 @@ export function createRoomBots(deps) {
     flushDone();
     if (stopped || shuttingDown()) {
       return;
+    }
+    if (parts.round) {
+      parts.round.poll(now); // a round's result card comes down when its time is up
     }
     if (paused()) {
       // The admin pause: every bot leaves, in every room, at once.
@@ -2237,6 +2253,10 @@ export function createRoomBots(deps) {
       if (woke) {
         announce(room, user.id); // everyone else hears that the bots are here
       }
+      // A round that is on, or its result while that is still up.
+      if (room.messy && parts.round) {
+        parts.round.onJoin(room, user);
+      }
     });
   }
 
@@ -2246,6 +2266,9 @@ export function createRoomBots(deps) {
       const state = stateOf(room);
       if (state.allowed || state.bots.length > 0) {
         send(ws, state);
+      }
+      if (room.messy && parts.round) {
+        parts.round.onWatcherJoin(ws, room);
       }
     });
   }
@@ -2285,16 +2308,26 @@ export function createRoomBots(deps) {
    * 2. Fold the op into the grid: the cells it touches stop being a bot's.
    * 3. Remember where people are painting right now.
    *
+   * 4. In a Messy Bots round: score an eraser op and note it for removal
+   *    (server/messyBots.js). This comes last, so the op has its final id.
+   *
    * When a bot op was stored first, the person's op is given a fresh op id,
    * so a history always stays in op-id order (the op log, the join cache and
    * moderation all rely on that).
+   *
+   * Returns false for the one kind of op that must not be stored: the tail of
+   * an eraser stroke that belonged to a round which has just ended (the whole
+   * stroke went with the round). Anything else returns undefined.
    */
   function onPeopleOp(room, user, op) {
     const run = room.botRun;
     if (!run) {
-      return;
+      // No bots are at work here. Only a round's result can still be up.
+      return room.messy && parts.round
+        ? guarded(null, () => parts.round.onPeopleOp(room, user, op, clock()))
+        : undefined;
     }
-    guarded(room, () => {
+    return guarded(room, () => {
       const now = clock();
       syncGrid(room, run);
       if (run.jobs.length > 0) {
@@ -2321,7 +2354,7 @@ export function createRoomBots(deps) {
           run.recent.shift();
         }
       }
-      // A round scores an eraser op here (a later step).
+      return room.messy && parts.round ? parts.round.onPeopleOp(room, user, op, now) : undefined;
     });
   }
 
@@ -2493,17 +2526,31 @@ export function createRoomBots(deps) {
   /** The room is being closed and deleted: forget it. Nothing is stored or sent. */
   function dropRoom(room) {
     waiting.delete(room);
+    if (parts.round) {
+      parts.round.drop(room);
+    }
     if (!room.botRun && !(room.bots && room.bots.size > 0)) {
       return;
     }
     guarded(room, () => quit(room, 'room_closed', { store: false, tell: false }));
   }
 
-  /** Shutdown: stop the ticker, close every open stroke, empty every roster. Safe to call twice. */
+  /**
+   * Shutdown: stop the ticker, take every running round's ops out of its
+   * room's history (nothing is sent: the sockets are closing), close every
+   * open stroke, empty every roster. Safe to call twice.
+   */
   function stopAll() {
     if (timer) {
       clearInterval(timer);
       timer = null;
+    }
+    if (parts.round) {
+      try {
+        parts.round.stopAll();
+      } catch (error) {
+        log(`[room-bots] stopAll: ${error && error.message ? error.message : error}`);
+      }
     }
     for (const room of [...active]) {
       try {
@@ -2868,6 +2915,17 @@ export function createRoomBots(deps) {
       next(error);
     });
   }
+
+  // The Messy Bots round runs on this engine's job runner and its one ticker.
+  parts.round = createMessyBots({
+    deps, knobs, pace, clock, rnd, log,
+    send, announce, activate, addBot, removeBot, startJob, endJob, sendBotsAway,
+    peopleIn, visibleCount, botOpsIn,
+    blockReason: (room) => botBlockReason(room, blockDeps),
+    quietUntil: (room) => quiet.get(room) || 0,
+    strained: () => strained,
+    roomsLeft: () => MAX_ACTIVE_ROOMS - active.size,
+  });
 
   if (enabled && deps.autoStart !== false) {
     timer = setInterval(() => tick(clock()), tickMs);

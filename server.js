@@ -133,12 +133,13 @@ const CATCHUP_QUEUE_MAX_BYTES = Number(process.env.CATCHUP_QUEUE_MAX_BYTES || 16
 // socket's send buffer passes the soft limit, DURABLE traffic (ops, history,
 // structure, chat) queues per-socket, bounded; overflow bounces the socket
 // with 1013 so the client resyncs from durable history rather than losing
-// messages silently. EPHEMERAL traffic (cursors, presence pips, hype) may
-// simply drop under backpressure: the next one supersedes it anyway.
+// messages silently. EPHEMERAL traffic (cursors, presence pips, hype, a Messy
+// Bots round's progress ticks) may simply drop under backpressure: the next
+// one supersedes it anyway.
 const WS_SEND_SOFT_LIMIT_BYTES = Number(process.env.WS_SEND_SOFT_LIMIT_BYTES || 1024 * 1024);
 const WS_SEND_QUEUE_MAX_MESSAGES = Number(process.env.WS_SEND_QUEUE_MAX_MESSAGES || 2048);
 const WS_SEND_QUEUE_MAX_BYTES = Number(process.env.WS_SEND_QUEUE_MAX_BYTES || 32 * 1024 * 1024);
-const EPHEMERAL_BROADCAST_TYPES = new Set(['cursor', 'frame_presence', 'hype']);
+const EPHEMERAL_BROADCAST_TYPES = new Set(['cursor', 'frame_presence', 'hype', 'messy_tick']);
 // Per-member scene_fetch token window: normal paging/resync/export bursts fit
 // easily; a scripted socket churning scenes to force rebuilds does not.
 const SCENE_FETCH_MAX = Number(process.env.SCENE_FETCH_MAX || 24);
@@ -3365,6 +3366,7 @@ function wipeRequestBlock(room, user) {
   if (room.code === INKTOBER_ROOM || RETIRED_ROOM_CODES.has(room.code)) return 'protected';
   if (phoneActive(room)) return 'game';
   if (room.gameEnabled && room.game && room.game.phase === 'playing') return 'game';
+  if (roomBots?.roundActive(room)) return 'game'; // a Messy Bots round (server/messyBots.js)
   if (room.animationEnabled) return 'animation'; // flipbooks clear one frame at a time
   if (user.muted) return 'muted';
   const host = isHost(room, user);
@@ -5612,7 +5614,10 @@ wss.on('connection', async (ws, req) => {
         // Paint bots first, and the order is load-bearing: a bot stroke this op
         // reaches into is closed (and stored) BEFORE the op itself, so a
         // person's paint always lands on top of a bot's (server/roomBots.js).
-        roomBots?.onPeopleOp(room, user, op);
+        // The hook answers false for exactly one kind of op, which is then not
+        // stored: the tail of an eraser stroke from a Messy Bots round that has
+        // just ended (the whole stroke was taken out with the round).
+        if (roomBots?.onPeopleOp(room, user, op) === false) break;
         appendRoomOp(roomId, room, op, countKey, id);
         break;
       }

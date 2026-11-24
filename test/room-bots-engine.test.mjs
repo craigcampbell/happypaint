@@ -11,7 +11,7 @@ import {
   createGrid, discIsOwn, markOp, paintRadius, reserveBox,
 } from "../server/botCanvas.js";
 import { BOTS } from "../src/data/bots.js";
-import { brushSettings, seeded } from "../server/botDoodles.js";
+import { MESS_INKS, brushSettings, seeded } from "../server/botDoodles.js";
 import { botOpsIn, createRoomBots, noteTrimmedOps, peopleOpCount } from "../server/roomBots.js";
 
 const FEATURED = new Set(["MAIN", "DOODLE"]);
@@ -34,6 +34,7 @@ function makeRoom(code, extra = {}) {
     ownerProfileId: null,
     users: new Map(),
     bots: new Map(),
+    mods: new Set(), // moderator sockets watching the room: never people
     botPrefs: { doodle: false, gameRoom: false, soloKey: null },
     hiddenOpIds: new Set(),
     hiddenGen: 0,
@@ -60,6 +61,8 @@ function makeWorld(options = {}) {
     stored: [], // every op, in the order it was stored: { room, op }
     sent: [], // every broadcast, ops included: { room, message }
     persisted: [],
+    reloads: [], // every socket that was sent the room again: { room, ws, variant }
+    dropped: [], // people's ops the engine said must not be stored
     recounted: [], // rooms whose per-frame op counts were rebuilt
     snapshotsDropped: [],
     logs: [],
@@ -88,6 +91,15 @@ function makeWorld(options = {}) {
     },
     broadcast(roomId, message, exceptId = null) {
       world.sent.push(exceptId ? { room: roomId, message, exceptId } : { room: roomId, message });
+    },
+    // server.js sends a socket the whole room again through its catch-up
+    // service. The marker in `sent` records where in the stream that happened.
+    catchup: {
+      sendRoomCatchUp(ws, room, variant) {
+        world.reloads.push({ room: room.code, ws, variant });
+        world.sent.push({ room: room.code, message: { type: "__reload" } });
+        return Promise.resolve();
+      },
     },
     historyCapFor: (room) => room.cap || 20_000,
     visibleHistory: (room) => room.history.filter((op) => !room.hiddenOpIds.has(op.opId)),
@@ -119,7 +131,7 @@ function makeWorld(options = {}) {
     return room;
   };
   world.join = (room) => {
-    const user = { id: `u${code36()}`, name: "Guest", ws: fakeSocket() };
+    const user = { id: `u${code36()}`, name: "Guest", color: "#4ECDC4", ws: fakeSocket() };
     room.users.set(user.id, user);
     return user;
   };
@@ -128,10 +140,13 @@ function makeWorld(options = {}) {
     world.engine.onLeave(room, user);
   };
   // A person's op, exactly as the socket's op case handles it: stamp, let the
-  // engine look, then store.
+  // engine look, then store (unless the engine says this op is not to be stored).
   world.personOp = (room, user, raw) => {
     const op = { ...raw, userId: user.id, opId: (room.opSeq = (room.opSeq || 0) + 1) };
-    world.engine.onPeopleOp(room, user, op);
+    if (world.engine.onPeopleOp(room, user, op) === false) {
+      world.dropped.push({ room: room.code, op });
+      return op;
+    }
     deps.appendRoomOp(room.code, room, op, "f0", user.id);
     return op;
   };
@@ -228,8 +243,8 @@ test("bots_state: sent to a joiner where bots may run, and never where they may 
     allowed: true,
     why: null,
     doodle: false,
-    canPlay: false,
-    playWhy: "off", // the game arrives in a later step
+    canPlay: true, // Messy Bots can be started in a plain private room
+    playWhy: null,
     invite: false,
     solo: false,
     resting: false,
@@ -249,7 +264,7 @@ test("bots_state: sent to a joiner where bots may run, and never where they may 
   assert.equal(visitor.ws.sent.length, 1);
   assert.deepEqual(
     { ...visitor.ws.sent[0], bots: undefined },
-    { type: "bots_state", allowed: true, why: null, doodle: true, canPlay: false, playWhy: "off", invite: false, solo: false, resting: false, bots: undefined },
+    { type: "bots_state", allowed: true, why: null, doodle: true, canPlay: false, playWhy: "not_private", invite: false, solo: false, resting: false, bots: undefined },
   );
 
   // Rooms bots never enter say nothing at join.
@@ -303,12 +318,16 @@ test("the state action answers the sender only, whatever the state is", () => {
   assert.equal(member.ws.sent[1].why, null);
 
   // Anything that is not a known action is ignored, quietly.
-  for (const data of [{ action: "dance" }, { action: 7 }, {}, null, { action: "messy_stop" }]) {
+  for (const data of [{ action: "dance" }, { action: 7 }, {}, null]) {
     world.engine.onMessage(room, member, data);
   }
   assert.equal(member.ws.sent.length, 2);
+  // Stopping a round is the host's to do, round or no round.
+  world.engine.onMessage(room, member, { action: "messy_stop" });
+  assert.deepEqual(member.ws.sent[2], { type: "bots_denied", action: "messy_stop", reason: "not_host" });
   assert.equal(room.botRun, undefined);
   assert.equal(room.bots.size, 0);
+  assert.equal(world.sent.length, 0);
 });
 
 test("the state action: off, paused, and the public switch", () => {
@@ -1516,7 +1535,7 @@ test("no side effects: bots never touch lastActivity, the people, or anything a 
   assert.ok(world.botOps(room).length > 3);
   assert.equal(room.lastActivity, 123456, "room.lastActivity is untouched");
   assert.deepEqual([...room.users.entries()], users, "room.users is untouched");
-  for (const [, user] of users) assert.deepEqual(Object.keys(user).sort(), ["id", "name", "ws"]);
+  for (const [, user] of users) assert.deepEqual(Object.keys(user).sort(), ["color", "id", "name", "ws"]);
   // The only things the engine ever added to the room are its own count of bot ops.
   assert.deepEqual(Object.keys(room).sort().filter((key) => !keysBefore.includes(key)), ["botOps", "botOpsGen"]);
   assert.equal(room.bots.size, 0);
@@ -2557,4 +2576,1017 @@ test("moderation: removing a bot sends every bot home, and says so", () => {
   assert.equal(world.engine.sendHome(room, "a moderator"), true);
   assert.deepEqual(world.persisted, ["MODR03"]);
   assert.equal(world.engine.sendHome(null), false);
+});
+
+// ---- Messy Bots: the round (server/messyBots.js) ------------------------------------------------
+
+const RUBBER = { brush: "eraser", color: "#000000", size: 120, opacity: 1, variation: 0, seed: 9 };
+const HELPER_KEY = "bot:helper"; // who the helper's spots are credited to inside a round
+const isGameOp = (op) => /^bot:(pip|fern|momo|zed):messy$/.test(String(op.userId));
+const isMessOp = (op) => isGameOp(op) && op.settings.brush !== "eraser";
+const isSweepOp = (op) => isGameOp(op) && op.settings.brush === "eraser";
+
+function hostOf(room) {
+  return room.users.get(room.hostUserId);
+}
+
+function startRound(world, room) {
+  const host = hostOf(room);
+  world.engine.onMessage(room, host, { type: "bots", action: "messy_start" });
+  return host;
+}
+
+function denial(user) {
+  return user.ws.sent.filter((message) => message.type === "bots_denied").at(-1) || null;
+}
+
+function roundStates(world, room) {
+  return world.of(room, "messy_state").map((message) => message.messy);
+}
+
+function toPhase(world, room, phase, ms = 120_000) {
+  return world.run(ms, () => Boolean(room.messy) && room.messy.phase === phase);
+}
+
+// A round that is being played, with at least one finished scribble on the page.
+function playingRound(world, room) {
+  startRound(world, room);
+  assert.equal(toPhase(world, room, "playing"), true);
+  assert.equal(world.run(20_000, () => room.messy.scribbles.some((scribble) => scribble.closed)), true);
+  return room.messy;
+}
+
+function rubPoints(path, from = 0, to = path.length) {
+  return path.slice(from, to).map((point) => ({ x: point.x, y: point.y, pressure: 0.5 }));
+}
+
+// Buffered (brush) bot strokes open at once: erasers cut as they go and are not buffered.
+function mostBrushStrokesOpen(world, room) {
+  const open = new Set();
+  let most = 0;
+  for (const entry of world.stored) {
+    if (entry.room !== room.code || !String(entry.op.userId).startsWith("bot:") || entry.op.settings.brush === "eraser") continue;
+    if (entry.op.end) open.delete(entry.op.strokeId);
+    else open.add(entry.op.strokeId);
+    most = Math.max(most, open.size);
+  }
+  return most;
+}
+
+test("round: countdown, playing, sweeping, done in that order, and the page comes back exactly as it was", () => {
+  const world = makeWorld({ seed: 11 });
+  const room = world.room("ROUND1");
+  const [user] = room.users.values();
+  const usersBefore = [...room.users.entries()];
+  const before = [1, 2, 3].map((i) => world.personOp(room, user, personStroke(`a${i}`, line(200, 150 * i, 600, 150 * i))));
+
+  startRound(world, room);
+  assert.equal(denial(user), null);
+  assert.equal(world.engine.roundActive(room), true);
+  const first = roundStates(world, room)[0];
+  assert.deepEqual([first.phase, first.msLeft, first.totalMs, first.result, first.startedBy], ["countdown", 4000, 4000, null, "Guest"]);
+  assert.match(first.roundId, /^mb[0-9a-z]+$/);
+  assert.deepEqual(first.spots, { total: 0, left: 0 });
+
+  // The round's three bots are in the roster under game ids, labelled as bots. Never in room.users.
+  const cast = lastState(world, room).bots;
+  assert.deepEqual(cast.map((bot) => bot.role).sort(), ["helper", "messy", "messy"]);
+  assert.equal(new Set(cast.map((bot) => bot.id)).size, 3);
+  for (const bot of cast) {
+    assert.match(bot.id, /^bot:(pip|fern|momo|zed):messy$/);
+    assert.match(bot.name, /^(Pip|Fern|Momo|Zed) the bot$/);
+  }
+  assert.equal(room.users.size, 1);
+  assert.equal(world.engine.adminStatus().rooms[0].mode, "messy");
+
+  // The countdown: no mess yet, and the play area is announced as soon as the page is mapped.
+  world.run(3800);
+  assert.equal(room.messy.phase, "countdown");
+  assert.equal(world.botOps(room).length, 0);
+  const { area } = room.messy;
+  assert.ok(area.w === area.h && area.w <= 1600 && area.w >= 1000, JSON.stringify(area));
+  assert.ok(area.x >= 0 && area.y >= 0 && area.x + area.w <= PAGE_W && area.y + area.h <= PAGE_H);
+  assert.deepEqual(roundStates(world, room).find((state) => state.area).phase, "countdown");
+
+  assert.equal(toPhase(world, room, "playing", 400), true);
+  const playedFrom = world.time;
+  const playing = roundStates(world, room).at(-1);
+  assert.deepEqual([playing.phase, playing.msLeft, playing.totalMs], ["playing", 60_000, 60_000]);
+  assert.deepEqual(playing.area, area);
+
+  // Nobody rubs anything out: the round runs its full minute, then the bots sweep up.
+  world.run(30_000);
+  assertHistoryInOpIdOrder(room);
+  assert.equal(toPhase(world, room, "sweeping", 31_000), true);
+  assert.ok(Math.abs(world.time - playedFrom - 60_000) <= 100, `played for ${world.time - playedFrom} ms`);
+  const sweeping = roundStates(world, room).at(-1);
+  assert.deepEqual([sweeping.phase, sweeping.msLeft, sweeping.totalMs, sweeping.result], ["sweeping", 3000, 3000, null]);
+  assert.ok(sweeping.spots.total > 300, `${sweeping.spots.total} spots`);
+  const sweptFrom = world.time;
+  assert.equal(toPhase(world, room, "done", 3200), true);
+  assert.ok(world.time - sweptFrom <= 3100);
+  assert.equal(world.engine.roundActive(room), false);
+
+  // What the bots drew: mess by exactly two of them, in mess colours, inside the play area.
+  const ops = world.botOps(room);
+  const mess = ops.filter(isMessOp);
+  assert.equal(ops.every(isGameOp), true, "every bot op of a round carries a game id");
+  assert.equal(new Set(mess.map((op) => op.userId)).size, 2);
+  const messy = cast.filter((bot) => bot.role === "messy").map((bot) => bot.id).sort();
+  assert.deepEqual([...new Set(mess.map((op) => op.userId))].sort(), messy);
+  for (const op of mess) {
+    assert.ok(MESS_INKS.includes(op.settings.color), op.settings.color);
+    assert.ok(["marker", "crayon"].includes(op.settings.brush));
+    assert.ok(op.settings.size >= 26 && op.settings.size <= 34);
+    assert.equal(op.settings.v, 3);
+    assert.equal(Number.isInteger(op.settings.seed), true);
+    for (const point of op.points) {
+      assert.ok(point.x >= area.x && point.x <= area.x + area.w && point.y >= area.y && point.y <= area.y + area.h, "mess stays inside the play area");
+    }
+  }
+  // What rubbed it out: eraser strokes, by the helper during play and by all three at the end.
+  const rubbing = ops.filter(isSweepOp);
+  assert.ok(rubbing.length > 0);
+  for (const op of rubbing) {
+    assert.ok(op.settings.size >= 70 && op.settings.size <= 82, `eraser size ${op.settings.size}`);
+    assert.equal(Object.hasOwn(op.settings, "v") || Object.hasOwn(op.settings, "dab"), false);
+  }
+  const helperId = cast.find((bot) => bot.role === "helper").id;
+  const duringPlay = world.stored.filter((entry) => entry.room === room.code && isSweepOp(entry.op) && entry.at < sweptFrom);
+  assert.equal(duringPlay.every((entry) => entry.op.userId === helperId), true, "only the helper rubs out during play");
+  assert.ok(duringPlay.every((entry) => entry.at >= playedFrom + 6000), "and not in the first six seconds");
+  const atTheEnd = world.stored.filter((entry) => entry.room === room.code && isSweepOp(entry.op) && entry.at >= sweptFrom);
+  assert.ok(new Set(atTheEnd.map((entry) => entry.op.userId)).size >= 2, "the messy bots sweep up too");
+  assertEveryBotStrokeClosed(ops.filter((op) => !isSweepOp(op) || world.stored.find((entry) => entry.op === op).at < sweptFrom));
+  assert.ok(mostBrushStrokesOpen(world, room) <= 2, "never more than the two messy bots' strokes open");
+  // Budgets (spec 8.1).
+  assert.ok(strokesOf(mess).size <= 24 && room.messy.counted <= 10);
+  assert.ok(mess.length <= 400 && ops.length <= 600, `${mess.length} mess ops, ${ops.length} in all`);
+  for (const cursor of world.of(room, "cursor")) assert.match(cursor.name, / the bot$/);
+
+  // The result, from the spots at the moment play ended. Nobody helped the helper: a loss.
+  const done = roundStates(world, room).at(-1);
+  assert.equal(done.phase, "done");
+  assert.deepEqual(done.spots, sweeping.spots, "what the sweep rubs out is nobody's score");
+  assert.deepEqual(done.result, { outcome: "loss", reason: null, cleanedPct: Math.round(100 * (1 - done.spots.left / done.spots.total)), drops: 1, reload: true });
+  assert.deepEqual([done.msLeft, done.totalMs], [20_000, 20_000]);
+  assert.deepEqual(done.scores.map((row) => [row.id, row.name, row.bot === true]), [[user.id, "Guest", false], [helperId, cast.find((bot) => bot.id === helperId).name, true]]);
+  assert.equal(done.scores[0].count, 0);
+  assert.ok(done.scores[1].count > 0 && done.scores[1].count <= 0.45 * done.spots.total);
+  assert.equal(done.scores[1].role, "helper");
+
+  // The page is back exactly as it was, saved, and sent again AFTER the result went out.
+  assert.deepEqual(room.history, before);
+  assert.equal(botOpsIn(room), 0);
+  assert.deepEqual(world.reloads, [{ room: "ROUND1", ws: user.ws, variant: "full" }]);
+  const stream = world.sent.filter((entry) => entry.room === room.code).map((entry) => entry.message);
+  assert.ok(stream.findIndex((message) => message.type === "messy_state" && message.messy.phase === "done") < stream.findIndex((message) => message.type === "__reload"));
+  assert.ok(world.persisted.includes("ROUND1") && world.recounted.includes("ROUND1") && world.snapshotsDropped.includes("ROUND1"));
+  // The round's bots have left the roster.
+  assert.deepEqual(lastState(world, room).bots, []);
+  assert.equal(room.bots.size, 0);
+  assert.equal(world.of(room, "cursor_leave").filter((message) => /:messy$/.test(message.userId)).length >= 3, true);
+
+  // The result stays up for twenty seconds, then goes.
+  world.run(19_800);
+  assert.equal(room.messy.phase, "done");
+  world.run(400);
+  assert.equal(room.messy, null);
+  assert.deepEqual(world.of(room, "messy_state").at(-1), { type: "messy_state", messy: null });
+  // Nothing a head count or the lobby reads was touched, and nothing went wrong on the way.
+  assert.equal(room.lastActivity, 123456);
+  assert.deepEqual([...room.users.entries()], usersBefore);
+  assert.deepEqual(world.logs, []);
+  // The engine lets go of the room.
+  world.run(40_000);
+  assert.equal(room.botRun, undefined);
+});
+
+test("round: rubbing mess out lowers the mess left and raises that person's count; a marker scores nothing", () => {
+  const world = makeWorld({ seed: 12 });
+  const room = world.room("ROUND2", {}, 2);
+  const [host, member] = room.users.values();
+  const m = playingRound(world, room);
+  const scribble = m.scribbles.find((entry) => entry.closed);
+  const key = `u:${member.id}`;
+
+  // A marker stroke along the mess: paint, not a rub.
+  const leftBefore = m.spots.left;
+  const paint = world.personOp(room, member, personStroke("paint-over", rubPoints(scribble.path, 0, 40)));
+  assert.equal(m.spots.left, leftBefore);
+  assert.equal(m.spots.cleanedBy.has(key), false);
+
+  // The eraser along the same line, in two ops of one stroke.
+  const rub1 = world.personOp(room, member, personStroke("rub", rubPoints(scribble.path, 0, 40), RUBBER, false));
+  const afterOne = m.spots.left;
+  assert.ok(afterOne < leftBefore, "the first op rubbed spots out");
+  const rub2 = world.personOp(room, member, personStroke("rub", rubPoints(scribble.path, 40, 80), RUBBER, true));
+  assert.ok(m.spots.left < afterOne);
+  const mine = m.spots.cleanedBy.get(key);
+  assert.equal(mine, leftBefore - m.spots.left, "every spot is credited once, to whoever rubbed it out");
+  // Going over the same place again scores nothing more.
+  world.personOp(room, member, personStroke("rub-again", rubPoints(scribble.path, 0, 80), RUBBER));
+  assert.equal(m.spots.cleanedBy.get(key), mine);
+  // Eraser ops are noted for removal; paint is not.
+  assert.ok(m.eraserOpIds.has(rub1.opId) && m.eraserOpIds.has(rub2.opId));
+  assert.equal(m.eraserOpIds.has(paint.opId), false);
+
+  // A progress message follows, with the count against the person's present session id.
+  const ticksBefore = world.of(room, "messy_tick").length;
+  world.run(600);
+  const ticks = world.of(room, "messy_tick");
+  assert.ok(ticks.length > ticksBefore);
+  const tick = ticks.at(-1);
+  assert.deepEqual(Object.keys(tick).sort(), ["msLeft", "roundId", "scores", "spots", "type"]);
+  assert.equal(tick.roundId, m.roundId);
+  assert.ok(tick.msLeft > 0 && tick.msLeft < 60_000);
+  assert.ok(tick.spots.left < tick.spots.total);
+  assert.deepEqual(tick.scores[0], { id: member.id, name: "Guest", color: "#4ECDC4", count: mine });
+  assert.deepEqual(tick.scores[1], { id: host.id, name: "Guest", color: "#4ECDC4", count: 0 });
+  assert.equal(tick.scores[2].bot, true);
+  assert.equal(tick.scores.length, 3);
+
+  // Never more than two progress messages a second, and none when nothing changed.
+  const playedFor = world.time - m.playStartedAt;
+  assert.ok(ticks.length <= playedFor / 500 + 1, `${ticks.length} ticks in ${playedFor} ms`);
+
+  // A forged eraser op as long as the page is walked for a bounded distance only.
+  const sprawl = [];
+  for (let i = 0; i < 2000; i += 1) sprawl.push({ x: (i % 2) * 3900 + 50, y: 100 + i, pressure: 0.5 });
+  const startedAt = performance.now();
+  world.personOp(room, member, personStroke("sprawl", sprawl, { ...RUBBER, size: 5000 }));
+  assert.ok(performance.now() - startedAt < 250, "a hostile op costs little");
+});
+
+test("round: an eraser op into a scribble that is still being drawn closes the bot's stroke first, and the spots under it are credited", () => {
+  const world = makeWorld({ seed: 13 });
+  const room = world.room("ROUND3");
+  const [user] = room.users.values();
+  startRound(world, room);
+  toPhase(world, room, "playing");
+  const openStroke = () => {
+    for (const list of strokesOf(world.botOps(room).filter(isMessOp)).values()) {
+      if (!list.at(-1).end && list.length >= 3) return list;
+    }
+    return null;
+  };
+  assert.equal(world.run(10_000, () => openStroke() !== null), true);
+  const drawn = openStroke();
+  const m = room.messy;
+  const startedBefore = m.started;
+  const leftBefore = m.spots.left;
+  assert.ok(leftBefore > 0, "spots are counted in as each op lands");
+
+  const rub = world.personOp(room, user, personStroke("rub", rubPoints(drawn.flatMap((op) => op.points), 0, 40), RUBBER, false));
+  const closing = room.history.at(-2);
+  assert.equal(room.history.at(-1), rub);
+  assert.deepEqual([closing.userId, closing.strokeId, closing.end, closing.points.length], [drawn[0].userId, drawn[0].strokeId, true, 0]);
+  assert.ok(closing.opId < rub.opId);
+  assertHistoryInOpIdOrder(room);
+  // What was rubbed is mess that is on everybody's page: it counts.
+  assert.ok(m.spots.left < leftBefore);
+  assert.equal(m.spots.cleanedBy.get(`u:${user.id}`), leftBefore - m.spots.left);
+
+  // The scribble ends where it is, and that bot starts another one somewhere else after a rest.
+  const held = world.botOps(room).filter((op) => op.strokeId === drawn[0].strokeId).length;
+  world.run(8000);
+  assert.equal(world.botOps(room).filter((op) => op.strokeId === drawn[0].strokeId).length, held);
+  assert.ok(m.started > startedBefore);
+  const shooed = m.scribbles.find((scribble) => scribble.botId === drawn[0].userId && scribble.closed);
+  assert.ok(shooed);
+});
+
+test("round: the helper's share falls as more people play, it waits six seconds, and it only ever picks a finished scribble", () => {
+  const shares = [[1, 0.45], [2, 0.3], [3, 0.18], [4, 0.1], [5, 0], [7, 0]];
+  for (const [people, share] of shares) {
+    const world = makeWorld({ seed: 20 + people });
+    const room = world.room(`HELP0${people}`, {}, people);
+    startRound(world, room);
+    toPhase(world, room, "playing");
+    const m = room.messy;
+    let traces = 0;
+    let last = null;
+    while (m.phase === "playing") {
+      world.tick();
+      const helped = m.spots.cleanedBy.get(HELPER_KEY) || 0;
+      assert.ok(helped <= share * m.spots.total, `${people} people: ${helped} of ${m.spots.total}`);
+      const { job } = m.helper;
+      if (job && !job.ended && job !== last) {
+        last = job;
+        traces += 1;
+        const scribble = m.scribbles.find((entry) => entry.box === job.box);
+        assert.equal(scribble.closed, true, "the helper only traces a finished scribble");
+        assert.ok(world.time - m.playStartedAt >= 6000, "the helper starts six seconds in");
+      }
+    }
+    const helped = m.counts.get(HELPER_KEY) || 0;
+    const row = roundStates(world, room).at(-1).scores.at(-1);
+    assert.deepEqual([row.bot, row.role, row.count], [true, "helper", helped]);
+    if (share === 0) {
+      assert.equal(helped, 0, `${people} people need no help`);
+      assert.equal(traces, 0);
+    } else {
+      assert.ok(helped > 0 && traces > 0, `${people} people: the helper helped`);
+      assert.ok(helped >= (share - 0.08) * m.finalSpots.total, `${people} people: ${helped} of ${m.finalSpots.total} is near its share`);
+    }
+  }
+  // Two tabs of one browser are one person: the helper still does a solo player's share.
+  const world = makeWorld({ seed: 29 });
+  const room = world.room("HELP2T", {}, 2);
+  for (const user of room.users.values()) user.deviceKey = "one-browser";
+  startRound(world, room);
+  toPhase(world, room, "sweeping");
+  const helped = room.messy.counts.get(HELPER_KEY) || 0;
+  assert.ok(helped > 0.35 * room.messy.finalSpots.total && helped <= 0.45 * room.messy.finalSpots.total);
+});
+
+test("round: the helper leaves a scribble that is still being drawn alone, even when it is the only mess left", () => {
+  const world = makeWorld({ seed: 30 });
+  const room = world.room("HELPW1");
+  const [user] = room.users.values();
+  startRound(world, room);
+  toPhase(world, room, "playing");
+  const m = room.messy;
+  const leftOf = (scribble) => scribble.ranges.reduce((sum, range) => sum + m.spots.leftIn(range.from, range.to), 0);
+  let waited = 0;
+  let rubs = 0;
+  let traces = 0;
+  let last = null;
+  while (m.phase === "playing" && world.time - m.playStartedAt < 30_000) {
+    // The player rubs every finished scribble clean the moment it is finished.
+    for (const scribble of m.scribbles) {
+      if (scribble.closed && leftOf(scribble) > 0) {
+        rubs += 1;
+        world.personOp(room, user, personStroke(`rub-${rubs}`, rubPoints(scribble.path), RUBBER));
+      }
+    }
+    world.tick();
+    const { job } = m.helper;
+    if (job && job !== last) {
+      // Whatever the helper sets out to trace was finished when it set out.
+      last = job;
+      traces += 1;
+      assert.equal(m.scribbles.find((entry) => entry.box === job.box).closed, true, "the helper traces only what is finished");
+    }
+    const drawing = m.scribbles.filter((scribble) => !scribble.closed && leftOf(scribble) > 0);
+    if (drawing.length > 0 && world.time - m.playStartedAt > 6500 && m.scribbles.every((scribble) => !scribble.closed || leftOf(scribble) === 0)) {
+      waited += 1;
+    }
+  }
+  assert.ok(waited > 20, `the only mess left was still being drawn on ${waited} ticks`);
+  assert.ok(traces <= m.scribbles.length, "at most one trip per scribble, each begun on a finished one");
+});
+
+test("round: after time is up, rubbing is still noted for removal but no longer scored", () => {
+  const world = makeWorld({ seed: 40 });
+  const room = world.room("LATE01");
+  const [user] = room.users.values();
+  const key = `u:${user.id}`;
+  const m = playingRound(world, room);
+  const first = m.scribbles.find((scribble) => scribble.closed);
+  world.personOp(room, user, personStroke("in-time", rubPoints(first.path, 0, 40), RUBBER));
+  const inTime = m.spots.cleanedBy.get(key);
+  assert.ok(inTime > 0);
+  assert.equal(toPhase(world, room, "sweeping", 70_000), true);
+  const frozen = roundStates(world, room).at(-1);
+  // Mess is still on the page; the player keeps rubbing while the bots sweep.
+  const target = m.scribbles.find((scribble) => scribble.ranges.some((range) => m.spots.leftIn(range.from, range.to) > 0));
+  const leftBefore = m.spots.left;
+  const late = world.personOp(room, user, personStroke("too-late", rubPoints(target.path), RUBBER));
+  assert.ok(m.spots.left < leftBefore, "it is rubbed out all the same");
+  assert.equal(m.spots.cleanedBy.get(key), inTime, "but nobody's count moves after time is up");
+  assert.ok(m.eraserOpIds.has(late.opId), "and the stroke is still the round's to remove");
+  toPhase(world, room, "done", 4000);
+  const done = roundStates(world, room).at(-1);
+  assert.deepEqual(done.scores, frozen.scores);
+  assert.deepEqual(done.spots, frozen.spots);
+  assert.equal(done.scores.find((row) => row.id === user.id).count, inTime);
+  assert.deepEqual(room.history, []);
+  // The sweep traces the scribbles' own paths: every eraser point lies on a line the mess was drawn in.
+  const messPoints = new Set(world.botOps(room).filter(isMessOp).flatMap((op) => op.points.map(pointKey)));
+  const swept = world.botOps(room).filter(isSweepOp).flatMap((op) => op.points);
+  assert.ok(swept.length > 100);
+  assert.equal(swept.every((point) => messPoints.has(pointKey(point))), true, "no raster pass: the erasers follow the scribbles");
+});
+
+test("round end: what is left is the pre-round ops plus what people painted; an eraser stroke begun before play stays, one begun in the round goes whole", () => {
+  const world = makeWorld({ seed: 31 });
+  const room = world.room("KEEP01", {}, 2);
+  const [host, member] = room.users.values();
+  const moderator = fakeSocket();
+  room.mods.add(moderator);
+  const A = [1, 2, 3].map((i) => world.personOp(room, member, personStroke(`a${i}`, line(200, 150 * i, 600, 150 * i))));
+
+  startRound(world, room);
+  world.run(2000);
+  // A rub begun during the countdown and still going when play begins: somebody's real correction.
+  const early1 = world.personOp(room, member, personStroke("early-rub", line(300, 300, 400, 300), RUBBER, false));
+  assert.equal(toPhase(world, room, "playing"), true);
+  const early2 = world.personOp(room, member, personStroke("early-rub", line(400, 300, 500, 300), RUBBER, true));
+  world.run(20_000, () => room.messy.scribbles.some((scribble) => scribble.closed));
+  const m = room.messy;
+  const { path } = m.scribbles.find((scribble) => scribble.closed);
+  const painted = world.personOp(room, member, personStroke("painted", line(700, 2300, 1100, 2300)));
+  world.personOp(room, member, personStroke("rub-1", rubPoints(path, 0, 30), RUBBER));
+  world.personOp(room, host, personStroke("rub-2", rubPoints(path, 30, 60), RUBBER, false)); // still going when the round ends
+  assert.equal(m.eraserOpIds.size, 2);
+  assert.equal(m.eraserOpIds.has(early2.opId), false, "the early rub is not the round's to remove");
+  world.run(1000);
+  assert.ok(room.history.some(isGameOp));
+
+  // The host stops the round.
+  world.engine.onMessage(room, host, { type: "bots", action: "messy_stop" });
+  const done = roundStates(world, room).at(-1);
+  assert.equal(done.phase, "done");
+  assert.deepEqual([done.result.outcome, done.result.reason, done.result.drops, done.result.reload], ["stopped", "host", 0, true]);
+  assert.deepEqual(room.history, [...A, early1, early2, painted]);
+  assert.equal(botOpsIn(room), 0);
+  assert.equal(peopleOpCount(room), 6);
+  assertHistoryInOpIdOrder(room);
+
+  // Everyone gets the room again, the moderator too, after the result.
+  assert.deepEqual(world.reloads.map((entry) => entry.ws), [host.ws, member.ws, moderator]);
+  assert.equal(world.reloads.every((entry) => entry.variant === "full"), true);
+  const stream = world.sent.filter((entry) => entry.room === room.code).map((entry) => entry.message.type);
+  assert.ok(stream.lastIndexOf("messy_state") < stream.indexOf("__reload"));
+  assert.equal(stream.lastIndexOf("bots_state") < stream.lastIndexOf("messy_state"), true, "the bots leave first");
+
+  // The last ops of the stroke that was still going arrive late: they are not stored.
+  const tail1 = world.personOp(room, host, personStroke("rub-2", rubPoints(path, 60, 90), RUBBER, false));
+  const tail2 = world.personOp(room, host, personStroke("rub-2", rubPoints(path, 90, 95), RUBBER, true));
+  assert.deepEqual(world.dropped.map((entry) => entry.op), [tail1, tail2]);
+  assert.deepEqual(room.history, [...A, early1, early2, painted]);
+  // A stroke begun after the round is an ordinary stroke, whatever it is drawn with.
+  const after = world.personOp(room, host, personStroke("rub-3", line(250, 150, 350, 150), RUBBER));
+  const again = world.personOp(room, host, personStroke("rub-2", line(250, 150, 350, 150), RUBBER)); // the old id, after its end
+  assert.deepEqual(room.history.slice(-2), [after, again]);
+  assert.equal(world.dropped.length, 2);
+  assert.deepEqual(world.logs, []);
+});
+
+test("round end: 'Play again' does not let the tail of the last round's eraser stroke in either", () => {
+  const world = makeWorld({ seed: 48 });
+  const room = world.room("TAIL01");
+  const [host] = room.users.values();
+  const m = playingRound(world, room);
+  const { path } = m.scribbles.find((scribble) => scribble.closed);
+  world.personOp(room, host, personStroke("long-rub", rubPoints(path, 0, 20), RUBBER, false));
+  world.engine.onMessage(room, host, { type: "bots", action: "messy_stop" });
+  assert.deepEqual(room.history, []);
+  // Five seconds on the host plays again; the old stroke is somehow still going (an old app that kept rubbing).
+  world.run(5200);
+  world.engine.onMessage(room, host, { type: "bots", action: "messy_start" });
+  assert.equal(room.messy.phase, "countdown");
+  assert.notEqual(room.messy.roundId, m.roundId);
+  const inCountdown = world.personOp(room, host, personStroke("long-rub", rubPoints(path, 20, 40), RUBBER, false));
+  toPhase(world, room, "playing");
+  world.run(20_000, () => room.messy.scribbles.some((scribble) => scribble.closed));
+  const fresh = room.messy.scribbles.find((scribble) => scribble.closed).path;
+  const leftBefore = room.messy.spots.left;
+  const inPlay = world.personOp(room, host, personStroke("long-rub", rubPoints(fresh, 0, 40), RUBBER, true));
+  assert.deepEqual(world.dropped.map((entry) => entry.op), [inCountdown, inPlay]);
+  assert.equal(room.messy.spots.left, leftBefore, "and what is not stored is not scored");
+  assert.equal(room.history.some((op) => op.strokeId === "long-rub"), false);
+  // A new stroke plays as usual.
+  const rub = world.personOp(room, host, personStroke("new-rub", rubPoints(fresh, 0, 40), RUBBER));
+  assert.ok(room.messy.spots.left < leftBefore);
+  assert.ok(room.messy.eraserOpIds.has(rub.opId));
+  assert.equal(room.history.at(-1), rub);
+});
+
+test("round end: a clear first means nothing is left to remove, nothing is re-sent, and an undo-clear cannot bring the mess back", () => {
+  const world = makeWorld({ seed: 32 });
+  const room = world.room("CLEAR1");
+  const [host] = room.users.values();
+  const A = world.personOp(room, host, personStroke("a", line(200, 200, 600, 200)));
+  const m = playingRound(world, room);
+  const { path } = m.scribbles.find((scribble) => scribble.closed);
+  const painted = world.personOp(room, host, personStroke("painted", line(700, 2300, 1100, 2300)));
+  world.personOp(room, host, personStroke("rub", rubPoints(path, 0, 40), RUBBER));
+  world.run(300);
+  assert.ok(room.history.filter(isGameOp).length > 5);
+
+  // The host clears the page: server.js keeps the old history for an undo.
+  room.lastCleared = room.history;
+  room.history = [];
+  world.tick();
+  const done = roundStates(world, room).at(-1);
+  assert.deepEqual([done.phase, done.result.outcome, done.result.reason, done.result.reload], ["done", "stopped", "changed", false]);
+  assert.deepEqual(world.reloads, [], "no second reload after a clear");
+  assert.deepEqual(room.history, [], "a cleared room holds no bot op");
+  assert.deepEqual(room.lastCleared, [A, painted], "the backup holds no mess and no round eraser stroke");
+  assert.equal(world.persisted.includes("CLEAR1"), false, "nothing was removed from the history, so nothing was saved");
+  // An undo-clear restores exactly that.
+  room.history = room.lastCleared;
+  room.lastCleared = null;
+  world.run(2000);
+  assert.deepEqual(room.history, [A, painted]);
+  assert.equal(world.engine.hasBotPaint(room), false);
+
+  // An undo-clear that comes before the round has noticed: the mess is removed from the restored history.
+  const second = makeWorld({ seed: 33 });
+  const other = second.room("CLEAR2");
+  const [person] = other.users.values();
+  const keep = second.personOp(other, person, personStroke("a", line(200, 200, 600, 200)));
+  playingRound(second, other);
+  other.lastCleared = other.history;
+  other.history = [];
+  other.history = other.lastCleared;
+  other.lastCleared = null;
+  second.tick();
+  assert.deepEqual(roundStates(second, other).at(-1).result, { outcome: "stopped", reason: "changed", cleanedPct: roundStates(second, other).at(-1).result.cleanedPct, drops: 0, reload: true });
+  assert.deepEqual(other.history, [keep]);
+  assert.equal(second.reloads.length, 1);
+});
+
+test("round end: in a room that became an animation room the reload is a resync, not a history frame", () => {
+  const world = makeWorld({ seed: 34 });
+  const room = world.room("ANIM01");
+  playingRound(world, room);
+  room.animationEnabled = true; // the host switched animation on mid-round
+  world.tick();
+  const done = roundStates(world, room).at(-1);
+  assert.deepEqual([done.phase, done.result.outcome, done.result.reason, done.result.reload], ["done", "stopped", "changed", true]);
+  assert.deepEqual(world.reloads, []);
+  assert.deepEqual(world.of(room, "resync"), [{ type: "resync" }]);
+  const stream = world.sent.filter((entry) => entry.room === room.code).map((entry) => entry.message.type);
+  assert.ok(stream.lastIndexOf("messy_state") < stream.indexOf("resync"));
+  assert.equal(room.history.some(isGameOp), false);
+  assert.equal(room.bots.size, 0);
+});
+
+test("round end: 256 ops before the history cap the round ends as 'full', and no op was trimmed", () => {
+  const world = makeWorld({ seed: 35, trimAtCap: true });
+  const room = world.room("FULL01", { cap: 700 });
+  const [host] = room.users.values();
+  const before = [];
+  for (let i = 0; i < 100; i += 1) before.push(world.personOp(room, host, personStroke(`a${i}`, line(100, 20 + i * 4, 140, 20 + i * 4), brushSettings("pencil", "#111111", 2, i))));
+  const m = playingRound(world, room);
+  assert.equal(m.phase, "playing");
+  // Scripted eraser strokes, far from the mess, until the history is 256 ops from the cap (700 - 256 = 444).
+  let sent = 0;
+  let most = 0;
+  while (room.messy.phase === "playing" && sent < 1000) {
+    most = Math.max(most, room.history.length);
+    world.personOp(room, host, personStroke(`e${sent}`, line(3000, 2400, 3040, 2400), RUBBER));
+    sent += 1;
+  }
+  assert.equal(most, 444, "the round ended at the first op that found the room 256 ops from its cap");
+  const done = roundStates(world, room).at(-1);
+  assert.deepEqual([done.phase, done.result.outcome, done.result.reason, done.result.reload], ["done", "stopped", "full", true]);
+  // The op that would have taken the room to within 256 ops of its cap is where it ended.
+  assert.equal(room.history[0], before[0], "the first pre-round op is still the first op: nothing was trimmed");
+  assert.deepEqual(room.history.slice(0, 100), before);
+  assert.equal(room.history.some(isGameOp), false);
+  assert.equal(room.history.length, 101, "the hundred ops from before, and the one stroke begun after the round ended");
+  // The same guard on the tick: bots alone never take a room there either.
+  const quiet = makeWorld({ seed: 36 });
+  const small = quiet.room("FULL02", { cap: 330 });
+  const [person] = small.users.values();
+  for (let i = 0; i < 40; i += 1) quiet.personOp(small, person, personStroke(`a${i}`, line(100, 20 + i * 4, 140, 20 + i * 4), brushSettings("pencil", "#111111", 2, i)));
+  startRound(quiet, small);
+  quiet.run(80_000, () => small.messy.phase === "done");
+  assert.deepEqual([roundStates(quiet, small).at(-1).result.outcome, roundStates(quiet, small).at(-1).result.reason], ["stopped", "full"]);
+  assert.equal(small.history.length, 40);
+  // A room already that close to its cap is not played in at all.
+  startRound(quiet, quiet.room("FULL03", { cap: 256 }));
+  assert.equal(denial(hostOf(quiet.rooms.get("FULL03"))).reason, "too_big");
+});
+
+test("stopAll() during a round removes the round's ops and sends nothing; calling it twice is harmless", () => {
+  const world = makeWorld({ seed: 37 });
+  const room = world.room("STOP01");
+  const [host] = room.users.values();
+  const A = world.personOp(room, host, personStroke("a", line(200, 200, 600, 200)));
+  const m = playingRound(world, room);
+  const { path } = m.scribbles.find((scribble) => scribble.closed);
+  world.personOp(room, host, personStroke("rub", rubPoints(path, 0, 40), RUBBER));
+  // Stop in the middle of a mess stroke.
+  world.run(10_000, () => [...strokesOf(world.botOps(room).filter(isMessOp)).values()].some((list) => !list.at(-1).end));
+  assert.ok(room.history.some(isGameOp));
+  const sentBefore = world.sent.length;
+  const storedBefore = world.stored.length;
+
+  world.engine.stopAll();
+  assert.deepEqual(room.history, [A]);
+  assert.equal(world.sent.length, sentBefore, "nothing is sent: the sockets are closing");
+  assert.equal(world.stored.length, storedBefore, "and nothing more is stored");
+  assert.deepEqual(world.reloads, []);
+  assert.equal(room.messy, null);
+  assert.equal(room.bots.size, 0);
+  assert.equal(room.botRun, undefined);
+  assert.ok(world.persisted.includes("STOP01"), "the cleaned history is saved by the shutdown flush");
+
+  world.engine.stopAll();
+  world.run(5000);
+  assert.deepEqual(room.history, [A]);
+  assert.equal(world.sent.length, sentBefore);
+  assert.deepEqual(world.logs, []);
+});
+
+test("messy_start: who may start a round, and when it is refused", () => {
+  const world = makeWorld({ seed: 38 });
+  const start = (room, user) => {
+    world.engine.onMessage(room, user, { type: "bots", action: "messy_start" });
+    return denial(user);
+  };
+  // A member who is not the host.
+  const room = world.room("ASK001", {}, 2);
+  const [host, member] = room.users.values();
+  assert.deepEqual(start(room, member), { type: "bots_denied", action: "messy_start", reason: "not_host" });
+  assert.equal(room.messy, undefined);
+  // A public room: "play in a private room", whoever asks (nobody hosts a featured room).
+  for (const code of ["DOODLE", "PUB001"]) {
+    const open = world.room(code, { audience: "kid_safe" });
+    const [visitor] = open.users.values();
+    assert.equal(start(open, visitor).reason, "not_private");
+    open.hostUserId = visitor.id;
+    assert.equal(start(open, visitor).reason, "not_private");
+  }
+  // Rooms bots never enter.
+  for (const [extra, reason] of [[{ locked: true }, "locked"], [{ sheetId: "sheet_1" }, "room_kind"], [{ gameEnabled: true }, "room_kind"], [{ symmetry: { mode: "mirror", copies: 2 } }, "room_kind"]]) {
+    const other = world.room(`A${code36()}`, extra);
+    assert.equal(start(other, hostOf(other)).reason, reason);
+    assert.equal(other.messy, undefined);
+    assert.equal(other.botRun, undefined);
+  }
+  // A member's wipe countdown is running.
+  const wiping = world.room("ASK002", { wipeReq: { id: 1 } });
+  assert.equal(start(wiping, hostOf(wiping)).reason, "busy");
+  // A painting is being made here.
+  const painting = world.room("ASK003");
+  assert.equal(enqueueWhenReady(world, painting, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1500, 1100) }], area: AREA }).ok, true);
+  assert.equal(start(painting, hostOf(painting)).reason, "busy");
+  // The picture is too big for the reload at the end (hidden ops are not counted: a joiner would not get them).
+  const knobbed = makeWorld({ env: { MESSY_MAX_ROOM_OPS: "5" } });
+  const big = knobbed.room("ASK004");
+  const [owner] = big.users.values();
+  const drawn = [];
+  for (let i = 0; i < 6; i += 1) drawn.push(knobbed.personOp(big, owner, personStroke(`s${i}`, line(200, 100 + i * 40, 400, 100 + i * 40))));
+  knobbed.engine.onMessage(big, owner, { type: "bots", action: "state" });
+  assert.deepEqual([owner.ws.sent.at(-1).canPlay, owner.ws.sent.at(-1).playWhy], [false, "too_big"]);
+  knobbed.engine.onMessage(big, owner, { type: "bots", action: "messy_start" });
+  assert.equal(denial(owner).reason, "too_big");
+  big.hiddenOpIds.add(drawn[0].opId);
+  big.hiddenGen += 1;
+  knobbed.engine.onMessage(big, owner, { type: "bots", action: "messy_start" });
+  assert.equal(big.messy.phase, "countdown");
+
+  // The host: a round starts. A second start is refused while it runs.
+  assert.equal(start(room, host), null);
+  assert.equal(room.messy.phase, "countdown");
+  assert.equal(start(room, host).reason, "busy");
+  toPhase(world, room, "playing");
+  assert.equal(start(room, host).reason, "busy");
+  // No painting is taken while a round runs.
+  assert.equal(world.engine.enqueueBotPainting(room, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1500, 1100) }], area: AREA }).reason, "busy");
+  // Straight after a round: a five-second breather.
+  world.engine.onMessage(room, host, { type: "bots", action: "messy_stop" });
+  assert.equal(room.messy.phase, "done");
+  assert.equal(start(room, host).reason, "cooldown");
+  world.run(4800);
+  assert.equal(start(room, host).reason, "cooldown");
+  world.run(300);
+  const denialsBefore = host.ws.sent.filter((message) => message.type === "bots_denied").length;
+  world.engine.onMessage(room, host, { type: "bots", action: "messy_start" });
+  assert.equal(host.ws.sent.filter((message) => message.type === "bots_denied").length, denialsBefore, "play again");
+  assert.equal(room.messy.phase, "countdown");
+  assert.notEqual(room.messy.roundId, roundStates(world, room)[0].roundId);
+
+  // After a moderation event the bots stay away: no round either.
+  const flagged = world.room("ASK005");
+  world.engine.rest(flagged, "flag");
+  assert.equal(start(flagged, hostOf(flagged)).reason, "paused");
+  // Forty rooms already have bots: the forty-first is asked to try later.
+  const crowded = makeWorld();
+  for (let i = 0; i < 40; i += 1) crowded.engine.findFreeArea(crowded.room(`BUSY${100 + i}`), { minW: 100, minH: 100 });
+  const late = crowded.room("BUSY999");
+  crowded.engine.onMessage(late, hostOf(late), { type: "bots", action: "messy_start" });
+  assert.equal(denial(hostOf(late)).reason, "server_busy");
+  // Off: no game, and bots_state says so.
+  const off = makeWorld({ enabled: false });
+  const dark = off.room("ASK006");
+  off.engine.onMessage(dark, hostOf(dark), { type: "bots", action: "messy_start" });
+  assert.equal(denial(hostOf(dark)).reason, "off");
+  off.engine.onMessage(dark, hostOf(dark), { type: "bots", action: "messy_stop" });
+  assert.equal(hostOf(dark).ws.sent.filter((message) => message.type === "bots_denied").length, 1, "stopping is never refused to a host");
+  assert.deepEqual(hostOf(dark).ws.sent.at(-1), { type: "messy_state", messy: null });
+});
+
+test("every way a round stops: the host, a host's home, a lock, a moderation rest, the pause, the last person leaving", () => {
+  const stopped = (world, room) => {
+    const state = roundStates(world, room).at(-1);
+    assert.equal(state.phase, "done");
+    assert.equal(room.history.some(isGameOp), false, "the mess is out of the history");
+    assert.equal([...room.bots.keys()].some((id) => /:messy$/.test(id)), false, "the round's bots are gone");
+    assert.equal(world.engine.roundActive(room), false);
+    return [state.result.outcome, state.result.reason, state.result.drops];
+  };
+  const world = makeWorld({ seed: 39 });
+
+  // messy_stop: the host's, not a member's.
+  const a = world.room("WAY001", {}, 2);
+  const [hostA, memberA] = a.users.values();
+  playingRound(world, a);
+  world.engine.onMessage(a, memberA, { type: "bots", action: "messy_stop" });
+  assert.equal(denial(memberA).reason, "not_host");
+  assert.equal(a.messy.phase, "playing");
+  world.engine.onMessage(a, hostA, { type: "bots", action: "messy_stop" });
+  assert.deepEqual(stopped(world, a), ["stopped", "host", 0]);
+
+  // A member's "send the bots home" leaves a round alone; the host's stops it.
+  const b = world.room("WAY002", { botPrefs: { ...DOODLE_ON } }, 2);
+  const [hostB, memberB] = b.users.values();
+  const mB = playingRound(world, b);
+  world.engine.onMessage(b, memberB, { type: "bots", action: "home" });
+  assert.equal(b.messy.phase, "playing");
+  assert.equal(b.botPrefs.doodle, false);
+  const pathB = mB.scribbles.find((scribble) => scribble.closed).path;
+  world.personOp(b, memberB, personStroke("rub", rubPoints(pathB, 0, 30), RUBBER, false));
+  world.engine.onMessage(b, hostB, { type: "bots", action: "home" });
+  assert.deepEqual(stopped(world, b), ["stopped", "host", 0]);
+  assert.equal(b.botRun, undefined);
+  // The engine has let go of the room, and the tail of that eraser stroke is still not stored.
+  const tail = world.personOp(b, memberB, personStroke("rub", rubPoints(pathB, 30, 60), RUBBER, true));
+  assert.equal(world.dropped.at(-1).op, tail);
+  assert.equal(b.history.includes(tail), false);
+
+  // The room is locked (or becomes any kind of room bots do not enter).
+  const c = world.room("WAY003");
+  playingRound(world, c);
+  c.locked = true;
+  world.tick();
+  assert.deepEqual(stopped(world, c), ["stopped", "changed", 0]);
+  assert.equal(lastState(world, c).why, "locked");
+
+  // A corroborated flag, or a moderator hiding a bot's stroke.
+  const d = world.room("WAY004");
+  playingRound(world, d);
+  world.engine.rest(d, "flag");
+  assert.deepEqual(stopped(world, d), ["stopped", "changed", 0]);
+
+  // A moderator removes a bot.
+  const e = world.room("WAY005");
+  playingRound(world, e);
+  assert.equal(world.engine.sendHome(e, "Moderator"), true);
+  assert.deepEqual(stopped(world, e), ["stopped", "host", 0]);
+
+  // The last person leaves: the round is over at once and the room is clean for whoever comes next.
+  const f = world.room("WAY006");
+  const [onlyF] = f.users.values();
+  const keepF = world.personOp(f, onlyF, personStroke("a", line(200, 200, 600, 200)));
+  playingRound(world, f);
+  world.leave(f, onlyF);
+  assert.deepEqual(f.history, [keepF]);
+  assert.equal(f.messy.phase, "done");
+  assert.deepEqual([f.messy.result.outcome, f.messy.result.reason], ["stopped", "empty"]);
+  assert.equal(f.botRun, undefined);
+  assert.equal(world.reloads.some((entry) => entry.room === "WAY006"), false, "nobody is there to send the room to");
+  const storedBefore = world.botOps(f).length;
+  world.run(30_000);
+  assert.equal(world.botOps(f).length, storedBefore);
+  assert.equal(f.messy, null);
+
+  // The admin pause: every round stops, everywhere.
+  const g = world.room("WAY007");
+  const h = world.room("WAY008");
+  playingRound(world, g);
+  startRound(world, h);
+  world.settings.botsPaused = true;
+  world.engine.onSettings(world.settings);
+  assert.deepEqual(stopped(world, g), ["stopped", "paused", 0]);
+  assert.deepEqual(stopped(world, h), ["stopped", "paused", 0]);
+  assert.equal(roundStates(world, h).at(-1).result.reload, false, "a round stopped in its countdown has drawn nothing");
+  // The result still comes down on time while the pause is on.
+  world.run(21_000);
+  assert.equal(g.messy, null);
+  assert.deepEqual(world.of(g, "messy_state").at(-1), { type: "messy_state", messy: null });
+  world.settings.botsPaused = false;
+  assert.deepEqual(world.logs, []);
+});
+
+test("round: joining mid-round, coming back, and arriving after the end", () => {
+  const world = makeWorld({ seed: 41 });
+  const room = world.room("JOIN01", {}, 2);
+  const [host, member] = room.users.values();
+  member.deviceKey = "device-k";
+  const m = playingRound(world, room);
+  const { path } = m.scribbles.find((scribble) => scribble.closed);
+  world.personOp(room, member, personStroke("rub", rubPoints(path, 0, 60), RUBBER));
+  const count = m.spots.cleanedBy.get("dk:device-k");
+  assert.ok(count > 0);
+
+  // Someone joins while the round is being played: they are told, and the history they get holds the mess.
+  const joiner = world.join(room);
+  world.engine.onJoin(room, joiner);
+  const told = joiner.ws.sent.filter((message) => message.type === "messy_state");
+  assert.equal(told.length, 1);
+  assert.deepEqual([told[0].messy.phase, told[0].messy.roundId], ["playing", m.roundId]);
+  assert.ok(told[0].messy.msLeft > 0 && told[0].messy.msLeft < 60_000);
+  assert.ok(room.history.some(isMessOp));
+  assert.equal(joiner.ws.sent.find((message) => message.type === "bots_state").bots.length, 3);
+  assert.equal(told[0].messy.scores.some((row) => row.id === joiner.id && row.count === 0), true, "the joiner is a player from now on");
+  // A moderator who opens the room is told too.
+  const moderator = fakeSocket();
+  world.engine.onWatcherJoin(moderator, room);
+  assert.deepEqual(moderator.sent.map((message) => message.type), ["bots_state", "messy_state"]);
+
+  // The scorer's socket drops and they come back: the count is the person's, the id is the new session's.
+  world.leave(room, member);
+  world.run(600);
+  const gone = world.of(room, "messy_tick").at(-1) || roundStates(world, room).at(-1);
+  const goneRow = (gone.scores || gone.messy.scores).find((row) => row.count === count);
+  assert.equal(goneRow.id, null, "a person who has left keeps their row, without an id");
+  const back = { id: `u${code36()}`, name: "Back Again", color: "#ff0000", ws: fakeSocket(), deviceKey: "device-k" };
+  room.users.set(back.id, back);
+  world.engine.onJoin(room, back);
+  const row = back.ws.sent.find((message) => message.type === "messy_state").messy.scores.find((entry) => entry.id === back.id);
+  assert.deepEqual(row, { id: back.id, name: "Back Again", color: "#ff0000", count });
+  assert.notEqual(back.id, member.id);
+
+  // The round runs out. Whoever was in it gets the result as it is.
+  toPhase(world, room, "done", 80_000);
+  const result = roundStates(world, room).at(-1).result;
+  assert.equal(result.reload, true);
+  assert.ok(result.drops >= 1);
+  // Someone who arrives afterwards sees the result, with nothing to reload and no reward.
+  const lateJoiner = world.join(room);
+  world.engine.onJoin(room, lateJoiner);
+  const late = lateJoiner.ws.sent.find((message) => message.type === "messy_state").messy;
+  assert.deepEqual([late.phase, late.result.outcome, late.result.reload, late.result.drops], ["done", result.outcome, false, 0]);
+  // A player who reconnects after the end keeps the reward (a client credits a round once).
+  world.leave(room, back);
+  const again = { id: `u${code36()}`, name: "Back Again", color: "#ff0000", ws: fakeSocket(), deviceKey: "device-k" };
+  room.users.set(again.id, again);
+  world.engine.onJoin(room, again);
+  const replay = again.ws.sent.find((message) => message.type === "messy_state").messy;
+  assert.deepEqual([replay.result.reload, replay.result.drops], [false, result.drops]);
+  assert.equal(replay.scores.find((entry) => entry.id === again.id).count, count);
+  // Once the result is down, a joiner hears nothing of the round.
+  world.run(21_000);
+  const quietJoiner = world.join(room);
+  world.engine.onJoin(room, quietJoiner);
+  assert.equal(quietJoiner.ws.sent.some((message) => message.type === "messy_state"), false);
+  assert.equal(host.ws.sent.some((message) => message.type === "bots_denied"), false);
+});
+
+test("round: doodle bots step aside for the whole round and come back afterwards", () => {
+  const world = makeWorld({ seed: 42 });
+  const room = doodleRoom(world, "ASIDE1");
+  const [host] = room.users.values();
+  const roles = () => [...room.bots.values()].map((bot) => bot.role).sort();
+  assert.deepEqual(roles(), ["doodle", "doodle", "doodle"]);
+  // Start in the middle of a doodle stroke.
+  assert.equal(world.run(60_000, () => {
+    const ops = world.botOps(room);
+    return ops.length > 0 && !ops.at(-1).end;
+  }), true);
+  const doodleOps = world.botOps(room).length;
+  world.engine.onMessage(room, host, { type: "bots", action: "messy_start" });
+  assert.equal(denial(host), null);
+  // The doodle stroke was closed first, then the doodle bots left and the round's bots came.
+  const closing = world.botOps(room).at(-1);
+  assert.deepEqual([closing.end, closing.points.length, /^bot:[a-z]+$/.test(closing.userId)], [true, 0, true]);
+  assert.equal(world.botOps(room).length, doodleOps + 1);
+  assert.deepEqual(roles(), ["helper", "messy", "messy"]);
+  assert.equal(lastState(world, room).doodle, true, "the host's toggle is not touched");
+  // No doodle during the round.
+  toPhase(world, room, "done", 80_000);
+  const during = world.botOps(room).slice(doodleOps + 1);
+  assert.ok(during.length > 50);
+  assert.equal(during.every(isGameOp), true);
+  // The doodles from before the round are still there; the mess is not.
+  assert.equal(room.history.length, doodleOps + 1);
+  assert.equal(room.history.some(isGameOp), false);
+  // The doodle bots come back and draw again, on a page that is mapped afresh.
+  assert.equal(world.run(60_000, () => roles().join() === "doodle,doodle,doodle"), true);
+  const afterRound = world.botOps(room).length;
+  assert.equal(world.run(120_000, () => world.botOps(room).length > afterRound), true, "doodling resumes");
+  assert.equal(isGameOp(world.botOps(room).at(-1)), false);
+});
+
+test("round: mess never lands on paint, and the bots' erasers never pass over it", () => {
+  const world = makeWorld({ seed: 43 });
+  const room = world.room("CLEAN1");
+  const [user] = room.users.values();
+  // A picture round the middle of the page: the play area has to find room beside it.
+  const people = [];
+  const paint = (strokeId, points, settings) => {
+    const op = world.personOp(room, user, personStroke(strokeId, points, settings));
+    people.push({ op, at: world.stored.length });
+    return op;
+  };
+  paint("frame-1", line(1400, 300, 1400, 2200), brushSettings("paint", "#225577", 40, 1));
+  paint("frame-2", line(2700, 300, 2700, 2200), brushSettings("marker", "#225577", 24, 2));
+  startRound(world, room);
+  toPhase(world, room, "playing");
+  const { area } = room.messy;
+  assert.ok(area.w <= 1200, `the area fits between the strokes: ${JSON.stringify(area)}`);
+  // People keep painting inside the play area while the bots make their mess and the helper helps.
+  let n = 0;
+  while (room.messy && room.messy.phase !== "done") {
+    world.run(2500);
+    if (!room.messy || room.messy.phase !== "playing") continue;
+    n += 1;
+    const x = area.x + 100 + ((n * 337) % (area.w - 200));
+    const y = area.y + 100 + ((n * 211) % (area.h - 200));
+    paint(`in-${n}`, line(x, y, x + 60, y + 40), n % 2 ? brushSettings("crayon", "#aa3311", 30, n) : PERSON_SETTINGS);
+  }
+  assert.ok(n > 15);
+  // Every bot point keeps clear of every person's point that was on the page before it.
+  let checked = 0;
+  world.stored.forEach((entry, index) => {
+    if (entry.room !== room.code || !isGameOp(entry.op)) return;
+    const eraser = entry.op.settings.brush === "eraser";
+    const reach = eraser ? 0.6 * entry.op.settings.size : paintRadius(entry.op.settings);
+    for (const person of people) {
+      if (person.at > index) continue;
+      const personReach = paintRadius(person.op.settings);
+      for (const point of entry.op.points) {
+        for (const other of person.op.points) {
+          const distance = Math.hypot(point.x - other.x, point.y - other.y);
+          assert.ok(distance >= reach + personReach, `${eraser ? "an eraser" : "mess"} came within ${distance.toFixed(1)} px of paint (needs ${(reach + personReach).toFixed(1)})`);
+          checked += 1;
+        }
+      }
+    }
+  });
+  assert.ok(checked > 50_000);
+  // Mess never lands on mess either: scribbles' boxes never overlap.
+  const boxes = room.messy.scribbles.map((scribble) => scribble.box);
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const a = boxes[i];
+      const b = boxes[j];
+      assert.equal(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h, false, "two scribbles share a box");
+    }
+  }
+  // What people painted during the round is still there afterwards.
+  assert.deepEqual(room.history, people.map((person) => person.op));
+});
+
+test("round: no empty space, a page the engine cannot read, and an error in the middle", () => {
+  // A page with no free square of 1000 px: the countdown ends in "no room", and nothing was drawn.
+  const world = makeWorld({ seed: 44 });
+  const room = world.room("NOROOM");
+  const [user] = room.users.values();
+  for (let x = 400; x < 4000; x += 800) world.personOp(room, user, personStroke(`bar-${x}`, line(x, 50, x, 2450), brushSettings("paint", "#225577", 60, x)));
+  startRound(world, room);
+  assert.equal(denial(user), null);
+  toPhase(world, room, "done", 6000);
+  const done = roundStates(world, room).at(-1);
+  assert.deepEqual(done.result, { outcome: "stopped", reason: "no_room", cleanedPct: 0, drops: 0, reload: false });
+  assert.equal(done.area, null);
+  assert.equal(world.botOps(room).length, 0);
+  assert.deepEqual(world.reloads, []);
+  assert.equal(room.bots.size, 0);
+
+  // An op the grid cannot read: the same answer.
+  const blind = world.room("BLIND1");
+  const [person] = blind.users.values();
+  world.personOp(blind, person, { kind: "hologram", layerId: "L0" });
+  startRound(world, blind);
+  toPhase(world, blind, "done", 6000);
+  assert.equal(roundStates(world, blind).at(-1).result.reason, "no_room");
+  assert.equal(world.botOps(blind).length, 0);
+
+  // Storing an op throws in the middle of a round: the round is finished properly, its ops leave the history.
+  const broken = makeWorld({ seed: 45 });
+  const bad = broken.room("ERR001");
+  const other = broken.room("ERR002");
+  const [badUser] = bad.users.values();
+  const keep = broken.personOp(bad, badUser, personStroke("a", line(200, 200, 600, 200)));
+  playingRound(broken, bad);
+  playingRound(broken, other);
+  broken.failAppendFor = "ERR001";
+  broken.run(3000);
+  broken.failAppendFor = null;
+  assert.equal(broken.logs.length, 1);
+  assert.deepEqual(bad.history, [keep]);
+  assert.deepEqual([bad.messy.phase, bad.messy.result.outcome, bad.messy.result.reason], ["done", "stopped", "paused"]);
+  assert.equal(bad.botRun, undefined);
+  assert.equal(bad.bots.size, 0);
+  assert.equal(other.messy.phase, "playing", "the other room's round carries on");
+  // The room is left alone for a while afterwards.
+  broken.run(6000);
+  broken.engine.onMessage(bad, badUser, { type: "bots", action: "messy_start" });
+  assert.equal(denial(badUser).reason, "paused");
+});
+
+test("round: the knobs set the lengths of the countdown, the round and the result", () => {
+  const world = makeWorld({ seed: 46, env: { BOT_PACE: "25", MESSY_COUNTDOWN_MS: "150", MESSY_ROUND_MS: "2500", MESSY_RESULT_MS: "600" } });
+  const room = world.room("FAST01");
+  startRound(world, room);
+  const startedAt = world.time;
+  assert.deepEqual([roundStates(world, room)[0].msLeft, roundStates(world, room)[0].totalMs], [150, 150]);
+  toPhase(world, room, "playing");
+  assert.ok(world.time - startedAt <= 300);
+  toPhase(world, room, "sweeping");
+  assert.ok(Math.abs(world.time - startedAt - 2700) <= 200, `${world.time - startedAt} ms`);
+  assert.ok(room.messy.spots.total > 100, "a fast round still makes a mess");
+  toPhase(world, room, "done");
+  assert.ok(world.time - startedAt <= 3100);
+  world.run(700);
+  assert.equal(room.messy, null);
+  assert.equal(room.history.length, 0);
 });

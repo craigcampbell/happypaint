@@ -943,6 +943,9 @@ const SPOT_BUCKETS_Y = PAGE_H / SPOT_BUCKET;
  *                                   the spacing carries from op to op
  *   eraseAlong(points, r, by, from) rub out every spot within r of the path;
  *                                   returns how many were newly rubbed out
+ *   planAlong(points, r, limit)     how much of a path an eraser may trace
+ *                                   before it has rubbed out more than
+ *                                   `limit` spots; rubs nothing out
  *   leftIn(from, to)                spots not yet rubbed out in an index range
  *   total, left, cleanedBy          counts; cleanedBy is a Map of by -> count
  */
@@ -972,13 +975,13 @@ export function createSpots() {
     }
   };
 
-  const eraseAt = (x, y, r, by) => {
+  // Every spot within r of (x, y) that is still there: visit(index).
+  const eachNear = (x, y, r, visit) => {
     const bx0 = Math.max(0, Math.floor((x - r) / SPOT_BUCKET));
     const bx1 = Math.min(SPOT_BUCKETS_X - 1, Math.floor((x + r) / SPOT_BUCKET));
     const by0 = Math.max(0, Math.floor((y - r) / SPOT_BUCKET));
     const by1 = Math.min(SPOT_BUCKETS_Y - 1, Math.floor((y + r) / SPOT_BUCKET));
     const r2 = r * r;
-    let count = 0;
     for (let row = by0; row <= by1; row += 1) {
       for (let column = bx0; column <= bx1; column += 1) {
         const list = buckets.get(row * SPOT_BUCKETS_X + column);
@@ -992,17 +995,37 @@ export function createSpots() {
           const dx = xs[index] - x;
           const dy = ys[index] - y;
           if (dx * dx + dy * dy <= r2) {
-            cleaned[index] = true;
-            count += 1;
+            visit(index);
           }
         }
       }
     }
+  };
+
+  const eraseAt = (x, y, r, by) => {
+    let count = 0;
+    eachNear(x, y, r, (index) => {
+      cleaned[index] = true;
+      count += 1;
+    });
     if (count > 0) {
       left -= count;
       cleanedBy.set(by, (cleanedBy.get(by) || 0) + count);
     }
     return count;
+  };
+
+  // The steps an eraser takes from `previous` to `point`, as eraseAlong walks them.
+  const eachStep = (previous, point, r, visit) => {
+    if (previous) {
+      const length = Math.hypot(point.x - previous.x, point.y - previous.y);
+      const steps = Math.min(4096, Math.ceil(length / Math.max(1, r / 2)));
+      for (let i = 1; i < steps; i += 1) {
+        const t = i / steps;
+        visit(previous.x + (point.x - previous.x) * t, previous.y + (point.y - previous.y) * t);
+      }
+    }
+    visit(point.x, point.y);
   };
 
   return {
@@ -1043,25 +1066,65 @@ export function createSpots() {
       if (!(r > 0)) {
         return 0;
       }
-      const step = Math.max(1, r / 2);
       let count = 0;
       let previous = isObject(from) && finite(from.x, from.y) ? from : null;
       for (const point of points || []) {
         if (!isObject(point) || !finite(point.x, point.y)) {
           continue;
         }
-        if (previous) {
-          const length = Math.hypot(point.x - previous.x, point.y - previous.y);
-          const steps = Math.min(4096, Math.ceil(length / step));
-          for (let i = 1; i < steps; i += 1) {
-            const t = i / steps;
-            count += eraseAt(previous.x + (point.x - previous.x) * t, previous.y + (point.y - previous.y) * t, r, by);
-          }
-        }
-        count += eraseAt(point.x, point.y, r, by);
+        eachStep(previous, point, r, (x, y) => {
+          count += eraseAt(x, y, r, by);
+        });
         previous = point;
       }
       return count;
+    },
+    /**
+     * Plan an eraser's trace of a path without rubbing anything out. Answers
+     * { first, last, to, count }: the first `to` points of the path reach
+     * `count` spots that are still there, never more than `limit`; `first` and
+     * `last` are the first and the last of those points that reach one (-1
+     * when none does). An eraser of radius r drawn along points[0..to) rubs
+     * out at most `count` spots, whoever else is rubbing meanwhile.
+     */
+    planAlong(points, r, limit = Infinity) {
+      const plan = { first: -1, last: -1, to: 0, count: 0 };
+      if (!(r > 0) || !Array.isArray(points)) {
+        return plan;
+      }
+      const seen = new Set();
+      let previous = null;
+      for (let i = 0; i < points.length; i += 1) {
+        const point = points[i];
+        if (!isObject(point) || !finite(point.x, point.y)) {
+          break;
+        }
+        const added = [];
+        eachStep(previous, point, r, (x, y) => {
+          eachNear(x, y, r, (index) => {
+            if (!seen.has(index)) {
+              seen.add(index);
+              added.push(index);
+            }
+          });
+        });
+        if (seen.size > limit) {
+          for (const index of added) {
+            seen.delete(index);
+          }
+          break;
+        }
+        if (added.length > 0) {
+          if (plan.first < 0) {
+            plan.first = i;
+          }
+          plan.last = i;
+        }
+        plan.to = i + 1;
+        previous = point;
+      }
+      plan.count = seen.size;
+      return plan;
     },
     leftIn(from, to) {
       let count = 0;

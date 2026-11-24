@@ -977,6 +977,62 @@ test("spots: spacing carries across the ops of one scribble, and ranges tell scr
   assert.equal(createSpots().add([{ x: -50, y: -50 }, { x: -20, y: -20 }], 30).to, 0);
 });
 
+test("spots: a trace can be planned first, so an eraser rubs out no more than it is allowed", () => {
+  const spots = createSpots();
+  const path = line(1000, 1000, 1600, 1000, 7);
+  spots.add(path, 30); // 21 spots, 30 px apart
+  const r = 40;
+
+  // The whole line: every spot, and nothing is rubbed out by asking. `last` is
+  // the point from which the last spot (at x = 1600) is first within reach.
+  const reachesEnd = path.findIndex((point) => 1600 - point.x <= r);
+  const whole = spots.planAlong(path, r);
+  assert.deepEqual(whole, { first: 0, last: reachesEnd, to: path.length, count: 21 });
+  assert.equal(spots.left, 21);
+  assert.equal(spots.cleanedBy.size, 0);
+
+  // A limit: the plan stops before the point that would take it past, and the
+  // eraser drawn along that much of the path rubs out exactly what was planned.
+  for (const limit of [0, 1, 5, 12, 20, 21, 500]) {
+    const fresh = createSpots();
+    fresh.add(path, 30);
+    const plan = fresh.planAlong(path, r, limit);
+    assert.ok(plan.count <= limit, `limit ${limit}: planned ${plan.count}`);
+    assert.equal(plan.count, Math.min(limit, 21) === 0 ? 0 : plan.count);
+    if (limit >= 21) assert.equal(plan.to, path.length);
+    if (limit === 0) assert.deepEqual(plan, { first: -1, last: -1, to: 0, count: 0 });
+    assert.equal(fresh.eraseAlong(path.slice(0, plan.to), r, "helper"), plan.count);
+    // One more point would have been too many (when the plan was cut short).
+    if (plan.to < path.length) {
+      const more = createSpots();
+      more.add(path, 30);
+      assert.ok(more.eraseAlong(path.slice(0, plan.to + 1), r, "helper") > limit);
+    }
+  }
+
+  // Someone else rubs part of it out meanwhile: the planned trace then rubs out less, never more.
+  const shared = createSpots();
+  shared.add(path, 30);
+  const plan = shared.planAlong(path, r, 10);
+  shared.eraseAlong(line(1000, 1000, 1100, 1000, 20), 58, "mia");
+  assert.ok(shared.eraseAlong(path.slice(0, plan.to), r, "helper") < plan.count);
+
+  // A path whose start is already clean: first and last say where the mess is.
+  const partly = createSpots();
+  partly.add(path, 30);
+  partly.eraseAlong(line(1000, 1000, 1300, 1000, 20), 20, "mia");
+  const rest = partly.planAlong(path, r);
+  assert.ok(rest.first > 30 && rest.last === reachesEnd && rest.to === path.length, JSON.stringify(rest));
+  assert.equal(rest.count, partly.left);
+  // Tracing only from just before the first point that reaches mess rubs out the same spots.
+  assert.equal(partly.eraseAlong(path.slice(rest.first - 1, rest.last + 1), r, "helper"), rest.count);
+  // Nothing to plan: no radius, no points, a clean page.
+  assert.deepEqual(partly.planAlong(path, r), { first: -1, last: -1, to: path.length, count: 0 });
+  assert.deepEqual(spots.planAlong(path, 0), { first: -1, last: -1, to: 0, count: 0 });
+  assert.deepEqual(spots.planAlong(null, r), { first: -1, last: -1, to: 0, count: 0 });
+  assert.deepEqual(spots.planAlong([{ x: NaN, y: 1 }], r), { first: -1, last: -1, to: 0, count: 0 });
+});
+
 // ---- cost ------------------------------------------------------------------------------
 
 test("markOp stays cheap for an ordinary 42-point op", () => {
