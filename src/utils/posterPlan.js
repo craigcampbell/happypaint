@@ -7,11 +7,13 @@
 //   job      one thing a bot paints without stopping: a letter, a doodle, one
 //            region of a picture.
 //            { layer: 'fill' | 'top', color, strokes: [{ width, points }],
-//              bulge, pause, slow?, beat?, picture? }
+//              bulge, pause, slow?, beat?, lift?, picture? }
 //            `bulge` and `pause` are two numbers in 0..1 drawn by the caller
 //            from the round's seeded generator; `slow` (default 1) multiplies
 //            the cost of drawing; `beat` is a rest before the first stroke,
-//            in type sizes, whatever the hop (the Mona Lisa's eyes). A job's strokes and `slow` must not change
+//            in type sizes, whatever the hop (the Mona Lisa's eyes); `lift`
+//            is what putting the pen down costs, in px, on top of the hop
+//            to each stroke (a picture's many short strokes are not free). A job's strokes and `slow` must not change
 //            once it has been priced; its colour may.
 //   cost     marker travel in pixels. Drawing costs its length; moving with
 //            the pen up is TRAVEL_BOOST times cheaper. The engine turns cost
@@ -27,7 +29,7 @@ export const MIN_COST = 0.01;    // every segment costs something: the engine di
 // live in a module of their own, which the page fetches together with the
 // first picture (nothing needs them before one has arrived). They are part of
 // this module's surface all the same.
-export { PICTURE_MIN, decodePicture, pictureLayout, picturePhases, spreadPicture, validatePicturePlan } from './posterPicture.js';
+export { PEN_LIFT, PICTURE_MIN, decodePicture, pictureLayout, picturePhases, spreadPicture, validatePicturePlan } from './posterPicture.js';
 
 const SHORT_HOP = 12;      // px: shorter hops go straight
 const CURVE_STEPS = 8;
@@ -99,6 +101,7 @@ const hopSegment = (from, to, bulge) => {
 // the first stroke. A job with a `beat` always rests, that long.
 const approach = (at, first, job, unit) => {
   const segments = [hopSegment(at, first, job.bulge ?? 0.5)];
+  segments[0].cost += job.lift || 0;
   if (job.beat || distance(at, first) > 0.6 * unit) {
     segments.push({ from: first, to: first, draw: false, cost: Math.max(MIN_COST, unit * (job.beat || 0.06 + 0.12 * (job.pause ?? 0.5))) });
   }
@@ -114,7 +117,7 @@ const body = (job) => {
   for (const stroke of job.strokes) {
     const { points } = stroke;
     if (!points.length) continue;
-    if (pen) segments.push({ from: pen, to: points[0], draw: false, cost: Math.max(MIN_COST, distance(pen, points[0]) / TRAVEL_BOOST) });
+    if (pen) segments.push({ from: pen, to: points[0], draw: false, cost: Math.max(MIN_COST, distance(pen, points[0]) / TRAVEL_BOOST) + (job.lift || 0) });
     const { layer, color } = job;
     const { width } = stroke;
     if (points.length === 1) {

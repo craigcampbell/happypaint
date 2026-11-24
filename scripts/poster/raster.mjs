@@ -4,7 +4,7 @@
 // cost model in src/utils/posterPlan.js; this file imports from them, never the
 // other way round.
 
-import { jobSegments, schedulePainters } from '../../src/utils/posterPlan.js';
+import { PEN_LIFT, jobSegments, schedulePainters } from '../../src/utils/posterPlan.js';
 
 export * from '../../src/utils/posterStrokes.js';
 
@@ -270,7 +270,7 @@ export function pictureTimeline(scene, { finale = 1, unit = 0.55 * scene.w } = {
   const last = scene.phases.length - 1;
   const phaseOf = new Map();
   const phases = scene.phases.map((perBot, p) => perBot.map(jobs => jobs.map((job) => {
-    const made = { layer: 'fill', color: job.ink, strokes: job.strokes, bulge: 0.5, pause: 0.5, picture: true };
+    const made = { layer: 'fill', color: job.ink, strokes: job.strokes, bulge: 0.5, pause: 0.5, picture: true, lift: PEN_LIFT * scene.w };
     if (last > 0 && p === last && finale > 1) made.slow = finale;
     phaseOf.set(made, p);
     return made;

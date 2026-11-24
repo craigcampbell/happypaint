@@ -6,6 +6,10 @@
 // with the first picture instead of shipping it in its first download.
 
 export const PICTURE_MIN = { w: 100, h: 150 }; // a picture box smaller than this is not shown
+// What putting the pen down costs in a picture, as a share of the paper's
+// width in marker travel (about 10 px on a phone: a twentieth of a second).
+// Without it a run of short strokes went by at twenty pen-downs a second.
+export const PEN_LIFT = 0.05;
 
 // ---- picture plans ----------------------------------------------------------
 // A picture (the Mona Lisa, a coloring page) arrives as a generated data module:
@@ -101,13 +105,14 @@ export function decodePicture(plan) {
 // many times slower the last phase is drawn (the Mona Lisa's dark lines and
 // eyes would otherwise flash by), and each painter's last `beats` jobs of that
 // phase get a rest of BEAT before them (the two eyes are dotted one at a time,
-// not in one twitch). A marker is never thinner than 1.4 px.
+// not in one twitch). Every pen-down costs PEN_LIFT. A marker is never thinner
+// than 1.4 px.
 const BEAT = 0.6; // in type sizes of the page headline: about a quarter of a second
 export function picturePhases(scene, box, finale, rand, beats = 0) {
   const k = box.w / scene.w;
   const last = scene.phases.length > 1 && finale ? scene.phases.length - 1 : -1;
   return scene.phases.map((perBot, phase) => perBot.map(jobs => jobs.map(({ ink, strokes }, index) => ({
-    layer: 'fill', color: ink, picture: true, bulge: rand(), pause: rand(), slow: phase === last ? finale : 1,
+    layer: 'fill', color: ink, picture: true, bulge: rand(), pause: rand(), slow: phase === last ? finale : 1, lift: PEN_LIFT * box.w,
     ...(phase === last && index >= jobs.length - beats ? { beat: BEAT } : null),
     strokes: strokes.map(({ width, points }) => ({ width: Math.max(1.4, width * k), points: points.map(([x, y]) => [box.x + x * k, box.y + y * k]) })),
   }))));
