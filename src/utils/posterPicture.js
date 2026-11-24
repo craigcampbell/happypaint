@@ -99,14 +99,80 @@ export function decodePicture(plan) {
 // in stage pixels. Every job takes its `bulge` and `pause` from the round's
 // seeded generator. `finale`, for a picture of more than one phase, is how
 // many times slower the last phase is drawn (the Mona Lisa's dark lines and
-// eyes would otherwise flash by). A marker is never thinner than 1.4 px.
-export function picturePhases(scene, box, finale, rand) {
+// eyes would otherwise flash by), and each painter's last `beats` jobs of that
+// phase get a rest of BEAT before them (the two eyes are dotted one at a time,
+// not in one twitch). A marker is never thinner than 1.4 px.
+const BEAT = 0.6; // in type sizes of the page headline: about a quarter of a second
+export function picturePhases(scene, box, finale, rand, beats = 0) {
   const k = box.w / scene.w;
   const last = scene.phases.length > 1 && finale ? scene.phases.length - 1 : -1;
-  return scene.phases.map((perBot, phase) => perBot.map(jobs => jobs.map(({ ink, strokes }) => ({
+  return scene.phases.map((perBot, phase) => perBot.map(jobs => jobs.map(({ ink, strokes }, index) => ({
     layer: 'fill', color: ink, picture: true, bulge: rand(), pause: rand(), slow: phase === last ? finale : 1,
+    ...(phase === last && index >= jobs.length - beats ? { beat: BEAT } : null),
     strokes: strokes.map(({ width, points }) => ({ width: Math.max(1.4, width * k), points: points.map(([x, y]) => [box.x + x * k, box.y + y * k]) })),
   }))));
+}
+
+// A coloring page is one phase, and left to the scheduler every painter would
+// colour all its regions first and the type afterwards: the page would look
+// finished a third of the way into the round. This deals the work out instead.
+//   perPainter[bot]  that painter's regions (picturePhases(...)[0][bot])
+//   fillers          everything else, in the order it is offered
+// Each painter colours the first half of its regions, then goes to the type
+// for half of its share of it, then comes back for the rest; the two painters
+// with the least to colour on the page begin with a quarter of their type, so
+// the round opens on the page and on the type at once. The type that is left
+// over is handed out by the scheduler as before. Where one painter holds
+// so much of the page that the others would stand idle, their regions are
+// drawn more slowly instead (`slow`, at most twice as slowly). Costs here are ink only
+// (travel is the scheduler's business), and a job is only ever moved or
+// slowed, never changed. Returns { lists, fillers }: lists[bot] to use as
+// phases[0][bot], and the fillers not dealt.
+const HALVES = 2;
+const inkOf = job => (job.slow || 1) * job.strokes.reduce((sum, { points }) => {
+  let length = 0;
+  for (let i = 1; i < points.length; i += 1) length += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  return sum + length;
+}, 0);
+export function spreadPicture(perPainter, fillers) {
+  const total = list => list.reduce((sum, job) => sum + inkOf(job), 0);
+  const own = perPainter.map(total);
+  const type = total(fillers);
+  // How long the round is when the work is shared evenly; the busiest painter's own regions, if they alone take longer.
+  const round = Math.max((own.reduce((sum, cost) => sum + cost, 0) + type) / perPainter.length, ...own);
+  const spare = own.reduce((sum, cost) => sum + round - cost, 0);
+  const queue = fillers.slice();
+  const painters = perPainter.map((jobs, index) => {
+    const share = spare > 0 ? ((round - own[index]) * type) / spare : 0; // this painter's part of the type
+    // The two with the least to colour on the page begin on the type.
+    const lead = own.filter((cost, other) => cost > own[index] || (cost === own[index] && other < index)).length >= perPainter.length / 2 ? 0.5 : 0;
+    return { jobs, own: own[index], share, lead, slow: own[index] > 0 ? Math.min(2, Math.max(1, (round - share) / own[index])) : 1, list: [], next: 0, clock: 0, done: 0, took: 0 };
+  });
+  for (;;) {
+    // Whoever is furthest behind goes next, so the type is handed out in its order.
+    let painter = null;
+    for (const candidate of painters) {
+      if (candidate.next < candidate.jobs.length && (!painter || candidate.clock < painter.clock)) painter = candidate;
+    }
+    if (!painter) break;
+    // The type this painter should have coloured before its next region: none in the first half of its regions, half of its share after that.
+    const due = (painter.share * (painter.lead + Math.floor((HALVES * painter.done) / painter.own))) / HALVES;
+    if (queue.length && painter.took + inkOf(queue[0]) / 2 < due) {
+      const cost = inkOf(queue[0]);
+      painter.list.push(queue.shift());
+      painter.took += cost;
+      painter.clock += cost;
+    } else {
+      const job = painter.jobs[painter.next];
+      const cost = inkOf(job);
+      if (painter.slow > 1) job.slow = (job.slow || 1) * painter.slow;
+      painter.list.push(job);
+      painter.next += 1;
+      painter.done += cost;
+      painter.clock += cost * painter.slow;
+    }
+  }
+  return { lists: painters.map(painter => painter.list), fillers: queue };
 }
 
 // Where a picture and its line of poster type go on a stage of width x height.

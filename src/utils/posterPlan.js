@@ -7,10 +7,11 @@
 //   job      one thing a bot paints without stopping: a letter, a doodle, one
 //            region of a picture.
 //            { layer: 'fill' | 'top', color, strokes: [{ width, points }],
-//              bulge, pause, slow?, picture? }
+//              bulge, pause, slow?, beat?, picture? }
 //            `bulge` and `pause` are two numbers in 0..1 drawn by the caller
 //            from the round's seeded generator; `slow` (default 1) multiplies
-//            the cost of drawing. A job's strokes and `slow` must not change
+//            the cost of drawing; `beat` is a rest before the first stroke,
+//            in type sizes, whatever the hop (the Mona Lisa's eyes). A job's strokes and `slow` must not change
 //            once it has been priced; its colour may.
 //   cost     marker travel in pixels. Drawing costs its length; moving with
 //            the pen up is TRAVEL_BOOST times cheaper. The engine turns cost
@@ -26,7 +27,7 @@ export const MIN_COST = 0.01;    // every segment costs something: the engine di
 // live in a module of their own, which the page fetches together with the
 // first picture (nothing needs them before one has arrived). They are part of
 // this module's surface all the same.
-export { PICTURE_MIN, decodePicture, pictureLayout, picturePhases, validatePicturePlan } from './posterPicture.js';
+export { PICTURE_MIN, decodePicture, pictureLayout, picturePhases, spreadPicture, validatePicturePlan } from './posterPicture.js';
 
 const SHORT_HOP = 12;      // px: shorter hops go straight
 const CURVE_STEPS = 8;
@@ -95,11 +96,11 @@ const hopSegment = (from, to, bulge) => {
 };
 
 // Getting to a job: a curved hop and, after a long one, a short pause before
-// the first stroke.
+// the first stroke. A job with a `beat` always rests, that long.
 const approach = (at, first, job, unit) => {
   const segments = [hopSegment(at, first, job.bulge ?? 0.5)];
-  if (distance(at, first) > 0.6 * unit) {
-    segments.push({ from: first, to: first, draw: false, cost: Math.max(MIN_COST, unit * (0.06 + 0.12 * (job.pause ?? 0.5))) });
+  if (job.beat || distance(at, first) > 0.6 * unit) {
+    segments.push({ from: first, to: first, draw: false, cost: Math.max(MIN_COST, unit * (job.beat || 0.06 + 0.12 * (job.pause ?? 0.5))) });
   }
   return segments;
 };

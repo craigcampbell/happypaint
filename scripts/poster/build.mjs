@@ -156,6 +156,20 @@ function tour(jobs, from, reversible = false) {
   return { ordered, pen };
 }
 
+// Fewer pen-downs: where one stroke of a job ends within `reach` of where the
+// next begins, and allowed(end, start) says the line between them is on the
+// job's own ground, the pen stays down and the two become one stroke.
+function joinStrokes(strokes, reach, allowed = () => true) {
+  const joined = [];
+  for (const stroke of strokes) {
+    const before = joined[joined.length - 1];
+    const end = before && before.points[before.points.length - 1];
+    if (before && before.width === stroke.width && span(end, stroke.points[0]) <= reach && allowed(end, stroke.points[0])) before.points.push(...stroke.points);
+    else joined.push({ width: stroke.width, points: stroke.points.slice() });
+  }
+  return joined;
+}
+
 // Working pixels to plan units: the plan is stored at twice the working grid,
 // in whole numbers.
 const unitsOf = value => Math.round(value * 2);
@@ -517,10 +531,15 @@ const regionInDetail = region => inDetail((region.x0 + region.x1) / 2, (region.y
 
 const MARKER = [28, 13, 6]; // grid px: block-in, shapes, details
 const MIN_AREA = [200, 50, 14]; // the smallest region each of those markers bothers with
-const BRIDGE = [0, 4, 6]; // how many points the pen stays down across paper that is already right
-const MIN_STROKE = [0, 0.6, 1]; // the shortest touch of each marker, in marker widths
+const BRIDGE = [0, 4, 20]; // how many points the pen stays down across paper that is already right
+const MIN_STROKE = [0, 0.6, 2]; // the shortest touch of each marker, in marker widths
+const FINE_TOUCH = 1; // in the face and hands the fine marker's touches may be this short (in marker widths)
+const JOIN = 3; // fine marker: a stroke that ends within this many marker widths of the next one's start runs on into it
 const FINE_OUTSIDE = 60; // outside the face and hands the fine marker skips regions under this area
 const TOUCH_UP_AREA = 14; // a bare patch this large gets a line down its middle
+// Outside the face and hands a bare speck smaller than `area` whose line would
+// be shorter than `line` is left alone: a dab there is a twitch, not a stroke.
+const TOUCH_SPECK = { area: 30, line: 8 };
 const LINE = { marker: 2.4, lip: 3.0, inside: 3.2, outside: 7.5, shortest: 6 };
 const MOUTH = { x: 0.447, y: 0.327, rx: 0.05, ry: 0.012 };
 // The valley tracing draws each eye as three lid lines and no iris, which
@@ -630,6 +649,16 @@ async function buildMona() {
   // only final colours in their final places: the big marker the insides of
   // big shapes, the medium one the narrower shapes and the rims, the fine one
   // what is left in the face and hands.
+  // Is the straight line from a to b on that ink's own ground all the way?
+  const inside = (a, b, ink) => {
+    const steps = Math.max(1, Math.ceil(span(a, b)));
+    for (let i = 0; i <= steps; i += 1) {
+      const x = Math.round(a[0] + ((b[0] - a[0]) * i) / steps);
+      const y = Math.round(a[1] + ((b[1] - a[1]) * i) / steps);
+      if (x < 0 || y < 0 || x >= w || y >= h || target[y * w + x] !== ink) return false;
+    }
+    return true;
+  };
   const paper = new Int16Array(w * h).fill(-1); // the ink on every pixel; -1 is bare paper
   const jobs = BOTS.map(() => [[], [], [], []]); // jobs[bot][phase]
   const coverage = [];
@@ -658,10 +687,14 @@ async function buildMona() {
       // A long region is cut into roundish patches, so the loops stay compact.
       for (const patch of splitLong(crop.mask, crop.w, crop.h, { brush, rand })) {
         let lines = contourFill(patch, crop.w, crop.h, brush, { bleed, rand, dist: patch === crop.mask ? dist : undefined });
-        if (phase > 0) lines = keepNeeded(lines, need, crop.w, crop.h, brush, { bridge: BRIDGE[phase], minLength: MIN_STROKE[phase] * brush, dots: false });
+        // The fine marker works in long strokes: it stays down across paper
+        // that is already right, and outside the face and hands it does not
+        // bother with a touch shorter than two of its widths.
+        const shortest = phase === 2 && regionInDetail(region) ? FINE_TOUCH : MIN_STROKE[phase];
+        if (phase > 0) lines = keepNeeded(lines, need, crop.w, crop.h, brush, { bridge: BRIDGE[phase], minLength: shortest * brush, dots: false });
         for (const points of lines) strokes.push({ width: brush, points: points.map(([x, y]) => [x + crop.ox, y + crop.oy]) });
       }
-      if (strokes.length) fresh.push({ ink: region.value, strokes });
+      if (strokes.length) fresh.push({ ink: region.value, strokes: phase === 2 ? joinStrokes(strokes, JOIN * brush, (a, b) => inside(a, b, region.value)) : strokes });
     }
     for (const job of fresh) {
       for (const stroke of job.strokes) stamp(paper, w, h, stroke.points, stroke.width, job.ink);
@@ -680,6 +713,7 @@ async function buildMona() {
       const crop = regionMask(left.labels, w, region, 2);
       for (const path of tracePaths(thin(crop.mask, crop.w, crop.h), crop.w, crop.h, 2)) {
         const points = smooth(resample(path, 2.5), 1).map(([x, y]) => [x + crop.ox, y + crop.oy]);
+        if (pathLength(points) < TOUCH_SPECK.line && region.area < TOUCH_SPECK.area && !inDetail(points[0][0], points[0][1])) continue;
         const votes = new Int32Array(INK_KEYS.length);
         for (const [x, y] of points) votes[target[Math.round(y) * w + Math.round(x)]] += 1;
         let ink = 0;

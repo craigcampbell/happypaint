@@ -505,8 +505,11 @@ function headlineJobs(view, seed, tagWidths) {
 function pictureJobs(view, seed, tagWidths, unit) {
   const rand = seeded(seed);
   const { box, scene, entry } = view.picture;
-  const phases = pictureKit.picturePhases(scene, box, entry.finale, rand);
-  const { bots, barriers, makespan } = painters(view, phases, fillerJobs(view, rand, unit), unit, tagWidths);
+  const phases = pictureKit.picturePhases(scene, box, entry.finale, rand, entry.beats);
+  let fillers = fillerJobs(view, rand, unit);
+  // A coloring page lasts as long as its round: the type is coloured in between its regions.
+  if (phases.length < 2) ({ lists: phases[0], fillers } = pictureKit.spreadPicture(phases[0], fillers));
+  const { bots, barriers, makespan } = painters(view, phases, fillers, unit, tagWidths);
   const natural = unit * PACE;
   return { bots, barriers, rate: Math.max(1, Math.min(2 * natural, Math.max(0.5 * natural, makespan / entry.seconds))) };
 }

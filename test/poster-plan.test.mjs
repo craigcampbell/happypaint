@@ -27,10 +27,11 @@ import {
   pictureLayout,
   picturePhases,
   schedulePainters,
+  spreadPicture,
   travel,
   validatePicturePlan,
 } from '../src/utils/posterPlan.js';
-import { seeded } from '../src/utils/posterStrokes.js';
+import { boxSpiral, seeded } from '../src/utils/posterStrokes.js';
 import { penDownRate, pictureTimeline, scanTriples, shortStrokeShare } from '../scripts/poster/raster.mjs';
 
 const UNIT = 60;
@@ -183,6 +184,27 @@ const scenario = () => {
   const fillers = Array.from({ length: 10 }, (_, i) => jobAt(rand, 25 + i * 34, 385, 70 + (i % 4) * 45, { paint: i % 2 }));
   return { phases, fillers, starts: STARTS, parks: PARKS, unit: UNIT };
 };
+
+test('a job with a beat rests before its first stroke, however short the hop', () => {
+  const rand = seeded(3);
+  const at = [100, 100];
+  const plain = jobAt(rand, 104, 100, 60);
+  const rested = { ...jobAt(seeded(3), 104, 100, 60), beat: 0.6 };
+  const first = rested.strokes[0].points[0];
+  assert.ok(Math.hypot(first[0] - at[0], first[1] - at[1]) < 0.6 * UNIT, 'a hop too short to earn a pause of its own');
+  const without = jobSegments(at, plain, UNIT);
+  const withBeat = jobSegments(at, rested, UNIT);
+  assert.equal(withBeat.length, without.length + 1, 'one more segment: the rest');
+  const rest = withBeat[1];
+  assert.deepEqual([rest.from, rest.to, rest.draw], [first, first, false], 'the pen stands still on the first point');
+  assert.ok(Math.abs(rest.cost - 0.6 * UNIT) < 1e-9, 'for the beat, in type sizes');
+  assert.ok(Math.abs(jobCost(at, rested, UNIT).cost - sum(withBeat)) < 1e-9, 'and it is priced');
+  assert.ok(Math.abs(jobCost(at, rested, UNIT).cost - jobCost(at, plain, UNIT).cost - 0.6 * UNIT) < 1e-9);
+  // After a long hop the beat takes the place of the usual short pause; it is not added to it.
+  const far = jobSegments([100 + 3 * UNIT, 100], rested, UNIT);
+  assert.equal(far.filter(segment => !segment.draw && segment.from === segment.to).length, 1);
+  assert.ok(Math.abs(far[1].cost - 0.6 * UNIT) < 1e-9);
+});
 
 test('7. schedulePainters and flattenPainter keep the phases in order', () => {
   const input = scenario();
@@ -877,6 +899,9 @@ test('5. no stippling: few short strokes, and no pen goes down more than 16 time
       const from = stroke.phase ? timeline.barriers[stroke.phase - 1] : 0;
       assert.ok(stroke.times[0] >= from - 1e-6 && stroke.times[stroke.times.length - 1] <= timeline.barriers[stroke.phase] + 1e-6);
     }
+    // The Mona Lisa's fine marker works in strokes, not stitches: its busiest
+    // painter stays well under the general limit (it was 12.1 a second).
+    if (entry.id === 'mona-lisa') assert.ok(penDownRate(timeline, entry.seconds) <= 10, `mona-lisa: ${penDownRate(timeline, entry.seconds).toFixed(1)} pen-downs a second in the busiest phase`);
     const perSecond = timeline.makespan / entry.seconds;
     let busiest = 0;
     timeline.busy.forEach((perPhase, bot) => perPhase.forEach(({ cost, strokes: downs }, phase) => {
@@ -944,6 +969,30 @@ test('picturePhases: a decoded picture becomes the painters\' jobs on its sheet 
   assert.deepEqual(picturePhases(mona, box, 3, seeded(5)), phases);
   assert.notDeepEqual(picturePhases(mona, box, 3, seeded(6)).flat(2).map(job => job.bulge), phases.flat(2).map(job => job.bulge));
   assert.deepEqual(mona, decodePicture((await committed())[0].plan));
+  // The manifest's beats: the last two marks of the finale (the eyes) each
+  // come after a rest, and nothing else does.
+  assert.ok(phases.flat(2).every(job => job.beat === undefined), 'no beats unless asked for');
+  const beaten = picturePhases(mona, box, 3, seeded(5), 2);
+  const rests = beaten.map(perBot => perBot.map(list => list.map(job => job.beat)));
+  assert.deepEqual(rests[3][3].slice(-2), [0.6, 0.6], 'both eyes');
+  assert.equal(rests.flat(2).filter(beat => beat !== undefined).length, 2, 'and only the eyes');
+  assert.deepEqual(beaten.flat(2).map(job => ({ ...job, beat: undefined })), phases.flat(2).map(job => ({ ...job, beat: undefined })), 'nothing else changes');
+  assert.equal(POSTER_PICTURES.find(entry => entry.id === 'mona-lisa').beats, 2);
+  // On the stage: between the first eye and the second the pen rests about a
+  // quarter of a second (the two dabs used to land 40 ms apart).
+  {
+    const unit = 118; // the page headline's type size on a phone
+    const { lists, makespan } = schedulePainters({ phases: beaten, fillers: [], starts: [[54, -30], [137, -30], [221, -30], [304, -30]], parks: [[30, 408], [36, 386], [200, 408], [206, 386]], unit });
+    const segments = flattenPainter(lists[3], [304, -30], [206, 386], unit);
+    const eyes = segments.filter(segment => segment.draw).slice(-2);
+    const before = index => segments[segments.indexOf(eyes[index]) - 1];
+    for (const index of [0, 1]) {
+      assert.deepEqual([before(index).draw, before(index).from, before(index).to], [false, eyes[index].from, eyes[index].from], 'a rest on the spot before each eye');
+      const seconds = before(index).cost / (makespan / 32);
+      assert.ok(seconds >= 0.15 && seconds <= 0.45, `the rest before eye ${index + 1} lasts ${seconds.toFixed(2)} s`);
+    }
+  }
+
   // No slow finale without the manifest's say-so, and never for a picture of one phase.
   assert.ok(picturePhases(mona, box, undefined, seeded(5)).flat(2).every(job => job.slow === 1));
   assert.equal(snail.phases.length, 1);
@@ -953,6 +1002,115 @@ test('picturePhases: a decoded picture becomes the painters\' jobs on its sheet 
   assert.equal(barriers.length, 4);
   assert.ok(barriers.every((time, i) => i === 0 || time > barriers[i - 1]));
   assert.equal(lists.flat().filter(item => item.job).length, jobs);
+});
+
+// A coloring-page round as the poster plans it, on a stage of that size, with
+// loop fills for the letters of COLOR WITH US.: every job with its start and
+// end on the cost clock.
+async function sheetRound(entry, { width, height, park, unit }, spread) {
+  const scene = decodePicture((await entry.load()).default);
+  const rand = seeded(9);
+  const fit = pictureLayout({ width, height, aspect: scene.w / scene.h, words: entry.words, measure: anton, park });
+  const phases = picturePhases(scene, fit.box, entry.finale, rand, entry.beats);
+  const regions = phases[0].map(list => list.slice());
+  let fillers = [];
+  for (const row of fit.rows) {
+    const cell = row.width / row.text.length;
+    Array.from(row.text).forEach((char, i) => {
+      if (!char.trim()) return;
+      const brush = Math.max(4, 0.09 * row.size);
+      const rect = { x: row.x + (i + 0.15) * cell, y: row.baseline - row.capHeight, w: 0.7 * cell, h: row.capHeight };
+      fillers.push({ layer: 'fill', paint: 0, strokes: [{ width: brush, points: boxSpiral(rect, brush, rand) }], bulge: rand(), pause: rand() });
+    });
+  }
+  const type = fillers.slice();
+  let dealt = null;
+  if (spread) {
+    dealt = spreadPicture(phases[0], fillers);
+    phases[0] = dealt.lists;
+    fillers = dealt.fillers;
+  }
+  const starts = BOTS.map((_, i) => [width * (0.15 + i * 0.23), -30]);
+  const parks = BOTS.map((_, i) => [width * (0.1 + i * 0.22), height - 8]);
+  const { lists, barriers, makespan } = schedulePainters({ phases, fillers, starts, parks, unit });
+  const spans = [];
+  lists.forEach((items, bot) => {
+    let at = starts[bot];
+    let clock = 0;
+    for (const item of items) {
+      if (item.park) { at = item.park; continue; }
+      if (item.wait !== undefined) { clock = barriers[item.phase]; continue; }
+      const { cost, end } = jobCost(at, item.job, unit);
+      spans.push({ bot, job: item.job, from: clock, to: clock + cost, ink: item.job.strokes.reduce((length, stroke) => length + strokeLength(stroke), 0) });
+      clock += cost;
+      at = end;
+    }
+  });
+  const picture = spans.filter(span => span.job.picture);
+  const all = picture.reduce((total, span) => total + span.ink, 0);
+  const doneBy = time => picture.reduce((total, span) => total + span.ink * Math.min(1, Math.max(0, (time - span.from) / (span.to - span.from))), 0) / all;
+  // The share of the round that has passed when that share of the picture's ink is down.
+  const when = (share) => { for (let step = 0; step <= 400; step += 1) if (doneBy((makespan * step) / 400) >= share) return step / 400; return 1; };
+  return { regions, type, dealt, lists, makespan, spans, picture, when };
+}
+
+test('spreadPicture: a coloring page lasts as long as its round', async () => {
+  const stages = [
+    { name: 'phone', width: 362, height: 416, park: STRIP, unit: 118 },
+    { name: 'desktop', width: 755, height: 457, park: 0, unit: 205 },
+  ];
+  for (const entry of POSTER_PICTURES.filter(candidate => candidate.kind === 'sheet')) {
+    for (const stage of stages) {
+      const where = `${entry.id}, ${stage.name}`;
+      const plain = await sheetRound(entry, stage, false);
+      const spread = await sheetRound(entry, stage, true);
+
+      // Nothing is lost, doubled or reordered: every region once, each
+      // painter's regions in the plan's order, every letter once.
+      spread.dealt.lists.forEach((list, bot) => {
+        assert.deepEqual(list.filter(job => job.picture), spread.regions[bot], `${where}: ${BOTS[bot].name}'s regions, in order`);
+      });
+      // The round opens on the page and on the type at once: the two painters
+      // with the most to colour start on the page, the other two on the type.
+      const inkOn = list => list.reduce((length, job) => length + job.strokes.reduce((part, stroke) => part + strokeLength(stroke), 0), 0);
+      const byWork = spread.regions.map((list, bot) => ({ bot, ink: inkOn(list) })).sort((a, b) => b.ink - a.ink);
+      assert.deepEqual(byWork.map(({ bot }) => !!spread.dealt.lists[bot][0].picture), [true, true, false, false], `${where}: who starts where`);
+      const letters = [...spread.dealt.lists.flat().filter(job => !job.picture), ...spread.dealt.fillers];
+      assert.equal(letters.length, spread.type.length, `${where}: every letter is still there`);
+      assert.equal(new Set(letters).size, spread.type.length, `${where}: and none twice`);
+      assert.deepEqual(spread.dealt.fillers, spread.type.filter(job => spread.dealt.fillers.includes(job)), `${where}: what is left keeps its order`);
+      assert.equal(spread.spans.length, plain.spans.length, `${where}: the same jobs are painted`);
+      // Type and page take turns: for most painters a region comes after a letter.
+      const mixed = spread.dealt.lists.filter(list => { const kinds = list.map(job => !!job.picture); return kinds.includes(false) && kinds.lastIndexOf(true) > kinds.indexOf(false); });
+      assert.ok(mixed.length >= 2, `${where}: ${mixed.length} painters come back to the page after colouring type`);
+      // A region is only ever slowed, at most to half speed.
+      for (const span of spread.picture) assert.ok((span.job.slow || 1) >= 1 && (span.job.slow || 1) <= 2 + 1e-9, `${where}: slow ${span.job.slow}`);
+
+      // The page fills up through the round instead of at its start, and the
+      // round is not made longer by the trips to the type and back.
+      const report = `80% of the page at ${(plain.when(0.8) * 100).toFixed(0)}% of the round before, ${(spread.when(0.8) * 100).toFixed(0)}% now`;
+      assert.ok(spread.when(0.8) >= 0.62, `${where}: ${report}`);
+      assert.ok(spread.when(0.8) >= plain.when(0.8), `${where}: ${report}`);
+      assert.ok(spread.when(0.5) >= plain.when(0.5) && spread.when(0.5) >= 0.3, `${where}: half the page at ${(spread.when(0.5) * 100).toFixed(0)}% of the round (${(plain.when(0.5) * 100).toFixed(0)}% before)`);
+      assert.ok(spread.makespan <= 1.1 * plain.makespan, `${where}: makespan ${spread.makespan.toFixed(0)} against ${plain.makespan.toFixed(0)}`);
+    }
+  }
+  // The snail was the front-loaded one: four fifths of the page were down
+  // before the round was half over.
+  const snail = POSTER_PICTURES.find(entry => entry.id === 'snail');
+  assert.ok((await sheetRound(snail, stages[1], false)).when(0.8) < 0.5);
+
+  // Same input, same deal; the input lists are not changed.
+  const perPainter = [[jobAt(seeded(1), 10, 10, 90, { picture: true }), jobAt(seeded(2), 60, 10, 90, { picture: true })], [], [jobAt(seeded(3), 10, 60, 300, { picture: true })], []];
+  const type = [jobAt(seeded(4), 200, 10, 60), jobAt(seeded(5), 220, 10, 60), jobAt(seeded(6), 240, 10, 60)];
+  const before = [perPainter.map(list => list.slice()), type.slice()];
+  const first = spreadPicture(perPainter, type);
+  assert.deepEqual([perPainter, type], before);
+  assert.deepEqual(spreadPicture(perPainter, type), first);
+  assert.deepEqual(first.lists[1], [], 'a painter with no regions is dealt nothing here: the scheduler gives it type');
+  // Nothing to deal: no type, or no regions.
+  assert.deepEqual(spreadPicture(perPainter, []).lists, perPainter);
+  assert.deepEqual(spreadPicture([[], [], [], []], type), { lists: [[], [], [], []], fillers: type });
 });
 
 test('12. selectPosterPictures and posterSheetId', () => {

@@ -7,7 +7,8 @@
 // should take to paint. Plain ESM with no browser or Node globals.
 export const POSTER_PICTURES = [
   // finale: the last phase (the dark detail lines and the eyes) is drawn this many times slower.
-  { id: 'mona-lisa', kind: 'painting', words: 'Paint with us.', caption: 'painting their own Mona Lisa', seconds: 32, finale: 3,
+  // beats: its last marks (the two eyes) are each made after a short rest.
+  { id: 'mona-lisa', kind: 'painting', words: 'Paint with us.', caption: 'painting their own Mona Lisa', seconds: 32, finale: 3, beats: 2,
     load: () => import('./poster/monaLisa.js') },
   { id: 'snail', kind: 'sheet', words: 'Color with us.', caption: 'coloring one of our pages', noun: 'snail', seconds: 22,
     art: '/media/poster/snail.webp', sheetId: 'rainbow-shell-snail-coloring-page', load: () => import('./poster/snail.js') },
