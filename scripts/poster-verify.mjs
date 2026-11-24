@@ -14,9 +14,10 @@
 // is aborted. The admin key is generated in memory for the Curator check.
 //
 // The item numbers are those of the feature's browser checklist. Covered so
-// far (the headline rounds): 1, 2, 3, 4, 7, 10, 11, 15, 18 and 20, plus the
-// resize rules on a headline round (8h, 9h) and two failure modes
-// (ONLY=fallback, ONLY=safety). Picture rounds add theirs as they land.
+// far (the headline rounds): 1, 2, 3, 4, 7, 10, 11, 15, 17 (the attribute in
+// the served HTML), 18 and 20, plus the resize rules on a headline round (8h,
+// 9h) and two failure modes (ONLY=fallback, ONLY=safety). Picture rounds add
+// theirs as they land.
 /* eslint-env browser */ // the functions handed to the page run in the browser
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -638,6 +639,26 @@ async function safetyNet(base, viewport) {
   pass(`${label}: a failing start and a failing frame both end in data-error, a still poster and no page error`);
 }
 
+// Item 17, first half: the operator switch reaches the served HTML. (That the
+// poster then plays headlines only is checked once pictures exist.)
+async function killSwitch(main) {
+  const html = async server => (await fetch(server.base + '/', { headers: { Accept: 'text/html' } })).text();
+  const on = await html(main);
+  assert.ok(/<html lang="en">/.test(on) && !on.includes('data-poster-pictures'), 'POSTER_PICTURES empty: no attribute on <html>');
+  const off = await startServer('off', { POSTER_PICTURES: 'off' });
+  assert.ok((await html(off)).includes('<html data-poster-pictures="off" lang="en">'), 'POSTER_PICTURES=off: the attribute is on <html>');
+  // Every server-rendered page carries it, not only the homepage.
+  for (const path of ['/gallery', '/draw', '/no-such-page']) {
+    const page = await (await fetch(off.base + path, { headers: { Accept: 'text/html' } })).text();
+    assert.ok(page.includes('<html data-poster-pictures="off" lang="en">'), `POSTER_PICTURES=off: ${path} carries the attribute`);
+  }
+  const some = await startServer('some', { POSTER_PICTURES: 'Snail, whale' });
+  assert.ok((await html(some)).includes('<html data-poster-pictures="snail,whale" lang="en">'), 'a list reaches <html> trimmed and lower-cased');
+  const odd = await startServer('odd', { POSTER_PICTURES: '"><script>' });
+  assert.ok((await html(odd)).includes('<html data-poster-pictures="off" lang="en">'), 'a value that cannot be read switches the pictures off');
+  pass('kill switch: no attribute by default; "off", a list and an unreadable value reach <html> as off / the list / off (item 17, first half)');
+}
+
 // ---- run -----------------------------------------------------------------------
 
 try {
@@ -659,6 +680,7 @@ try {
   }
   if (wanted('fallback')) await readBackBlocked(base, PHONE);
   if (wanted('safety')) await safetyNet(base, PHONE);
+  if (wanted(17)) await killSwitch(main);
   console.log(`\n${results.length} checks passed. Frames for review: ${shots}`);
 } catch (error) {
   console.error('\nFAIL ' + (error?.stack || error));

@@ -38,6 +38,7 @@ import { dailyChallenge } from './server/dailyChallenges.js';
 import { COMMUNITY_EVENTS, getCommunityEvent } from './src/data/communityEvents.js';
 import { getDiscoverySeo, getPageSeo, DISCOVERY_PATHS } from './src/data/discoverySeo.js';
 import { renderDiscoveryLanding } from './server/discoverySeo.js';
+import { applyPosterSwitch } from './server/posterSwitch.js';
 import { drawingPrompts } from './server/drawingPrompts.js';
 import { createCurator } from './server/curator.js';
 import { createFeaturedRooms } from './server/featuredRooms.js';
@@ -12882,7 +12883,7 @@ if (existsSync(distPath)) {
   // process), so an in-memory copy is always current.
   let shellHtml = '';
   try {
-    shellHtml = readFileSync(join(distPath, 'index.html'), 'utf8');
+    shellHtml = applyPosterSwitch(readFileSync(join(distPath, 'index.html'), 'utf8'), process.env.POSTER_PICTURES);
   } catch {
     shellHtml = '';
   }
