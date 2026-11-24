@@ -204,7 +204,12 @@ test("2. Scoring: rubbing the mess out with the eraser lowers the mess left and 
   const server = await startServer({ MESSY_ROUND_MS: "9000", ...FAST_OPS });
   const clients = [];
   try {
-    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host" });
+    const host = await joinRoom(server, clients, freshCode("MB"), { name: "host", userKey: "messy-score-device-0" });
+    // Five people in the room: the helper's share is nought (item 3), so the
+    // only thing that rubs anything out in this test is the host's own eraser.
+    // Alone, the helper may take 45% and would often rub out the very scribble
+    // this test is about to rub (the test waits 27 game seconds first).
+    for (let i = 1; i < 5; i += 1) await joinRoom(server, clients, host.room, { name: `p${i}`, userKey: `messy-score-device-${i}` });
     host.sendBots("messy_start");
     await waitPhase(host, "playing");
     await host.waitFor(() => finishedMess(host).length >= 2, { timeoutMs: 8000, label: "two finished scribbles" });
@@ -214,6 +219,7 @@ test("2. Scoring: rubbing the mess out with the eraser lowers the mess left and 
     host.sendOp(personOp("paint-over", first.points.slice(0, 40)));
     await sleep(1100);
     assert.equal(scoreOf(host), 0);
+    assert.equal(progressOf(host).scores.find((row) => row.bot === true).count, 0, "with five people the helper rubs out nothing");
 
     // The eraser along the other scribble, in three ops of one stroke.
     const before = progressOf(host);
