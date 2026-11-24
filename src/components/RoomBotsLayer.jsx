@@ -122,6 +122,7 @@ function MessyHud({ messy, myId, isHost, onStop }) {
       <div className="rb-hud is-countdown" role="group" aria-label="Messy Bots">
         <strong className="rb-hud-line">{SPONGE} Messy Bots starts in {Math.max(1, Math.ceil(left / 1000))}</strong>
         <span className="rb-hud-sub" aria-live="polite">Rub out the mess with the eraser!</span>
+        <span className="rb-hud-turn">Turn your phone upright for a bigger game.</span>
       </div>
     );
   }

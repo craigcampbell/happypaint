@@ -246,6 +246,24 @@ button.rb-hud-stop {
   .rb-card p { font-size: 0.9rem; }
 }
 
+/* ---- Very short screens (a phone held sideways) ------------------------- */
+/* Shown only there, during the countdown: the play area has to fit between
+   the HUD and the quick bar, and sideways that is a thin strip. */
+.rb-hud-turn { display: none; font-size: 0.82rem; font-weight: 800; color: #8a3b00; }
+@media (max-height: 480px) {
+  /* One line: title, clock, bar and Stop. The score chips wait for the end card. */
+  .rb-hud { gap: 2px; padding: 5px 10px; }
+  .rb-hud.is-playing .rb-chips,
+  .rb-hud.is-playing > .rb-hud-sub,
+  .rb-hud.is-countdown .rb-hud-sub { display: none; }
+  .rb-hud-line { font-size: 0.95rem; }
+  .rb-bar { height: 22px; }
+  button.rb-hud-stop { min-height: 36px; }
+}
+@media (max-height: 480px) and (orientation: landscape) and (pointer: coarse) {
+  .rb-hud-turn { display: block; }
+}
+
 /* ---- Roster rows in the chat's participants strip ----------------------- */
 .rb-roster {
   flex: 1 0 100%;

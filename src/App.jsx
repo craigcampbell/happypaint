@@ -2068,8 +2068,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
     const { w, h } = getViewportSize();
     const compact = layoutTierRef.current !== "desktop";
-    const top = compact ? 160 : 112; // the HUD (below the rooms FAB on compact tiers)
-    const bottom = compact ? 140 : 76; // the quick bar and the zoom buttons above it
+    // A phone held sideways has very little height: the HUD is one line there
+    // (room-bots.css, max-height 480px) and less is kept free around it.
+    const short = compact && h < 480;
+    const top = compact ? (short ? 116 : 160) : 112; // the HUD (below the rooms FAB on compact tiers)
+    const bottom = compact ? (short ? 80 : 140) : 76; // the quick bar and the zoom buttons above it
     const room = Math.max(120, h - top - bottom);
     const scale = Math.min(w / rect.w, room / rect.h) * 0.86;
     viewRef.current = {
@@ -3671,6 +3674,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const shareRoomLink = useCallback(() => {
     if (initialLocal) {
       showToast("This drawing is just for you. Use the Wall preview to share a finished picture, not a room.");
+      return;
+    }
+    // A solo practice room (Play Messy Bots without an account) lets nobody
+    // else in, so a link to it would only lead a friend to a closed door.
+    if (roomBotsRef.current?.state?.solo) {
+      showToast("This practice room is just for you. Sign in to play with friends.");
       return;
     }
     setShowShareInvite(true);
@@ -10138,6 +10147,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const mp = useMultiplayer(roomId, handleMpMessage, session?.access_token, authSettled && !initialLocal);
   const roomBots = useRoomBots({ send: mp.sendBots, connected: mp.connected, isHost: isRoomHost, audience: roomAudience, apiRef: roomBotsApiRef });
   roomBotsRef.current = roomBots;
+  // A solo practice room (Play Messy Bots without an account): this device
+  // only, so the invite buttons are not offered there.
+  const soloRoom = Boolean(roomBots.state?.solo);
+  // The round's HUD sits where the private-room notice does; the notice
+  // steps aside while a round is on.
+  const roomBotsHudUp = roomBots.messy?.phase === "countdown" || roomBots.messy?.phase === "playing" || roomBots.messy?.phase === "sweeping";
 
   // Join curtain: the socket is up. The handshake and the history frame that
   // hydrate the canvas still have to land (steps 2 and 3, in handleMpMessage).
@@ -11745,9 +11760,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             <span>🚪 Rooms</span>
             {showRoomBanner && <small>Ad-supported</small>}
           </button>
-          <button type="button" className="fab-invite" onClick={shareRoomLink} aria-label="Invite friends" title="Share a link to this room">
-            Invite
-          </button>
+          {soloRoom ? null : (
+            <button type="button" className="fab-invite" onClick={shareRoomLink} aria-label="Invite friends" title="Share a link to this room">
+              Invite
+            </button>
+          )}
           <button
             type="button"
             className="fab-step-back"
@@ -11823,9 +11840,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               </span>
             ))}
           </div>
-          <button type="button" className="mp-invite" onClick={inviteFriends}>
-            Invite friends
-          </button>
+          {soloRoom ? null : (
+            <button type="button" className="mp-invite" onClick={inviteFriends}>
+              Invite friends
+            </button>
+          )}
 
           {roomAudience && roomAudience !== "kid_safe" && isRoomHost && !storybook && !sketchbookPage ? (
             <button
@@ -12444,13 +12463,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               />
             ) : null}
 
-            {roomAudience && roomAudience !== "kid_safe" && !privateNoticeDismissed ? (
+            {roomAudience && roomAudience !== "kid_safe" && !privateNoticeDismissed && !roomBotsHudUp ? (
               <div
                 className="room-prompt-chip"
                 role="note"
                 style={{ background: "#fff7ed", color: "#9a3412" }}
               >
-                <span>🔓 Private room, not auto-moderated like public rooms. Only invite people you know.</span>
+                <span>
+                  {soloRoom
+                    ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
+                    : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
+                </span>
                 <button type="button" onClick={() => setPrivateNoticeDismissed(true)} aria-label="Dismiss">
                   ✕
                 </button>
@@ -12861,9 +12884,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                     {initialLocal ? "Just you" : roomTitle || `Room ${roomId}`} <span aria-hidden="true">⌄</span>
                   </button>
                   <span className="mp-chat-room-count">{initialLocal ? "Not shared" : mp.connected ? `${mp.users.length} painting` : "Connecting…"}</span>
-                  <button type="button" className="mp-chat-invite" onClick={inviteFriends}>
-                    Invite friends
-                  </button>
+                  {soloRoom ? null : (
+                    <button type="button" className="mp-chat-invite" onClick={inviteFriends}>
+                      Invite friends
+                    </button>
+                  )}
                   <button type="button" className="mp-chat-iconbtn" onClick={createPrivateRoom} title="Create a private room">
                     🔒
                   </button>
