@@ -118,9 +118,12 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     live.shieldTimer = window.setTimeout(lowerShield, ms);
   };
 
-  // Give back the brush and size the player had before the round. Only while
-  // the eraser is still the tool in hand: someone who picked another brush
-  // during the round keeps it, and the remembered size is simply forgotten.
+  // Give back the brush and size the player had before the round. The brush
+  // only while the eraser is still the tool in hand: someone who picked
+  // another brush during the round keeps it. The size comes back either way
+  // unless the player set a size of their own during the round: the round
+  // raised the one size setting every tool shares, and a marker picked in
+  // mid-round would otherwise stay as wide as the round's eraser for good.
   const restoreTool = () => {
     const swap = live.swap;
     live.swap = null;
@@ -128,7 +131,12 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     live.swapTimer = 0;
     if (!swap) return;
     const studio = api();
-    if (!studio.eraserActive) return;
+    if (!studio.eraserActive) {
+      if (Number(studio.brushSize) === swap.roundSize && swap.size !== swap.roundSize) {
+        studio.setBrushSize?.(swap.size);
+      }
+      return;
+    }
     if (!swap.wasEraser) studio.activatePaint?.();
     studio.setBrushSize?.(swap.size);
   };
@@ -233,9 +241,10 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
 
     if (phase === "playing" && live.swappedRound !== roundId) {
       live.swappedRound = roundId;
-      live.swap = { roundId, wasEraser: Boolean(studio.eraserActive), size: Number(studio.brushSize) || 24 };
+      const size = Number(studio.brushSize) || 24;
+      live.swap = { roundId, wasEraser: Boolean(studio.eraserActive), size, roundSize: Math.max(size, ROUND_ERASER_SIZE) };
       studio.activateEraser?.();
-      studio.setBrushSize?.((size) => Math.max(Number(size) || 0, ROUND_ERASER_SIZE));
+      studio.setBrushSize?.((current) => Math.max(Number(current) || 0, ROUND_ERASER_SIZE));
     }
 
     if (phase === "sweeping") {
