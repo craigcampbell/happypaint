@@ -862,7 +862,9 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
       start(state.waiting ? state.forward : (state.doneAt ? Infinity : state.elapsed), true);
     });
     resize.observe(host);
-    const watcher = 'IntersectionObserver' in window ? new IntersectionObserver(([entry]) => { state.visible = entry.isIntersecting; }) : null;
+    // Two changes can arrive in one call (off screen and back within a frame):
+    // only the latest says where the poster is now.
+    const watcher = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => { state.visible = entries[entries.length - 1].isIntersecting; }) : null;
     watcher?.observe(host);
     const motionChanged = () => { state.elapsed = 0; begin(); };
     motion.addEventListener('change', motionChanged);
