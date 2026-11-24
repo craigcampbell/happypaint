@@ -7,7 +7,7 @@
 // every paid or outside service switched off. Never point this at a live site.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -30,9 +30,18 @@ function freePort() {
   });
 }
 
-// Start server.js for one test. `extraEnv` is laid over the safe defaults.
-async function startServer(extraEnv = {}) {
+// A scratch data folder under the OS temp folder, never anywhere else.
+function scratchDataDir() {
   const dataDir = mkdtempSync(join(tmpdir(), "drawesome-room-bots-"));
+  assert.equal(resolve(dataDir).startsWith(resolve(tmpdir())), true);
+  return dataDir;
+}
+
+// Start server.js for one test. `extraEnv` is laid over the safe defaults.
+// `options.dataDir` reuses a scratch folder (a restart, or room files a test
+// wrote by hand); stop({ keep: true }) leaves it in place for the next start.
+async function startServer(extraEnv = {}, options = {}) {
+  const dataDir = options.dataDir || scratchDataDir();
   assert.equal(resolve(dataDir).startsWith(resolve(tmpdir())), true);
   const port = await freePort();
   const child = spawn(process.execPath, ["server.js"], {
@@ -75,15 +84,15 @@ async function startServer(extraEnv = {}) {
     }
     await new Promise((wait) => setTimeout(wait, 80));
   }
-  const stop = async () => {
-    if (child.exitCode == null) {
+  const stop = async ({ keep = false } = {}) => {
+    if (child.exitCode == null && child.signalCode == null) {
       child.kill("SIGTERM");
       await new Promise((done) => {
         child.once("exit", done);
-        setTimeout(done, 8000);
+        setTimeout(done, 9000);
       });
     }
-    rmSync(dataDir, { recursive: true, force: true });
+    if (!keep) rmSync(dataDir, { recursive: true, force: true });
     return child.exitCode;
   };
   if (!healthy) {
@@ -97,6 +106,59 @@ let codeSeed = 0;
 function freshCode(prefix = "BT") {
   codeSeed += 1;
   return `${prefix}${Date.now().toString(36).slice(-4)}${codeSeed}`.toUpperCase().slice(0, 12);
+}
+
+// A stored draw op as server.js writes it.
+function storedOp(opId, userId, strokeId, extra = {}) {
+  return {
+    kind: "draw",
+    strokeId,
+    points: [{ x: 400 + opId * 9, y: 300, pressure: 0.5 }, { x: 420 + opId * 9, y: 320, pressure: 0.5 }],
+    settings: { brush: "marker", color: "#123456", size: 12, opacity: 1, variation: 0, seed: opId },
+    layerId: "L0",
+    end: true,
+    userId,
+    opId,
+    ...extra,
+  };
+}
+
+// Write a room's three files the way a previous run of the server left them.
+function writeRoomFiles(dataDir, code, { meta = {}, base = [], log = [] }) {
+  const dir = join(dataDir, ".rooms");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${code}.json`), JSON.stringify({ savedAt: Date.now(), createdAt: Date.now() - 60_000, ...meta }));
+  writeFileSync(join(dir, `${code}.history.json`), JSON.stringify({ history: base }));
+  writeFileSync(join(dir, `${code}.ops.jsonl`), log.map((op) => `${JSON.stringify(op)}\n`).join(""));
+}
+
+function readRoomMeta(dataDir, code) {
+  return JSON.parse(readFileSync(join(dataDir, ".rooms", `${code}.json`), "utf8"));
+}
+
+// A room's stored history: the base file plus the ops appended since.
+function readRoomHistory(dataDir, code) {
+  const dir = join(dataDir, ".rooms");
+  let history = existsSync(join(dir, `${code}.history.json`))
+    ? JSON.parse(readFileSync(join(dir, `${code}.history.json`), "utf8")).history
+    : [];
+  let last = history.length ? history[history.length - 1].opId : 0;
+  if (existsSync(join(dir, `${code}.ops.jsonl`))) {
+    history = history.slice();
+    for (const line of readFileSync(join(dir, `${code}.ops.jsonl`), "utf8").split("\n").filter(Boolean)) {
+      const op = JSON.parse(line);
+      if (op.opId > last) { history.push(op); last = op.opId; }
+    }
+  }
+  return history;
+}
+
+async function joinRoom(server, clients, room, opts = {}) {
+  const client = new SimClient(server.wsBase, { room, ...opts });
+  clients.push(client);
+  await client.connect();
+  await client.waitFor((message) => message.type === "history", { timeoutMs: 8000, label: `history of ${room}` });
+  return client;
 }
 
 // The newest roster a client holds.
@@ -191,5 +253,129 @@ test("Names: an account whose display name reads like a bot's joins under a gues
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();
     await accounts.close();
+  }
+});
+
+test("A round the server never finished is repaired when the room loads, and botPrefs survive a save", async () => {
+  const dataDir = scratchDataDir();
+  const code = "CRASH1";
+  const eraser = { brush: "eraser", color: "#000000", size: 120, opacity: 1, variation: 0, seed: 7 };
+  // What a hard crash in the middle of a round leaves behind: the base file,
+  // and the round in the op log on top of it.
+  const A = storedOp(1, "uold1", "a");
+  const E0 = storedOp(2, "uold1", "rub-before", { settings: eraser, end: false });
+  const M1 = storedOp(3, "bot:pip:messy", "bot-x-1", { end: false });
+  const E0more = storedOp(4, "uold1", "rub-before", { settings: eraser });
+  const E1 = storedOp(5, "uold1", "rub-during", { settings: eraser });
+  const P = storedOp(6, "uold2", "paint-during");
+  const M2 = storedOp(7, "bot:pip:messy", "bot-x-1");
+  const H = storedOp(8, "bot:zed:messy", "bot-x-2", { settings: { ...eraser, size: 80 } });
+  const E2 = storedOp(9, "uold2", "rub-late", { settings: eraser });
+  writeRoomFiles(dataDir, code, {
+    meta: {
+      audience: "friends",
+      listed: false,
+      botPrefs: { doodle: true, gameRoom: true, soloKey: null, somethingElse: 1 },
+      // A moderator hid a round op just before the crash; its id is about to be handed out again.
+      hiddenOpIds: [7],
+      opCount: 9,
+    },
+    base: [A, E0, M1],
+    log: [E0more, E1, P, M2, H, E2],
+  });
+
+  let server = await startServer({}, { dataDir });
+  const clients = [];
+  try {
+    const first = await joinRoom(server, clients, code, { name: "first" });
+    const loaded = first.last("history").ops;
+    assert.deepEqual(loaded.map((op) => op.opId), [1, 2, 4, 6], "the page as it was, plus what people painted");
+    assert.equal(loaded.some((op) => String(op.userId).startsWith("bot:")), false);
+
+    // New ops reuse the dropped ids. None of them may come back hidden.
+    for (let i = 0; i < 3; i += 1) {
+      first.sendOp({ kind: "draw", strokeId: `new-${i}`, end: true, points: [{ x: 900 + i * 30, y: 900 }], settings: { brush: "marker", size: 10, color: "#225577", opacity: 1 } });
+    }
+    const second = await joinRoom(server, clients, code, { name: "second" });
+    await second.waitFor(() => {
+      const ops = [...second.last("history").ops, ...second.all("op").map((message) => message.op)];
+      return ops.filter((op) => String(op.strokeId).startsWith("new-")).length === 3;
+    }, { label: "the three new ops reach a late joiner" });
+    const seen = [...second.last("history").ops, ...second.all("op").map((message) => message.op)];
+    assert.deepEqual(seen.map((op) => op.opId), [1, 2, 4, 6, 7, 8, 9]);
+    assert.deepEqual(seen.slice(4).map((op) => op.strokeId), ["new-0", "new-1", "new-2"]);
+
+    await Promise.all(clients.map((client) => client.close()));
+    clients.length = 0;
+    assert.equal(await server.stop({ keep: true }), 0, "a clean exit");
+
+    // On disk: a clean history, the bot settings kept (unknown keys dropped),
+    // and a saved op count that is people's ops.
+    const stored = readRoomHistory(dataDir, code);
+    assert.deepEqual(stored.map((op) => op.opId), [1, 2, 4, 6, 7, 8, 9]);
+    assert.equal(stored.some((op) => String(op.userId).startsWith("bot:")), false);
+    const meta = readRoomMeta(dataDir, code);
+    assert.deepEqual(meta.botPrefs, { doodle: true, gameRoom: true, soloKey: null });
+    assert.equal(meta.opCount, 7);
+    assert.deepEqual(meta.hiddenOpIds, []);
+
+    // A second start changes nothing more.
+    server = await startServer({}, { dataDir });
+    const third = await joinRoom(server, clients, code, { name: "third" });
+    assert.deepEqual(third.last("history").ops.map((op) => op.opId), [1, 2, 4, 6, 7, 8, 9]);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("Public numbers and the saved op count are people's ops, never a paint bot's", async () => {
+  const dataDir = scratchDataDir();
+  // DOODLE as a server with doodle bots left it: three ops by people, four by bots.
+  const history = [
+    storedOp(1, "uold1", "p1"),
+    storedOp(2, "bot:pip", "bot-a-1"),
+    storedOp(3, "bot:pip", "bot-a-2"),
+    storedOp(4, "uold2", "p2"),
+    storedOp(5, "bot:fern", "bot-a-3"),
+    storedOp(6, "uold1", "p3"),
+    storedOp(7, "bot:fern", "bot-a-4"),
+  ];
+  writeRoomFiles(dataDir, "DOODLE", {
+    meta: { audience: "kid_safe", listed: true, wipeAt: Date.now() + 86_400_000, opCount: 7 },
+    base: history.slice(0, 5),
+    log: history.slice(5),
+  });
+  const server = await startServer({}, { dataDir });
+  const clients = [];
+  try {
+    const listing = async () => {
+      const response = await fetch(`${server.base}/api/rooms/public`, { cache: "no-store" });
+      assert.equal(response.status, 200);
+      return (await response.json()).rooms.find((room) => room.code === "DOODLE");
+    };
+    assert.equal((await listing()).ops, 3, "the lobby counts people's ops only");
+
+    // The paint is all still there for a joiner: only the published number leaves the bots out.
+    const painter = await joinRoom(server, clients, "DOODLE", { name: "painter" });
+    assert.equal(painter.last("history").ops.length, 7);
+    painter.sendOp({ kind: "draw", strokeId: "p4", end: true, points: [{ x: 700, y: 700 }], settings: { brush: "marker", size: 10, color: "#225577", opacity: 1 } });
+    const deadline = Date.now() + 4000;
+    let entry = await listing();
+    while (entry.ops !== 4 && Date.now() < deadline) {
+      await new Promise((wait) => setTimeout(wait, 60));
+      entry = await listing();
+    }
+    assert.equal(entry.ops, 4);
+    assert.equal(entry.users, 1);
+
+    await Promise.all(clients.map((client) => client.close()));
+    clients.length = 0;
+    assert.equal(await server.stop({ keep: true }), 0);
+    assert.equal(readRoomMeta(dataDir, "DOODLE").opCount, 4, "the saved count that sizes a room's idle lifetime");
+    assert.equal(readRoomHistory(dataDir, "DOODLE").length, 8, "nothing was removed from the picture");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
   }
 });

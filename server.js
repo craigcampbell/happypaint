@@ -59,6 +59,7 @@ import {
 } from './server/sketchbooks.js';
 import { questMissions, questSetFor } from './server/questDeck.js';
 import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js';
+import { normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps } from './server/roomBots.js';
 import { isReservedBotName } from './src/utils/botIdentity.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -371,6 +372,10 @@ const wss = new WebSocketServer({
 // Each room keeps its connected users and a capped op history for replay.
 const rooms = new Map();
 let featuredRooms = null;
+// The paint bot engine (server/roomBots.js). Created late, once everything it
+// needs exists, so every call site uses `roomBots?.`: rooms are already being
+// made while this file is still loading.
+let roomBots = null;
 
 // ---- Health instrumentation -----------------------------------------------
 // Event-loop delay (how late the loop is firing, the best "is the server
@@ -1603,6 +1608,8 @@ function loadRoom(roomId) {
       chat: Array.isArray(data.chat) ? data.chat.slice(-CHAT_BUFFER_MAX) : [],
       chatSeq: Number(data.chatSeq) || 0,
       wipeAt: Number(data.wipeAt) || 0,
+      // Paint bots: the host's doodle toggle and the Messy Bots room marks (server/roomBots.js).
+      botPrefs: normalizeBotPrefs(data.botPrefs),
       // Wet-canvas toggle + the last theme-vote winner both survive restarts.
       wetCanvas: !!data.wetCanvas,
       // Brush mode (realistic | fun) survives restarts too; see set_brush_mode.
@@ -1640,7 +1647,7 @@ function loadRoom(roomId) {
       lastSaved: roomLastSavedMs(roomId, data),
     };
   } catch {
-    return { history, historyOnDisk: stored.onDisk, sheetId: null, ownerProfileId: null, coHosts: [], mutedProfileIds: [], locked: false, title: null, audience: null, listed: null, hiddenOpIds: [], userSeconds: 0, chat: [], wetCanvas: false, brushMode: 'realistic', customPrompt: null, frames: null, scenes: null, animation: false, game: false, phone: false, dailyDate: null, productionId: null, symmetry: null, quests: null, storybook: null, remixSource: null, soundtrack: null, mentionKeys: [], painters: [], gallery: defaultGallery(), inktober: false, sketchbook: null };
+    return { history, historyOnDisk: stored.onDisk, sheetId: null, ownerProfileId: null, coHosts: [], mutedProfileIds: [], locked: false, title: null, audience: null, listed: null, hiddenOpIds: [], userSeconds: 0, chat: [], botPrefs: normalizeBotPrefs(null), wetCanvas: false, brushMode: 'realistic', customPrompt: null, frames: null, scenes: null, animation: false, game: false, phone: false, dailyDate: null, productionId: null, symmetry: null, quests: null, storybook: null, remixSource: null, soundtrack: null, mentionKeys: [], painters: [], gallery: defaultGallery(), inktober: false, sketchbook: null };
   }
 }
 // Write-behind saves: rooms currently mid-write, and rooms whose save fired
@@ -1716,6 +1723,7 @@ async function saveRoomNow(roomId) {
         chat: (room.chat || []).slice(-CHAT_BUFFER_MAX),
         chatSeq: room.chatSeq || 0,
         wipeAt: room.wipeAt || 0,
+        botPrefs: normalizeBotPrefs(room.botPrefs),
         wetCanvas: !!room.wetCanvas,
         brushMode: room.brushMode === 'fun' ? 'fun' : 'realistic',
         customPrompt: room.customPrompt || null,
@@ -1746,7 +1754,9 @@ async function saveRoomNow(roomId) {
         // Sketchbook page back-reference: which book this room is a page of,
         // with the page's immutable prompt metadata.
         sketchbook: room.sketchbook && typeof room.sketchbook === 'object' ? room.sketchbook : null,
-        opCount: room.history.length, // the idle sweep sizes a room's TTL by this
+        // The idle sweep sizes a room's TTL by this. People's ops only: a paint
+        // bot can never lengthen a room's life.
+        opCount: peopleOpCount(room),
         createdAt: room.createdAt || 0,
         savedAt: Date.now(),
       }));
@@ -2410,6 +2420,9 @@ function hydrateHistorySettings(history) {
 // on every incoming point batch. Carry settings for older settings-once clients
 // onto only their first surviving op; the author and cel scope prevent collisions.
 function trimHistoryFront(room) {
+  // A public room sheds every paint bot op before any person's op is trimmed
+  // (server/roomBots.js). It may replace room.history, so it runs first.
+  roomBots?.shedForCap(room);
   const history = room.history;
   const excess = history.length - historyCapFor(room);
   if (excess <= 0) return;
@@ -2426,6 +2439,7 @@ function trimHistoryFront(room) {
     // entire history after every ordinary one-op shape/brush stroke at the cap.
     if (op && op.kind === 'draw' && op.strokeId && op.end) carried.delete(strokeHistoryKey(op));
   }
+  noteTrimmedOps(room, removed); // keeps the count of paint bot ops exact
   if (carried.size) {
     for (const op of history) {
       if (!op || op.kind !== 'draw' || !op.strokeId) continue;
@@ -2443,6 +2457,27 @@ function trimHistoryFront(room) {
   if (room.snapshotOpId > 0 && history.length && (history[0].opId || 0) > room.snapshotOpId + 1) {
     invalidateRoomSnapshot(room);
   }
+}
+
+// The shared tail of every accepted op: store it, count it, trim at the cap,
+// relay it, log it. People (the socket's op case) and paint bots
+// (server/roomBots.js) both end here, so the two paths can never drift apart.
+function appendRoomOp(roomId, room, op, countKey, exceptId = null) {
+  room.history.push(op);
+  room.frameOpCounts.set(countKey, (room.frameOpCounts.get(countKey) || 0) + 1);
+  // Multi-frame rooms (animation on, or a preserved flipbook with the toggle
+  // off) live under per-frame caps, the global FIFO trim would silently rot
+  // early frames, so it only applies to single-frame rooms.
+  const multiFrame = room.animationEnabled || room.frames.length > 1;
+  if (!multiFrame && room.history.length > historyCapFor(room)) {
+    // Trimming decrements just the removed counts; a full recount would
+    // scan the entire mural for each batch after the cap is reached.
+    trimHistoryFront(room);
+  }
+  broadcast(roomId, { type: 'op', op }, exceptId);
+  persistOp(roomId, op);
+  maybePrebuildHistoryCache(room); // keep the join frame warm (O(1) guard)
+  checkpoints.noteOp(room, countKey); // same for the trusted-checkpoint frame(s)
 }
 
 // The prompt shown today for a featured room (deterministic daily rotation, UTC).
@@ -2474,6 +2509,20 @@ function getRoom(roomId) {
     const reservedBook = sketchbooks.get(bookPageIndex.get(roomId));
     const reservedPage = reservedBook?.pages.find((p) => p.room === roomId);
     const saved = loadRoom(roomId);
+    {
+      // A Messy Bots round the server never got to finish (a hard crash): take
+      // its mess and its eraser strokes out, as the end of the round would have
+      // (server/roomBots.js). This must run before the op-id counter is
+      // recovered below.
+      const kept = dropCrashedRoundOps(saved.history);
+      if (kept !== saved.history) {
+        // The dropped ops' ids will be handed out again: none may stay hidden.
+        const still = new Set(kept.map((op) => op.opId));
+        saved.hiddenOpIds = (saved.hiddenOpIds || []).filter((opId) => still.has(opId));
+        saved.history = kept;
+        saved.historyOnDisk = false; // the first save rewrites a clean history base
+      }
+    }
     saved.sketchbook = storedSketchbookRef(roomId) || saved.sketchbook;
     if (reservedPage) {
       stampSketchbookPageRoom(saved, reservedBook, reservedPage);
@@ -2572,6 +2621,10 @@ function getRoom(roomId) {
       // that are NOT in room.users, so the room can never see them in the roster,
       // presence, headcount or analytics. Ephemeral, like spectators.
       mods: new Set(),
+      // Paint bots drawing here right now (server/roomBots.js): botId -> { id,
+      // charId, name, color, role, x, y }. NOT in room.users, so a bot is never
+      // in the roster, a head count, presence or analytics. Never persisted.
+      bots: new Map(),
       // Ephemeral "who's on which cel" presence for animation rooms: userId ->
       // {sceneId, frameId, ts}. Never persisted (like cursors/spectators),
       // bounded by MAX_ROOM_USERS, cleared on disconnect + overwritten on hop.
@@ -2589,6 +2642,7 @@ function getRoom(roomId) {
       sketchbook: saved.sketchbook && typeof saved.sketchbook === 'object' ? saved.sketchbook : null,
       paintRequests: new Map(),
       userSeconds: saved.userSeconds || 0, // cumulative engagement, for auto-close TTL
+      botPrefs: normalizeBotPrefs(saved.botPrefs), // paint bots: doodle toggle + Messy Bots room marks (persisted)
       wetCanvas: !!saved.wetCanvas, // wet-canvas mixing toggle (persisted)
       brushMode: saved.brushMode === 'fun' ? 'fun' : 'realistic', // realistic | fun (persisted)
       customPrompt: saved.customPrompt, // theme-vote winner; beats the daily prompt
@@ -2873,7 +2927,11 @@ const checkpoints = createCheckpointService({
 // plain {history,userSeconds,ownerProfileId} read from disk. An account-owned
 // room runs on the longer owned scale (see AUTO_CLOSE_OWNED_BASE_MS).
 function allowedIdleMs(room) {
-  const ops = Number.isFinite(room.opCount) ? room.opCount : (Array.isArray(room.history) ? room.history.length : 0);
+  // People's ops only: paint bot ops never buy a room more time. (A plain
+  // object read from disk has no historyGen; its saved opCount already
+  // excludes bot ops.)
+  const ops = Number.isFinite(room.opCount) ? room.opCount
+    : (Array.isArray(room.history) ? (room.historyGen != null ? peopleOpCount(room) : room.history.length) : 0);
   const userSeconds = room.userSeconds || 0;
   const bonus = ops * AUTO_CLOSE_PER_OP_MS + userSeconds * AUTO_CLOSE_PER_USER_SEC_MS;
   // Sketchbook page rooms are chapters of a permanent book: the book's page
@@ -5540,17 +5598,11 @@ wss.on('connection', async (ws, req) => {
           room.featuredContributors.add(user.profileId);
           room.baseDirty = true;
         }
-        room.history.push(op);
-        room.frameOpCounts.set(countKey, frameCount + 1);
-        if (!multiFrame && room.history.length > historyCapFor(room)) {
-          // Trimming decrements just the removed counts; a full recount would
-          // scan the entire mural for each batch after the cap is reached.
-          trimHistoryFront(room);
-        }
-        broadcast(roomId, { type: 'op', op }, id);
-        persistOp(roomId, op);
-        maybePrebuildHistoryCache(room); // keep the join frame warm (O(1) guard)
-        checkpoints.noteOp(room, countKey); // same for the trusted-checkpoint frame(s)
+        // Paint bots first, and the order is load-bearing: a bot stroke this op
+        // reaches into is closed (and stored) BEFORE the op itself, so a
+        // person's paint always lands on top of a bot's (server/roomBots.js).
+        roomBots?.onPeopleOp(room, user, op);
+        appendRoomOp(roomId, room, op, countKey, id);
         break;
       }
       // Only the elected member may answer one live request. Never accept a
@@ -10241,7 +10293,7 @@ function computeMyRooms(pid) {
       owned: String(room.ownerProfileId || '') === pid,
       coHost: (room.coHosts || []).map(String).includes(pid),
       users: room.users.size,
-      strokes: room.history.length,
+      strokes: peopleOpCount(room), // people's ops only, never a paint bot's
       lastActivity: roomRecency(room, code),
       animation: !!room.animationEnabled,
       expiresInMs: room.users.size > 0 || room.audience === 'kid_safe' || (room.productionId && getProduction(room.productionId))
@@ -11675,7 +11727,7 @@ app.get('/api/rooms/public', (_req, res) => {
       code,
       title: room.title || (f ? f.title : null),
       users,
-      ops: room.history.length, // "things done", drawn ops, for the join modal
+      ops: peopleOpCount(room), // "things done", ops PEOPLE drew (never a paint bot's), for the join modal
       // NEVER leak a trace-photo id here: the id is the access token, so an
       // unauthenticated lobby scrape must not expose a room's uploaded photo.
       sheetId: room.sheetId && !/^(?:trace_|pp_|ai_)/.test(room.sheetId) ? room.sheetId : null,
