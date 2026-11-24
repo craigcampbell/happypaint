@@ -108,8 +108,10 @@ const approach = (at, first, job, unit) => {
   return segments;
 };
 
-// The job itself, from its first point on: every stroke, and a straight hop
-// between one stroke and the next.
+// The job itself, from its first point on: every stroke, and between one
+// stroke and the next a hop like any other (curved when it is long, slow out
+// and slow in), so the marker never jumps across a letter or a region in a
+// straight line at full speed.
 const body = (job) => {
   const slow = job.slow || 1;
   const segments = [];
@@ -117,7 +119,11 @@ const body = (job) => {
   for (const stroke of job.strokes) {
     const { points } = stroke;
     if (!points.length) continue;
-    if (pen) segments.push({ from: pen, to: points[0], draw: false, cost: Math.max(MIN_COST, distance(pen, points[0]) / TRAVEL_BOOST) + (job.lift || 0) });
+    if (pen) {
+      const hop = hopSegment(pen, points[0], job.bulge ?? 0.5);
+      hop.cost += job.lift || 0;
+      segments.push(hop);
+    }
     const { layer, color } = job;
     const { width } = stroke;
     if (points.length === 1) {

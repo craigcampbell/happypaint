@@ -93,6 +93,7 @@ test('6. jobCost is the sum of jobSegments', () => {
   let shortHops = 0;
   let dabs = 0;
   let slowJobs = 0;
+  let innerCurved = 0;
   for (let n = 0; n < 50; n += 1) {
     const strokes = [];
     const strokeCount = 1 + Math.floor(rand() * 4);
@@ -137,8 +138,15 @@ test('6. jobCost is the sum of jobSegments', () => {
     assert.equal(drawn.length, strokes.reduce((total, stroke) => total + Math.max(1, stroke.points.length - 1), 0));
     assert.equal(lifted.length, strokes.length - 1);
     for (const segment of lifted) {
-      assert.equal(segment.ctrl, undefined, 'hops inside a job are straight');
-      assert.equal(segment.cost, Math.max(MIN_COST, span(segment.from, segment.to) / TRAVEL_BOOST));
+      // A hop inside a job is a hop like the one that leads to it: the same
+      // curve (which the engine eases), priced by its length. Under 12 px the
+      // curve is a straight line.
+      const curve = travel(segment.from, segment.to, job.bulge);
+      assert.deepEqual(segment.ctrl, curve.ctrl, 'hops inside a job are curved like any other');
+      assert.equal(segment.cost, Math.max(MIN_COST, curve.length / TRAVEL_BOOST));
+      const reach = span(segment.from, segment.to);
+      if (reach >= 12) { innerCurved += 1; assert.ok(curve.length > reach, 'a long hop inside a job bends'); }
+      else assert.ok(Math.abs(curve.length - reach) < 1e-9, 'a short one goes straight');
     }
     for (const segment of drawn) {
       assert.equal(segment.layer, job.layer);
@@ -157,7 +165,7 @@ test('6. jobCost is the sum of jobSegments', () => {
     if (job.slow) slowJobs += 1;
   }
   // The fifty jobs really covered every case.
-  assert.ok(longHops >= 10 && shortHops >= 10 && dabs >= 10 && slowJobs >= 10, `${longHops} ${shortHops} ${dabs} ${slowJobs}`);
+  assert.ok(longHops >= 10 && shortHops >= 10 && dabs >= 10 && slowJobs >= 10 && innerCurved >= 10, `${longHops} ${shortHops} ${dabs} ${slowJobs} ${innerCurved}`);
 
   // `slow` multiplies drawing, not travel.
   const plain = { layer: 'fill', color: '#000000', bulge: 0.2, pause: 0.5, strokes: [{ width: 4, points: [[0, 0], [30, 0]] }, { width: 4, points: [[30, 40], [0, 40]] }] };
