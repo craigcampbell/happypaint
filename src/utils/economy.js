@@ -386,6 +386,26 @@ export function earnDropsForQuest(state, setId, missionId, amount = 3) {
   };
 }
 
+// Reward for finishing a round of a room game (Messy Bots). Play Drops only,
+// credited at most once per device and round, and kept in the same bounded
+// receipt list as quest rewards, so the economy record keeps its shape (and
+// account deletion already wipes it).
+export function earnDropsForGameRound(state, gameId, roundId, amount = 2) {
+  const receipt = `${String(gameId || "").slice(0, 48)}:${String(roundId || "").slice(0, 48)}`;
+  if (!gameId || !roundId || state.questReceipts?.includes(receipt)) return state;
+  const entry = makeLedgerEntry({
+    amount: Math.max(1, Math.min(3, Math.round(amount || 2))),
+    currency_type: CURRENCY.drops,
+    direction: DIRECTION.credit,
+    source: "game_earn",
+    source_id: receipt,
+  });
+  return {
+    ...appendEntries(state, [entry]),
+    questReceipts: [receipt, ...(state.questReceipts || [])].slice(0, 50),
+  };
+}
+
 // Send a Drops tip. Spends Drops from the sender and records the tip into the
 // (mock) creator's locked balance via a creator-currency credit. In this local
 // surface the sender IS the creator (single profile), so both sides land in the
@@ -478,6 +498,8 @@ export function describeLedgerSource(entry) {
     tip_received: "Tip received",
     kudos_award: "Kudos earned",
     paint_earn: "Earned by painting",
+    quest_earn: "Quest reward",
+    game_earn: "Game reward",
     legacy_studio_grant: "Creator Brushes (migrated)",
   };
   return map[entry.source] || entry.source;
