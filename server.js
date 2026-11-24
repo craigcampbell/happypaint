@@ -9680,6 +9680,7 @@ function publicWallPost(meta, viewerHash) {
     parentPostId: meta.parentPostId || null,
     rootPostId: meta.rootPostId || null,
     parent: wallPublished(parent) ? { id: parent.id, title: parent.title } : null,
+    withBots: meta.withBots === true, // "Painted with Drawesome paint bots"
   };
 }
 
@@ -10091,6 +10092,9 @@ app.post('/api/wall', async (req, res) => {
     allowRemix: contributionEvent?.sensitive !== true && body.allowRemix === true,
     parentPostId: parentPost?.id || null,
     rootPostId: parentPost ? (parentPost.rootPostId || parentPost.id) : null,
+    // The room the picture was posted from holds paint by Drawesome's paint
+    // bots right now (server/roomBots.js): the Wall says so on the post.
+    withBots: Boolean(roomName && rooms.get(roomName) && roomBots?.hasBotPaint(rooms.get(roomName))),
   };
   mkdirSync(WALL_DIR, { recursive: true });
   writeFileAtomic(wallFramesFile(meta.id), JSON.stringify(frames));

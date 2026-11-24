@@ -15,12 +15,12 @@
 // test that has to act inside a round asks for a longer one.
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import { MESS_INKS, brushSettings } from "../server/botDoodles.js";
-import { adminFetch, freshCode, joinRoom, readRoomMeta, roster, sleep, startServer, watchRoom } from "./harness/botsServer.mjs";
+import { adminFetch, freshCode, joinRoom, readRoomMeta, roster, scratchDataDir, sleep, startServer, watchRoom } from "./harness/botsServer.mjs";
 import { SimClient } from "./harness/client.mjs";
 import { startMockPocketbase } from "./harness/mockPocketbase.mjs";
 
@@ -1390,6 +1390,128 @@ test("13. A game nobody joins leaves nothing: the room is gone from memory after
     assert.equal((await back.client.waitFor((message) => message.type === "bots_state", { label: "bots_state" })).invite, true);
   } finally {
     await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+// ---- The Wall label ------------------------------------------------------------------------
+
+// The smallest real PNG: the Wall checks the bytes, not the picture.
+const ONE_PIXEL_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+let wallPoster = 0;
+// Post one picture to the Wall as a fresh anonymous device, saying which room it came from.
+async function postToWall(server, title, room) {
+  wallPoster += 1;
+  const body = { userKey: `wall-test-device-${wallPoster}`, title, frames: [ONE_PIXEL_PNG] };
+  if (room !== undefined) body.room = room;
+  const response = await fetch(`${server.base}/api/wall`, {
+    method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const answer = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(answer));
+  return answer.id;
+}
+
+async function wallPostsById(server) {
+  const feed = await (await fetch(`${server.base}/api/wall?sort=new&limit=60`, { cache: "no-store" })).json();
+  return new Map(feed.posts.map((post) => [post.id, post]));
+}
+
+test("15. Wall label: a post from a room that holds bot paint says so; a post from any other room does not", async () => {
+  const first = await startServer({ MESSY_ROUND_MS: "20000" });
+  const clients = [];
+  const ids = {};
+  try {
+    // A private room where the bots have doodled.
+    const host = await joinRoom(first, clients, freshCode("WL"), { name: "host" });
+    host.sendOp(personOp("mine", [{ x: 3700, y: 2300, pressure: 0.5 }, { x: 3720, y: 2320, pressure: 0.5 }]));
+    ids.before = await postToWall(first, "Before the bots", host.room);
+    await doodleOn(host);
+    await host.waitFor(() => botOpsOf(host).some((op) => op.end), { timeoutMs: 15_000, label: "a finished bot stroke" });
+    ids.doodled = await postToWall(first, "With doodles", host.room);
+    ids.lowerCase = await postToWall(first, "Room code in lower case", host.room.toLowerCase());
+
+    // The bots going home changes nothing: their paint is still on the page.
+    const home = nextBotsState(host, (message) => message.bots.length === 0, "the bots go home");
+    host.sendBots("home");
+    await home;
+    ids.afterHome = await postToWall(first, "After the bots went home", host.room);
+
+    // A room with only a person's paint, no room at all, and a room that does not exist.
+    const plain = await joinRoom(first, clients, freshCode("WP"), { name: "plain" });
+    plain.sendOp(personOp("only-mine", [{ x: 900, y: 900, pressure: 0.5 }, { x: 960, y: 930, pressure: 0.5 }]));
+    await sleep(150);
+    ids.plain = await postToWall(first, "People only", plain.room);
+    ids.noRoom = await postToWall(first, "No room named");
+    ids.unknown = await postToWall(first, "A room that is not there", "NOSUCHROOM1");
+
+    // A Messy Bots round: the mess is bot paint while it is on the page, and gone with the round.
+    const game = await joinRoom(first, clients, freshCode("WG"), { name: "player" });
+    game.sendOp(personOp("art", [{ x: 2000, y: 1200, pressure: 0.5 }, { x: 2060, y: 1230, pressure: 0.5 }]));
+    game.sendBots("messy_start");
+    await waitPhase(game, "playing");
+    await game.waitFor((message) => message.type === "op" && isMessOp(message.op), { timeoutMs: 15_000, label: "mess on the page" });
+    ids.midRound = await postToWall(first, "In the middle of a round", game.room);
+    game.sendBots("messy_stop");
+    await waitPhase(game, "done");
+    await game.waitFor(fromNow(game, (message) => message.type === "messy_state" && message.messy === null), { timeoutMs: 8000, label: "the result to come down" });
+    ids.afterRound = await postToWall(first, "After the round", game.room);
+
+    // A clear takes the doodles off the page, and the label off later posts.
+    // (One socket's messages are handled in order: the answer to "state" comes after the clear.)
+    host.send({ type: "clear" });
+    const afterClear = nextBotsState(host, () => true, "the state after the clear");
+    host.sendBots("state");
+    await afterClear;
+    assert.equal((await historyOf(first, clients, host.room)).length, 0, "the clear emptied the room");
+    ids.afterClear = await postToWall(first, "After a clear", host.room);
+
+    const expected = {
+      before: false, doodled: true, lowerCase: true, afterHome: true, plain: false, noRoom: false, unknown: false,
+      midRound: true, afterRound: false, afterClear: false,
+    };
+    const posts = await wallPostsById(first);
+    for (const [name, withBots] of Object.entries(expected)) {
+      assert.equal(posts.get(ids[name])?.withBots, withBots, name);
+    }
+    // One post read by itself carries the same field.
+    const single = await (await fetch(`${first.base}/api/wall/${ids.doodled}`, { cache: "no-store" })).json();
+    assert.equal(single.post.withBots, true);
+    assert.equal(first.output().match(ENGINE_COMPLAINT), null);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await first.stop({ keep: true });
+  }
+  // The label is stored with the post: it is still there after a restart.
+  const second = await startServer({}, { dataDir: first.dataDir });
+  try {
+    const posts = await wallPostsById(second);
+    assert.equal(posts.get(ids.doodled)?.withBots, true);
+    assert.equal(posts.get(ids.midRound)?.withBots, true);
+    assert.equal(posts.get(ids.plain)?.withBots, false);
+  } finally {
+    await second.stop();
+  }
+});
+
+test("15. Wall label: a post saved before the label existed shows none", async () => {
+  const dataDir = scratchDataDir();
+  const wallDir = join(dataDir, ".wall");
+  mkdirSync(wallDir, { recursive: true });
+  const old = {
+    id: "wp_oldpost1", title: "An older post", tags: [], artist: "A Drawesome artist", ownerKey: "an-old-device-key", createdAt: Date.now() - 86_400_000,
+    votedBy: {}, reportedBy: {}, frameCount: 1, durationMs: 400, reports: 0, hidden: false, challenge: null, event: null, eventDay: null,
+    eventPrompt: null, allowRemix: false, parentPostId: null, rootPostId: null,
+  };
+  writeFileSync(join(wallDir, `${old.id}.json`), JSON.stringify(old));
+  writeFileSync(join(wallDir, `${old.id}.frames.json`), JSON.stringify([ONE_PIXEL_PNG]));
+  const server = await startServer({}, { dataDir });
+  try {
+    const posts = await wallPostsById(server);
+    assert.equal(posts.get(old.id).title, "An older post");
+    assert.equal(posts.get(old.id).withBots, false);
+  } finally {
     await server.stop();
   }
 });

@@ -72,6 +72,11 @@ function WallCard({ post, onVote, onReport, onRemix, onShare }) {
             </button>
           </span>
         </div>
+        {post.withBots ? (
+          <p className="wall-bots" style={{ margin: "4px 0 0", fontSize: "0.76rem", fontWeight: 600, color: "#64748b" }}>
+            Painted with Drawesome paint bots
+          </p>
+        ) : null}
         {!sensitive && post.parentPostId ? (
           <p className="wall-remix-line">
             🧬 {post.parent ? `Remixed from “${post.parent.title}”` : "Remixed from an unavailable source"}
