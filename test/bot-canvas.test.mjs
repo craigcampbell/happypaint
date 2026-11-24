@@ -538,6 +538,56 @@ test("shape, image and text ops mark their boxes", () => {
   assert.equal(grid.blind, false);
 });
 
+test("text the box formula cannot vouch for takes the page to its right, and more height", () => {
+  const at = { x: 1000, y: 800 };
+  const boundsOf = (text, opts = { fontSize: 100 }) => opBounds({ kind: "text", point: at, text, opts });
+  const plainBox = (text) => {
+    const lines = text.split("\n");
+    const longest = Math.max(...lines.map((line) => line.length));
+    return { x0: 900, y0: 700, x1: 1000 + 100 * (1.25 * longest + 2), y1: 800 + 100 * (1.2 * lines.length + 1) };
+  };
+  // Everyday text keeps the tight box: letters, digits, accents that come
+  // ready-made, Greek, Cyrillic, kana, CJK, Hangul, full-width forms, emoji.
+  for (const text of [
+    "Hello world!", "WWWW\nMMMM", "caf\u00e9 \u00c5ngstr\u00f6m \u0152uvre", "\u2014 \u201chi\u201d \u2026", "\u20ac5",
+    "\u039a\u03b1\u03bb\u03b7\u03bc\u03ad\u03c1\u03b1", "\u041f\u0440\u0438\u0432\u0435\u0442 \u0429\u0429", "\u3053\u3093\u306b\u3061\u306f \u30ab\u30bf\u30ab\u30ca",
+    "\u6f22\u5b57", "\ud55c\uae00", "\uff37\uff37", "\u{1f600}\u{1f3a8}", "\u{1f1ef}\u{1f1f5}", "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}",
+  ]) {
+    assert.deepEqual(boundsOf(text), plainBox(text), JSON.stringify(text));
+  }
+  // Signs far wider than a letter (a three-em dash, a two-em dash, the U+FDFD
+  // ligature, cuneiform), signs outside the known set, and marks stacked on a
+  // letter: the band from the text to the right edge of the page, three em
+  // above and below, half an em more for each mark in the tallest stack.
+  const wide = (text, marks = 0) => {
+    const lines = text.split("\n");
+    const longest = Math.max(...lines.map((line) => line.length));
+    const tall = 3 + 0.5 * marks;
+    return { x0: 800, y0: 800 - 100 * tall, x1: Math.max(PAGE_W, 1000 + 100 * (1.25 * longest + 2)), y1: 800 + 100 * (1.2 * lines.length + tall) };
+  };
+  for (const text of ["\u2e3b\u2e3b\u2e3b", "\u2e3a", "\ufdfd", "\u{1242b}", "\u2b50\u2b50", "\u2764", "\u0bf5", "\u05e9\u05dc\u05d5\u05dd", "a\tb", "\u01c4\u01c4", "\u2030"]) {
+    assert.deepEqual(boundsOf(text), wide(text), JSON.stringify(text));
+  }
+  assert.deepEqual(boundsOf("Z\u0301algo"), wide("Z\u0301algo", 1));
+  assert.deepEqual(boundsOf("\u2764\ufe0f"), wide("x", 1), "a variation selector counts as a mark");
+  const stacked = `Z${"\u0301".repeat(16)}al${"\u0323".repeat(5)}go\nhi`;
+  assert.deepEqual(boundsOf(stacked), wide(stacked, 16));
+  // A font of the sender's choosing: the same, whatever the text.
+  assert.deepEqual(boundsOf("Hello", { fontSize: 100, fontFamily: "Zapfino" }), wide("Hello"));
+  // A very long odd line still reaches past the page when it must.
+  assert.equal(opBounds({ kind: "text", point: { x: 3900, y: 800 }, text: "\u2e3b".repeat(200), opts: { fontSize: 100 } }).x1, 3900 + 100 * (1.25 * 200 + 2));
+  // In the grid: the whole band is taken, the rest of the page is not.
+  const grid = createGrid();
+  markOp(grid, { kind: "text", point: at, text: "\u2e3b\u2e3b\u2e3b\u2e3b\u2e3b\u2e3b", opts: { fontSize: 120 } });
+  assert.equal(cellAt(grid, 3990, 860), PAINT, "to the right edge of the page");
+  assert.equal(cellAt(grid, 1010, 800 - 340), PAINT);
+  assert.equal(cellAt(grid, 1010, 800 + 120 * 4.2 - 20), PAINT);
+  assert.equal(cellAt(grid, 700, 860), FREE, "nothing to the left of the text");
+  assert.equal(cellAt(grid, 2000, 300), FREE);
+  assert.equal(cellAt(grid, 2000, 1500), FREE);
+  assert.equal(grid.blind, false);
+});
+
 test("an op the grid cannot read makes it blind", () => {
   const blindAfter = (op) => {
     const grid = createGrid();

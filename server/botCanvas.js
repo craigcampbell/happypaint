@@ -38,6 +38,8 @@ const HALF_DIAGONAL = CELL * Math.SQRT1_2; // centre of a cell to its corner
 const MAX_OPEN_STROKES = 256;
 const MAX_COORDINATE = 1e7; // beyond this the op is treated as unreadable
 const MAX_TEXT_CHARS = 2000;
+const TEXT_TALL_EM = 3; // text that is not plain: this much above and below its lines ...
+const TEXT_MARK_EM = 0.5; // ... and this much more for each mark stacked on one letter
 
 // ---- How far a stroke can put paint -----------------------------------------
 //
@@ -473,6 +475,29 @@ function finite(...values) {
 
 const UNREADABLE = Symbol('unreadable');
 
+// Text the box formula below is known to cover: 1.25 em for each UTF-16 unit
+// and one em above and below the lines. Printable ASCII, Latin-1 and Latin
+// Extended-A, Greek, the basic Cyrillic letters, everyday dashes and quotes,
+// kana, CJK ideographs, Hangul syllables, full-width forms (exactly one em
+// each) and the emoji of the supplementary planes (two units for one sign).
+//
+// Anything else is not: a three-em dash is three em in one unit, the Arabic
+// ligature U+FDFD is wider still, and marks stacked on a letter climb far
+// above the line. The server cannot measure a font it does not have, so for
+// such a text the whole band of the page to the right of where it starts is
+// marked, with more height (see boxOf).
+const PLAIN_TEXT = /^[\n\u0020-\u007e\u00a0-\u017f\u0384-\u03ce\u0400-\u045f\u2010-\u2027\u2032-\u203a\u20ac\u200d\ufe0f\u3000-\u3029\u3030-\u3098\u309b-\u30ff\u4e00-\u9fff\uac00-\ud7a3\uff01-\uff60\u{1f1e6}-\u{1f1ff}\u{1f300}-\u{1faff}]*$/u;
+const TEXT_MARKS = /\p{M}+/gu;
+
+// The longest run of combining marks in a text (marks stacked on one letter).
+function longestMarkRun(text) {
+  let longest = 0;
+  for (const match of text.matchAll(TEXT_MARKS)) {
+    longest = Math.max(longest, [...match[0]].length);
+  }
+  return longest;
+}
+
 // The box a shape, image or text op can paint in, as [x0, y0, x1, y1]; null
 // when it paints nothing; UNREADABLE when its numbers cannot be trusted.
 function boxOf(op) {
@@ -516,9 +541,23 @@ function boxOf(op) {
     for (const line of lines) {
       longest = Math.max(longest, line.length);
     }
+    if (opts.fontFamily === undefined && PLAIN_TEXT.test(text)) {
+      return [
+        op.point.x - fontSize, op.point.y - fontSize,
+        op.point.x + fontSize * (1.25 * longest + 2), op.point.y + fontSize * (1.2 * lines.length + 1),
+      ];
+    }
+    // Signs whose width or height cannot be known here, or a font of the
+    // sender's choosing (drawText takes opts.fontFamily; the studio's own
+    // Text tool never sends one). The lines are drawn left to right from the
+    // point, so everything to the right of it is taken, to the edge of the
+    // page; three em above and below, and half an em more for every mark
+    // stacked on a letter (measured in a browser: a mark adds about a fifth
+    // of an em; test/bot-canvas-text.integration.mjs).
+    const tall = TEXT_TALL_EM + TEXT_MARK_EM * longestMarkRun(text);
     return [
-      op.point.x - fontSize, op.point.y - fontSize,
-      op.point.x + fontSize * (1.25 * longest + 2), op.point.y + fontSize * (1.2 * lines.length + 1),
+      op.point.x - 2 * fontSize, op.point.y - fontSize * tall,
+      Math.max(PAGE_W, op.point.x + fontSize * (1.25 * longest + 2)), op.point.y + fontSize * (1.2 * lines.length + tall),
     ];
   }
   return UNREADABLE;
