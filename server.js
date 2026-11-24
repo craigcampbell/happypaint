@@ -59,7 +59,7 @@ import {
 } from './server/sketchbooks.js';
 import { questMissions, questSetFor } from './server/questDeck.js';
 import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js';
-import { normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps } from './server/roomBots.js';
+import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps } from './server/roomBots.js';
 import { isReservedBotName } from './src/utils/botIdentity.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2999,6 +2999,7 @@ function closeRoom(roomId, reason) {
     if (room.voteTimer) { clearTimeout(room.voteTimer); room.voteTimer = null; }
     clearGameTimers(room); // never leave a Draw & Guess round timer firing on a closed room
     clearPhoneTimers(room); // same for a Draw Phone round/intermission timer
+    roomBots?.dropRoom(room); // paint bots forget a room that is going away
     dropRoomPhonePages(room); // free any Draw Phone page images
     dropRoomChatDoodles(room); // free the room's chat-doodle images
     dropRoomTracePhoto(room); // free any uploaded trace photo when the room dies
@@ -5402,6 +5403,8 @@ wss.on('connection', async (ws, req) => {
     // Only kick off from idle/waiting, never cut a live game or a reveal short.
     if (!room.phone || room.phone.phase === 'waiting') maybePhoneStart(roomId);
   }
+  // Paint bots: tell the joiner which bots are here (bots are never in the roster).
+  roomBots?.onJoin(room, user);
 
   ws.on('message', (raw) => {
     let data;
@@ -6123,6 +6126,9 @@ wss.on('connection', async (ws, req) => {
         persistRoom(roomId);
         break;
       }
+
+      // ---- Paint bots (server/roomBots.js): one message, an `action` inside ----
+      case 'bots': roomBots?.onMessage(room, user, data); break;
 
       // ---- Brush mode (realistic | fun) toggle ------------------------------
       case 'set_brush_mode': {
@@ -7397,6 +7403,9 @@ wss.on('connection', async (ws, req) => {
     }
     broadcast(roomId, { type: 'cursor_leave', userId: id });
     broadcast(roomId, { type: 'userLeft', userId: id, userList: userListOf(room) });
+    // Paint bots stop the moment the last person leaves: a bot never keeps a
+    // room company, or alive, on its own.
+    roomBots?.onLeave(room, user);
     if (room.quests) {
       broadcast(roomId, { type: 'quest_state', quest: questPayload(room) });
     }
@@ -7523,6 +7532,21 @@ contactInbox.registerRoutes(app, { adminGuard, clientIp, rateOk, contactEmail: p
 app.use(express.json({ limit: '16mb' }));
 billing.registerRoutes(app);
 economy.registerRoutes(app);
+
+// ---- Paint bots: doodle bots, Messy Bots, admin switches (server/roomBots.js) ----
+// ROOM_BOTS=off switches the whole engine off. The engine is created even
+// then: the hooks that keep counts honest must work for bot ops already in a
+// room. The test knobs (BOT_TICK_MS and friends) are read under NODE_ENV=test only.
+roomBots = createRoomBots({
+  rooms,
+  enabled: process.env.ROOM_BOTS !== 'off',
+  env: process.env.NODE_ENV === 'test' ? process.env : {},
+  appendRoomOp, broadcast, catchup,
+  visibleHistory, historyCapFor, recountFrameOps, invalidateRoomSnapshot, persistRoom,
+  isHost, inkEnforcedFor, isFlagRoom, wipePersonKey, rateOk,
+  isFeatured: (code) => FEATURED_CODES.has(code),
+  isShuttingDown: () => shuttingDown,
+});
 
 app.get('/api/artworks', async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -13021,6 +13045,7 @@ async function shutdown() {
     process.exit(1);
   }, 8000);
   const stopRoomTimers = () => {
+    roomBots?.stopAll(); // paint bots close their open strokes before the final saves
     for (const room of rooms.values()) {
       clearTimeout(room.voteTimer);
       clearGameTimers(room);

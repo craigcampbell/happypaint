@@ -11,11 +11,14 @@ import { gunzipSync } from 'node:zlib';
 
 export class SimClient {
   // baseUrl: e.g. "ws://127.0.0.1:PORT", the harness appends the /ws path.
-  // opts: { room, token, name }
+  // opts: { room, token, name, userKey }
   constructor(baseUrl, opts = {}) {
     this.baseUrl = baseUrl;
     this.room = opts.room || 'MAIN';
     this.token = opts.token || null;
+    // opts.userKey: the per-browser device key the web client sends in its auth
+    // frame. Left out of the frame when not given, as older clients do.
+    this.userKey = opts.userKey || null;
     this.label = opts.name || 'client';
     // opts.gz: advertise gzip-frame support like the web client (`?gz=1`) and
     // inflate binary history frames. Off by default so legacy scenarios keep
@@ -85,7 +88,9 @@ export class SimClient {
           return;
         }
         // First frame is always auth (token or null), mirrors the web client.
-        try { this.ws.send(JSON.stringify({ type: 'auth', token: this.token || null })); } catch { /* close handler reports */ }
+        const auth = { type: 'auth', token: this.token || null };
+        if (this.userKey) auth.userKey = this.userKey;
+        try { this.ws.send(JSON.stringify(auth)); } catch { /* close handler reports */ }
         // Resolve on the 'connected' frame, or immediately if it already landed.
         if (this.connected) {
           clearTimeout(timer);
@@ -118,6 +123,8 @@ export class SimClient {
   modRestore(opIds) { this.send({ type: 'mod_restore', opIds }); }
   modRemove(opIds) { this.send({ type: 'mod_remove', opIds }); }
   watcherAck(capable) { this.send({ type: 'watcher_ack', capable }); }
+  // Paint bots: one message type, the action inside ('state', 'doodle_on', ...).
+  sendBots(action) { this.send({ type: 'bots', action }); }
 
   // Resolve with the first buffered message matching `test`, scanning already
   // received messages first, then live arrivals, up to a timeout. Rejects with a

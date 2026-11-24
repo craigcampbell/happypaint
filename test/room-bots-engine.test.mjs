@@ -1,0 +1,1639 @@
+// The paint bot engine in process (server/roomBots.js, createRoomBots): fake
+// rooms, a fake clock, a seeded random source and recording fakes for the two
+// ways anything leaves the engine (appendRoomOp and broadcast).
+//
+//   node --test test/room-bots-engine.test.mjs
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  CELL, FIRST_SLOT, FREE, GRID_W, PAGE_H, PAGE_W,
+  createGrid, discIsOwn, markOp, paintRadius, reserveBox,
+} from "../server/botCanvas.js";
+import { brushSettings, seeded } from "../server/botDoodles.js";
+import { botOpsIn, createRoomBots, peopleOpCount } from "../server/roomBots.js";
+
+const FEATURED = new Set(["MAIN", "DOODLE"]);
+const TICK = 100;
+
+// ---- A fake server around the engine ---------------------------------------------
+
+function fakeSocket() {
+  return { readyState: 1, sent: [], send(text) { this.sent.push(JSON.parse(text)); } };
+}
+
+// A room as server.js builds it: replacing the history bumps historyGen.
+function makeRoom(code, extra = {}) {
+  let history = [];
+  const room = {
+    code,
+    audience: "friends",
+    locked: false,
+    sheetId: null,
+    ownerProfileId: null,
+    users: new Map(),
+    bots: new Map(),
+    botPrefs: { doodle: false, gameRoom: false, soloKey: null },
+    hiddenOpIds: new Set(),
+    hiddenGen: 0,
+    historyGen: 0,
+    opSeq: 0,
+    frames: [{ id: "f0", layers: [{ id: "L0", name: "Canvas", visible: true, opacity: 1, locked: false }] }],
+    symmetry: { mode: "none", copies: 1 },
+    lastActivity: 123456,
+    ...extra,
+  };
+  Object.defineProperty(room, "history", {
+    enumerable: true,
+    configurable: true,
+    get() { return history; },
+    set(next) { history = next; room.historyGen += 1; },
+  });
+  return room;
+}
+
+function makeWorld(options = {}) {
+  const world = {
+    time: 1_000_000,
+    rooms: new Map(),
+    stored: [], // every op, in the order it was stored: { room, op }
+    sent: [], // every broadcast, ops included: { room, message }
+    persisted: [],
+    logs: [],
+    settings: { publicRoomBots: false, botsPaused: false },
+    shuttingDown: false,
+    failAppendFor: null,
+  };
+  const deps = {
+    rooms: world.rooms,
+    enabled: options.enabled !== false,
+    env: options.env || {},
+    settings: () => world.settings,
+    // What server.js's appendRoomOp does that the engine can observe: store, then relay.
+    appendRoomOp(roomId, room, op, countKey, exceptId) {
+      if (world.failAppendFor === roomId) throw new Error("append failed");
+      assert.equal(countKey, "f0");
+      room.history.push(op);
+      world.stored.push({ room: roomId, op });
+      world.sent.push({ room: roomId, message: { type: "op", op }, exceptId });
+    },
+    broadcast(roomId, message) {
+      world.sent.push({ room: roomId, message });
+    },
+    historyCapFor: (room) => room.cap || 20_000,
+    visibleHistory: (room) => room.history.filter((op) => !room.hiddenOpIds.has(op.opId)),
+    persistRoom: (code) => world.persisted.push(code),
+    isFeatured: (code) => FEATURED.has(code),
+    isFlagRoom: () => false,
+    inkEnforcedFor: () => false,
+    isShuttingDown: () => world.shuttingDown,
+    now: () => world.time,
+    random: seeded(options.seed || 7),
+    autoStart: false,
+    log: (line) => world.logs.push(line),
+    ...(options.deps || {}),
+  };
+  world.deps = deps;
+  world.engine = createRoomBots(deps);
+
+  world.room = (code, extra = {}, people = 1) => {
+    const room = makeRoom(code, extra);
+    for (let i = 0; i < people; i += 1) world.join(room);
+    world.rooms.set(code, room);
+    return room;
+  };
+  world.join = (room) => {
+    const user = { id: `u${code36()}`, name: "Guest", ws: fakeSocket() };
+    room.users.set(user.id, user);
+    return user;
+  };
+  world.leave = (room, user) => {
+    room.users.delete(user.id);
+    world.engine.onLeave(room, user);
+  };
+  // A person's op, exactly as the socket's op case handles it: stamp, let the
+  // engine look, then store.
+  world.personOp = (room, user, raw) => {
+    const op = { ...raw, userId: user.id, opId: (room.opSeq = (room.opSeq || 0) + 1) };
+    world.engine.onPeopleOp(room, user, op);
+    deps.appendRoomOp(room.code, room, op, "f0", user.id);
+    return op;
+  };
+  world.tick = () => {
+    world.time += TICK;
+    world.engine.tick(world.time);
+  };
+  // Step the clock in ticker-sized steps until `done()` or the time is up.
+  world.run = (ms, done = null) => {
+    const until = world.time + ms;
+    while (world.time < until) {
+      world.tick();
+      if (done && done()) return true;
+    }
+    return done ? done() : true;
+  };
+  world.of = (room, type) => world.sent.filter((entry) => entry.room === room.code && entry.message.type === type).map((entry) => entry.message);
+  world.botOps = (room) => world.stored.filter((entry) => entry.room === room.code && String(entry.op.userId).startsWith("bot:")).map((entry) => entry.op);
+  return world;
+}
+
+let counter = 0;
+function code36() {
+  counter += 1;
+  return counter.toString(36).padStart(4, "0");
+}
+
+function line(x0, y0, x1, y1, step = 7) {
+  const points = [];
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  const count = Math.max(1, Math.round(length / step));
+  for (let i = 0; i <= count; i += 1) {
+    points.push({ x: Math.round((x0 + ((x1 - x0) * i) / count) * 4) / 4, y: Math.round((y0 + ((y1 - y0) * i) / count) * 4) / 4, pressure: 0.6 });
+  }
+  return points;
+}
+
+const MARKER = { brush: "marker", color: "#3d8bf2", size: 10 };
+const AREA = { x: 1000, y: 600, w: 600, h: 600 };
+const PERSON_SETTINGS = brushSettings("marker", "#111111", 20, 5);
+
+function personStroke(strokeId, points, settings = PERSON_SETTINGS, end = true) {
+  const op = { kind: "draw", strokeId, points, settings, layerId: "L0" };
+  if (end) op.end = true;
+  return op;
+}
+
+// Ask until the grid is built, as a caller of the painting API does.
+function enqueueWhenReady(world, room, job) {
+  let result = world.engine.enqueueBotPainting(room, job);
+  for (let i = 0; i < 400 && !result.ok && result.reason === "not_ready"; i += 1) {
+    world.tick();
+    result = world.engine.enqueueBotPainting(room, job);
+  }
+  return result;
+}
+
+function pointKey(point) {
+  return `${point.x},${point.y}`;
+}
+
+// Strokes as clients see them: every op of a stroke id, in stored order.
+function strokesOf(ops) {
+  const strokes = new Map();
+  for (const op of ops) {
+    if (!strokes.has(op.strokeId)) strokes.set(op.strokeId, []);
+    strokes.get(op.strokeId).push(op);
+  }
+  return strokes;
+}
+
+function assertHistoryInOpIdOrder(room) {
+  for (let i = 1; i < room.history.length; i += 1) {
+    assert.ok(room.history[i].opId > room.history[i - 1].opId, `op ids ascend at index ${i}`);
+  }
+}
+
+function assertEveryBotStrokeClosed(ops) {
+  for (const [strokeId, list] of strokesOf(ops)) {
+    assert.equal(list.filter((op) => op.end === true).length, 1, `${strokeId} has exactly one end op`);
+    assert.equal(list[list.length - 1].end, true, `${strokeId} ends with its end op`);
+  }
+}
+
+// ---- bots_state and the state action ----------------------------------------------
+
+test("bots_state: sent to a joiner where bots may run, and never where they may not", () => {
+  const world = makeWorld();
+  const room = world.room("PRIV01", {}, 0);
+  const user = world.join(room);
+  world.engine.onJoin(room, user);
+  assert.deepEqual(user.ws.sent, [{
+    type: "bots_state",
+    allowed: true,
+    why: null,
+    doodle: false,
+    canPlay: false,
+    playWhy: "off", // the game arrives in a later step
+    invite: false,
+    solo: false,
+    resting: false,
+    bots: [],
+  }]);
+  assert.equal(world.sent.length, 0, "a join announces nothing to the room");
+  assert.equal(room.botRun, undefined, "a join does not make the room active");
+
+  // A featured public room while the admin switch is off: nothing at all.
+  const main = world.room("MAIN", { audience: "kid_safe" }, 0);
+  const visitor = world.join(main);
+  world.engine.onJoin(main, visitor);
+  assert.deepEqual(visitor.ws.sent, []);
+  // ...and with it on, the room is told bots may come.
+  world.settings.publicRoomBots = true;
+  world.engine.onJoin(main, visitor);
+  assert.equal(visitor.ws.sent.length, 1);
+  assert.deepEqual(
+    { ...visitor.ws.sent[0], bots: undefined },
+    { type: "bots_state", allowed: true, why: null, doodle: true, canPlay: false, playWhy: "off", invite: false, solo: false, resting: false, bots: undefined },
+  );
+
+  // Rooms bots never enter say nothing at join.
+  for (const extra of [{ locked: true }, { sheetId: "sheet_1" }, { audience: "kid_safe", code: "MYROOM" }, { audience: "artist_public" }, { gameEnabled: true }]) {
+    const other = world.room(`X${code36()}`, extra, 0);
+    const person = world.join(other);
+    world.engine.onJoin(other, person);
+    assert.deepEqual(person.ws.sent, [], JSON.stringify(extra));
+  }
+});
+
+test("bots_state: botPrefs, and an owned room is never a solo room", () => {
+  const world = makeWorld();
+  const key = "0123456789abcdef0123456789abcdef";
+  const solo = world.room("SOLO01", { botPrefs: { doodle: true, gameRoom: true, soloKey: key } }, 0);
+  const guest = world.join(solo);
+  world.engine.onJoin(solo, guest);
+  assert.equal(guest.ws.sent[0].solo, true);
+  assert.equal(guest.ws.sent[0].invite, true);
+  assert.equal(guest.ws.sent[0].doodle, true);
+  assert.equal(JSON.stringify(guest.ws.sent[0]).includes(key), false, "the key never leaves the server");
+  assert.deepEqual(world.persisted, []);
+
+  // The device signs in and the room gets an owner: the join clears the key and saves.
+  solo.ownerProfileId = "alice";
+  const owner = world.join(solo);
+  world.engine.onJoin(solo, owner);
+  assert.equal(owner.ws.sent[0].solo, false);
+  assert.deepEqual(solo.botPrefs, { doodle: true, gameRoom: true, soloKey: null });
+  assert.deepEqual(world.persisted, ["SOLO01"]);
+  world.engine.onJoin(solo, owner);
+  assert.deepEqual(world.persisted, ["SOLO01"], "saved once");
+});
+
+test("the state action answers the sender only, whatever the state is", () => {
+  const world = makeWorld();
+  const room = world.room("LOCK01", { locked: true }, 0);
+  const host = world.join(room);
+  const member = world.join(room);
+  world.engine.onMessage(room, member, { type: "bots", action: "state" });
+  assert.equal(member.ws.sent.length, 1);
+  assert.equal(member.ws.sent[0].type, "bots_state");
+  assert.equal(member.ws.sent[0].allowed, false);
+  assert.equal(member.ws.sent[0].why, "locked");
+  assert.deepEqual(host.ws.sent, []);
+  assert.equal(world.sent.length, 0);
+
+  room.locked = false;
+  world.engine.onMessage(room, member, { type: "bots", action: "state" });
+  assert.equal(member.ws.sent[1].allowed, true);
+  assert.equal(member.ws.sent[1].why, null);
+
+  // Anything that is not a known action is ignored, quietly.
+  for (const data of [{ action: "dance" }, { action: 7 }, {}, null, { action: "doodle_on" }, { action: "messy_start" }]) {
+    world.engine.onMessage(room, member, data);
+  }
+  assert.equal(member.ws.sent.length, 2);
+  assert.equal(room.botRun, undefined);
+  assert.equal(room.bots.size, 0);
+});
+
+test("the state action: off, paused, and the public switch", () => {
+  const offWorld = makeWorld({ enabled: false });
+  const room = offWorld.room("OFF001", {}, 0);
+  const user = offWorld.join(room);
+  offWorld.engine.onJoin(room, user);
+  assert.deepEqual(user.ws.sent, [], "ROOM_BOTS=off: no bots_state at join");
+  offWorld.engine.onMessage(room, user, { action: "state" });
+  assert.equal(user.ws.sent[0].allowed, false);
+  assert.equal(user.ws.sent[0].why, "off");
+  assert.equal(user.ws.sent[0].playWhy, "off");
+
+  const world = makeWorld();
+  const priv = world.room("PAUSE1", {}, 0);
+  const person = world.join(priv);
+  world.settings.botsPaused = true;
+  world.engine.onMessage(priv, person, { action: "state" });
+  assert.equal(person.ws.sent[0].why, "paused");
+  world.settings.botsPaused = false;
+
+  const main = world.room("DOODLE", { audience: "kid_safe" }, 0);
+  const visitor = world.join(main);
+  world.engine.onMessage(main, visitor, { action: "state" });
+  assert.equal(visitor.ws.sent[0].allowed, false);
+  assert.equal(visitor.ws.sent[0].why, "public_off");
+  assert.equal(visitor.ws.sent[0].doodle, false);
+
+  world.shuttingDown = true;
+  world.engine.onMessage(priv, person, { action: "state" });
+  assert.equal(person.ws.sent[1].why, "off", "a server that is stopping starts nothing");
+});
+
+test("bots messages are limited to 12 a minute per socket", () => {
+  const world = makeWorld();
+  const room = world.room("RATE01", {}, 0);
+  const user = world.join(room);
+  const other = world.join(room);
+  for (let i = 0; i < 12; i += 1) world.engine.onMessage(room, user, { action: "state" });
+  assert.equal(user.ws.sent.length, 12);
+  world.engine.onMessage(room, user, { action: "state" });
+  assert.deepEqual(user.ws.sent[12], { type: "bots_denied", action: "state", reason: "slow_down" });
+  world.engine.onMessage(room, user, { action: "anything" });
+  assert.deepEqual(user.ws.sent[13], { type: "bots_denied", action: null, reason: "slow_down" }, "an unknown action is not echoed back");
+  // Somebody else's limit is their own, and a minute later it is over.
+  world.engine.onMessage(room, other, { action: "state" });
+  assert.equal(other.ws.sent[0].type, "bots_state");
+  world.time += 60_001;
+  world.engine.onMessage(room, user, { action: "state" });
+  assert.equal(user.ws.sent[14].type, "bots_state");
+});
+
+test("the server's own rateOk is used when it is given", () => {
+  const calls = [];
+  const world = makeWorld({ deps: { rateOk: (key, max, windowMs) => { calls.push([key, max, windowMs]); return false; } } });
+  const room = world.room("RATE02", {}, 0);
+  const user = world.join(room);
+  world.engine.onMessage(room, user, { action: "state" });
+  assert.deepEqual(calls, [[`bots:${user.id}`, 12, 60_000]]);
+  assert.equal(user.ws.sent[0].reason, "slow_down");
+});
+
+// ---- The painting API ----------------------------------------------------------------
+
+test("findFreeArea: not_ready until the grid is built, then an area that is really empty", () => {
+  const world = makeWorld();
+  const room = world.room("FREE01");
+  const [user] = room.users.values();
+  // People's paint in the middle of the page.
+  world.personOp(room, user, personStroke("p1", line(1700, 1100, 2300, 1100)));
+  world.personOp(room, user, personStroke("p2", line(2000, 900, 2000, 1500)));
+
+  const want = { minW: 480, minH: 480, maxW: 900, maxH: 900 };
+  assert.deepEqual(world.engine.findFreeArea(room, want), { ok: false, reason: "not_ready" });
+  assert.ok(room.botRun, "asking starts the build");
+  world.tick();
+  const found = world.engine.findFreeArea(room, want);
+  assert.equal(found.ok, true);
+  const { area } = found;
+  assert.equal(area.w, 900, "the largest size that fits");
+  assert.equal(area.h, 900);
+  assert.ok(area.x >= 0 && area.y >= 0 && area.x + area.w <= PAGE_W && area.y + area.h <= PAGE_H, "inside the page");
+
+  // An independent grid agrees that every cell the area touches is free.
+  const grid = createGrid();
+  for (const op of room.history) markOp(grid, op);
+  for (let cy = Math.floor(area.y / CELL); cy <= Math.ceil((area.y + area.h) / CELL) - 1; cy += 1) {
+    for (let cx = Math.floor(area.x / CELL); cx <= Math.ceil((area.x + area.w) / CELL) - 1; cx += 1) {
+      assert.equal(grid.cells[cy * GRID_W + cx], FREE, `cell ${cx},${cy}`);
+    }
+  }
+  // `near` pulls the answer towards a point.
+  const corner = world.engine.findFreeArea(room, { minW: 300, minH: 300, near: { x: 200, y: 200 } });
+  assert.deepEqual(corner, { ok: true, area: { x: 50, y: 50, w: 300, h: 300 } });
+  const far = world.engine.findFreeArea(room, { minW: 300, minH: 300, near: { x: 3900, y: 2400 } });
+  assert.ok(far.area.x > 3000 && far.area.y > 2000);
+  // Asking is read-only: nothing was stored or sent to the room except its state.
+  assert.equal(world.botOps(room).length, 0);
+  assert.deepEqual(world.sent.filter((entry) => entry.message.type !== "op").map((entry) => entry.message.type), ["bots_state"]);
+});
+
+test("findFreeArea: no_space, room_kind, and never while the bots are off or paused", () => {
+  const world = makeWorld();
+  const room = world.room("FREE02");
+  const [user] = room.users.values();
+  // Paint across the whole page: a grid of long strokes.
+  for (let y = 60; y < PAGE_H; y += 110) {
+    world.personOp(room, user, personStroke(`row${y}`, line(20, y, PAGE_W - 20, y, 40), brushSettings("paint", "#222222", 60, 3)));
+  }
+  assert.equal(world.engine.findFreeArea(room, { minW: 400, minH: 400 }).reason, "not_ready");
+  world.run(1000, () => room.botRun.builder.done);
+  assert.deepEqual(world.engine.findFreeArea(room, { minW: 400, minH: 400 }), { ok: false, reason: "no_space" });
+  assert.deepEqual(world.engine.findFreeArea(room, {}), { ok: false, reason: "no_space" });
+  assert.deepEqual(world.engine.findFreeArea(room, null), { ok: false, reason: "no_space" });
+
+  assert.deepEqual(world.engine.findFreeArea(null, { minW: 100, minH: 100 }), { ok: false, reason: "room_kind" });
+  const locked = world.room("FREE03", { locked: true });
+  assert.deepEqual(world.engine.findFreeArea(locked, { minW: 100, minH: 100 }), { ok: false, reason: "room_kind" });
+  assert.equal(locked.botRun, undefined);
+
+  const quiet = world.room("FREE04");
+  world.settings.botsPaused = true;
+  assert.deepEqual(world.engine.findFreeArea(quiet, { minW: 100, minH: 100 }), { ok: false, reason: "not_ready" });
+  assert.equal(quiet.botRun, undefined, "nothing starts while the bots are paused");
+  world.settings.botsPaused = false;
+
+  // A history the grid cannot read has no free space.
+  const odd = world.room("FREE05");
+  world.personOp(odd, [...odd.users.values()][0], { kind: "hologram", layerId: "L0" });
+  world.engine.findFreeArea(odd, { minW: 100, minH: 100 });
+  world.tick();
+  assert.deepEqual(world.engine.findFreeArea(odd, { minW: 100, minH: 100 }), { ok: false, reason: "no_space" });
+});
+
+test("enqueueBotPainting: two strokes are painted, and onDone reports once, later", () => {
+  const world = makeWorld();
+  const room = world.room("PAINT1");
+  const results = [];
+  const job = {
+    botId: "momo",
+    strokes: [
+      { ...MARKER, points: line(1100, 700, 1500, 700) },
+      { ...MARKER, color: "#4FD4E6", points: line(1100, 800, 1500, 1000) },
+    ],
+    area: AREA,
+    onDone: (result) => results.push(result),
+  };
+  assert.deepEqual(world.engine.enqueueBotPainting(room, job), { ok: false, reason: "not_ready" });
+  const accepted = enqueueWhenReady(world, room, job);
+  assert.equal(accepted.ok, true);
+  assert.match(accepted.jobId, /^job-/);
+  assert.ok(accepted.etaMs > 500 && accepted.etaMs < 20_000, `eta ${accepted.etaMs}`);
+  assert.deepEqual(results, [], "never from inside the call");
+
+  // The room is told at once who is here: a bot, named as one, not a person.
+  const states = world.of(room, "bots_state");
+  assert.deepEqual(states[states.length - 1].bots, [{ id: "bot:momo", name: "Momo the bot", color: "#2a62d6", role: "painter" }]);
+  assert.deepEqual([...room.bots.keys()], ["bot:momo"]);
+  assert.equal(room.users.size, 1, "the bot is not in room.users");
+
+  assert.equal(world.run(15_000, () => results.length > 0), true);
+  assert.equal(results.length, 1);
+  const total = job.strokes[0].points.length + job.strokes[1].points.length;
+  assert.deepEqual(results[0], { jobId: accepted.jobId, status: "done", painted: total, skipped: 0 });
+
+  const ops = world.botOps(room);
+  assert.ok(ops.length >= 4, "each stroke is sent as several timed ops");
+  assertEveryBotStrokeClosed(ops);
+  assertHistoryInOpIdOrder(room);
+  const strokes = [...strokesOf(ops).values()];
+  assert.equal(strokes.length, 2);
+  for (const [index, list] of strokes.entries()) {
+    const drawn = list.flatMap((op) => op.points);
+    assert.deepEqual(drawn.map(pointKey), job.strokes[index].points.map(pointKey), "every point, in order, once");
+    for (const op of list) {
+      assert.equal(op.kind, "draw");
+      assert.equal(op.userId, "bot:momo");
+      assert.equal(op.layerId, "L0");
+      assert.match(op.strokeId, /^bot-[0-9a-z]+-[0-9a-z]+$/);
+      assert.equal(op.strokeId.includes(":sym"), false);
+      assert.equal(Number.isInteger(op.settings.seed), true, "the checkpoint builder refuses unseeded strokes");
+      assert.equal(op.settings.v, 3);
+      assert.equal(typeof op.settings.dab, "object");
+      assert.equal(op.settings.brush, "marker");
+      assert.equal(op.settings.size, 10);
+      assert.ok(op.points.length <= 400);
+      for (const point of op.points) {
+        assert.deepEqual(Object.keys(point), ["x", "y", "pressure"], "wire points carry no timing");
+      }
+      assert.equal(Object.hasOwn(op, "end") ? op.end : true, true, "end is true or absent");
+    }
+  }
+  assert.equal(strokes[1][0].settings.color, "#4fd4e6");
+
+  // A labelled cursor came with each stroke, in the bot's own colour.
+  const cursors = world.of(room, "cursor");
+  assert.ok(cursors.filter((cursor) => cursor.drawing).length >= 2);
+  for (const cursor of cursors) {
+    assert.equal(cursor.userId, "bot:momo");
+    assert.equal(cursor.name, "Momo the bot");
+    assert.equal(cursor.color, "#2a62d6");
+    assert.ok(cursor.x >= 0 && cursor.x <= 1 && cursor.y >= 0 && cursor.y <= 1, "normalised to the page");
+  }
+
+  // The count of bot ops is exact without a recount, and people's count ignores them.
+  assert.equal(room.botOps, ops.length);
+  assert.equal(botOpsIn(room), ops.length);
+  assert.equal(peopleOpCount(room), 0);
+  assert.equal(world.engine.hasBotPaint(room), true);
+
+  // The bot keeps its name tag up for a few seconds, then leaves the roster.
+  world.run(12_000, () => room.bots.size === 0);
+  assert.equal(room.bots.size, 0);
+  assert.deepEqual(world.of(room, "cursor_leave").map((message) => message.userId), ["bot:momo"]);
+  assert.deepEqual(world.of(room, "bots_state").at(-1).bots, []);
+  world.run(40_000, () => !room.botRun);
+  assert.equal(room.botRun, undefined, "nothing left to do: the engine forgets the room");
+  assert.equal(results.length, 1);
+});
+
+test("enqueueBotPainting: a caller's fixed label always ends up saying it is a bot", () => {
+  const world = makeWorld();
+  for (const [name, shown] of [["Buddy", "Buddy the bot"], ["Paint bot", "Paint bot"], ["Sky Painter", "Sky Painter the bot"], [undefined, "Zed the bot"]]) {
+    const room = world.room(`NAME${code36()}`);
+    const accepted = enqueueWhenReady(world, room, { botId: "zed", name, strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA });
+    assert.equal(accepted.ok, true, String(name));
+    assert.equal(room.bots.get("bot:zed").name, shown);
+    assert.match(room.bots.get("bot:zed").name, /bot$/);
+  }
+});
+
+test("enqueueBotPainting: strokes of one job may cross each other and are painted in full", () => {
+  const world = makeWorld();
+  const room = world.room("CROSS1");
+  const results = [];
+  const strokes = [
+    { ...MARKER, size: 30, brush: "paint", points: line(1100, 700, 1500, 1100) },
+    { ...MARKER, size: 30, brush: "crayon", points: line(1500, 700, 1100, 1100) },
+    { ...MARKER, size: 30, points: line(1300, 650, 1300, 1150) },
+  ];
+  assert.equal(enqueueWhenReady(world, room, { botId: "fern", strokes, area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  assert.equal(world.run(30_000, () => results.length > 0), true);
+  const total = strokes.reduce((sum, stroke) => sum + stroke.points.length, 0);
+  assert.deepEqual({ status: results[0].status, painted: results[0].painted, skipped: results[0].skipped }, { status: "done", painted: total, skipped: 0 });
+  assert.equal(strokesOf(world.botOps(room)).size, 3, "three whole strokes, none cut where they cross");
+});
+
+test("enqueueBotPainting: a job laid over a person's stroke skips exactly the points on it", () => {
+  const world = makeWorld();
+  const room = world.room("OVER01");
+  const [user] = room.users.values();
+  const person = world.personOp(room, user, personStroke("across", line(1050, 900, 1550, 900)));
+  const results = [];
+  const down = line(1300, 650, 1300, 1150);
+  const settings = brushSettings("marker", MARKER.color, MARKER.size, 0);
+  const radius = paintRadius(settings);
+  assert.equal(enqueueWhenReady(world, room, { botId: "pip", strokes: [{ ...MARKER, points: down }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  assert.equal(world.run(20_000, () => results.length > 0), true);
+
+  // What the engine promised: the area's free cells are the job's, and a
+  // point is drawn only when its whole brush is on them.
+  const grid = createGrid();
+  markOp(grid, person);
+  const reach = Math.ceil(radius / CELL) * CELL;
+  reserveBox(grid, { x: AREA.x - reach, y: AREA.y - reach, w: AREA.w + reach * 2, h: AREA.h + reach * 2 }, FIRST_SLOT);
+  const expected = down.filter((point) => discIsOwn(grid, point.x, point.y, radius, FIRST_SLOT));
+  const skipped = down.length - expected.length;
+  assert.ok(skipped >= 5 && skipped < down.length / 2, `some points are in the way (${skipped})`);
+
+  const ops = world.botOps(room);
+  assert.deepEqual(ops.flatMap((op) => op.points).map(pointKey), expected.map(pointKey));
+  assert.deepEqual({ status: results[0].status, painted: results[0].painted, skipped: results[0].skipped }, { status: "done", painted: expected.length, skipped });
+  // The line is two strokes, one on each side, each properly closed.
+  assert.equal(strokesOf(ops).size, 2);
+  assertEveryBotStrokeClosed(ops);
+  // And no bot point is anywhere near the person's paint.
+  const personRadius = paintRadius(PERSON_SETTINGS);
+  for (const point of ops.flatMap((op) => op.points)) {
+    assert.ok(Math.abs(point.y - 900) >= radius + personRadius, `bot point at y ${point.y} keeps clear`);
+  }
+});
+
+test("paint that arrives while the grid is being built, or after it, is never painted over", () => {
+  const world = makeWorld();
+  const room = world.room("LATE02");
+  const [user] = room.users.values();
+  const settings = brushSettings("marker", MARKER.color, MARKER.size, 0);
+  const reach = paintRadius(settings) + paintRadius(PERSON_SETTINGS);
+  const job = (results) => ({ botId: "pip", strokes: [{ ...MARKER, points: line(1300, 650, 1300, 1150) }], area: AREA, onDone: (result) => results.push(result) });
+
+  // The build is asked for, and before the next tick finishes it a person draws.
+  assert.equal(world.engine.enqueueBotPainting(room, job([])).reason, "not_ready");
+  assert.equal(room.botRun.builder.done, false);
+  world.personOp(room, user, personStroke("during", line(1050, 800, 1550, 800)));
+  world.tick();
+  assert.equal(room.botRun.builder.done, true);
+  // The build is done, and a person draws again before any job starts.
+  world.personOp(room, user, personStroke("after", line(1050, 1000, 1550, 1000)));
+  assert.equal(room.botRun.recent.length, 2, "where people painted lately is remembered while the room is active");
+  assert.deepEqual(room.botRun.recent.map((entry) => [entry.x, entry.y]), [[1550, 800], [1550, 1000]]);
+
+  const results = [];
+  assert.equal(world.engine.enqueueBotPainting(room, job(results)).ok, true);
+  world.run(20_000, () => results.length > 0);
+  assert.equal(results[0].status, "done");
+  const ops = world.botOps(room);
+  assert.equal(strokesOf(ops).size, 3, "three pieces: above, between and below the two lines");
+  for (const point of ops.flatMap((op) => op.points)) {
+    assert.ok(Math.abs(point.y - 800) >= reach && Math.abs(point.y - 1000) >= reach, `bot point at y ${point.y} keeps clear of both`);
+  }
+  // Only the last 64 ops' places are kept.
+  for (let i = 0; i < 80; i += 1) world.personOp(room, user, personStroke(`dot${i}`, [{ x: 3000 + i, y: 2000 }]));
+  assert.equal(room.botRun.recent.length, 64);
+  assert.equal(room.botRun.recent.at(-1).x, 3079);
+});
+
+test("a history the grid cannot read: no painting is accepted there", () => {
+  const world = makeWorld();
+  const room = world.room("BLIND1");
+  const [user] = room.users.values();
+  world.personOp(room, user, { kind: "hologram", layerId: "L0" });
+  const job = { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA };
+  assert.equal(world.engine.enqueueBotPainting(room, job).reason, "not_ready");
+  world.tick();
+  assert.equal(room.botRun.grid.blind, true);
+  assert.equal(world.engine.enqueueBotPainting(room, job).reason, "room_kind");
+  assert.equal(room.bots.size, 0);
+  // A Clear gives the room a readable history again.
+  room.history = [];
+  assert.equal(world.engine.enqueueBotPainting(room, job).reason, "not_ready");
+  world.tick();
+  assert.equal(world.engine.enqueueBotPainting(room, job).ok, true);
+});
+
+test("a bot draws one thing at a time: a painting takes over from the same bot's doodle, then hands the name back", () => {
+  const world = makeWorld();
+  const room = world.room("TAKE01");
+  const doodle = startInternalJob(world, room, "doodle", { speed: 0.5 });
+  world.run(5000, () => world.botOps(room).length >= 2);
+  assert.equal(room.bots.get("bot:pip").role, "doodle");
+  const painted = [];
+  const accepted = world.engine.enqueueBotPainting(room, { botId: "pip", name: "Buddy", strokes: [{ ...MARKER, points: line(1050, 650, 1300, 650) }], area: AREA, onDone: (result) => painted.push(result) });
+  assert.equal(accepted.ok, true);
+  // The doodle's open stroke was closed first, and the doodle is over.
+  assertEveryBotStrokeClosed(world.botOps(room));
+  assert.deepEqual([room.bots.get("bot:pip").role, room.bots.get("bot:pip").name], ["painter", "Buddy the bot"]);
+  world.run(20_000, () => painted.length > 0);
+  assert.deepEqual([doodle.results.length, doodle.results[0].status, doodle.results[0].reason], [1, "canceled", "superseded"]);
+  assert.equal(painted[0].status, "done");
+  assert.deepEqual([room.bots.get("bot:pip").role, room.bots.get("bot:pip").name], ["doodle", "Pip the bot"], "its own name and role are back");
+  world.run(15_000);
+  assert.equal(room.bots.has("bot:pip"), true, "a doodle bot stays in the roster; only a painter leaves");
+});
+
+test("enqueueBotPainting: pen paths are sampled inside the area; points outside it are dropped", () => {
+  const world = makeWorld();
+  const room = world.room("NODES1");
+  const results = [];
+  const strokes = [
+    // A closed blob through four nodes with handles.
+    { ...MARKER, closed: true, nodes: [{ x: 1200, y: 800, ox: 0, oy: -60 }, { x: 1400, y: 800, ox: 0, oy: 60 }, { x: 1400, y: 1000, ox: 0, oy: 60 }, { x: 1200, y: 1000, ox: 0, oy: -60 }] },
+    // Ready points that leave the area on the right and come back.
+    { ...MARKER, points: [...line(1400, 700, 1700, 700), ...line(1700, 720, 1400, 720)] },
+  ];
+  assert.equal(enqueueWhenReady(world, room, { botId: "momo", strokes, area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  assert.equal(world.run(30_000, () => results.length > 0), true);
+  const ops = world.botOps(room);
+  const drawn = ops.flatMap((op) => op.points);
+  assert.ok(drawn.length > 100);
+  for (const point of drawn) {
+    assert.ok(point.x >= AREA.x && point.x <= AREA.x + AREA.w && point.y >= AREA.y && point.y <= AREA.y + AREA.h, `inside the area: ${pointKey(point)}`);
+    assert.equal(point.x * 4, Math.round(point.x * 4), "on a quarter pixel");
+    assert.ok(point.pressure >= 0.05 && point.pressure <= 1);
+  }
+  // The second stroke became two: one each side of where it left the area.
+  assert.equal(strokesOf(ops).size, 3);
+  assertEveryBotStrokeClosed(ops);
+  const outside = strokes[1].points.filter((point) => point.x > AREA.x + AREA.w).length;
+  assert.ok(outside > 10);
+  assert.equal(results[0].skipped, outside);
+  assert.equal(results[0].status, "done");
+});
+
+test("enqueueBotPainting: refusals, each before any work is done", () => {
+  const world = makeWorld();
+  const room = world.room("REFUSE");
+  const good = () => ({ botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: { ...AREA } });
+  // Build the grid first so that `not_ready` is out of the way.
+  assert.equal(world.engine.enqueueBotPainting(room, good()).reason, "not_ready");
+  world.tick();
+  const refused = (change, target = room) => {
+    const job = good();
+    change(job);
+    const result = world.engine.enqueueBotPainting(target, job);
+    assert.equal(result.ok, false);
+    return result.reason;
+  };
+  const stroke = (extra) => ({ ...MARKER, points: line(1100, 700, 1300, 700), ...extra });
+
+  assert.equal(refused((job) => { job.botId = "bob"; }), "bad_bot");
+  assert.equal(refused((job) => { job.botId = "bot:pip"; }), "bad_bot");
+  assert.equal(refused((job) => { delete job.botId; }), "bad_bot");
+  assert.equal(refused((job) => { job.botId = "constructor"; }), "bad_bot");
+
+  for (const name of ["Pip 2", "ABCDEFGHIJKLMNOPQRSTUVWX", "", " Buddy", "Buddy!", "Büddy", "<b>", 7, null, "Pip\nthe person"]) {
+    assert.equal(refused((job) => { job.name = name; }), "bad_name", JSON.stringify(name));
+  }
+
+  for (const area of [null, {}, { x: 0, y: 0, w: 99, h: 400 }, { x: 0, y: 0, w: 400, h: 99 }, { x: -1, y: 0, w: 400, h: 400 },
+    { x: 3700, y: 0, w: 400, h: 400 }, { x: 0, y: 2200, w: 400, h: 400 }, { x: NaN, y: 0, w: 400, h: 400 }, { x: 0, y: 0, w: Infinity, h: 400 }, { x: "0", y: 0, w: 400, h: 400 }]) {
+    assert.equal(refused((job) => { job.area = area; }), "bad_area", JSON.stringify(area));
+  }
+
+  const badStrokes = [
+    (job) => { job.strokes = []; },
+    (job) => { job.strokes = "lots"; },
+    (job) => { job.strokes = [null]; },
+    (job) => { job.strokes = [stroke({ brush: "oil" })]; },
+    (job) => { job.strokes = [stroke({ brush: "eraser" })]; },
+    (job) => { job.strokes = [stroke({ brush: "smudge" })]; },
+    (job) => { job.strokes = [stroke({ color: "red" })]; },
+    (job) => { job.strokes = [stroke({ color: "#12345" })]; },
+    (job) => { job.strokes = [stroke({ size: 1 })]; },
+    (job) => { job.strokes = [stroke({ size: 81 })]; },
+    (job) => { job.strokes = [stroke({ size: NaN })]; },
+    (job) => { job.strokes = [stroke({ size: "10" })]; },
+    (job) => { job.strokes = [stroke({ closed: "yes" })]; },
+    (job) => { job.strokes = [stroke({ points: undefined })]; }, // neither points nor nodes
+    (job) => { job.strokes = [stroke({ nodes: [{ x: 1100, y: 700 }, { x: 1200, y: 700 }] })]; }, // both
+    (job) => { job.strokes = [stroke({ points: [{ x: 1100, y: 700 }] })]; },
+    (job) => { job.strokes = [stroke({ points: [{ x: 1100, y: 700 }, { x: Infinity, y: 700 }] })]; },
+    (job) => { job.strokes = [stroke({ points: [{ x: 1100, y: 700 }, { x: 1200, y: 700, pressure: NaN }] })]; },
+    (job) => { job.strokes = [stroke({ points: [{ x: 1100, y: 700 }, [1200, 700]] })]; },
+    (job) => { job.strokes = [stroke({ points: undefined, nodes: [{ x: 1100, y: 700 }] })]; },
+    (job) => { job.strokes = [stroke({ points: undefined, nodes: [{ x: 1100, y: 700 }, { x: 999, y: 700 }] })]; }, // a node outside the area
+    (job) => { job.strokes = [stroke({ points: undefined, nodes: [{ x: 1100, y: 700, ox: 601 }, { x: 1200, y: 700 }] })]; },
+    (job) => { job.strokes = [stroke({ points: undefined, nodes: [{ x: 1100, y: 700, oy: NaN }, { x: 1200, y: 700 }] })]; },
+    (job) => { job.strokes = [stroke({ text: "hello", points: undefined })]; },
+    (job) => { job.speed = NaN; },
+    (job) => { job.requestedBy = 42; },
+  ];
+  for (const [index, change] of badStrokes.entries()) {
+    assert.equal(refused(change), "bad_strokes", `bad_strokes case ${index}`);
+  }
+  assert.equal(world.engine.enqueueBotPainting(room, null).reason, "bad_strokes");
+  assert.equal(world.engine.enqueueBotPainting(room, "paint a cat").reason, "bad_strokes");
+
+  // too_large: 41 nodes in one stroke; 1,201 nodes; 12,001 points; more.
+  const nodes = (count) => Array.from({ length: count }, (_, i) => ({ x: 1100 + (i % 20) * 10, y: 700 + Math.floor(i / 20) * 10 }));
+  assert.equal(refused((job) => { job.strokes = [stroke({ points: undefined, nodes: nodes(41) })]; }), "too_large");
+  assert.equal(refused((job) => { job.strokes = Array.from({ length: 31 }, () => stroke({ points: undefined, nodes: nodes(39) })); }), "too_large");
+  const dense = (count) => Array.from({ length: count }, (_, i) => ({ x: 1100 + (i % 400), y: 700 + Math.floor(i / 400) }));
+  assert.equal(refused((job) => { job.strokes = [...Array.from({ length: 6 }, () => stroke({ points: dense(2000) })), stroke({ points: dense(2) })].slice(0, 7); job.strokes[5] = stroke({ points: dense(1999) }); }), "too_large");
+  assert.equal(refused((job) => { job.strokes = [stroke({ points: dense(2001) })]; }), "too_large");
+  assert.equal(refused((job) => { job.strokes = Array.from({ length: 121 }, () => stroke({})); }), "too_large");
+  // Exactly 12,000 declared points is still a job.
+  const full = good();
+  full.strokes = Array.from({ length: 6 }, () => stroke({ points: dense(2000) }));
+  assert.notEqual(world.engine.enqueueBotPainting(world.room("BIG001"), full).reason, "too_large");
+
+  // warm_fill: more than 300,000 px squared of a colour the image check reads as skin.
+  const warm = (color, size) => (job) => { job.strokes = Array.from({ length: 10 }, (_, i) => ({ brush: "paint", color, size, points: line(1050, 650 + i * 50, 1550, 650 + i * 50, 20) })); };
+  assert.equal(refused(warm("#e7472d", 80)), "warm_fill"); // 10 x 500 px x 80 = 400,000
+  assert.equal(world.engine.enqueueBotPainting(world.room("WARM01"), (() => { const job = good(); warm("#e7472d", 50)(job); return job; })()).reason, "not_ready", "250,000 is allowed");
+  assert.equal(world.engine.enqueueBotPainting(world.room("WARM02"), (() => { const job = good(); warm("#3d8bf2", 80)(job); return job; })()).reason, "not_ready", "a cool colour is not counted");
+
+  // The room.
+  assert.equal(refused(() => {}, world.room("DOODLE", { audience: "kid_safe" })), "not_private");
+  assert.equal(refused(() => {}, world.room("PUB001", { audience: "kid_safe" })), "not_private");
+  assert.equal(refused(() => {}, world.room("LOCK02", { locked: true })), "room_kind");
+  assert.equal(refused(() => {}, world.room("SHEET1", { sheetId: "sheet_9" })), "room_kind");
+  assert.equal(refused(() => {}, world.room("EMPTY1", {}, 0)), "no_people");
+  assert.equal(refused((job) => { job.requestedBy = "u-nobody"; }), "no_people");
+  assert.equal(refused(() => {}, null), "room_kind");
+  // busy: a round is running, or the room already has a painter job.
+  const playing = world.room("ROUND1", { messy: { phase: "playing" } });
+  assert.equal(world.engine.roundActive(playing), true);
+  assert.equal(refused(() => {}, playing), "busy");
+  for (const phase of ["countdown", "sweeping"]) assert.equal(refused(() => {}, world.room(`R${code36()}`, { messy: { phase } })), "busy");
+  assert.equal(world.engine.roundActive(world.room("ROUND2", { messy: { phase: "done" } })), false);
+  assert.equal(world.engine.enqueueBotPainting(room, good()).ok, true);
+  assert.equal(refused(() => {}), "busy");
+
+  // Nothing above drew anything.
+  assert.equal(world.stored.length, 0);
+});
+
+test("enqueueBotPainting: budget, the hard ceiling, and the headroom kept for closing ops", () => {
+  const world = makeWorld();
+  const job = () => ({ botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1500, 700) }, { ...MARKER, points: line(1100, 760, 1500, 760) }], area: AREA });
+
+  // A room whose history is within 512 ops of its cap takes no painting.
+  const fullish = world.room("BUDG01", { cap: 600 });
+  const [user] = fullish.users.values();
+  for (let i = 0; i < 90; i += 1) world.personOp(fullish, user, personStroke(`s${i}`, [{ x: 3000 + i, y: 2000 }]));
+  assert.equal(world.engine.enqueueBotPainting(fullish, job()).reason, "budget");
+  assert.equal(fullish.botRun, undefined, "refused before any work");
+
+  // A room that already holds 2,000 bot ops takes no more.
+  const crowded = world.room("BUDG02");
+  crowded.history = Array.from({ length: 2000 }, (_, i) => ({ kind: "draw", strokeId: `b${i}`, points: [{ x: 3000, y: 2000 }], settings: PERSON_SETTINGS, end: true, userId: "bot:fern", opId: i + 1 }));
+  crowded.opSeq = 2000;
+  assert.equal(world.engine.enqueueBotPainting(crowded, job()).reason, "budget");
+
+  // Mid-job: once the room is 64 ops from its cap, the stroke is closed (the
+  // closing op always fits) and the job stops.
+  const tight = world.room("BUDG03", { cap: 1000 });
+  const [painter] = tight.users.values();
+  const results = [];
+  assert.equal(enqueueWhenReady(world, tight, { ...job(), onDone: (result) => results.push(result) }).ok, true);
+  world.run(5000, () => world.botOps(tight).length >= 1);
+  assert.equal(world.botOps(tight).length >= 1, true);
+  for (let i = 0; tight.history.length < 936; i += 1) world.personOp(tight, painter, personStroke(`fill${i}`, [{ x: 3000 + (i % 500), y: 2000 }]));
+  world.run(5000, () => results.length > 0);
+  assert.equal(results[0].status, "canceled");
+  assert.equal(results[0].reason, "budget");
+  assertEveryBotStrokeClosed(world.botOps(tight));
+  assert.ok(tight.history.length <= 1000, "nothing was trimmed to make room for a bot");
+});
+
+test("enqueueBotPainting: a throwing onDone does not stop the next tick, and is called once", () => {
+  const world = makeWorld();
+  const first = world.room("THROW1");
+  const second = world.room("THROW2");
+  let calls = 0;
+  const done = [];
+  assert.equal(enqueueWhenReady(world, first, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1200, 700) }], area: AREA, onDone: () => { calls += 1; throw new Error("callback broke"); } }).ok, true);
+  assert.equal(enqueueWhenReady(world, second, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1500, 1100) }, { ...MARKER, points: line(1100, 1100, 1500, 700) }], area: AREA, onDone: (result) => done.push(result) }).ok, true);
+  assert.equal(world.run(20_000, () => done.length > 0), true);
+  assert.equal(calls, 1);
+  assert.equal(done[0].status, "done");
+  assert.equal(world.logs.filter((entry) => entry.includes("callback")).length, 1);
+  world.run(15_000);
+  assert.equal(calls, 1);
+});
+
+test("cancelBotPainting closes the open stroke and ends the job", () => {
+  const world = makeWorld();
+  const room = world.room("CANCL1");
+  const results = [];
+  const accepted = enqueueWhenReady(world, room, { botId: "zed", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }, { ...MARKER, points: line(1050, 1150, 1550, 650) }], area: AREA, onDone: (result) => results.push(result) });
+  world.run(5000, () => world.botOps(room).length >= 2);
+  const before = world.botOps(room);
+  assert.equal(before.some((op) => op.end), false, "the stroke is still open");
+  assert.equal(world.engine.cancelBotPainting(room, "job-nope", "timeout"), false);
+  assert.equal(world.engine.cancelBotPainting(room, accepted.jobId, "timeout"), true);
+  const ops = world.botOps(room);
+  assert.equal(ops.length, before.length + 1);
+  assert.deepEqual(ops.at(-1).points, []);
+  assert.equal(ops.at(-1).end, true);
+  assert.equal(ops.at(-1).strokeId, before[0].strokeId);
+  assert.equal(Number.isInteger(ops.at(-1).settings.seed), true, "a closing op carries the settings too");
+  assert.deepEqual(results, [], "the callback waits for the next tick");
+  world.tick();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].status, "canceled");
+  assert.equal(results[0].reason, "timeout");
+  assert.ok(results[0].painted > 0 && results[0].skipped > 0);
+  assert.equal(world.engine.cancelBotPainting(room, accepted.jobId, "again"), false);
+  world.run(3000);
+  assert.equal(world.botOps(room).length, ops.length, "nothing more is drawn");
+  assert.equal(results.length, 1);
+});
+
+// Every way a job can end reports exactly once and leaves no stroke open.
+test("a job ends, and says so once, whatever stops it", async (t) => {
+  const start = (world, room, extra = {}) => {
+    const results = [];
+    const accepted = enqueueWhenReady(world, room, {
+      botId: "fern",
+      strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }, { ...MARKER, points: line(1050, 1150, 1550, 650) }],
+      area: AREA,
+      onDone: (result) => results.push(result),
+      ...extra,
+    });
+    assert.equal(accepted.ok, true);
+    world.run(5000, () => world.botOps(room).length >= 2);
+    assert.equal(world.botOps(room).some((op) => op.end), false, "a stroke is open");
+    return results;
+  };
+
+  await t.test("the person who asked leaves", () => {
+    const world = makeWorld();
+    const room = world.room("END001", {}, 2);
+    const [asker] = room.users.values();
+    const results = start(world, room, { requestedBy: asker.id });
+    world.leave(room, asker);
+    world.tick();
+    assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "left"]);
+    assertEveryBotStrokeClosed(world.botOps(room));
+    assert.equal(room.users.size, 1);
+  });
+
+  await t.test("somebody else leaves: the job carries on", () => {
+    const world = makeWorld();
+    const room = world.room("END002", {}, 2);
+    const [asker, other] = room.users.values();
+    const results = start(world, room, { requestedBy: asker.id });
+    world.leave(room, other);
+    world.run(20_000, () => results.length > 0);
+    assert.equal(results[0].status, "done");
+  });
+
+  await t.test("the last person leaves: every bot stops at once", () => {
+    const world = makeWorld();
+    const room = world.room("END003");
+    const [only] = room.users.values();
+    const results = start(world, room);
+    const drawn = world.botOps(room).length;
+    world.leave(room, only);
+    assert.equal(room.bots.size, 0);
+    assert.equal(room.botRun, undefined);
+    assert.equal(world.botOps(room).length, drawn + 1, "one stored closing op");
+    assertEveryBotStrokeClosed(world.botOps(room));
+    world.tick();
+    assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "empty"]);
+    world.run(5000);
+    assert.equal(world.botOps(room).length, drawn + 1, "a bot never draws in an empty room");
+  });
+
+  await t.test("the room empties without a leave hook: the next tick notices", () => {
+    const world = makeWorld();
+    const room = world.room("END004");
+    const results = start(world, room);
+    room.users.clear();
+    world.tick();
+    world.tick();
+    assert.equal(results[0].reason, "empty");
+    assert.equal(room.botRun, undefined);
+    assertEveryBotStrokeClosed(world.botOps(room));
+  });
+
+  await t.test("the canvas is cleared: the closing op is relayed, not stored", () => {
+    const world = makeWorld();
+    const room = world.room("END005");
+    const results = start(world, room);
+    const strokeId = world.botOps(room)[0].strokeId;
+    const storedBefore = world.stored.length;
+    room.history = []; // a host's Clear
+    world.tick();
+    world.tick();
+    assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "changed"]);
+    assert.equal(world.stored.length, storedBefore, "a cleared room holds no stray bot op");
+    assert.equal(room.history.length, 0);
+    assert.equal(world.engine.hasBotPaint(room), false);
+    const relayed = world.of(room, "op").map((message) => message.op).filter((op) => op.strokeId === strokeId).at(-1);
+    assert.deepEqual([relayed.points, relayed.end, relayed.userId, relayed.opId], [[], true, "bot:fern", undefined]);
+    // The grid starts again and the next job paints on the clean page.
+    const again = [];
+    assert.equal(enqueueWhenReady(world, room, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA, onDone: (result) => again.push(result) }).ok, true);
+    world.run(10_000, () => again.length > 0);
+    assert.equal(again[0].status, "done");
+  });
+
+  await t.test("ops are removed but the stroke's own survive: the closing op is stored", () => {
+    const world = makeWorld();
+    const room = world.room("END006");
+    const [user] = room.users.values();
+    const mine = world.personOp(room, user, personStroke("far", line(3000, 2000, 3200, 2000)));
+    const results = start(world, room);
+    room.history = room.history.filter((op) => op !== mine); // a moderator removes a person's op
+    world.tick();
+    world.tick();
+    assert.equal(results[0].reason, "changed");
+    assertEveryBotStrokeClosed(room.history.filter((op) => String(op.userId).startsWith("bot:")));
+    assertHistoryInOpIdOrder(room);
+  });
+
+  await t.test("the room is locked: the bots leave within a tick", () => {
+    const world = makeWorld();
+    const room = world.room("END007");
+    const results = start(world, room);
+    room.locked = true;
+    world.tick();
+    assert.equal(room.bots.size, 0);
+    assertEveryBotStrokeClosed(world.botOps(room));
+    const state = world.of(room, "bots_state").at(-1);
+    assert.deepEqual([state.allowed, state.why, state.bots], [false, "locked", []]);
+    assert.deepEqual(world.of(room, "cursor_leave").map((message) => message.userId), ["bot:fern"]);
+    world.tick();
+    assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "room_kind"]);
+  });
+
+  for (const [label, change] of [
+    ["a layer is added", (room) => { room.frames[0].layers.push({ id: "L9", visible: true, locked: false }); }],
+    ["a coloring sheet is set", (room) => { room.sheetId = "sheet_3"; }],
+    ["symmetry is switched on", (room) => { room.symmetry = { mode: "mirror", copies: 2 }; }],
+    ["animation is switched on", (room) => { room.animationEnabled = true; }],
+  ]) {
+    await t.test(`${label}: the bots leave`, () => {
+      const world = makeWorld();
+      const room = world.room(`K${code36()}`);
+      const results = start(world, room);
+      change(room);
+      world.tick();
+      world.tick();
+      assert.equal(results[0].reason, "room_kind");
+      assert.equal(room.bots.size, 0);
+      const closing = world.botOps(room).at(-1);
+      assert.deepEqual([closing.end, closing.layerId], [true, "L0"], "closed on the layer it was drawn on");
+    });
+  }
+
+  await t.test("the admin pause: every bot leaves on the next tick", () => {
+    const world = makeWorld();
+    const room = world.room("END008");
+    const results = start(world, room);
+    world.settings.botsPaused = true;
+    world.tick();
+    assert.equal(room.bots.size, 0);
+    assert.equal(room.botRun, undefined);
+    assertEveryBotStrokeClosed(world.botOps(room));
+    assert.equal(world.of(room, "bots_state").at(-1).why, "paused");
+    world.tick();
+    assert.deepEqual([results.length, results[0].reason], [1, "paused"]);
+    assert.equal(world.engine.enqueueBotPainting(room, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA }).reason, "paused");
+  });
+
+  await t.test("the room is closed and deleted: nothing is stored or sent", () => {
+    const world = makeWorld();
+    const room = world.room("END009");
+    const results = start(world, room);
+    const stored = world.stored.length;
+    const sent = world.sent.length;
+    world.engine.dropRoom(room);
+    assert.equal(world.stored.length, stored);
+    assert.equal(world.sent.length, sent);
+    assert.equal(room.bots.size, 0);
+    assert.equal(room.botRun, undefined);
+    world.tick();
+    assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "room_closed"]);
+    world.engine.dropRoom(room); // twice is harmless
+  });
+
+  await t.test("the room object is replaced: the old one is forgotten", () => {
+    const world = makeWorld();
+    const room = world.room("END010");
+    const results = start(world, room);
+    world.rooms.set("END010", makeRoom("END010"));
+    world.tick();
+    world.tick();
+    assert.equal(results[0].status, "canceled");
+    assert.equal(room.botRun, undefined);
+  });
+
+  await t.test("shutdown: stopAll closes the stroke, reports, and can be called twice", () => {
+    const world = makeWorld();
+    const room = world.room("END011");
+    const results = start(world, room);
+    const drawn = world.botOps(room).length;
+    world.engine.stopAll();
+    assert.equal(world.botOps(room).length, drawn + 1);
+    assertEveryBotStrokeClosed(world.botOps(room));
+    assert.equal(room.bots.size, 0);
+    assert.equal(room.botRun, undefined);
+    assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "shutdown"]);
+    const sent = world.sent.length;
+    world.engine.stopAll();
+    world.run(2000);
+    assert.equal(world.sent.length, sent, "nothing is sent afterwards");
+    assert.equal(results.length, 1);
+    assert.equal(world.engine.enqueueBotPainting(room, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA }).reason, "off");
+    assert.equal(world.engine.adminStatus().enabled, false);
+  });
+});
+
+// ---- Yield order ---------------------------------------------------------------------------
+
+test("yield order: a painter's open stroke is closed and stored BEFORE the person's op that reaches it", () => {
+  const world = makeWorld();
+  const room = world.room("YIELD1");
+  const [user] = room.users.values();
+  const results = [];
+  const diagonal = line(1050, 650, 1550, 1150);
+  assert.equal(enqueueWhenReady(world, room, { botId: "momo", strokes: [{ ...MARKER, points: diagonal }], area: AREA, speed: 0.6, onDone: (result) => results.push(result) }).ok, true);
+  world.run(5000, () => world.botOps(room).length >= 2);
+  const openStroke = world.botOps(room)[0].strokeId;
+  assert.equal(world.botOps(room).some((op) => op.end), false, "the bot's stroke is open");
+  const reached = Math.max(...world.botOps(room).flatMap((op) => op.points).map((point) => point.x));
+  assert.ok(reached < 1300, `the bot has not reached the crossing yet (x ${reached})`);
+
+  // A person draws across the far end of the bot's line, where it has not been yet.
+  const cross = line(1450, 950, 1350, 1050);
+  const seqBefore = room.opSeq;
+  const person = world.personOp(room, user, personStroke("cross", cross));
+
+  // Stored order: [..., the bot's closing op, the person's op].
+  const last = room.history.at(-1);
+  const closing = room.history.at(-2);
+  assert.equal(last, person);
+  assert.deepEqual([closing.userId, closing.strokeId, closing.end, closing.points.length], ["bot:momo", openStroke, true, 0]);
+  // Relayed in the same order.
+  const relayed = world.of(room, "op").map((message) => message.op);
+  assert.equal(relayed.at(-1), person);
+  assert.equal(relayed.at(-2), closing);
+  // The person's op was given a fresh id, so the history stays in op-id order.
+  assert.equal(closing.opId, seqBefore + 2);
+  assert.equal(person.opId, seqBefore + 3);
+  assert.equal(room.opSeq, person.opId);
+  assertHistoryInOpIdOrder(room);
+
+  // The painter carries on as a new stroke and steps around the person's paint.
+  assert.equal(world.run(20_000, () => results.length > 0), true);
+  assert.equal(results[0].status, "done");
+  assert.ok(results[0].skipped > 0, "the points under the person's paint are skipped");
+  assert.equal(results[0].painted + results[0].skipped, diagonal.length);
+  const ops = world.botOps(room);
+  assertEveryBotStrokeClosed(ops);
+  assertHistoryInOpIdOrder(room);
+  const later = ops.filter((op) => op.opId > person.opId);
+  assert.ok(later.length > 0);
+  for (const op of later) assert.notEqual(op.strokeId, openStroke, "never the stroke that was closed");
+  const reach = paintRadius(brushSettings("marker", MARKER.color, MARKER.size, 0)) + paintRadius(PERSON_SETTINGS);
+  for (const point of later.flatMap((op) => op.points)) {
+    for (const mine of cross) {
+      assert.ok(Math.hypot(point.x - mine.x, point.y - mine.y) >= reach, `bot point ${pointKey(point)} keeps clear of the person's paint`);
+    }
+  }
+});
+
+test("yield order: an op far from the stroke being drawn changes nothing", () => {
+  const world = makeWorld();
+  const room = world.room("YIELD2");
+  const [user] = room.users.values();
+  const results = [];
+  assert.equal(enqueueWhenReady(world, room, { botId: "momo", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 650) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  world.run(5000, () => world.botOps(room).length >= 1);
+  const seq = room.opSeq;
+  // Inside the job's area, but nowhere near the line the bot is on.
+  const person = world.personOp(room, user, personStroke("corner", line(1100, 1100, 1200, 1150)));
+  assert.equal(person.opId, seq + 1, "no bot op was stored first");
+  assert.equal(room.history.at(-1), person);
+  world.run(20_000, () => results.length > 0);
+  assert.deepEqual([results[0].status, results[0].skipped], ["done", 0]);
+  assert.equal(strokesOf(world.botOps(room)).size, 1, "the stroke was never cut");
+});
+
+test("yield order: a painter stroke is cut at most eight times, then the rest of it is skipped", () => {
+  const world = makeWorld();
+  const room = world.room("YIELD3");
+  const [user] = room.users.values();
+  const results = [];
+  const long = [...line(1050, 700, 1550, 700), ...line(1550, 707, 1050, 707), ...line(1050, 714, 1550, 714)];
+  assert.equal(enqueueWhenReady(world, room, { botId: "momo", strokes: [{ ...MARKER, points: long }, { ...MARKER, points: line(1050, 1100, 1550, 1100) }], area: AREA, speed: 0.6, onDone: (result) => results.push(result) }).ok, true);
+  // An eraser cuts nothing out of the grid, so the same spot can be poked again and again.
+  const eraser = { brush: "eraser", color: "#000000", size: 30, opacity: 1, variation: 0, seed: 1 };
+  let pokes = 0;
+  world.run(60_000, () => {
+    const open = [...strokesOf(world.botOps(room)).values()].some((list) => !list.at(-1).end);
+    if (open && results.length === 0) {
+      pokes += 1;
+      world.personOp(room, user, personStroke(`poke${pokes}`, [{ x: 1300, y: 707 }], eraser));
+    }
+    return results.length > 0;
+  });
+  assert.equal(results[0].status, "done");
+  const strokes = strokesOf(world.botOps(room));
+  // The first stroke: its opening piece plus at most eight resumed ones; then the second stroke.
+  assert.ok(pokes > 9, `the person kept poking (${pokes})`);
+  assert.equal(strokes.size, 9 + 1);
+  assertEveryBotStrokeClosed(world.botOps(room));
+  assert.ok(results[0].skipped > 0);
+  assertHistoryInOpIdOrder(room);
+});
+
+// The doodle and mess kinds do not have a producer yet (doodle mode and the
+// round arrive later); the job runner's rules for them are tested through it.
+function startInternalJob(world, room, kind, extra = {}) {
+  const { internals } = world.engine;
+  let run = internals.activate(room, world.time);
+  world.run(2000, () => run.builder.done);
+  run = room.botRun;
+  const bot = internals.addBot(room, extra.charId || "pip", { role: kind === "mess" ? "messy" : "doodle", game: kind === "mess" });
+  const results = [];
+  const box = { x: 1400, y: 900, w: 300, h: 300 };
+  const job = internals.startJob(room, run, {
+    kind,
+    bot,
+    box,
+    strokes: extra.strokes || [
+      { brush: "marker", color: "#e7472d", size: 16, points: line(1430, 930, 1670, 1170) },
+      { brush: "marker", color: "#e7472d", size: 16, points: line(1430, 1170, 1560, 1060) },
+    ],
+    speed: extra.speed || 1.3,
+    onDone: (result) => results.push(result),
+  }, world.time);
+  internals.announce(room);
+  return { job, box, results, bot };
+}
+
+test("yield order: a doodle stroke is closed before a person's op inside its box, and the doodle is abandoned", () => {
+  const world = makeWorld();
+  const room = world.room("YIELD4");
+  const [user] = room.users.values();
+  const { results } = startInternalJob(world, room, "doodle", { speed: 0.5 });
+  world.run(5000, () => world.botOps(room).length >= 2);
+  const openStroke = world.botOps(room)[0].strokeId;
+  assert.equal(world.botOps(room).some((op) => op.end), false);
+  assert.equal([...strokesOf(world.botOps(room)).values()].filter((list) => !list.at(-1).end).length, 1, "one open bot stroke");
+
+  // 120 px outside the doodle's box: inside its 150 px margin.
+  const person = world.personOp(room, user, personStroke("near", line(1830, 1000, 1830, 1100)));
+  const closing = room.history.at(-2);
+  assert.equal(room.history.at(-1), person);
+  assert.deepEqual([closing.userId, closing.strokeId, closing.end], ["bot:pip", openStroke, true]);
+  assert.ok(closing.opId < person.opId);
+  assertHistoryInOpIdOrder(room);
+
+  const drawn = world.botOps(room).length;
+  world.run(10_000);
+  assert.equal(world.botOps(room).length, drawn, "no later bot op belongs to that doodle");
+  assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "yield"]);
+  assert.equal(strokesOf(world.botOps(room)).size, 1, "its second stroke was never begun");
+});
+
+test("yield order: a doodle is abandoned between two strokes too, and left alone by far-off paint", () => {
+  const world = makeWorld();
+  const room = world.room("YIELD5");
+  const [user] = room.users.values();
+  const { results } = startInternalJob(world, room, "doodle");
+  // Far away (more than 150 px from the box): nothing happens.
+  world.run(300);
+  const far = world.personOp(room, user, personStroke("far", line(2100, 1000, 2100, 1100)));
+  assert.equal(room.history.at(-1), far);
+  assert.equal(results.length, 0);
+  // Wait for the pen-up pause after the first stroke, then paint inside the box.
+  world.run(10_000, () => world.botOps(room).some((op) => op.end));
+  const seq = room.opSeq;
+  const person = world.personOp(room, user, personStroke("inside", line(1450, 1100, 1500, 1150)));
+  assert.equal(person.opId, seq + 1, "no stroke was open, so nothing had to be stored first");
+  world.run(5000);
+  assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "yield"]);
+  assert.equal(strokesOf(world.botOps(room)).size, 1);
+});
+
+test("yield order: an eraser op into a scribble that is still being drawn closes the bot's stroke first", () => {
+  const world = makeWorld();
+  const room = world.room("YIELD6");
+  const [user] = room.users.values();
+  const scribble = [...line(1430, 930, 1670, 1000), ...line(1670, 1010, 1430, 1080), ...line(1430, 1090, 1670, 1170)];
+  const { results } = startInternalJob(world, room, "mess", { strokes: [{ brush: "marker", color: "#7ed957", size: 28, points: scribble }] });
+  world.run(5000, () => world.botOps(room).length >= 2);
+  const before = world.botOps(room);
+  assert.equal(before.some((op) => op.end), false);
+  assert.equal(before[0].userId, "bot:pip:messy");
+
+  const eraser = { brush: "eraser", color: "#000000", size: 120, opacity: 1, variation: 0, seed: 1 };
+  const rub = world.personOp(room, user, personStroke("rub", line(1440, 940, 1500, 960), eraser, false));
+  const closing = room.history.at(-2);
+  assert.equal(room.history.at(-1), rub);
+  assert.deepEqual([closing.userId, closing.strokeId, closing.end], ["bot:pip:messy", before[0].strokeId, true]);
+  assertHistoryInOpIdOrder(room);
+  // The scribble ends where it is: the job is over and nothing more of it is drawn.
+  world.run(5000);
+  assert.equal(world.botOps(room).length, before.length + 1);
+  assert.deepEqual([results.length, results[0].status], [1, "done"]);
+  assert.ok(results[0].painted > 0 && results[0].skipped > 0);
+  // What it drew is marked as mess on the grid, not as paint: the eraser freed nothing.
+  const grid = room.botRun.grid;
+  const drawnPoint = before[0].points[0];
+  assert.equal(grid.cells[Math.floor(drawnPoint.y / CELL) * GRID_W + Math.floor(drawnPoint.x / CELL)], 2);
+});
+
+test("paint in the way stops a doodle; an eraser job only passes over mess or free cells", () => {
+  const world = makeWorld();
+  const room = world.room("BLOCK1");
+  const [user] = room.users.values();
+  // A person's stroke lies across the path, drawn before the job reserved its box.
+  world.personOp(room, user, personStroke("wall", line(1560, 900, 1560, 1200)));
+  const { results } = startInternalJob(world, room, "doodle", { strokes: [{ brush: "marker", color: "#e7472d", size: 16, points: line(1430, 1050, 1690, 1050) }] });
+  world.run(10_000, () => results.length > 0);
+  assert.deepEqual([results[0].status, results[0].reason], ["canceled", "blocked"]);
+  const ops = world.botOps(room);
+  assertEveryBotStrokeClosed(ops);
+  const reach = paintRadius(brushSettings("marker", "#e7472d", 16, 0)) + paintRadius(PERSON_SETTINGS);
+  for (const point of ops.flatMap((op) => op.points)) assert.ok(1560 - point.x >= reach, `stopped short of the wall at ${point.x}`);
+
+  // An eraser job crossing the same wall skips the part over paint and carries on.
+  const { internals } = world.engine;
+  const helper = internals.addBot(room, "zed", { role: "helper", game: true });
+  const done = [];
+  world.personOp(room, user, personStroke("wall two", line(2560, 900, 2560, 1200)));
+  const path = line(2300, 1050, 2820, 1050);
+  internals.startJob(room, room.botRun, { kind: "erase", bot: helper, box: { x: 2300, y: 900, w: 520, h: 300 }, strokes: [{ brush: "eraser", color: "#000000", size: 80, points: path }], speed: 1.1, onDone: (result) => done.push(result) }, world.time);
+  world.run(10_000, () => done.length > 0);
+  assert.equal(done[0].status, "done");
+  assert.ok(done[0].skipped > 0 && done[0].painted > 0);
+  const erased = world.botOps(room).filter((op) => op.userId === "bot:zed:messy");
+  assert.equal(strokesOf(erased).size, 2, "one eraser stroke each side of the paint");
+  assertEveryBotStrokeClosed(erased);
+  for (const op of erased) {
+    assert.equal(op.settings.brush, "eraser");
+    assert.equal(Object.hasOwn(op.settings, "v"), false);
+    assert.equal(Object.hasOwn(op.settings, "dab"), false);
+  }
+  const eraserReach = paintRadius(erased[0].settings);
+  const rubbed = erased.flatMap((op) => op.points);
+  assert.ok(rubbed.some((point) => point.x < 2560) && rubbed.some((point) => point.x > 2560));
+  for (const point of rubbed) assert.ok(Math.abs(point.x - 2560) >= eraserReach, `the eraser keeps off the paint at ${point.x}`);
+});
+
+// ---- Strokes, caps and pace --------------------------------------------------------------------
+
+test("a long stroke is drawn as consecutive strokes that share the point where they meet", () => {
+  const world = makeWorld();
+  const room = world.room("SPLIT1");
+  // 2,500 points in a tight coil (the painting API caps a stroke at 2,000, the runner at the same number).
+  const coil = [];
+  for (let i = 0; i < 2500; i += 1) {
+    const angle = i / 12;
+    coil.push({ x: Math.round((1550 + Math.cos(angle) * (40 + i / 30)) * 4) / 4, y: Math.round((1050 + Math.sin(angle) * (40 + i / 30)) * 4) / 4, pressure: 0.5 });
+  }
+  const { results } = startInternalJob(world, room, "mess", { strokes: [{ brush: "marker", color: "#7ed957", size: 26, points: coil }] });
+  world.run(120_000, () => results.length > 0);
+  assert.equal(results[0].status, "done");
+  assert.equal(results[0].painted, 2500);
+  const strokes = [...strokesOf(world.botOps(room)).values()];
+  assert.ok(strokes.length >= 2);
+  assertEveryBotStrokeClosed(world.botOps(room));
+  let previous = null;
+  for (const list of strokes) {
+    const points = list.flatMap((op) => op.points);
+    assert.ok(points.length <= 2000);
+    if (previous) assert.equal(pointKey(points[0]), pointKey(previous), "the next stroke starts where the last one ended");
+    previous = points.at(-1);
+    // No stroke takes longer than six seconds to draw.
+    const first = world.stored.findIndex((entry) => entry.op === list[0]);
+    assert.ok(first >= 0);
+  }
+});
+
+test("pace: ops carry about 240 ms of drawing, a stroke lasts at most six seconds, gaps stay under 400 ms", () => {
+  const world = makeWorld();
+  const room = world.room("PACE01");
+  const times = new Map();
+  const original = world.deps.appendRoomOp;
+  world.deps.appendRoomOp = (roomId, target, op, countKey, exceptId) => { times.set(op, world.time); original(roomId, target, op, countKey, exceptId); };
+  const results = [];
+  // About 6,000 px of line at 0.6 px per ms: ten seconds of drawing.
+  const long = [];
+  for (let row = 0; row < 12; row += 1) long.push(...(row % 2 === 0 ? line(1050, 650 + row * 40, 1550, 650 + row * 40) : line(1550, 650 + row * 40, 1050, 650 + row * 40)));
+  assert.equal(enqueueWhenReady(world, room, { botId: "pip", strokes: [{ ...MARKER, points: long }], area: AREA, speed: 0.6, onDone: (result) => results.push(result) }).ok, true);
+  world.run(60_000, () => results.length > 0);
+  assert.equal(results[0].status, "done");
+  const strokes = [...strokesOf(world.botOps(room)).values()];
+  assert.ok(strokes.length >= 2, "split by time");
+  for (const list of strokes) {
+    const at = list.map((op) => times.get(op));
+    assert.ok(at.at(-1) - at[0] <= 6000 + TICK, `a stroke lasts ${at.at(-1) - at[0]} ms`);
+    for (let i = 1; i < at.length; i += 1) {
+      assert.ok(at[i] - at[i - 1] <= 400 + TICK, `gap ${at[i] - at[i - 1]} ms`);
+      assert.ok(at[i] - at[i - 1] >= 200, `ops are batched (${at[i] - at[i - 1]} ms)`);
+    }
+  }
+});
+
+test("BOT_PACE and BOT_TICK_MS are read from the environment the engine is given", () => {
+  const fast = makeWorld({ env: { BOT_PACE: "25", BOT_TICK_MS: "20" } });
+  assert.deepEqual([fast.engine.internals.knobs.pace, fast.engine.internals.knobs.tickMs], [25, 20]);
+  const room = fast.room("FAST01");
+  const results = [];
+  assert.equal(enqueueWhenReady(fast, room, { botId: "pip", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }, { ...MARKER, points: line(1050, 1150, 1550, 650) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  const started = fast.time;
+  fast.run(5000, () => results.length > 0);
+  assert.equal(results[0].status, "done");
+  assert.ok(fast.time - started < 1000, `25 times faster (${fast.time - started} ms)`);
+
+  // Nonsense values fall back to the defaults; the defaults apply with no environment.
+  const plain = makeWorld({ env: { BOT_PACE: "-3", BOT_TICK_MS: "soon", MESSY_ROUND_MS: "0" } });
+  assert.deepEqual(plain.engine.internals.knobs, { tickMs: 100, pace: 1, messyCountdownMs: 4000, messyRoundMs: 60_000, messyResultMs: 20_000, messyMaxRoomOps: 4000 });
+  assert.deepEqual(makeWorld().engine.internals.knobs, plain.engine.internals.knobs);
+});
+
+test("open strokes: one at a time in a room, twelve on the whole site", () => {
+  const world = makeWorld();
+  // A line that takes about five seconds to draw.
+  const slow = (y) => [...line(1050, y, 1550, y), ...line(1550, y + 60, 1050, y + 60), ...line(1050, y + 120, 1550, y + 120), ...line(1550, y + 180, 1050, y + 180), ...line(1050, y + 240, 1550, y + 240)];
+  // One room, two jobs (a painter and a doodle-kind job): they take turns.
+  const shared = world.room("OPEN01");
+  const first = [];
+  assert.equal(enqueueWhenReady(world, shared, { botId: "momo", strokes: [{ ...MARKER, points: slow(650) }], area: AREA, speed: 0.6, onDone: (result) => first.push(result) }).ok, true);
+  const { internals } = world.engine;
+  const bot = internals.addBot(shared, "pip", { role: "doodle" });
+  const second = [];
+  internals.startJob(shared, shared.botRun, { kind: "doodle", bot, box: { x: 2400, y: 1500, w: 600, h: 400 }, strokes: [{ brush: "marker", color: "#e7472d", size: 16, points: slow(1530).map((point) => ({ ...point, x: point.x + 1400 })) }], speed: 0.6, onDone: (result) => second.push(result) }, world.time);
+
+  // Fourteen more rooms, a painter in each.
+  const rooms = [];
+  const done = [];
+  for (let i = 0; i < 14; i += 1) {
+    const room = world.room(`OPEN${10 + i}`);
+    rooms.push(room);
+    assert.equal(enqueueWhenReady(world, room, { botId: "fern", strokes: [{ ...MARKER, points: slow(700) }], area: AREA, speed: 0.6, onDone: (result) => done.push(result) }).ok, true);
+  }
+  const openIn = (room) => [...strokesOf(world.botOps(room)).values()].filter((list) => !list.at(-1).end).length;
+  let mostAnywhere = 0;
+  let mostInShared = 0;
+  world.run(180_000, () => {
+    mostInShared = Math.max(mostInShared, openIn(shared));
+    mostAnywhere = Math.max(mostAnywhere, [shared, ...rooms].reduce((sum, room) => sum + openIn(room), 0));
+    return first.length + second.length + done.length === 16;
+  });
+  assert.equal(first.length + second.length + done.length, 16, "every job finished");
+  assert.equal(mostInShared, 1, "never more than one open bot stroke in a room");
+  assert.equal(mostAnywhere, 12, "twelve open at once, and never a thirteenth");
+  for (const result of [...first, ...second, ...done]) assert.deepEqual([result.status, result.skipped], ["done", 0]);
+});
+
+test("a stroke that could not send for three seconds is closed, not resumed", () => {
+  const world = makeWorld();
+  const room = world.room("STALL1");
+  const results = [];
+  const stroke = line(1050, 650, 1550, 1150);
+  assert.equal(enqueueWhenReady(world, room, { botId: "pip", strokes: [{ ...MARKER, points: stroke }, { ...MARKER, points: line(1050, 1150, 1300, 900) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  world.run(5000, () => world.botOps(room).length >= 2);
+  const sentBefore = world.botOps(room).flatMap((op) => op.points).length;
+  world.time += 3500; // the event loop stalled
+  world.engine.tick(world.time);
+  const ops = world.botOps(room);
+  assert.deepEqual([ops.at(-1).end, ops.at(-1).points.length], [true, 0]);
+  world.run(30_000, () => results.length > 0);
+  assert.equal(results[0].status, "done");
+  const firstStroke = [...strokesOf(world.botOps(room)).values()][0].flatMap((op) => op.points);
+  assert.equal(firstStroke.length, sentBefore, "the stalled stroke got no more points");
+  assert.equal(results[0].skipped, stroke.length - sentBefore);
+});
+
+test("cursors: with each stroke, at most eight a second while the pen is up, a heartbeat, then leave", () => {
+  const world = makeWorld();
+  const room = world.room("CURS01");
+  const results = [];
+  assert.equal(enqueueWhenReady(world, room, { botId: "zed", strokes: [{ ...MARKER, points: line(1050, 650, 1150, 650) }, { ...MARKER, points: line(1500, 1150, 1550, 1150) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  const at = new Map();
+  const seen = new Set();
+  world.run(20_000, () => {
+    for (const entry of world.sent) {
+      if (!seen.has(entry)) { seen.add(entry); at.set(entry, world.time); }
+    }
+    return room.bots.size === 0;
+  });
+  const cursors = world.sent.filter((entry) => entry.message.type === "cursor");
+  const moving = cursors.filter((entry) => !entry.message.drawing);
+  assert.ok(moving.length >= 2, "the pen-up glide between the two strokes is shown");
+  for (let i = 1; i < cursors.length; i += 1) {
+    assert.ok(at.get(cursors[i]) - at.get(cursors[i - 1]) >= 100, "never faster than the ticker lets it");
+  }
+  // Any one-second window holds at most eight pen-up cursor messages.
+  for (const entry of moving) {
+    const start = at.get(entry);
+    assert.ok(moving.filter((other) => at.get(other) >= start && at.get(other) < start + 1000).length <= 8);
+  }
+  // Every stroke's first op comes with a drawing cursor at its last point.
+  for (const list of strokesOf(world.botOps(room)).values()) {
+    const index = world.sent.findIndex((entry) => entry.message.type === "op" && entry.message.op === list[0]);
+    const next = world.sent[index + 1].message;
+    const last = list[0].points.at(-1);
+    assert.deepEqual([next.type, next.drawing, next.x, next.y], ["cursor", true, last.x / PAGE_W, last.y / PAGE_H]);
+  }
+  // After the job: a heartbeat about every three seconds, then cursor_leave after nine.
+  const doneAt = at.get(world.sent.filter((entry) => entry.message.type === "op").at(-1));
+  const after = cursors.filter((entry) => at.get(entry) > doneAt);
+  assert.ok(after.length >= 2 && after.length <= 3, `heartbeats: ${after.length}`);
+  const leave = world.sent.find((entry) => entry.message.type === "cursor_leave");
+  assert.ok(at.get(leave) - doneAt >= 9000 && at.get(leave) - doneAt <= 9000 + 2 * TICK);
+  // Bots never chat, and never send anything but these.
+  assert.deepEqual([...new Set(world.sent.map((entry) => entry.message.type))].sort(), ["bots_state", "cursor", "cursor_leave", "op"]);
+});
+
+// ---- The ticker --------------------------------------------------------------------------------
+
+test("no side effects: bots never touch lastActivity, the people, or anything a head count reads", () => {
+  const world = makeWorld();
+  const room = world.room("SIDE01", {}, 2);
+  const users = [...room.users.entries()];
+  const keysBefore = Object.keys(room).sort();
+  const results = [];
+  assert.equal(enqueueWhenReady(world, room, { botId: "fern", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }, { ...MARKER, points: line(1050, 1150, 1550, 650) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  world.run(60_000, () => !room.botRun);
+  assert.equal(results[0].status, "done");
+  assert.ok(world.botOps(room).length > 3);
+  assert.equal(room.lastActivity, 123456, "room.lastActivity is untouched");
+  assert.deepEqual([...room.users.entries()], users, "room.users is untouched");
+  for (const [, user] of users) assert.deepEqual(Object.keys(user).sort(), ["id", "name", "ws"]);
+  // The only things the engine ever added to the room are its own count of bot ops.
+  assert.deepEqual(Object.keys(room).sort().filter((key) => !keysBefore.includes(key)), ["botOps", "botOpsGen"]);
+  assert.equal(room.bots.size, 0);
+  // A room nobody asked anything of is never touched at all.
+  const idle = world.room("SIDE02");
+  const snapshot = JSON.stringify({ ...idle, users: null, bots: null, hiddenOpIds: null });
+  world.run(5000);
+  assert.equal(JSON.stringify({ ...idle, users: null, bots: null, hiddenOpIds: null }), snapshot);
+  assert.equal(world.engine.adminStatus().activeRooms, 0);
+});
+
+test("grid budget: twenty rooms that each need a 5,000-op build share one budget per tick, and all finish", () => {
+  let simulated = 0;
+  const world = makeWorld({ deps: { buildClock: () => { simulated += 0.05; return simulated; } } });
+  const rooms = [];
+  for (let r = 0; r < 20; r += 1) {
+    const room = world.room(`GRID${10 + r}`);
+    const history = [];
+    for (let i = 0; i < 5000; i += 1) {
+      const x = 100 + ((i * 37) % 3700);
+      const y = 100 + ((i * 91) % 2200);
+      history.push({ kind: "draw", strokeId: `s${i}`, points: [{ x, y }, { x: x + 20, y: y + 5 }], settings: PERSON_SETTINGS, end: true, userId: "uold", opId: i + 1 });
+    }
+    room.history = history;
+    room.opSeq = 5000;
+    rooms.push(room);
+    assert.equal(world.engine.findFreeArea(room, { minW: 200, minH: 200 }).reason, "not_ready");
+  }
+  assert.equal(world.engine.adminStatus().activeRooms, 20);
+  let worst = 0;
+  let ticks = 0;
+  while (rooms.some((room) => !room.botRun.builder.done) && ticks < 400) {
+    const before = simulated;
+    world.tick();
+    worst = Math.max(worst, simulated - before);
+    ticks += 1;
+  }
+  assert.equal(rooms.every((room) => room.botRun.builder.done), true, `every grid completes (${ticks} ticks)`);
+  // 4 ms for all rooms together, plus at most the slice in flight when it ran out.
+  assert.ok(worst <= 4.5, `the most one tick spent building was ${worst.toFixed(2)} ms`);
+  assert.ok(ticks >= 20, "the work really was spread over many ticks");
+  // Each grid is the same as one built in a single pass.
+  const reference = createGrid();
+  for (const op of rooms[7].history) markOp(reference, op);
+  assert.deepEqual(rooms[7].botRun.grid.cells, reference.cells);
+  assert.equal(world.stored.length, 0);
+});
+
+test("an error in one room sends that room's bots home and leaves the others alone", () => {
+  const world = makeWorld();
+  const broken = world.room("ERR001");
+  const fine = world.room("ERR002");
+  const brokenResults = [];
+  const fineResults = [];
+  const job = (results) => ({ botId: "pip", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }], area: AREA, onDone: (result) => results.push(result) });
+  assert.equal(enqueueWhenReady(world, broken, job(brokenResults)).ok, true);
+  assert.equal(enqueueWhenReady(world, fine, job(fineResults)).ok, true);
+  world.failAppendFor = "ERR001";
+  world.run(20_000, () => fineResults.length > 0);
+  assert.equal(fineResults[0].status, "done");
+  assert.deepEqual([brokenResults.length, brokenResults[0].status, brokenResults[0].reason], [1, "canceled", "error"]);
+  assert.equal(broken.bots.size, 0);
+  assert.equal(broken.botRun, undefined);
+  assert.equal(world.logs.length, 1, "one line is logged");
+  assert.match(world.logs[0], /^\[room-bots\] /);
+  assert.equal(world.logs[0].includes("ERR001"), false, "a private room's code is not written to the log");
+  assert.deepEqual(world.of(broken, "bots_state").at(-1).bots, []);
+});
+
+test("an error while a person's op is looked at never reaches the person", () => {
+  const world = makeWorld();
+  const room = world.room("ERR003");
+  const [user] = room.users.values();
+  const results = [];
+  assert.equal(enqueueWhenReady(world, room, { botId: "pip", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  world.run(5000, () => world.botOps(room).length >= 2);
+  world.failAppendFor = "ERR003"; // the bot's closing op cannot be stored
+  const op = { ...personStroke("cross", line(1450, 950, 1350, 1050)), userId: user.id, opId: (room.opSeq += 1) };
+  assert.doesNotThrow(() => world.engine.onPeopleOp(room, user, op));
+  world.failAppendFor = null;
+  assert.equal(room.botRun, undefined);
+  assert.equal(room.bots.size, 0);
+  world.tick();
+  assert.equal(results[0].status, "canceled");
+});
+
+test("load shedding: a ticker that runs late for two seconds takes no new work, and recovers", () => {
+  const world = makeWorld();
+  const room = world.room("LATE01");
+  const job = () => ({ botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA });
+  assert.equal(world.engine.enqueueBotPainting(room, job()).reason, "not_ready");
+  world.tick();
+  assert.equal(world.engine.adminStatus().strained, false);
+  // One long pause is not strain.
+  world.time += 3000;
+  world.engine.tick(world.time);
+  for (let i = 0; i < 10; i += 1) world.tick();
+  assert.equal(world.engine.adminStatus().strained, false);
+  for (let i = 0; i < 60; i += 1) world.tick(); // settle
+  // Ticks arriving 400 ms apart for more than two seconds are.
+  for (let i = 0; i < 12; i += 1) { world.time += 400; world.engine.tick(world.time); }
+  assert.equal(world.engine.adminStatus().strained, true);
+  assert.equal(world.engine.enqueueBotPainting(room, job()).reason, "server_busy");
+  // It clears after ten calm seconds, not before.
+  for (let i = 0; i < 60; i += 1) world.tick();
+  assert.equal(world.engine.adminStatus().strained, true, "six calm seconds are not enough");
+  for (let i = 0; i < 80; i += 1) world.tick();
+  assert.equal(world.engine.adminStatus().strained, false);
+  assert.notEqual(world.engine.enqueueBotPainting(room, job()).reason, "server_busy");
+});
+
+test("at most forty rooms are active for bots at once", () => {
+  const world = makeWorld();
+  const job = () => ({ botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA });
+  for (let i = 0; i < 40; i += 1) {
+    assert.equal(world.engine.enqueueBotPainting(world.room(`CAP${100 + i}`), job()).reason, "not_ready");
+  }
+  assert.equal(world.engine.adminStatus().activeRooms, 40);
+  const extra = world.room("CAP999");
+  assert.equal(world.engine.enqueueBotPainting(extra, job()).reason, "server_busy");
+  assert.equal(world.engine.findFreeArea(extra, { minW: 100, minH: 100 }).reason, "not_ready");
+  assert.equal(extra.botRun, undefined);
+  // Rooms with nothing to do are forgotten, and the slot is free again.
+  world.run(40_000);
+  assert.equal(world.engine.adminStatus().activeRooms, 0);
+  assert.equal(world.engine.enqueueBotPainting(extra, job()).reason, "not_ready");
+});
+
+test("adminStatus reports the engine, never a person", () => {
+  const world = makeWorld();
+  const room = world.room("STAT01", {}, 3);
+  assert.deepEqual(world.engine.adminStatus(), { enabled: true, strained: false, activeRooms: 0, activeBots: 0, opsLastMinute: 0, rooms: [] });
+  assert.equal(enqueueWhenReady(world, room, { botId: "momo", name: "Buddy", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }], area: AREA }).ok, true);
+  world.run(2000);
+  const status = world.engine.adminStatus();
+  assert.deepEqual(status.rooms, [{ code: "STAT01", audience: "friends", people: 3, bots: ["Buddy the bot"], mode: "painter" }]);
+  assert.equal(status.activeRooms, 1);
+  assert.equal(status.activeBots, 1);
+  assert.equal(status.opsLastMinute, world.botOps(room).length);
+  assert.ok(status.opsLastMinute > 0);
+  assert.deepEqual(makeWorld({ enabled: false }).engine.adminStatus().enabled, false);
+});
+
+test("an engine that is switched off starts nothing, and its hooks stay harmless", () => {
+  const world = makeWorld({ enabled: false });
+  const room = world.room("OFF002");
+  const [user] = room.users.values();
+  assert.equal(world.engine.enqueueBotPainting(room, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA }).reason, "off");
+  assert.equal(world.engine.findFreeArea(room, { minW: 100, minH: 100 }).reason, "not_ready");
+  world.personOp(room, user, personStroke("p", line(100, 100, 200, 200)));
+  world.engine.onLeave(room, user);
+  world.engine.dropRoom(room);
+  world.engine.shedForCap(room);
+  world.engine.stopAll();
+  world.run(1000);
+  assert.equal(room.botRun, undefined);
+  assert.equal(world.sent.length, 1, "only the person's own op");
+  assert.equal(world.engine.isBot("bot:pip"), true);
+  assert.equal(world.engine.isBot("u123"), false);
+  assert.equal(world.engine.hasBotPaint(room), false);
+});

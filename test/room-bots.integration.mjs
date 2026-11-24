@@ -14,6 +14,8 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { WebSocketServer } from "ws";
+
 import { SimClient } from "./harness/client.mjs";
 import { startMockPocketbase } from "./harness/mockPocketbase.mjs";
 
@@ -377,5 +379,177 @@ test("Public numbers and the saved op count are people's ops, never a paint bot'
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();
+  }
+});
+
+// ---- The engine behind a real server (work-breakdown step 5) ----------------
+// No wire action can start a bot yet (doodle mode and the game arrive in later
+// steps), so these cover what a client can already see: the bots_state
+// message, the `state` action, and a clean shutdown with the ticker running.
+
+const sleep = (ms) => new Promise((wait) => setTimeout(wait, ms));
+
+test("bots_state: a private room's joiner is told bots may come; a public room and a spectator are told nothing", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    const state = await host.waitFor((message) => message.type === "bots_state", { label: "bots_state at join" });
+    assert.deepEqual(state, {
+      type: "bots_state",
+      allowed: true,
+      why: null,
+      doodle: false,
+      canPlay: false,
+      playWhy: "off",
+      invite: false,
+      solo: false,
+      resting: false,
+      bots: [],
+    });
+    assert.equal(host.connected.isHost, true, "the first guest in a new private room hosts it");
+
+    // The featured public rooms: the admin switch does not exist yet, so bots are off there.
+    const visitor = await joinRoom(server, clients, "DOODLE", { name: "visitor" });
+    const spectator = new SimClient(server.wsBase, { room: "DOODLE", name: "spectator", spectate: true });
+    clients.push(spectator);
+    await spectator.connect();
+    visitor.sendBots("state");
+    const publicState = await visitor.waitFor((message) => message.type === "bots_state", { label: "state answer in DOODLE" });
+    assert.deepEqual([publicState.allowed, publicState.why, publicState.doodle, publicState.bots], [false, "public_off", false, []]);
+    assert.equal(visitor.all("bots_state").length, 1, "nothing at join, one answer to the question");
+    await sleep(300);
+    assert.equal(spectator.all("bots_state").length, 0, "spectators never get bots_state");
+
+    // Bots are not people: nothing about them is in the roster or the head counts.
+    assert.equal(roster(host).length, 1);
+    const health = await (await fetch(`${server.base}/healthz`, { cache: "no-store" })).json();
+    assert.equal(health.online.painting, 2);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("17. Fresh state on request: a member's state action sees a lock that pushed nothing by itself", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    await member.waitFor((message) => message.type === "bots_state", { label: "member's bots_state at join" });
+    assert.equal(member.last("bots_state").allowed, true);
+
+    host.send({ type: "lock" });
+    await member.waitFor((message) => message.type === "room_state" && message.locked === true, { label: "the lock reaches the member" });
+    await sleep(400);
+    assert.equal(member.all("bots_state").length, 1, "an idle room pushes no bots_state when it is locked");
+
+    member.sendBots("state");
+    await member.waitFor(() => member.all("bots_state").length === 2, { label: "the answer to state" });
+    const state = member.last("bots_state");
+    assert.deepEqual([state.allowed, state.why, state.canPlay], [false, "locked", false]);
+    assert.equal(host.all("bots_state").length, 1, "the answer goes to the sender only");
+
+    // Things the engine does not act on yet are ignored, and the socket stays open.
+    for (const action of ["doodle_on", "messy_start", "nonsense"]) member.sendBots(action);
+    member.send({ type: "bots" });
+    await sleep(300);
+    assert.equal(member.closed, false);
+    assert.equal(member.all("bots_state").length, 2);
+    assert.equal(member.all("bots_denied").length, 0);
+
+    // Twelve bots messages a minute per socket, whatever they ask; the thirteenth is refused.
+    // Five were sent above, so seven of the next twelve are answered.
+    for (let i = 0; i < 12; i += 1) member.sendBots("state");
+    await member.waitFor(() => member.all("bots_denied").length === 5, { label: "five refusals" });
+    assert.deepEqual(member.last("bots_denied"), { type: "bots_denied", action: "state", reason: "slow_down" });
+    assert.equal(member.all("bots_state").length, 2 + 7);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("16. Engine off (ROOM_BOTS=off): no bots_state at join, and the state action says why", async () => {
+  const server = await startServer({ ROOM_BOTS: "off" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    await sleep(300);
+    assert.equal(host.all("bots_state").length, 0);
+    host.sendBots("state");
+    const state = await host.waitFor((message) => message.type === "bots_state", { label: "state answer" });
+    assert.deepEqual([state.allowed, state.why, state.canPlay, state.playWhy], [false, "off", false, "off"]);
+    // Drawing is untouched by the switch.
+    host.sendOp({ kind: "draw", strokeId: "s1", end: true, points: [{ x: 500, y: 500 }], settings: { brush: "marker", size: 10, color: "#225577", opacity: 1 } });
+    const peer = await joinRoom(server, clients, host.room, { name: "peer" });
+    assert.equal(peer.last("history").ops.length, 1);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("15. Shutdown: with the bot engine ticking and people in two rooms, SIGTERM exits with code 0 inside 8 seconds", async () => {
+  // The part of item 15 that can run before doodle mode exists: no wire action
+  // can make a bot draw yet. "With bots drawing" is added with doodle mode.
+  const server = await startServer();
+  const clients = [];
+  try {
+    const first = await joinRoom(server, clients, freshCode(), { name: "first" });
+    const second = await joinRoom(server, clients, freshCode(), { name: "second" });
+    await first.waitFor((message) => message.type === "bots_state", { label: "first bots_state" });
+    await second.waitFor((message) => message.type === "bots_state", { label: "second bots_state" });
+    for (const client of [first, second]) {
+      for (let i = 0; i < 5; i += 1) {
+        client.sendOp({ kind: "draw", strokeId: `s${i}`, end: true, points: [{ x: 300 + i * 40, y: 400 }, { x: 320 + i * 40, y: 430 }], settings: { brush: "marker", size: 10, color: "#225577", opacity: 1 } });
+      }
+    }
+    await sleep(300);
+    const startedAt = Date.now();
+    const code = await server.stop({ keep: true });
+    const took = Date.now() - startedAt;
+    assert.equal(code, 0, `a clean exit (output: ${server.output().slice(-400)})`);
+    assert.ok(took < 8000, `inside 8 seconds (${took} ms)`);
+    // What people drew is on disk.
+    assert.equal(readRoomHistory(server.dataDir, first.room).length, 5);
+    assert.equal(readRoomHistory(server.dataDir, second.room).length, 5);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("the harness sends a device key in its auth frame only when it is given one", async () => {
+  const frames = [];
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await new Promise((ready) => wss.once("listening", ready));
+  wss.on("connection", (socket) => {
+    socket.once("message", (raw) => {
+      frames.push(JSON.parse(raw.toString()));
+      socket.send(JSON.stringify({ type: "connected", userId: "u1" }));
+    });
+  });
+  const base = `ws://127.0.0.1:${wss.address().port}`;
+  try {
+    const withKey = new SimClient(base, { room: "ANY", userKey: "device-key-1234" });
+    await withKey.connect();
+    const without = new SimClient(base, { room: "ANY", token: "tok_alice" });
+    await without.connect();
+    assert.deepEqual(frames, [
+      { type: "auth", token: null, userKey: "device-key-1234" },
+      { type: "auth", token: "tok_alice" },
+    ]);
+    // sendBots is the one bots message, with the action inside.
+    const seen = new Promise((got) => {
+      for (const socket of wss.clients) socket.once("message", (raw) => got(JSON.parse(raw.toString())));
+    });
+    withKey.sendBots("state");
+    assert.deepEqual(await seen, { type: "bots", action: "state" });
+    await withKey.close();
+    await without.close();
+  } finally {
+    await new Promise((closed) => wss.close(closed));
   }
 });
