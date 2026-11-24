@@ -1256,6 +1256,31 @@ test("yield order: an eraser op into a scribble that is still being drawn closes
   assert.equal(grid.cells[Math.floor(drawnPoint.y / CELL) * GRID_W + Math.floor(drawnPoint.x / CELL)], 2);
 });
 
+test("yield order: a shape, a picture or a line of text reaching a bot's stroke closes it first, like a brush", () => {
+  const ops = [
+    ["a shape", { kind: "shape", shape: "rect", start: { x: 1500, y: 950 }, end: { x: 1600, y: 1050 }, opts: { size: 8, color: "#111111" }, layerId: "L0" }],
+    ["a picture", { kind: "image", x: 1500, y: 950, w: 120, h: 90, dataUrl: "data:image/png;base64,AAAA", layerId: "L0" }],
+    ["text", { kind: "text", point: { x: 1500, y: 950 }, text: "hi", opts: { fontSize: 40, color: "#111111" }, layerId: "L0" }],
+    ["something the grid cannot read", { kind: "hologram", layerId: "L0" }],
+  ];
+  for (const [label, raw] of ops) {
+    const world = makeWorld();
+    const room = world.room(`KIND${code36()}`);
+    const [user] = room.users.values();
+    const { results } = startInternalJob(world, room, "doodle", { speed: 0.5 });
+    world.run(5000, () => world.botOps(room).length >= 2);
+    const openStroke = world.botOps(room)[0].strokeId;
+    assert.equal(world.botOps(room).some((op) => op.end), false, label);
+    const person = world.personOp(room, user, raw);
+    const closing = room.history.at(-2);
+    assert.equal(room.history.at(-1), person, label);
+    assert.deepEqual([closing.userId, closing.strokeId, closing.end], ["bot:pip", openStroke, true], label);
+    assertHistoryInOpIdOrder(room);
+    world.run(3000);
+    assert.equal(results[0].reason, "yield", label);
+  }
+});
+
 test("paint in the way stops a doodle; an eraser job only passes over mess or free cells", () => {
   const world = makeWorld();
   const room = world.room("BLOCK1");
