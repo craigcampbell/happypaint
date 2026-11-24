@@ -152,9 +152,10 @@ function touching(grid, area, index, ww, wh) {
  * no such square left, although there is plenty of empty space between the
  * pictures. Then the square that can take the most scribbles is used (mess
  * only ever lands on free windows inside the area, whatever else the area
- * holds): a scribble's smallest box with its ring is tried on a lattice over
- * each square, and a square needs room for MIN_AREA_SCRIBBLES of them. Among
- * equals: the least paint inside, the larger square, the middle of the page.
+ * holds): free windows of a scribble's smallest box with its ring, none
+ * overlapping another, are picked across the page, and a square needs
+ * MIN_AREA_SCRIBBLES of them inside it. Among equals: the least paint
+ * inside, the larger square, the middle of the page.
  */
 export function chooseArea(grid) {
   if (!grid || grid.blind) {
@@ -191,21 +192,51 @@ export function chooseArea(grid) {
   }
   const taken = (cx, cy, cw, ch) => table[(cy + ch) * stride + cx + cw] - table[cy * stride + cx + cw]
     - table[(cy + ch) * stride + cx] + table[cy * stride + cx];
+  // Free windows of the smallest scribble (its ring included) that do not
+  // overlap each other, picked row by row across the whole page. How many of
+  // them lie inside a square is how many scribbles that square can surely take.
   const ww = Math.ceil(MESS_BOX.minW / CELL) + RING * 2;
   const wh = Math.ceil(MESS_BOX.minH / CELL) + RING * 2;
+  const used = new Uint8Array(GRID_W * gridH);
+  const picks = new Int32Array(stride * (gridH + 1)); // summed table of the picked windows' top-left cells
+  const picked = new Uint8Array(GRID_W * gridH);
+  let any = false;
+  for (let cy = 0; cy + wh <= gridH; cy += 1) {
+    for (let cx = 0; cx + ww <= GRID_W; cx += 1) {
+      // Windows of one size overlap only if a corner of one lies in the other.
+      if (used[cy * GRID_W + cx] || used[cy * GRID_W + cx + ww - 1]
+        || used[(cy + wh - 1) * GRID_W + cx] || used[(cy + wh - 1) * GRID_W + cx + ww - 1]
+        || taken(cx, cy, ww, wh) !== 0) {
+        continue;
+      }
+      for (let y = cy; y < cy + wh; y += 1) {
+        used.fill(1, y * GRID_W + cx, y * GRID_W + cx + ww);
+      }
+      picked[cy * GRID_W + cx] = 1;
+      any = true;
+      cx += ww - 1;
+    }
+  }
+  if (!any) {
+    return null;
+  }
+  for (let cy = 0; cy < gridH; cy += 1) {
+    let row = 0;
+    for (let cx = 0; cx < GRID_W; cx += 1) {
+      row += picked[cy * GRID_W + cx];
+      picks[(cy + 1) * stride + cx + 1] = picks[cy * stride + cx + 1] + row;
+    }
+  }
+  const picksIn = (cx, cy, cw, ch) => picks[(cy + ch) * stride + cx + cw] - picks[cy * stride + cx + cw]
+    - picks[(cy + ch) * stride + cx] + picks[cy * stride + cx];
   let chosen = null;
   for (const size of AREA_SIZES) {
     const cells = size / CELL;
     for (let cy = 0; cy + cells <= gridH; cy += 1) {
       for (let cx = 0; cx + cells <= GRID_W; cx += 1) {
-        let fit = 0;
-        for (let wy = cy; wy + wh <= cy + cells; wy += wh) {
-          for (let wx = cx; wx + ww <= cx + cells; wx += ww) {
-            if (taken(wx, wy, ww, wh) === 0) {
-              fit += 1;
-            }
-          }
-        }
+        // Windows whose top-left cell is far enough from the square's right
+        // and bottom edges to lie inside it whole.
+        let fit = picksIn(cx, cy, cells - ww + 1, cells - wh + 1);
         if (fit < MIN_AREA_SCRIBBLES) {
           continue;
         }
