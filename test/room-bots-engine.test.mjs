@@ -249,6 +249,7 @@ test("bots_state: sent to a joiner where bots may run, and never where they may 
     invite: false,
     solo: false,
     resting: false,
+    restWhy: null,
     bots: [],
   }]);
   assert.equal(world.sent.length, 0, "a join announces nothing to the room");
@@ -265,7 +266,7 @@ test("bots_state: sent to a joiner where bots may run, and never where they may 
   assert.equal(visitor.ws.sent.length, 1);
   assert.deepEqual(
     { ...visitor.ws.sent[0], bots: undefined },
-    { type: "bots_state", allowed: true, why: null, doodle: true, canPlay: false, playWhy: "not_private", invite: false, solo: false, resting: false, bots: undefined },
+    { type: "bots_state", allowed: true, why: null, doodle: true, canPlay: false, playWhy: "not_private", invite: false, solo: false, resting: false, restWhy: null, bots: undefined },
   );
 
   // Rooms bots never enter say nothing at join.
@@ -2096,13 +2097,28 @@ test("doodle: no free space, or a page the grid cannot read, and the bots rest",
   assert.equal(lastState(world, full) === undefined || lastState(world, full).resting === false, true);
   world.run(40_000);
   assert.equal(world.botOps(full).length, 0);
-  assert.equal(lastState(world, full).resting, true, "bots_state says the bots are resting");
-  assert.equal(full.bots.size, 3, "they stay in the room");
+  assert.deepEqual([lastState(world, full).resting, lastState(world, full).restWhy], [true, "full"], "bots_state says the bots are resting, and why");
+  // A page with no empty space keeps no bots and no place among the forty
+  // rooms: nothing can change there until the canvas is cleared.
+  assert.equal(full.bots.size, 0, "the bots leave the roster");
+  assert.equal(full.botRun, undefined, "the room gives its place up");
+  assert.equal(world.engine.adminStatus().activeRooms, 0);
+  assert.equal(world.engine.internals.waiting.has(full), true, "the engine keeps an eye on it");
+  // Someone who joins or asks is told the same.
+  const asker = [...full.users.values()][0];
+  world.engine.onMessage(full, asker, { type: "bots", action: "state" });
+  assert.deepEqual([asker.ws.sent.at(-1).doodle, asker.ws.sent.at(-1).restWhy, asker.ws.sent.at(-1).bots.length], [true, "full", 0]);
+  // It stays that way without the page being mapped again and again.
+  const statesBefore = world.of(full, "bots_state").length;
+  world.run(60_000);
+  assert.equal(full.botRun, undefined);
+  assert.equal(world.of(full, "bots_state").length, statesBefore, "nothing new to say");
   // A cleared canvas wakes them.
   full.history = [];
   world.run(200_000, () => world.botOps(full).length > 0);
   assert.ok(world.botOps(full).length > 0);
-  assert.equal(lastState(world, full).resting, false);
+  assert.deepEqual([lastState(world, full).resting, lastState(world, full).restWhy], [false, null]);
+  assert.equal(full.bots.size, 3);
 
   const blind = world.room("REST02", { botPrefs: { ...DOODLE_ON } });
   blind.history = [{ kind: "hologram", userId: "uold", opId: 1 }];
@@ -2110,7 +2126,89 @@ test("doodle: no free space, or a page the grid cannot read, and the bots rest",
   world.engine.onJoin(blind, [...blind.users.values()][0]);
   world.run(40_000);
   assert.equal(world.botOps(blind).length, 0);
-  assert.equal(lastState(world, blind).resting, true);
+  assert.deepEqual([lastState(world, blind).resting, lastState(world, blind).restWhy], [true, "full"]);
+  assert.equal(blind.botRun, undefined);
+});
+
+// ---- One visitor's share of the rooms with bots -----------------------------------------
+
+// A private room with doodle on whose one person is on a given device and address.
+function sharedRoom(world, code, { deviceKey, ip }) {
+  const room = world.room(code, { botPrefs: { ...DOODLE_ON } }, 0);
+  const user = world.join(room);
+  if (deviceKey) user.deviceKey = deviceKey;
+  if (ip) user.ip = ip;
+  room.hostUserId = user.id;
+  world.engine.onJoin(room, user);
+  return room;
+}
+
+test("share: one device gets bots in two rooms at a time; a third waits, and says why", () => {
+  const world = makeWorld({ seed: 71 });
+  const mine = { deviceKey: "one-device-key-0001", ip: "203.0.113.5" };
+  const first = sharedRoom(world, "SHARE1", mine);
+  const second = sharedRoom(world, "SHARE2", mine);
+  const third = sharedRoom(world, "SHARE3", mine);
+  assert.deepEqual([first.bots.size, second.bots.size, third.bots.size], [3, 3, 0]);
+  assert.equal(third.botRun, undefined);
+  assert.equal(world.engine.adminStatus().activeRooms, 2);
+  const host = hostOf(third);
+  const told = host.ws.sent.filter((message) => message.type === "bots_state").at(-1);
+  assert.deepEqual([told.doodle, told.resting, told.restWhy, told.bots.length], [true, true, "share", 0], "the panel is told why no bot came");
+  // Turning the switch on by hand gives the same answer, not a silent "On".
+  third.botPrefs = { doodle: false, gameRoom: false, soloKey: null };
+  world.engine.onMessage(third, host, { type: "bots", action: "doodle_on" });
+  assert.deepEqual([lastState(world, third).doodle, lastState(world, third).restWhy], [true, "share"]);
+  // A round is refused there too, with its own reason.
+  world.engine.onMessage(third, host, { type: "bots", action: "messy_start" });
+  assert.equal(denial(host).reason, "too_many");
+  assert.equal(third.messy, undefined);
+  // Forty of them would not have used up the site: someone else is not affected.
+  for (let i = 4; i < 44; i += 1) sharedRoom(world, `SHARE${i}`, mine);
+  assert.equal(world.engine.adminStatus().activeRooms, 2);
+  const other = sharedRoom(world, "OTHER1", { deviceKey: "another-family-key-02", ip: "198.51.100.9" });
+  assert.equal(other.bots.size, 3);
+  const game = sharedRoom(world, "OTHER2", { deviceKey: "another-family-key-02", ip: "198.51.100.9" });
+  world.engine.onMessage(game, hostOf(game), { type: "bots", action: "messy_start" });
+  assert.equal(denial(hostOf(game)), null);
+  assert.equal(game.messy.phase, "countdown");
+  // When one of the first two rooms empties, a waiting room gets its place.
+  world.leave(first, hostOf(first));
+  assert.equal(first.botRun, undefined);
+  world.run(3000);
+  const waking = [...world.rooms.values()].filter((room) => /^SHARE/.test(room.code) && room.botRun);
+  assert.equal(waking.length, 2, "still two at a time");
+  assert.equal(waking.some((room) => room !== second), true, "a waiting room woke");
+  const woken = waking.find((room) => room !== second);
+  assert.deepEqual([lastState(world, woken).restWhy, lastState(world, woken).bots.length], [null, 3]);
+});
+
+test("share: a room is given bots when anyone in it still has a share; a network address has twelve", () => {
+  const world = makeWorld({ seed: 73 });
+  const greedy = { deviceKey: "greedy-device-key-01", ip: "203.0.113.7" };
+  sharedRoom(world, "GREED1", greedy);
+  sharedRoom(world, "GREED2", greedy);
+  // The same device walks into a friend's room: that room is not punished for it.
+  const friends = world.room("FRIEND", { botPrefs: { ...DOODLE_ON } }, 0);
+  const friend = world.join(friends);
+  Object.assign(friend, { deviceKey: "friend-device-key-001", ip: "198.51.100.20" });
+  friends.hostUserId = friend.id;
+  const guest = world.join(friends);
+  Object.assign(guest, greedy);
+  world.engine.onJoin(friends, guest);
+  assert.equal(friends.bots.size, 2, "two people: two bots");
+  // A classroom: every child has their own device and all share one address.
+  const rooms = [];
+  for (let i = 0; i < 14; i += 1) rooms.push(sharedRoom(world, `CLASS${10 + i}`, { deviceKey: `class-device-key-${10 + i}`, ip: "192.0.2.44" }));
+  assert.equal(rooms.filter((room) => room.botRun).length, 12);
+  const waiting = rooms.find((room) => !room.botRun);
+  const told = hostOf(waiting).ws.sent.filter((message) => message.type === "bots_state").at(-1);
+  assert.deepEqual([told.resting, told.restWhy], [true, "busy"], "an address limit reads as busy: this child has no other room");
+  world.engine.onMessage(waiting, hostOf(waiting), { type: "bots", action: "messy_start" });
+  assert.equal(denial(hostOf(waiting)).reason, "server_busy");
+  // Someone on another address is not affected, and people with no address on record are never limited by it.
+  assert.equal(sharedRoom(world, "ELSE01", { deviceKey: "elsewhere-device-key-1", ip: "198.51.100.77" }).bots.size, 3);
+  assert.equal(sharedRoom(world, "ELSE02", { deviceKey: "no-address-device-key" }).bots.size, 3);
 });
 
 test("doodle: a wipe vote in progress holds new doodles without sending the bots away", () => {

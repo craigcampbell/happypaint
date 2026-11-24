@@ -13,7 +13,7 @@ import test from "node:test";
 
 import { WebSocketServer } from "ws";
 
-import { paintRadius } from "../server/botCanvas.js";
+import { CELL, createGrid, freeWindows, markOp, paintRadius } from "../server/botCanvas.js";
 import { brushSettings } from "../server/botDoodles.js";
 import {
   adminFetch, freshCode, joinRoom, readRoomHistory, readRoomMeta, rename, roster, scratchDataDir, sleep,
@@ -804,6 +804,7 @@ test("bots_state: a private room's joiner is told bots may come; a public room a
       invite: false,
       solo: false,
       resting: false,
+      restWhy: null,
       bots: [],
     });
     assert.equal(host.connected.isHost, true, "the first guest in a new private room hosts it");
@@ -938,6 +939,89 @@ test("15. Shutdown: with bots drawing in two rooms, SIGTERM exits with code 0 in
       assertBotStrokesClosed(stored, "on disk");
       assert.equal(readRoomMeta(server.dataDir, client.room).opCount, 5, "the saved op count is people's ops");
     }
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("Fair shares: one device gets bots in two rooms; its third room is told why none came, and other people are not affected", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    // One browser, three rooms with doodle on (forty of them used to take every place on the site).
+    const mine = "one-device-three-rooms-key";
+    const rooms = [];
+    for (let i = 0; i < 3; i += 1) rooms.push(await joinRoom(server, clients, freshCode("FS"), { name: `tab ${i}`, userKey: mine }));
+    assert.equal((await doodleOn(rooms[0])).bots.length, 3);
+    assert.equal((await doodleOn(rooms[1])).bots.length, 3);
+    const told = nextBotsState(rooms[2], (message) => message.doodle === true, "the third room's answer");
+    rooms[2].sendBots("doodle_on");
+    const third = await told;
+    assert.deepEqual([third.bots.length, third.resting, third.restWhy, third.allowed], [0, true, "share", true]);
+    // A round is refused there with its own reason, and nothing starts.
+    rooms[2].sendBots("messy_start");
+    const denied = await rooms[2].waitFor((message) => message.type === "bots_denied", { label: "the refusal" });
+    assert.deepEqual([denied.action, denied.reason], ["messy_start", "too_many"]);
+    assert.equal(rooms[2].all("messy_state").filter((message) => message.messy).length, 0);
+    const status = await (await adminFetch(server, "/api/admin/bots")).json();
+    assert.equal(status.engine.activeRooms, 2);
+    // Somebody else is not affected: doodle bots come, and a round starts.
+    const other = await joinRoom(server, clients, freshCode("FS"), { name: "another family", userKey: "another-family-device-key" });
+    assert.equal((await doodleOn(other)).bots.length, 3);
+    const game = await joinRoom(server, clients, freshCode("FS"), { name: "another family", userKey: "another-family-device-key" });
+    game.sendBots("messy_start");
+    const started = await game.waitFor((message) => message.type === "messy_state" || message.type === "bots_denied", { label: "an answer" });
+    assert.equal(started.type, "messy_state");
+    assert.equal(started.messy.phase, "countdown");
+    // When one of the first two rooms is left, the waiting room gets its bots by itself.
+    const woken = nextBotsState(rooms[2], (message) => message.bots.length === 3, "the bots arriving in the third room");
+    await rooms[0].close();
+    const awake = await woken;
+    assert.deepEqual([awake.resting, awake.restWhy], [false, null]);
+    assert.equal(/\[(room-bots|messy-bots)\]/.test(server.output()), false, "the engine logged no error");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("A round after doodling: bots that have dotted the page with doodles do not leave it without room for Messy Bots", async () => {
+  // Faster bots than the other tests: about four minutes of real doodling in two seconds.
+  const server = await startServer({ BOT_PACE: "120", MESSY_ROUND_MS: "1500" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode("DM"), { name: "host" });
+    await doodleOn(host);
+    // Until no square of 1000 px is left completely free: the state in which
+    // every round used to end in "no room". (The page as this client saw it,
+    // folded into the same map the engine keeps.)
+    const noFreeSquare = () => {
+      const ops = botOpsOf(host);
+      if (new Set(ops.filter((op) => op.end).map((op) => op.strokeId)).size < 12) return false;
+      const grid = createGrid();
+      for (const op of ops) markOp(grid, op);
+      return freeWindows(grid, 1000 / CELL, 1000 / CELL).length === 0;
+    };
+    await host.waitFor(noFreeSquare, { timeoutMs: 60_000, label: "the doodles to break up every free 1000 px square" });
+    const doodleStrokes = new Set(botOpsOf(host).map((op) => op.strokeId)).size;
+    host.sendBots("messy_start");
+    const playing = await host.waitFor(
+      (message) => (message.type === "messy_state" && message.messy && (message.messy.phase === "playing" || message.messy.phase === "done")) || message.type === "bots_denied",
+      { timeoutMs: 15_000, label: "the round to play" },
+    );
+    assert.equal(playing.type, "messy_state", `refused: ${playing.reason}`);
+    assert.equal(playing.messy.phase, "playing", JSON.stringify(playing.messy.result));
+    const { area } = playing.messy;
+    assert.ok(area.w === area.h && area.w >= 1000 && area.w <= 1600, JSON.stringify(area));
+    const done = await host.waitFor((message) => message.type === "messy_state" && message.messy && message.messy.phase === "done", { timeoutMs: 15_000, label: "the end of the round" });
+    assert.notEqual(done.messy.result.outcome, "stopped");
+    assert.ok(done.messy.spots.total >= 200, `${done.messy.spots.total} spots`);
+    // The doodles are still there afterwards, the mess is not.
+    const reload = await host.waitFor((message) => message.type === "history" && host.messages.indexOf(message) > host.messages.indexOf(done), { timeoutMs: 6000, label: "the reload" });
+    assert.ok(new Set(reload.ops.map((op) => op.strokeId)).size >= doodleStrokes, "every doodle is still there");
+    assert.equal(reload.ops.some((op) => /:messy$/.test(String(op.userId))), false);
+    assert.equal(/\[(room-bots|messy-bots)\]/.test(server.output()), false, "the engine logged no error");
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();

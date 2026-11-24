@@ -233,7 +233,7 @@ export function chooseArea(grid) {
  * knobs, clock and random source, and the parts of its job runner a round
  * needs (activate, addBot, removeBot, startJob, endJob, sendBotsAway,
  * announce, send, peopleIn, visibleCount, botOpsIn, blockReason, quietUntil,
- * strained, roomsLeft).
+ * strained, roomsLeft, slotBlock).
  *
  * room.messy = {
  *   roundId, phase ('countdown' | 'playing' | 'sweeping' | 'done'),
@@ -514,6 +514,13 @@ export function createMessyBots(engine) {
     }
     if (engine.strained() || (!room.botRun && engine.roomsLeft() <= 0)) {
       deny('server_busy');
+      return;
+    }
+    // One visitor's share of the rooms with bots (the engine's slotBlock):
+    // 'share' when the people here already have bots in their other rooms.
+    const slot = typeof engine.slotBlock === 'function' ? engine.slotBlock(room) : null;
+    if (slot) {
+      deny(slot === 'share' ? 'too_many' : 'server_busy');
       return;
     }
     const refused = start(room, user, now);
