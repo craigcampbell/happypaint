@@ -12,6 +12,7 @@ import {
 } from "../server/botCanvas.js";
 import { BOTS } from "../src/data/bots.js";
 import { MESS_INKS, brushSettings, seeded } from "../server/botDoodles.js";
+import { chooseArea } from "../server/messyBots.js";
 import { botOpsIn, createRoomBots, noteTrimmedOps, peopleOpCount } from "../server/roomBots.js";
 
 const FEATURED = new Set(["MAIN", "DOODLE"]);
@@ -3551,13 +3552,32 @@ test("round: mess never lands on paint, and the bots' erasers never pass over it
     }
   });
   assert.ok(checked > 50_000);
-  // Mess never lands on mess either: scribbles' boxes never overlap.
-  const boxes = room.messy.scribbles.map((scribble) => scribble.box);
-  for (let i = 0; i < boxes.length; i += 1) {
-    for (let j = i + 1; j < boxes.length; j += 1) {
-      const a = boxes[i];
-      const b = boxes[j];
-      assert.equal(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h, false, "two scribbles share a box");
+  // Mess never lands on mess either: no point of one scribble comes within
+  // reach of a point of another. (Their boxes may overlap: a scribble that a
+  // person shooed away before it drew much leaves most of its box empty, and
+  // a later scribble may use that space.)
+  const messStrokes = [...strokesOf(world.stored.filter((entry) => entry.room === room.code && isMessOp(entry.op)).map((entry) => entry.op)).values()]
+    .map((ops) => ({ reach: paintRadius(ops[0].settings), points: ops.flatMap((op) => op.points) }));
+  assert.ok(messStrokes.length >= 3, `${messStrokes.length} scribbles`);
+  let pairs = 0;
+  for (let i = 0; i < messStrokes.length; i += 1) {
+    for (let j = i + 1; j < messStrokes.length; j += 1) {
+      const a = messStrokes[i];
+      const b = messStrokes[j];
+      for (const point of a.points) {
+        for (const other of b.points) {
+          const distance = Math.hypot(point.x - other.x, point.y - other.y);
+          assert.ok(distance >= a.reach + b.reach, `two scribbles came within ${distance.toFixed(1)} px of each other (needs ${(a.reach + b.reach).toFixed(1)})`);
+          pairs += 1;
+        }
+      }
+    }
+  }
+  assert.ok(pairs > 10_000);
+  // A scribble that drew at all stays inside its own box.
+  for (const scribble of room.messy.scribbles) {
+    for (const point of scribble.path) {
+      assert.ok(point.x >= scribble.box.x && point.x <= scribble.box.x + scribble.box.w && point.y >= scribble.box.y && point.y <= scribble.box.y + scribble.box.h);
     }
   }
   // What people painted during the round is still there afterwards.
@@ -3565,11 +3585,12 @@ test("round: mess never lands on paint, and the bots' erasers never pass over it
 });
 
 test("round: no empty space, a page the engine cannot read, and an error in the middle", () => {
-  // A page with no free square of 1000 px: the countdown ends in "no room", and nothing was drawn.
+  // A page with no room for even four scribbles (bars 400 px apart: a scribble
+  // with its ring needs 500): the countdown ends in "no room", and nothing was drawn.
   const world = makeWorld({ seed: 44 });
   const room = world.room("NOROOM");
   const [user] = room.users.values();
-  for (let x = 400; x < 4000; x += 800) world.personOp(room, user, personStroke(`bar-${x}`, line(x, 50, x, 2450), brushSettings("paint", "#225577", 60, x)));
+  for (let x = 200; x < 4000; x += 400) world.personOp(room, user, personStroke(`bar-${x}`, line(x, 50, x, 2450), brushSettings("paint", "#225577", 60, x)));
   startRound(world, room);
   assert.equal(denial(user), null);
   toPhase(world, room, "done", 6000);
@@ -3579,6 +3600,18 @@ test("round: no empty space, a page the engine cannot read, and an error in the 
   assert.equal(world.botOps(room).length, 0);
   assert.deepEqual(world.reloads, []);
   assert.equal(room.bots.size, 0);
+  // Where the page is already mapped (doodle bots are in the room), the same
+  // page refuses the round at once: no countdown that ends in nothing.
+  const mappedWorld = makeWorld({ seed: 44 });
+  const mapped = doodleRoom(mappedWorld, "NOROOM2");
+  const [mappedUser] = mapped.users.values();
+  for (let x = 200; x < 4000; x += 400) mappedWorld.personOp(mapped, mappedUser, personStroke(`bar-${x}`, line(x, 50, x, 2450), brushSettings("paint", "#225577", 60, x)));
+  mappedWorld.run(1000);
+  assert.equal(mapped.botRun.builder.done, true);
+  startRound(mappedWorld, mapped);
+  assert.equal(denial(mappedUser).reason, "no_room");
+  assert.equal(mapped.messy, undefined);
+  assert.equal(roundStates(mappedWorld, mapped).length, 0);
 
   // An op the grid cannot read: the same answer.
   const blind = world.room("BLIND1");
@@ -3610,6 +3643,74 @@ test("round: no empty space, a page the engine cannot read, and an error in the 
   broken.run(6000);
   broken.engine.onMessage(bad, badUser, { type: "bots", action: "messy_start" });
   assert.equal(denial(badUser).reason, "paused");
+});
+
+test("round: a page dotted with small pictures has no free square, and still hosts a round between them", () => {
+  // Pictures every 800 px: no square of 1000 px is free anywhere, which used
+  // to end every round here in "no room" (a few minutes of doodle bots do the
+  // same to a page). There is plenty of room between the pictures.
+  const dotted = (grid) => {
+    for (let y = 300; y < PAGE_H; y += 700) {
+      for (let x = 400; x < PAGE_W; x += 800) {
+        markOp(grid, { ...personStroke(`dot-${x}-${y}`, line(x, y, x + 60, y + 40)), userId: "uold", opId: 1 });
+      }
+    }
+  };
+  const grid = createGrid();
+  dotted(grid);
+  const area = chooseArea(grid);
+  assert.ok(area && area.w === area.h && area.w >= 1000 && area.w <= 1600, JSON.stringify(area));
+  assert.ok(area.x >= 0 && area.y >= 0 && area.x + area.w <= PAGE_W && area.y + area.h <= PAGE_H);
+  // An empty page: the middle, as before. A blind grid, or a page with no room: nothing.
+  assert.deepEqual(chooseArea(createGrid()), { x: 1200, y: 450, w: 1600, h: 1600 });
+  const blind = createGrid();
+  blind.blind = true;
+  assert.equal(chooseArea(blind), null);
+  // A completely free square is always taken first, however much room a busier one has.
+  const half = createGrid();
+  dotted(half);
+  for (let cy = 0; cy < 48; cy += 1) half.cells.fill(FREE, cy * GRID_W + 100, cy * GRID_W + 148); // pictures wiped off the top right
+  const clear = chooseArea(half);
+  assert.ok(clear.w >= 1200, JSON.stringify(clear));
+  for (let cy = clear.y / CELL; cy < (clear.y + clear.h) / CELL; cy += 1) {
+    for (let cx = clear.x / CELL; cx < (clear.x + clear.w) / CELL; cx += 1) {
+      assert.equal(half.cells[cy * GRID_W + cx], FREE, `the chosen square is completely free (${cx}, ${cy})`);
+    }
+  }
+
+  // The same page in a room: the round plays, and every scribble keeps clear of every picture.
+  const world = makeWorld({ seed: 91 });
+  const room = world.room("DOTTED");
+  const [user] = room.users.values();
+  const pictures = [];
+  for (let y = 300; y < PAGE_H; y += 700) {
+    for (let x = 400; x < PAGE_W; x += 800) pictures.push(world.personOp(room, user, personStroke(`dot-${x}-${y}`, line(x, y, x + 60, y + 40))));
+  }
+  startRound(world, room);
+  assert.equal(denial(user), null);
+  toPhase(world, room, "playing");
+  assert.deepEqual(room.messy.area, area, "the engine picks the same square");
+  toPhase(world, room, "done", 200_000);
+  const done = roundStates(world, room).at(-1);
+  assert.notEqual(done.result.outcome, "stopped");
+  assert.ok(done.spots.total >= 4 * 60, `${done.spots.total} spots: room for at least four scribbles`);
+  const mess = world.stored.filter((entry) => entry.room === room.code && isMessOp(entry.op)).map((entry) => entry.op);
+  assert.ok(mess.length > 20);
+  const inside = pictures.filter((op) => op.points.some((point) => point.x >= area.x && point.x <= area.x + area.w && point.y >= area.y && point.y <= area.y + area.h));
+  assert.ok(inside.length > 0, "the play area holds some of the pictures");
+  for (const op of mess) {
+    const reach = paintRadius(op.settings);
+    for (const point of op.points) {
+      assert.ok(point.x >= area.x && point.x <= area.x + area.w && point.y >= area.y && point.y <= area.y + area.h, "mess stays in the play area");
+      for (const picture of pictures) {
+        for (const other of picture.points) {
+          assert.ok(Math.hypot(point.x - other.x, point.y - other.y) >= reach + paintRadius(picture.settings), "mess keeps clear of the pictures");
+        }
+      }
+    }
+  }
+  // The pictures are all that is left afterwards.
+  assert.deepEqual(room.history, pictures);
 });
 
 test("round: the knobs set the lengths of the countdown, the round and the result", () => {

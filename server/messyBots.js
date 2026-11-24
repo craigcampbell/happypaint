@@ -36,6 +36,7 @@ const SECOND_BOT_MS = 1600; // the second messy bot starts this long after the f
 const SCRIBBLE_PAUSE_MS = [1200, 2000]; // a messy bot's rest between two scribbles
 const BLOCKED_RETRY_MS = 300; // a bot with nowhere to scribble right now looks again
 const MESS_UNTIL = 0.62; // no new scribble after this share of the round
+const MIN_AREA_SCRIBBLES = 4; // a play area that is not completely free needs room for this many
 const MAX_SCRIBBLES = 10; // scribbles that count ...
 const COUNTS_FROM = 1 / 3; // ... one cut short before a third of its length does not
 const MAX_STARTS = 24; // scribbles begun in all, counted or not
@@ -141,8 +142,24 @@ function touching(grid, area, index, ww, wh) {
   return count;
 }
 
-// The largest free square nearest the middle of the page, or null.
-function chooseArea(grid) {
+/**
+ * The play area, or null when the page has no room for a round.
+ *
+ * First choice: the largest completely free square nearest the middle of the
+ * page, so the round stays clear of everything that is on it.
+ *
+ * A page that people or doodle bots have dotted with small pictures soon has
+ * no such square left, although there is plenty of empty space between the
+ * pictures. Then the square that can take the most scribbles is used (mess
+ * only ever lands on free windows inside the area, whatever else the area
+ * holds): a scribble's smallest box with its ring is tried on a lattice over
+ * each square, and a square needs room for MIN_AREA_SCRIBBLES of them. Among
+ * equals: the least paint inside, the larger square, the middle of the page.
+ */
+export function chooseArea(grid) {
+  if (!grid || grid.blind) {
+    return null;
+  }
   for (const size of AREA_SIZES) {
     const cells = size / CELL;
     let best = -1;
@@ -160,7 +177,53 @@ function chooseArea(grid) {
       return { x: (best % GRID_W) * CELL, y: Math.floor(best / GRID_W) * CELL, w: size, h: size };
     }
   }
-  return null;
+  // No free square. Taken cells as a summed table, so "is this window free"
+  // and "how much paint is in this square" are four look-ups each.
+  const gridH = Math.floor(grid.cells.length / GRID_W);
+  const stride = GRID_W + 1;
+  const table = new Int32Array(stride * (gridH + 1));
+  for (let cy = 0; cy < gridH; cy += 1) {
+    let row = 0;
+    for (let cx = 0; cx < GRID_W; cx += 1) {
+      row += grid.cells[cy * GRID_W + cx] !== FREE ? 1 : 0;
+      table[(cy + 1) * stride + cx + 1] = table[cy * stride + cx + 1] + row;
+    }
+  }
+  const taken = (cx, cy, cw, ch) => table[(cy + ch) * stride + cx + cw] - table[cy * stride + cx + cw]
+    - table[(cy + ch) * stride + cx] + table[cy * stride + cx];
+  const ww = Math.ceil(MESS_BOX.minW / CELL) + RING * 2;
+  const wh = Math.ceil(MESS_BOX.minH / CELL) + RING * 2;
+  let chosen = null;
+  for (const size of AREA_SIZES) {
+    const cells = size / CELL;
+    for (let cy = 0; cy + cells <= gridH; cy += 1) {
+      for (let cx = 0; cx + cells <= GRID_W; cx += 1) {
+        let fit = 0;
+        for (let wy = cy; wy + wh <= cy + cells; wy += wh) {
+          for (let wx = cx; wx + ww <= cx + cells; wx += ww) {
+            if (taken(wx, wy, ww, wh) === 0) {
+              fit += 1;
+            }
+          }
+        }
+        if (fit < MIN_AREA_SCRIBBLES) {
+          continue;
+        }
+        fit = Math.min(fit, MAX_SCRIBBLES);
+        const paint = taken(cx, cy, cells, cells);
+        const distance = Math.hypot((cx + cells / 2) * CELL - PAGE_W / 2, (cy + cells / 2) * CELL - PAGE_H / 2);
+        const better = !chosen
+          || fit > chosen.fit
+          || (fit === chosen.fit && (paint < chosen.paint
+            || (paint === chosen.paint && (size > chosen.size
+              || (size === chosen.size && distance < chosen.distance)))));
+        if (better) {
+          chosen = { fit, paint, size, distance, cx, cy };
+        }
+      }
+    }
+  }
+  return chosen ? { x: chosen.cx * CELL, y: chosen.cy * CELL, w: chosen.size, h: chosen.size } : null;
 }
 
 /**
@@ -442,6 +505,13 @@ export function createMessyBots(engine) {
       deny('paused'); // bots are staying away from this room after a moderation event
       return;
     }
+    // Where the page is already mapped (bots have been doodling here), a page
+    // with no room for a round says so now, not after a countdown.
+    const mapped = room.botRun;
+    if (mapped && mapped.builder.done && mapped.gen === room.historyGen && !chooseArea(mapped.grid)) {
+      deny('no_room');
+      return;
+    }
     if (engine.strained() || (!room.botRun && engine.roomsLeft() <= 0)) {
       deny('server_busy');
       return;
@@ -698,7 +768,7 @@ export function createMessyBots(engine) {
     const due = now >= m.phaseEndsAt;
     if (!m.area && mapped && (due || now - m.areaTriedAt >= AREA_RETRY_MS)) {
       m.areaTriedAt = now;
-      m.area = run.grid.blind ? null : chooseArea(run.grid);
+      m.area = chooseArea(run.grid);
       if (m.area && !due) {
         publish(room, now); // players' screens fit the play area as soon as it is known
       }
