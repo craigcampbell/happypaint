@@ -10,8 +10,9 @@ import {
   CELL, FIRST_SLOT, FREE, GRID_W, PAGE_H, PAGE_W,
   createGrid, discIsOwn, markOp, paintRadius, reserveBox,
 } from "../server/botCanvas.js";
+import { BOTS } from "../src/data/bots.js";
 import { brushSettings, seeded } from "../server/botDoodles.js";
-import { botOpsIn, createRoomBots, peopleOpCount } from "../server/roomBots.js";
+import { botOpsIn, createRoomBots, noteTrimmedOps, peopleOpCount } from "../server/roomBots.js";
 
 const FEATURED = new Set(["MAIN", "DOODLE"]);
 const TICK = 100;
@@ -59,6 +60,8 @@ function makeWorld(options = {}) {
     stored: [], // every op, in the order it was stored: { room, op }
     sent: [], // every broadcast, ops included: { room, message }
     persisted: [],
+    recounted: [], // rooms whose per-frame op counts were rebuilt
+    snapshotsDropped: [],
     logs: [],
     settings: { publicRoomBots: false, botsPaused: false },
     shuttingDown: false,
@@ -74,15 +77,26 @@ function makeWorld(options = {}) {
       if (world.failAppendFor === roomId) throw new Error("append failed");
       assert.equal(countKey, "f0");
       room.history.push(op);
-      world.stored.push({ room: roomId, op });
+      world.stored.push({ room: roomId, op, at: world.time });
+      // server.js trims at the cap here, and lets the engine shed bot ops first.
+      if (options.trimAtCap && room.history.length > deps.historyCapFor(room)) {
+        world.engine.shedForCap(room);
+        const excess = room.history.length - deps.historyCapFor(room);
+        if (excess > 0) noteTrimmedOps(room, room.history.splice(0, excess));
+      }
       world.sent.push({ room: roomId, message: { type: "op", op }, exceptId });
     },
-    broadcast(roomId, message) {
-      world.sent.push({ room: roomId, message });
+    broadcast(roomId, message, exceptId = null) {
+      world.sent.push(exceptId ? { room: roomId, message, exceptId } : { room: roomId, message });
     },
     historyCapFor: (room) => room.cap || 20_000,
     visibleHistory: (room) => room.history.filter((op) => !room.hiddenOpIds.has(op.opId)),
     persistRoom: (code) => world.persisted.push(code),
+    recountFrameOps: (room) => world.recounted.push(room.code),
+    invalidateRoomSnapshot: (room) => world.snapshotsDropped.push(room.code),
+    // server.js: the owner, a co-host, or the first person in an ownerless private room.
+    isHost: (room, user) => Boolean(user) && room.hostUserId === user.id,
+    wipePersonKey: (user) => (user.deviceKey ? `dk:${user.deviceKey}` : `u:${user.id}`),
     isFeatured: (code) => FEATURED.has(code),
     isFlagRoom: () => false,
     inkEnforcedFor: () => false,
@@ -99,6 +113,8 @@ function makeWorld(options = {}) {
   world.room = (code, extra = {}, people = 1) => {
     const room = makeRoom(code, extra);
     for (let i = 0; i < people; i += 1) world.join(room);
+    // The first person in an ownerless private room is its guest host.
+    if (room.audience === "friends" && room.users.size > 0) room.hostUserId = [...room.users.keys()][0];
     world.rooms.set(code, room);
     return room;
   };
@@ -287,7 +303,7 @@ test("the state action answers the sender only, whatever the state is", () => {
   assert.equal(member.ws.sent[1].why, null);
 
   // Anything that is not a known action is ignored, quietly.
-  for (const data of [{ action: "dance" }, { action: 7 }, {}, null, { action: "doodle_on" }, { action: "messy_start" }]) {
+  for (const data of [{ action: "dance" }, { action: 7 }, {}, null, { action: "messy_stop" }]) {
     world.engine.onMessage(room, member, data);
   }
   assert.equal(member.ws.sent.length, 2);
@@ -1661,4 +1677,651 @@ test("an engine that is switched off starts nothing, and its hooks stay harmless
   assert.equal(world.engine.isBot("bot:pip"), true);
   assert.equal(world.engine.isBot("u123"), false);
   assert.equal(world.engine.hasBotPaint(room), false);
+});
+
+// ---- Doodle mode ---------------------------------------------------------------------------------
+
+const DOODLE_ON = { doodle: true, gameRoom: false, soloKey: null };
+const INKS = new Map(BOTS.map((bot) => [`bot:${bot.id}`, bot.inks]));
+
+// A private room whose host switched doodle bots on, with its people joined
+// the way server.js joins them (the join is what wakes doodle mode).
+function doodleRoom(world, code, extra = {}, people = 1) {
+  const room = world.room(code, { botPrefs: { ...DOODLE_ON }, ...extra }, people);
+  for (const user of room.users.values()) world.engine.onJoin(room, user);
+  return room;
+}
+
+function rosterOf(room) {
+  return [...room.bots.values()].map((bot) => bot.id).sort();
+}
+
+function lastState(world, room) {
+  return world.of(room, "bots_state").at(-1);
+}
+
+// Doodles as the room saw them: the bot ops of one author between two rests.
+function assertBotOpsLookRight(ops) {
+  for (const op of ops) {
+    assert.equal(op.kind, "draw");
+    assert.equal(op.layerId, "L0");
+    assert.match(op.strokeId, /^bot-[0-9a-z]+-[0-9a-z]+$/);
+    assert.equal(op.settings.v, 3);
+    assert.equal(typeof op.settings.dab, "object");
+    assert.equal(Number.isInteger(op.settings.seed), true);
+    assert.equal(op.settings.opacity, 1);
+    assert.ok(["marker", "crayon"].includes(op.settings.brush));
+    assert.ok(op.settings.size >= 14 && op.settings.size <= 22, `size ${op.settings.size}`);
+    assert.ok(INKS.get(op.userId).includes(op.settings.color), `${op.userId} paints in its own inks`);
+    for (const point of op.points) {
+      assert.ok(point.x >= 0 && point.x <= PAGE_W && point.y >= 0 && point.y <= PAGE_H);
+      assert.deepEqual(Object.keys(point).sort(), ["pressure", "x", "y"]);
+    }
+  }
+}
+
+function mostOpenAtOnce(world, room) {
+  const open = new Set();
+  let most = 0;
+  for (const entry of world.stored) {
+    if (entry.room !== room.code || !String(entry.op.userId).startsWith("bot:")) continue;
+    if (entry.op.end) open.delete(entry.op.strokeId);
+    else open.add(entry.op.strokeId);
+    most = Math.max(most, open.size);
+  }
+  return most;
+}
+
+test("doodle: one person and the toggle on gives a roster of three labelled bots that take turns", () => {
+  const world = makeWorld();
+  const room = doodleRoom(world, "DOOD01");
+  const [user] = room.users.values();
+  const usersBefore = [...room.users.entries()];
+
+  // The bots are in the roster from the first moment, and the joiner is told.
+  assert.equal(room.bots.size, 3);
+  const told = user.ws.sent.at(-1);
+  assert.equal(told.type, "bots_state");
+  assert.equal(told.doodle, true);
+  assert.equal(told.bots.length, 3);
+  for (const bot of told.bots) {
+    assert.match(bot.name, / the bot$/);
+    assert.match(bot.id, /^bot:(pip|fern|momo|zed)$/);
+    assert.equal(bot.role, "doodle");
+    assert.match(bot.color, /^#[0-9a-f]{6}$/);
+  }
+  assert.equal(room.users.size, 1, "bots are never in room.users");
+
+  // The first doodle comes five to ten seconds later, not before.
+  const start = world.time;
+  world.run(4800);
+  assert.equal(world.botOps(room).length, 0);
+  assert.equal(world.run(5400, () => world.botOps(room).length > 0), true);
+  assert.ok(world.time - start <= 10_200, `first doodle after ${world.time - start} ms`);
+
+  // Five minutes on, every bot has drawn, one stroke at a time.
+  world.run(300_000);
+  world.run(30_000, () => room.botRun.jobs.length === 0);
+  const ops = world.botOps(room);
+  assert.equal(new Set(ops.map((op) => op.userId)).size, 3, "all three bots drew");
+  assertBotOpsLookRight(ops);
+  assertEveryBotStrokeClosed(ops);
+  assert.equal(mostOpenAtOnce(world, room), 1, "never more than one open bot stroke");
+  assertHistoryInOpIdOrder(room);
+  assert.ok(strokesOf(ops).size >= 8, `${strokesOf(ops).size} strokes in five minutes`);
+
+  // A labelled cursor came with the strokes.
+  const cursors = world.of(room, "cursor");
+  assert.ok(cursors.some((cursor) => cursor.drawing === true));
+  for (const cursor of cursors) {
+    assert.match(cursor.name, / the bot$/);
+    assert.ok(cursor.x >= 0 && cursor.x <= 1 && cursor.y >= 0 && cursor.y <= 1);
+  }
+  // Nothing a head count or the lobby reads was touched.
+  assert.equal(room.lastActivity, 123456);
+  assert.deepEqual([...room.users.entries()], usersBefore);
+  assert.equal(botOpsIn(room), ops.length);
+  assert.equal(peopleOpCount(room), 0);
+  assert.equal(world.logs.length, 0);
+});
+
+test("doodle: how many bots depends on how many people, and two tabs are one person", () => {
+  const world = makeWorld();
+  const room = doodleRoom(world, "DOOD02");
+  assert.equal(room.bots.size, 3);
+  const second = world.join(room);
+  world.engine.onJoin(room, second);
+  assert.equal(room.bots.size, 2, "two people: two bots");
+  // A second tab of the same browser is not a third person.
+  const tab = world.join(room);
+  tab.deviceKey = "same-browser";
+  second.deviceKey = "same-browser";
+  world.engine.onJoin(room, tab);
+  assert.equal(room.bots.size, 2);
+  const third = world.join(room);
+  world.engine.onJoin(room, third);
+  assert.equal(room.bots.size, 1, "three or more: one bot");
+  world.leave(room, third);
+  world.leave(room, tab);
+  world.leave(room, second);
+  world.tick();
+  assert.equal(room.bots.size, 3, "the bots come back when the room empties out again");
+  assert.deepEqual(lastState(world, room).bots.map((bot) => bot.id).sort(), rosterOf(room));
+
+  // A room always meets the same bots first.
+  const again = doodleRoom(makeWorld({ seed: 99 }), "DOOD02", {}, 3);
+  assert.deepEqual(rosterOf(again).length, 1);
+  const alone = doodleRoom(makeWorld({ seed: 5 }), "DOOD02", {}, 3);
+  assert.deepEqual(rosterOf(alone), rosterOf(again));
+
+  // Featured public rooms, only while the admin switch is on: two bots with
+  // one or two people, one with three to five, none with six or more.
+  const pub = makeWorld();
+  const main = pub.room("MAIN", { audience: "kid_safe" }, 1);
+  const [visitor] = main.users.values();
+  pub.engine.onJoin(main, visitor);
+  assert.equal(main.bots.size, 0, "the switch is off by default");
+  assert.equal(main.botRun, undefined);
+  pub.settings.publicRoomBots = true;
+  pub.engine.onJoin(main, visitor);
+  assert.equal(main.bots.size, 2);
+  for (const expected of [2, 1, 1, 1, 0, 0]) {
+    pub.engine.onJoin(main, pub.join(main));
+    pub.tick();
+    assert.equal(main.bots.size, expected, `${main.users.size} people`);
+  }
+  assert.deepEqual([lastState(pub, main).doodle, lastState(pub, main).resting, lastState(pub, main).bots.length], [true, false, 0]);
+  // A public room somebody made is never a doodle room, switch or no switch.
+  const made = pub.room("MYROOM", { audience: "kid_safe" }, 1);
+  pub.engine.onJoin(made, [...made.users.values()][0]);
+  assert.equal(made.bots.size, 0);
+  assert.equal(made.botRun, undefined);
+});
+
+test("doodle: a bot's first doodle and the gap between its doodles keep to the table", () => {
+  for (const [label, firstMs, gapMs, build] of [
+    ["private", [5000, 10_000], [35_000, 80_000], (world) => doodleRoom(world, "DOOD03", {}, 3)],
+    ["public", [8000, 15_000], [45_000, 100_000], (world) => {
+      world.settings.publicRoomBots = true;
+      const room = world.room("DOODLE", { audience: "kid_safe" }, 3);
+      for (const user of room.users.values()) world.engine.onJoin(room, user);
+      return room;
+    }],
+  ]) {
+    const world = makeWorld({ seed: 21 });
+    const room = build(world);
+    assert.equal(room.bots.size, 1, label);
+    const start = world.time;
+    // When each doodle began and ended (a doodle is one job of the one bot).
+    const begun = [];
+    const ended = [];
+    let drawing = false;
+    world.run(600_000, () => {
+      const busy = room.botRun.jobs.length > 0;
+      if (busy && !drawing) begun.push(world.time);
+      if (!busy && drawing) ended.push(world.time);
+      drawing = busy;
+      return false;
+    });
+    assert.ok(begun.length >= 4, `${label}: ${begun.length} doodles in ten minutes`);
+    assert.ok(begun[0] - start >= firstMs[0] && begun[0] - start <= firstMs[1] + 200, `${label}: first after ${begun[0] - start} ms`);
+    for (let i = 1; i < begun.length; i += 1) {
+      const gap = begun[i] - ended[i - 1];
+      assert.ok(gap >= gapMs[0] - 200 && gap <= gapMs[1] + 200, `${label}: a gap of ${gap} ms`);
+    }
+  }
+});
+
+test("doodle: a person arriving makes one of the bots draw soon", () => {
+  const world = makeWorld({ seed: 3 });
+  const room = doodleRoom(world, "DOOD04", {}, 3);
+  world.run(60_000, () => world.botOps(room).length > 0);
+  world.run(60_000, () => room.botRun.jobs.length === 0);
+  const drawn = world.botOps(room).length;
+  world.run(1000);
+  const arrived = world.time;
+  world.engine.onJoin(room, world.join(room));
+  assert.equal(world.run(13_000, () => world.botOps(room).length > drawn), true, "a doodle within moments of the join");
+  assert.ok(world.time - arrived >= 4800);
+});
+
+test("doodle: never over paint. Ten minutes beside marker, paint, oil and glow strokes", () => {
+  const world = makeWorld({ seed: 11 });
+  const room = world.room("DOOD05", { botPrefs: { ...DOODLE_ON } });
+  const [user] = room.users.values();
+  // A block of people's art in the middle of the page, drawn before the bots wake.
+  const oil = { brush: "oil", color: "#aa3322", size: 60, opacity: 1, variation: 0, seed: 4, v: 2 };
+  const glow = { brush: "glow", color: "#33ccff", size: 40, opacity: 1, variation: 0.3 };
+  const people = [
+    personStroke("m1", line(1500, 900, 2300, 900), PERSON_SETTINGS),
+    personStroke("m2", line(1500, 900, 1500, 1500), PERSON_SETTINGS),
+    personStroke("p1", line(1700, 1100, 2200, 1400), brushSettings("paint", "#228833", 40, 9)),
+    personStroke("o1", line(2400, 1000, 2400, 1600), oil),
+    personStroke("g1", line(1600, 1650, 2300, 1650), glow),
+    personStroke("m3", line(900, 500, 1100, 700), PERSON_SETTINGS),
+    personStroke("m4", line(3000, 1900, 3100, 2100), PERSON_SETTINGS),
+  ].map((raw) => world.personOp(room, user, raw));
+  world.engine.onJoin(room, user);
+  world.run(600_000);
+  world.run(30_000, () => room.botRun.jobs.length === 0);
+  const ops = world.botOps(room);
+  assert.ok(strokesOf(ops).size >= 15, `${strokesOf(ops).size} bot strokes in ten minutes`);
+  let closest = Infinity;
+  for (const op of ops) {
+    const reach = paintRadius(op.settings);
+    for (const point of op.points) {
+      for (const person of people) {
+        const need = reach + paintRadius(person.settings);
+        for (const other of person.points) {
+          const gap = Math.hypot(point.x - other.x, point.y - other.y) - need;
+          closest = Math.min(closest, gap);
+        }
+      }
+    }
+  }
+  assert.ok(closest >= 0, `a bot point came ${(-closest).toFixed(1)} px inside a person's brush`);
+  // The ring: a doodle keeps a clear 50 px beyond even that.
+  assert.ok(closest >= 25, `the closest a bot's brush came to a person's was ${closest.toFixed(1)} px`);
+  // Bots do not paint over each other's doodles either: no two strokes of
+  // different doodles come within their two radii.
+  const strokes = [...strokesOf(ops).values()].map((list) => ({
+    userId: list[0].userId,
+    reach: paintRadius(list[0].settings),
+    points: list.flatMap((op) => op.points),
+    opId: list[0].opId,
+  }));
+  for (let a = 0; a < strokes.length; a += 1) {
+    for (let b = a + 1; b < strokes.length; b += 1) {
+      // Strokes of one doodle are neighbours in the history; the templates keep those apart themselves.
+      if (strokes[a].userId === strokes[b].userId && Math.abs(strokes[a].opId - strokes[b].opId) < 60) continue;
+      const need = strokes[a].reach + strokes[b].reach;
+      for (const p of strokes[a].points) {
+        for (const q of strokes[b].points) {
+          assert.ok(Math.hypot(p.x - q.x, p.y - q.y) >= need, "two doodles overlap");
+        }
+      }
+    }
+  }
+});
+
+test("doodle: bots keep 320 px from where a person painted in the last twelve seconds", () => {
+  const world = makeWorld({ seed: 17 });
+  const room = doodleRoom(world, "DOOD06");
+  const [user] = room.users.values();
+  // On an empty page the bots would go for the middle. Somebody keeps dabbing there.
+  let dabs = 0;
+  world.run(240_000, () => {
+    if (world.time % 4000 === 0) {
+      dabs += 1;
+      world.personOp(room, user, personStroke(`dab${dabs}`, [{ x: 1990, y: 1250, pressure: 0.5 }, { x: 2010, y: 1250, pressure: 0.5 }]));
+    }
+    return false;
+  });
+  const ops = world.botOps(room);
+  assert.ok(strokesOf(ops).size >= 4, "the bots still doodled, elsewhere");
+  for (const op of ops) {
+    for (const point of op.points) {
+      assert.ok(Math.max(Math.abs(point.x - 2010), Math.abs(point.y - 1250)) >= 320, `a bot point at ${point.x},${point.y}`);
+    }
+  }
+});
+
+test("doodle budgets: the bot-op cap, the per-minute rate and the history threshold each stop new doodles", async (t) => {
+  const botOp = (i) => ({ kind: "draw", strokeId: `old${i}`, points: [{ x: 120, y: 120, pressure: 0.5 }, { x: 140, y: 140, pressure: 0.5 }], settings: brushSettings("marker", "#e7472d", 14, i), layerId: "L0", end: true, userId: "bot:pip", opId: i + 1 });
+  const personOp = (i) => ({ kind: "draw", strokeId: `ps${i}`, points: [{ x: 3800, y: 2300, pressure: 0.5 }, { x: 3820, y: 2320, pressure: 0.5 }], settings: PERSON_SETTINGS, layerId: "L0", end: true, userId: "uold", opId: i + 1 });
+
+  await t.test("the room's history holds at most 1,200 bot ops (400 in a public room)", () => {
+    for (const [audience, code, cap] of [["friends", "BUDG01", 1200], ["kid_safe", "MAIN", 400]]) {
+      const world = makeWorld({ seed: 31 });
+      world.settings.publicRoomBots = true;
+      const room = world.room(code, { audience, botPrefs: { ...DOODLE_ON } });
+      room.history = Array.from({ length: cap - 110 }, (_, i) => botOp(i));
+      room.opSeq = cap - 110;
+      const [user] = room.users.values();
+      world.engine.onJoin(room, user);
+      assert.ok(room.bots.size > 0);
+      world.run(1_500_000, () => room.bots.size === 0);
+      assert.equal(room.bots.size, 0, "the bots left when their budget was used up");
+      const held = botOpsIn(room);
+      assert.ok(held > cap - 110, "they doodled while there was budget");
+      assert.ok(held <= cap, `${held} bot ops, cap ${cap}`);
+      assert.deepEqual([lastState(world, room).doodle, lastState(world, room).resting, lastState(world, room).bots.length], [true, true, 0]);
+      world.run(300_000);
+      assert.equal(botOpsIn(room), held, "and nothing more was added");
+      assert.equal(room.botRun, undefined, "a room with nothing to do is not kept active");
+      // A cleared canvas gives the budget back.
+      room.history = [];
+      world.run(120_000, () => world.botOps(room).some((op) => op.opId > room.opSeq - 5 && room.history.includes(op)));
+      assert.ok(room.bots.size > 0);
+      assert.ok(botOpsIn(room) > 0);
+    }
+  });
+
+  await t.test("no doodle starts once the last minute holds 90 bot ops (45 in a public room)", () => {
+    for (const [audience, code, perMinute] of [["friends", "BUDG02", 90], ["kid_safe", "DOODLE", 45]]) {
+      const world = makeWorld({ seed: 33 });
+      world.settings.publicRoomBots = true;
+      const room = world.room(code, { audience, botPrefs: { ...DOODLE_ON } });
+      world.engine.onJoin(room, [...room.users.values()][0]);
+      // As if the bots had just stored that many ops.
+      for (let i = 0; i < perMinute - 3; i += 1) room.botRun.rate.push(world.time);
+      const filledAt = world.time;
+      world.run(58_000);
+      assert.equal(world.botOps(room).length, 0, `${audience}: the minute is full`);
+      assert.equal(world.run(60_000, () => world.botOps(room).length > 0), true);
+      assert.ok(world.time - filledAt >= 60_000);
+      assert.ok(room.bots.size > 0, "the bots stayed: the rate is a pause, not a goodbye");
+      // And over any minute of ordinary doodling the rate holds.
+      world.run(600_000);
+      const times = world.stored.filter((entry) => String(entry.op.userId).startsWith("bot:")).map((entry) => entry.at);
+      for (let i = 0; i < times.length; i += 1) {
+        let inWindow = 0;
+        for (let j = i; j < times.length && times[j] - times[i] < 60_000; j += 1) inWindow += 1;
+        assert.ok(inWindow <= perMinute, `${inWindow} bot ops in one minute`);
+      }
+    }
+  });
+
+  await t.test("doodling stops when the history is 60% full (50% in a public room)", () => {
+    for (const [audience, code, lateCode, share] of [["friends", "BUDG03", "BUDG04", 0.6], ["kid_safe", "DOODLE", "MAIN", 0.5]]) {
+      const world = makeWorld({ seed: 35 });
+      world.settings.publicRoomBots = true;
+      const room = world.room(code, { audience, cap: 1000, botPrefs: { ...DOODLE_ON } });
+      room.history = Array.from({ length: 1000 * share - 30 }, (_, i) => personOp(i));
+      room.opSeq = room.history.length;
+      const [user] = room.users.values();
+      world.engine.onJoin(room, user);
+      assert.ok(room.bots.size > 0);
+      world.run(900_000, () => room.bots.size === 0);
+      assert.equal(room.bots.size, 0);
+      assert.ok(botOpsIn(room) > 0, "they doodled below the threshold");
+      // Only the doodle in flight when the line was crossed may finish above it.
+      assert.ok(room.history.length < 1000 * share + 40, `${room.history.length} ops`);
+      assert.equal(lastState(world, room).resting, true);
+      const held = room.history.length;
+      world.run(300_000);
+      assert.equal(room.history.length, held);
+      // Joining a room that is already past the line wakes nobody.
+      const late = world.room(lateCode, { audience, cap: 1000, botPrefs: { ...DOODLE_ON } });
+      late.history = Array.from({ length: 1000 * share }, (_, i) => personOp(i));
+      const [visitor] = late.users.values();
+      world.engine.onJoin(late, visitor);
+      assert.equal(late.bots.size, 0);
+      assert.equal(late.botRun, undefined);
+      assert.equal(visitor.ws.sent.at(-1).resting, true);
+    }
+  });
+});
+
+test("doodle: no free space, or a page the grid cannot read, and the bots rest", () => {
+  const world = makeWorld({ seed: 41 });
+  const full = world.room("REST01", { botPrefs: { ...DOODLE_ON } });
+  full.history = [{ kind: "shape", shape: "rect", start: { x: 0, y: 0 }, end: { x: PAGE_W, y: PAGE_H }, opts: { size: 4, color: "#000000" }, layerId: "L0", userId: "uold", opId: 1 }];
+  full.opSeq = 1;
+  world.engine.onJoin(full, [...full.users.values()][0]);
+  assert.equal(full.bots.size, 3);
+  assert.equal(lastState(world, full) === undefined || lastState(world, full).resting === false, true);
+  world.run(40_000);
+  assert.equal(world.botOps(full).length, 0);
+  assert.equal(lastState(world, full).resting, true, "bots_state says the bots are resting");
+  assert.equal(full.bots.size, 3, "they stay in the room");
+  // A cleared canvas wakes them.
+  full.history = [];
+  world.run(200_000, () => world.botOps(full).length > 0);
+  assert.ok(world.botOps(full).length > 0);
+  assert.equal(lastState(world, full).resting, false);
+
+  const blind = world.room("REST02", { botPrefs: { ...DOODLE_ON } });
+  blind.history = [{ kind: "hologram", userId: "uold", opId: 1 }];
+  blind.opSeq = 1;
+  world.engine.onJoin(blind, [...blind.users.values()][0]);
+  world.run(40_000);
+  assert.equal(world.botOps(blind).length, 0);
+  assert.equal(lastState(world, blind).resting, true);
+});
+
+test("doodle: a wipe vote in progress holds new doodles without sending the bots away", () => {
+  const world = makeWorld({ seed: 43 });
+  const room = doodleRoom(world, "WIPE01");
+  room.wipeReq = { id: 1, mode: "vote" };
+  world.run(120_000);
+  assert.equal(world.botOps(room).length, 0);
+  assert.equal(room.bots.size, 3);
+  room.wipeReq = null;
+  assert.equal(world.run(20_000, () => world.botOps(room).length > 0), true);
+});
+
+test("doodle: the bots stop the moment the last person leaves, and come back with the next one", () => {
+  const world = makeWorld({ seed: 45 });
+  const room = doodleRoom(world, "LEAVE1");
+  const [user] = room.users.values();
+  // Leave in the middle of a stroke.
+  world.run(60_000, () => {
+    const ops = world.botOps(room);
+    return ops.length > 0 && !ops.at(-1).end;
+  });
+  const open = world.botOps(room).at(-1).strokeId;
+  world.leave(room, user);
+  assert.deepEqual([world.botOps(room).at(-1).strokeId, world.botOps(room).at(-1).end, world.botOps(room).at(-1).points.length], [open, true, 0]);
+  assert.equal(room.bots.size, 0);
+  assert.equal(room.botRun, undefined);
+  assert.equal(world.engine.internals.waiting.size, 0);
+  const held = world.botOps(room).length;
+  world.run(300_000);
+  assert.equal(world.botOps(room).length, held, "an empty room gets no bot op");
+  assert.equal(world.engine.adminStatus().activeRooms, 0);
+  // The toggle is saved with the room: the next person finds the bots again.
+  const next = world.join(room);
+  world.engine.onJoin(room, next);
+  assert.equal(room.bots.size, 3);
+  assert.equal(next.ws.sent.at(-1).bots.length, 3);
+});
+
+test("the toggle: only a host of a private room turns doodle bots on or off", () => {
+  const world = makeWorld({ seed: 47 });
+  const room = world.room("TOGG01", {}, 2);
+  const [host, member] = room.users.values();
+  const denied = (user) => user.ws.sent.filter((message) => message.type === "bots_denied").at(-1);
+
+  world.engine.onMessage(room, member, { type: "bots", action: "doodle_on" });
+  assert.deepEqual(denied(member), { type: "bots_denied", action: "doodle_on", reason: "not_host" });
+  assert.equal(room.botPrefs.doodle, false);
+  assert.equal(world.sent.length, 0, "a refusal is told to the sender only");
+
+  world.engine.onMessage(room, host, { type: "bots", action: "doodle_on" });
+  assert.equal(room.botPrefs.doodle, true);
+  assert.deepEqual(world.persisted, ["TOGG01"]);
+  const on = lastState(world, room);
+  assert.deepEqual([on.doodle, on.allowed, on.bots.length], [true, true, 2]);
+  assert.equal(room.bots.size, 2);
+  // Asking again changes nothing and saves nothing; the sender still gets an answer.
+  world.engine.onMessage(room, host, { type: "bots", action: "doodle_on" });
+  assert.deepEqual(world.persisted, ["TOGG01"]);
+  assert.equal(host.ws.sent.at(-1).type, "bots_state");
+
+  world.engine.onMessage(room, member, { type: "bots", action: "doodle_off" });
+  assert.equal(denied(member).reason, "not_host");
+  assert.equal(room.botPrefs.doodle, true);
+
+  // Off: the bots close their stroke and leave.
+  world.run(60_000, () => {
+    const ops = world.botOps(room);
+    return ops.length > 0 && !ops.at(-1).end;
+  });
+  world.engine.onMessage(room, host, { type: "bots", action: "doodle_off" });
+  assert.equal(world.botOps(room).at(-1).end, true);
+  assert.equal(room.botPrefs.doodle, false);
+  assert.deepEqual(world.persisted, ["TOGG01", "TOGG01"]);
+  assert.equal(room.bots.size, 0);
+  assert.deepEqual([lastState(world, room).doodle, lastState(world, room).bots.length], [false, 0]);
+  assert.equal(world.of(room, "cursor_leave").length >= 2, true);
+  const held = world.botOps(room).length;
+  world.run(120_000);
+  assert.equal(world.botOps(room).length, held);
+  assertEveryBotStrokeClosed(world.botOps(room));
+
+  // Rooms bots never enter, and a public room, refuse the toggle.
+  for (const [extra, reason] of [[{ locked: true }, "locked"], [{ sheetId: "sheet_9" }, "room_kind"], [{ symmetry: { mode: "mirror", copies: 2 } }, "room_kind"]]) {
+    const other = world.room(`T${code36()}`, extra);
+    const [owner] = other.users.values();
+    world.engine.onMessage(other, owner, { type: "bots", action: "doodle_on" });
+    assert.equal(denied(owner).reason, reason);
+    assert.equal(other.botPrefs.doodle, false);
+  }
+  const main = world.room("MAIN", { audience: "kid_safe" });
+  const [visitor] = main.users.values();
+  main.hostUserId = visitor.id; // even somebody who hosts a public room
+  for (const action of ["doodle_on", "doodle_off"]) {
+    world.engine.onMessage(main, visitor, { type: "bots", action });
+    assert.deepEqual(denied(visitor), { type: "bots_denied", action, reason: "not_private" });
+  }
+
+  // Off or paused: starting is refused, stopping still works.
+  world.settings.botsPaused = true;
+  const paused = world.room("TOGG02");
+  const [pausedHost] = paused.users.values();
+  world.engine.onMessage(paused, pausedHost, { type: "bots", action: "doodle_on" });
+  assert.equal(denied(pausedHost).reason, "paused");
+  world.engine.onMessage(paused, pausedHost, { type: "bots", action: "messy_start" });
+  assert.equal(denied(pausedHost).reason, "paused");
+  world.engine.onMessage(paused, pausedHost, { type: "bots", action: "doodle_off" });
+  world.engine.onMessage(paused, pausedHost, { type: "bots", action: "home" });
+  assert.equal(pausedHost.ws.sent.filter((message) => message.type === "bots_denied").length, 2);
+  world.settings.botsPaused = false;
+
+  const offWorld = makeWorld({ enabled: false });
+  const offRoom = offWorld.room("TOGG03", { botPrefs: { ...DOODLE_ON } });
+  const [offHost] = offRoom.users.values();
+  offWorld.engine.onMessage(offRoom, offHost, { type: "bots", action: "doodle_on" });
+  assert.equal(denied(offHost).reason, "off");
+  offWorld.engine.onMessage(offRoom, offHost, { type: "bots", action: "home" });
+  assert.equal(offRoom.botPrefs.doodle, false, "home still switches the toggle off");
+  assert.equal(offHost.ws.sent.filter((message) => message.type === "bots_denied").length, 1);
+});
+
+test("home: a host sends every bot home; any member of a private room may send the doodle bots home", () => {
+  const world = makeWorld({ seed: 49 });
+  const room = doodleRoom(world, "HOME01", {}, 2);
+  const [host, member] = room.users.values();
+  world.run(60_000, () => {
+    const ops = world.botOps(room);
+    return ops.length > 0 && !ops.at(-1).end;
+  });
+  const persisted = world.persisted.length;
+  world.engine.onMessage(room, member, { type: "bots", action: "home" });
+  assert.equal(member.ws.sent.some((message) => message.type === "bots_denied"), false, "stopping a bot is not a privileged act here");
+  assert.equal(world.botOps(room).at(-1).end, true, "the open stroke was closed first");
+  assert.equal(room.bots.size, 0);
+  assert.equal(room.botPrefs.doodle, false);
+  assert.equal(world.persisted.length, persisted + 1);
+  assert.deepEqual([lastState(world, room).doodle, lastState(world, room).bots.length], [false, 0]);
+  const held = world.botOps(room).length;
+  world.run(200_000);
+  assert.equal(world.botOps(room).length, held);
+
+  // The host's home takes a painting bot along as well.
+  world.engine.onMessage(room, host, { type: "bots", action: "doodle_on" });
+  const results = [];
+  assert.equal(enqueueWhenReady(world, room, { botId: "zed", name: "Buddy", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  world.run(5000, () => world.botOps(room).some((op) => op.userId === "bot:zed"));
+  assert.equal(results.length, 0, "the painting is under way");
+  assert.ok(room.bots.size >= 2);
+  world.engine.onMessage(room, host, { type: "bots", action: "home" });
+  world.tick();
+  assert.equal(room.bots.size, 0);
+  assert.equal(room.botRun, undefined);
+  assert.equal(room.botPrefs.doodle, false);
+  assert.deepEqual([results.length, results[0].status, results[0].reason], [1, "canceled", "home"]);
+  assertEveryBotStrokeClosed(world.botOps(room));
+
+  // In a public room only a host may; there the room is left alone for half an hour.
+  world.settings.publicRoomBots = true;
+  const main = world.room("MAIN", { audience: "kid_safe" }, 2);
+  const [first, second] = main.users.values();
+  world.engine.onJoin(main, first);
+  assert.equal(main.bots.size, 2);
+  world.engine.onMessage(main, second, { type: "bots", action: "home" });
+  assert.deepEqual(second.ws.sent.filter((message) => message.type === "bots_denied").at(-1), { type: "bots_denied", action: "home", reason: "not_host" });
+  assert.equal(main.bots.size, 2);
+  assert.equal(world.engine.sendHome(main, "a moderator"), true);
+  assert.equal(main.bots.size, 0);
+  assert.deepEqual([lastState(world, main).doodle, lastState(world, main).resting, lastState(world, main).bots.length], [true, true, 0]);
+  world.run(29 * 60_000);
+  assert.equal(main.bots.size, 0, "29 minutes later the bots are still away");
+  world.run(2 * 60_000);
+  assert.equal(main.bots.size, 2, "after half an hour they are back");
+  assert.equal(lastState(world, main).resting, false);
+});
+
+test("rest: after a moderation event the bots leave for ten minutes, and no painting is accepted", () => {
+  const world = makeWorld({ seed: 51 });
+  const room = doodleRoom(world, "QUIET1");
+  world.run(60_000, () => {
+    const ops = world.botOps(room);
+    return ops.length > 0 && !ops.at(-1).end;
+  });
+  const at = world.time;
+  world.engine.rest(room, "flag");
+  assert.equal(world.botOps(room).at(-1).end, true);
+  assert.equal(room.bots.size, 0);
+  assert.equal(room.botRun, undefined);
+  assert.equal(room.botPrefs.doodle, true, "the host's toggle is not touched");
+  assert.deepEqual([lastState(world, room).doodle, lastState(world, room).resting, lastState(world, room).bots.length], [true, true, 0]);
+  assert.equal(world.engine.enqueueBotPainting(room, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA }).reason, "paused");
+  const held = world.botOps(room).length;
+  world.run(9 * 60_000);
+  assert.equal(world.botOps(room).length, held);
+  assert.equal(room.bots.size, 0);
+  world.run(70_000);
+  assert.equal(room.bots.size, 3, `back ${Math.round((world.time - at) / 1000)} s later`);
+  assert.equal(lastState(world, room).resting, false);
+  assertEveryBotStrokeClosed(world.botOps(room).filter((op) => op.opId <= held));
+
+  // A room with no bots and no toggle hears nothing; the quiet period still holds there.
+  const plain = world.room("QUIET2");
+  world.engine.rest(plain, "flag");
+  assert.equal(world.of(plain, "bots_state").length, 0);
+  assert.equal(world.engine.enqueueBotPainting(plain, { botId: "pip", strokes: [{ ...MARKER, points: line(1100, 700, 1300, 700) }], area: AREA }).reason, "paused");
+  // Turning the toggle on in a quiet period: saved, but the bots wait it out.
+  const [plainHost] = plain.users.values();
+  world.engine.onMessage(plain, plainHost, { type: "bots", action: "doodle_on" });
+  assert.equal(plain.botPrefs.doodle, true);
+  assert.equal(plain.bots.size, 0);
+  assert.equal(lastState(world, plain).resting, true);
+  world.run(11 * 60_000);
+  assert.equal(plain.bots.size, 3);
+});
+
+test("an error in a doodle room does not bring the bots straight back", () => {
+  const world = makeWorld({ seed: 53 });
+  const room = doodleRoom(world, "ERR004");
+  world.failAppendFor = "ERR004";
+  world.run(60_000, () => world.logs.length > 0);
+  world.failAppendFor = null;
+  assert.equal(world.logs.length, 1);
+  assert.equal(room.bots.size, 0);
+  world.run(5 * 60_000);
+  assert.equal(world.logs.length, 1, "no error loop");
+  assert.equal(room.bots.size, 0);
+  world.run(6 * 60_000);
+  assert.equal(room.bots.size, 3, "ten minutes later doodle mode is back");
+});
+
+test("a doodle bot lent to a painting goes back to doodling, and leaves with the toggle", () => {
+  const world = makeWorld({ seed: 55 });
+  const room = doodleRoom(world, "LEND01");
+  const [host] = room.users.values();
+  const lent = [...room.bots.values()][0];
+  const results = [];
+  assert.equal(enqueueWhenReady(world, room, { botId: lent.charId, name: "Buddy", strokes: [{ ...MARKER, points: line(1050, 650, 1550, 1150) }], area: AREA, onDone: (result) => results.push(result) }).ok, true);
+  assert.deepEqual([lent.role, lent.name], ["painter", "Buddy the bot"]);
+  assert.equal(room.bots.size, 3);
+  // The toggle goes off while it paints: the other two leave, the painter finishes.
+  world.engine.onMessage(room, host, { type: "bots", action: "doodle_off" });
+  assert.deepEqual(rosterOf(room), [lent.id]);
+  world.run(60_000, () => results.length > 0);
+  assert.equal(results[0].status, "done");
+  world.run(1000);
+  assert.equal(room.bots.size, 0, "handed back as a doodle bot, it leaves at once: doodle is off");
+  assertEveryBotStrokeClosed(world.botOps(room));
 });

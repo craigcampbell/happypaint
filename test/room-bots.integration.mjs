@@ -4,182 +4,21 @@
 //
 // Every server here runs on a port the OS hands out, with its own scratch
 // DATA_DIR, no accounts unless a test starts the mock account service, and
-// every paid or outside service switched off. Never point this at a live site.
+// every paid or outside service switched off (test/harness/botsServer.mjs).
+// Never point this at a live site.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { WebSocketServer } from "ws";
 
+import { paintRadius } from "../server/botCanvas.js";
+import { brushSettings } from "../server/botDoodles.js";
+import {
+  adminFetch, freshCode, joinRoom, readRoomHistory, readRoomMeta, rename, roster, scratchDataDir, sleep,
+  startServer, storedOp, writeRoomFiles,
+} from "./harness/botsServer.mjs";
 import { SimClient } from "./harness/client.mjs";
 import { startMockPocketbase } from "./harness/mockPocketbase.mjs";
-
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-function freePort() {
-  return new Promise((resolvePort, reject) => {
-    const probe = createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const { port } = probe.address();
-      probe.close(() => resolvePort(port));
-    });
-  });
-}
-
-// A scratch data folder under the OS temp folder, never anywhere else.
-function scratchDataDir() {
-  const dataDir = mkdtempSync(join(tmpdir(), "drawesome-room-bots-"));
-  assert.equal(resolve(dataDir).startsWith(resolve(tmpdir())), true);
-  return dataDir;
-}
-
-// Start server.js for one test. `extraEnv` is laid over the safe defaults.
-// `options.dataDir` reuses a scratch folder (a restart, or room files a test
-// wrote by hand); stop({ keep: true }) leaves it in place for the next start.
-async function startServer(extraEnv = {}, options = {}) {
-  const dataDir = options.dataDir || scratchDataDir();
-  assert.equal(resolve(dataDir).startsWith(resolve(tmpdir())), true);
-  const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      PORT: String(port),
-      HOST: "127.0.0.1",
-      DATA_DIR: dataDir,
-      NODE_ENV: "test",
-      ADMIN_KEY: "room-bots-test-key",
-      PB_URL: "",
-      POCKETBASE_URL: "",
-      AUTO_CLOSE: "off",
-      STRIPE_CHECKOUT_ENABLED: "false",
-      STRIPE_SECRET_KEY: "",
-      AI_COLORING_ENABLED: "false",
-      OPENROUTER_API_KEY: "",
-      BOT_TICK_MS: "20",
-      BOT_PACE: "25",
-      MESSY_COUNTDOWN_MS: "150",
-      MESSY_ROUND_MS: "2500",
-      MESSY_RESULT_MS: "600",
-      ...extraEnv,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let output = "";
-  child.stdout.on("data", (chunk) => { output += chunk; });
-  child.stderr.on("data", (chunk) => { output += chunk; });
-  const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 15_000;
-  let healthy = false;
-  while (Date.now() < deadline && child.exitCode == null) {
-    try {
-      const response = await fetch(`${base}/healthz`, { cache: "no-store" });
-      if (response.ok) { healthy = true; break; }
-    } catch {
-      // Still starting.
-    }
-    await new Promise((wait) => setTimeout(wait, 80));
-  }
-  const stop = async ({ keep = false } = {}) => {
-    if (child.exitCode == null && child.signalCode == null) {
-      child.kill("SIGTERM");
-      await new Promise((done) => {
-        child.once("exit", done);
-        setTimeout(done, 9000);
-      });
-    }
-    if (!keep) rmSync(dataDir, { recursive: true, force: true });
-    return child.exitCode;
-  };
-  if (!healthy) {
-    await stop();
-    throw new Error(`test server did not become healthy:\n${output.slice(-2000)}`);
-  }
-  return { base, wsBase: `ws://127.0.0.1:${port}`, dataDir, child, stop, output: () => output };
-}
-
-let codeSeed = 0;
-function freshCode(prefix = "BT") {
-  codeSeed += 1;
-  return `${prefix}${Date.now().toString(36).slice(-4)}${codeSeed}`.toUpperCase().slice(0, 12);
-}
-
-// A stored draw op as server.js writes it.
-function storedOp(opId, userId, strokeId, extra = {}) {
-  return {
-    kind: "draw",
-    strokeId,
-    points: [{ x: 400 + opId * 9, y: 300, pressure: 0.5 }, { x: 420 + opId * 9, y: 320, pressure: 0.5 }],
-    settings: { brush: "marker", color: "#123456", size: 12, opacity: 1, variation: 0, seed: opId },
-    layerId: "L0",
-    end: true,
-    userId,
-    opId,
-    ...extra,
-  };
-}
-
-// Write a room's three files the way a previous run of the server left them.
-function writeRoomFiles(dataDir, code, { meta = {}, base = [], log = [] }) {
-  const dir = join(dataDir, ".rooms");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${code}.json`), JSON.stringify({ savedAt: Date.now(), createdAt: Date.now() - 60_000, ...meta }));
-  writeFileSync(join(dir, `${code}.history.json`), JSON.stringify({ history: base }));
-  writeFileSync(join(dir, `${code}.ops.jsonl`), log.map((op) => `${JSON.stringify(op)}\n`).join(""));
-}
-
-function readRoomMeta(dataDir, code) {
-  return JSON.parse(readFileSync(join(dataDir, ".rooms", `${code}.json`), "utf8"));
-}
-
-// A room's stored history: the base file plus the ops appended since.
-function readRoomHistory(dataDir, code) {
-  const dir = join(dataDir, ".rooms");
-  let history = existsSync(join(dir, `${code}.history.json`))
-    ? JSON.parse(readFileSync(join(dir, `${code}.history.json`), "utf8")).history
-    : [];
-  let last = history.length ? history[history.length - 1].opId : 0;
-  if (existsSync(join(dir, `${code}.ops.jsonl`))) {
-    history = history.slice();
-    for (const line of readFileSync(join(dir, `${code}.ops.jsonl`), "utf8").split("\n").filter(Boolean)) {
-      const op = JSON.parse(line);
-      if (op.opId > last) { history.push(op); last = op.opId; }
-    }
-  }
-  return history;
-}
-
-async function joinRoom(server, clients, room, opts = {}) {
-  const client = new SimClient(server.wsBase, { room, ...opts });
-  clients.push(client);
-  await client.connect();
-  await client.waitFor((message) => message.type === "history", { timeoutMs: 8000, label: `history of ${room}` });
-  return client;
-}
-
-// The newest roster a client holds.
-function roster(client) {
-  return client.last("userList")?.users || [];
-}
-
-// Send a rename and wait for the roster broadcast that always follows it.
-async function rename(client, name) {
-  const seen = client.all("userList").length;
-  const rejectedBefore = client.all("rename_rejected").length;
-  client.send({ type: "rename", name });
-  await client.waitFor(() => client.all("userList").length > seen, { label: `roster after rename to ${name}` });
-  return {
-    rejected: client.all("rename_rejected").length > rejectedBefore,
-    reason: client.last("rename_rejected")?.reason || null,
-    name: roster(client).find((entry) => entry.id === client.connected.userId)?.name,
-  };
-}
 
 test("10. Names: a person cannot take a paint bot's name", async () => {
   const server = await startServer();
@@ -382,12 +221,437 @@ test("Public numbers and the saved op count are people's ops, never a paint bot'
   }
 });
 
-// ---- The engine behind a real server (work-breakdown step 5) ----------------
-// No wire action can start a bot yet (doodle mode and the game arrive in later
-// steps), so these cover what a client can already see: the bots_state
-// message, the `state` action, and a clean shutdown with the ticker running.
+// ---- The engine behind a real server -------------------------------------------
 
-const sleep = (ms) => new Promise((wait) => setTimeout(wait, ms));
+const isBotOp = (op) => String(op.userId).startsWith("bot:");
+const botOpsOf = (client) => client.all("op").map((message) => message.op).filter(isBotOp);
+
+// A person's stroke as the web client sends it (a v3 marker with its dab).
+function personOp(strokeId, points, seed = 1) {
+  return { kind: "draw", strokeId, end: true, points, settings: brushSettings("marker", "#225577", 12, seed) };
+}
+
+// A waitFor test that only looks at messages arriving from now on (waitFor
+// itself starts with everything the client ever received).
+function fromNow(client, test) {
+  const from = client.messages.length;
+  return (message) => test(message) && client.messages.indexOf(message) >= from;
+}
+
+// The next bots_state a client receives that passes `test`.
+function nextBotsState(client, test, label) {
+  return client.waitFor(fromNow(client, (message) => message.type === "bots_state" && test(message)), { timeoutMs: 6000, label });
+}
+
+// Turn doodle bots on and wait until the room is told they are here.
+async function doodleOn(host) {
+  const told = nextBotsState(host, (message) => message.doodle === true && message.bots.length > 0, "bots_state with bots");
+  host.sendBots("doodle_on");
+  return told;
+}
+
+function distanceToSegment(point, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const span = dx * dx + dy * dy;
+  const t = span === 0 ? 0 : Math.min(1, Math.max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / span));
+  return Math.hypot(point.x - a.x - dx * t, point.y - a.y - dy * t);
+}
+
+// Every bot stroke in a list of ops is closed by exactly one end op, its last.
+function assertBotStrokesClosed(ops, label) {
+  const strokes = new Map();
+  for (const op of ops.filter(isBotOp)) {
+    if (!strokes.has(op.strokeId)) strokes.set(op.strokeId, []);
+    strokes.get(op.strokeId).push(op);
+  }
+  for (const [strokeId, list] of strokes) {
+    assert.equal(list.filter((op) => op.end === true).length, 1, `${label}: ${strokeId} has one end op`);
+    assert.equal(list.at(-1).end, true, `${label}: ${strokeId} ends with it`);
+  }
+  return strokes.size;
+}
+
+test("1, 2. Toggle and not people: a guest host turns doodle bots on; they draw, labelled, and are never counted", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    assert.equal(host.connected.isHost, true);
+    const state = await doodleOn(host);
+    assert.equal(state.allowed, true);
+    assert.ok(state.bots.length >= 1 && state.bots.length <= 3);
+    assert.equal(state.bots.length, 3, "one person: three bots");
+    for (const bot of state.bots) {
+      assert.match(bot.name, / the bot$/);
+      assert.match(bot.id, /^bot:/);
+      assert.equal(bot.role, "doodle");
+    }
+
+    // Let them draw for a while: several strokes, each closed.
+    await host.waitFor(() => botOpsOf(host).filter((op) => op.end).length >= 6, { timeoutMs: 15_000, label: "six finished bot strokes" });
+    const off = nextBotsState(host, (message) => message.doodle === false && message.bots.length === 0, "bots gone");
+    host.sendBots("doodle_off");
+    await off;
+    await sleep(150);
+    const ops = botOpsOf(host);
+    const names = new Map(state.bots.map((bot) => [bot.id, bot.name]));
+    for (const op of ops) {
+      assert.ok(names.has(op.userId), `${op.userId} is one of the room's bots`);
+      assert.equal(op.kind, "draw");
+      assert.equal(Number.isInteger(op.settings.seed), true);
+      assert.equal(op.settings.v, 3);
+      assert.equal(typeof op.settings.dab, "object");
+      assert.equal(typeof op.layerId, "string");
+      assert.equal(Number.isInteger(op.opId), true);
+      for (const point of op.points) {
+        assert.ok(point.x >= 0 && point.x <= 4000 && point.y >= 0 && point.y <= 2500, "inside the page");
+      }
+    }
+    assert.ok(assertBotStrokesClosed(ops, "relayed") >= 6);
+    // A labelled cursor came with the strokes of every bot that drew.
+    for (const userId of new Set(ops.map((op) => op.userId))) {
+      const cursors = host.all("cursor").filter((cursor) => cursor.userId === userId && cursor.drawing === true);
+      assert.ok(cursors.length > 0, `a cursor for ${userId}`);
+      assert.equal(cursors[0].name, names.get(userId));
+    }
+    assert.equal(host.all("cursor_leave").filter((message) => names.has(message.userId)).length >= 3, true);
+
+    // 2. Not people. (Asked while the bots were in the room: every roster the host got.)
+    for (const message of host.all("userList")) {
+      assert.equal(message.users.length, 1);
+      assert.equal(message.users.some((user) => String(user.id).startsWith("bot:")), false);
+    }
+    assert.equal(host.all("userJoined").length, 0, "a bot arriving is not a person joining");
+    assert.equal(host.all("system").length, 0, "and nothing is said in chat");
+    assert.equal(host.all("chat").length, 0);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("2. Not people: while bots draw, the head counts and the lobby know one person and no room", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    await doodleOn(host);
+    await host.waitFor(() => botOpsOf(host).length >= 3, { timeoutMs: 15_000, label: "bot ops" });
+    const health = await (await fetch(`${server.base}/healthz`, { cache: "no-store" })).json();
+    assert.equal(health.online.painting, 1);
+    assert.equal(roster(host).length, 1);
+    const lobby = await (await fetch(`${server.base}/api/rooms/public`, { cache: "no-store" })).json();
+    assert.equal(lobby.rooms.some((room) => room.code === host.room), false, "a private room is not in the lobby");
+    assert.equal(JSON.stringify(lobby).includes("the bot"), false);
+    assert.ok(botOpsOf(host).length >= 3, "bots were drawing while all of that was asked");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("3. Never over paint: every bot point keeps clear of every stroke a person drew", async () => {
+  const dataDir = scratchDataDir();
+  const code = "NOPAINT";
+  // Art from an earlier visit (so the bots may come as near as the grid lets
+  // them): marker, paint, a wide oil stroke and a glow line.
+  const stroke = (opId, strokeId, from, to, settings) => {
+    const points = [];
+    for (let i = 0; i <= 20; i += 1) points.push({ x: from.x + ((to.x - from.x) * i) / 20, y: from.y + ((to.y - from.y) * i) / 20, pressure: 0.6 });
+    return { kind: "draw", strokeId, points, settings, layerId: "L0", end: true, userId: "uold", opId };
+  };
+  const old = [
+    stroke(1, "a", { x: 1500, y: 900 }, { x: 2300, y: 900 }, brushSettings("marker", "#222222", 20, 1)),
+    stroke(2, "b", { x: 1500, y: 900 }, { x: 1500, y: 1500 }, brushSettings("paint", "#228833", 40, 2)),
+    stroke(3, "c", { x: 2400, y: 1000 }, { x: 2400, y: 1600 }, { brush: "oil", color: "#aa3322", size: 60, opacity: 1, variation: 0, seed: 3, v: 2 }),
+    stroke(4, "d", { x: 1600, y: 1650 }, { x: 2300, y: 1650 }, { brush: "glow", color: "#33ccff", size: 40, opacity: 1, variation: 0.3, seed: 4 }),
+  ];
+  writeRoomFiles(dataDir, code, { meta: { audience: "friends", listed: false, botPrefs: { doodle: true } }, base: old });
+  const server = await startServer({}, { dataDir });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, code, { name: "host" });
+    const stored = host.last("history").ops;
+    assert.equal(stored.length, 4);
+    // ... and one stroke the host draws now.
+    const fresh = personOp("now", [{ x: 2700, y: 700, pressure: 0.6 }, { x: 2900, y: 800, pressure: 0.6 }]);
+    host.sendOp(fresh);
+    const state = await host.waitFor((message) => message.type === "bots_state" && message.bots.length > 0, { label: "the saved toggle wakes the bots" });
+    assert.equal(state.doodle, true);
+    await host.waitFor(() => botOpsOf(host).filter((op) => op.end).length >= 12, { timeoutMs: 25_000, label: "twelve finished bot strokes" });
+    const people = [...stored, { ...fresh }];
+    let closest = Infinity;
+    for (const op of botOpsOf(host)) {
+      const reach = paintRadius(op.settings);
+      for (const point of op.points) {
+        for (const person of people) {
+          const need = reach + paintRadius(person.settings);
+          for (let i = 1; i < person.points.length; i += 1) {
+            closest = Math.min(closest, distanceToSegment(point, person.points[i - 1], person.points[i]) - need);
+          }
+        }
+      }
+    }
+    assert.ok(closest >= 0, `a bot point came ${(-closest).toFixed(1)} px inside a person's brush`);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("4. Yielding, and its order: a bot's stroke is finished before the person's op that reaches it", async () => {
+  // A slower pace than the other tests, so a stroke is open long enough to be drawn into.
+  const server = await startServer({ BOT_PACE: "4" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    await doodleOn(host);
+    const used = new Set();
+    let cutOpenStroke = 0;
+    for (let attempt = 0; attempt < 8 && (attempt < 2 || cutOpenStroke === 0); attempt += 1) {
+      const open = (await host.waitFor(
+        (message) => message.type === "op" && isBotOp(message.op) && !message.op.end && message.op.points.length >= 2 && !used.has(message.op.strokeId),
+        { timeoutMs: 30_000, label: "a bot stroke in progress" },
+      )).op;
+      used.add(open.strokeId);
+      // Straight through the points just received.
+      const cut = personOp(`cut-${attempt}`, [open.points[0], open.points.at(-1)].map((point) => ({ x: point.x, y: point.y, pressure: 0.7 })), attempt + 1);
+      host.sendOp(cut);
+      await member.waitFor((message) => message.type === "op" && message.op.strokeId === cut.strokeId, { label: "the host's op reaches the member" });
+      // The member receives both authors' ops, in the server's order.
+      const seen = member.all("op").map((message) => message.op);
+      const hostAt = seen.findIndex((op) => op.strokeId === cut.strokeId);
+      const endAt = seen.findIndex((op) => op.strokeId === open.strokeId && op.end === true);
+      assert.ok(endAt >= 0, "the bot's stroke was closed");
+      assert.ok(endAt < hostAt, `the bot's end op (${endAt}) comes before the host's op (${hostAt})`);
+      assert.ok(seen[endAt].opId < seen[hostAt].opId, "and has the lower op id");
+      if (seen[endAt].points.length === 0) cutOpenStroke += 1;
+      // Nothing a bot draws afterwards lies under the host's stroke.
+      await sleep(700);
+      const later = member.all("op").map((message) => message.op);
+      const reach = paintRadius(cut.settings);
+      for (const op of later.slice(later.findIndex((entry) => entry.strokeId === cut.strokeId) + 1).filter(isBotOp)) {
+        for (const point of op.points) {
+          assert.ok(distanceToSegment(point, cut.points[0], cut.points[1]) >= reach + paintRadius(op.settings), "a later bot point inside the host's stroke");
+        }
+      }
+    }
+    assert.ok(cutOpenStroke >= 1, "at least one stroke was cut while it was still open (a closing op with no points)");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("5, 6. Who may do what, and send home: a member cannot call the bots but can send them home; so can the host", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    await member.waitFor((message) => message.type === "bots_state", { label: "member's first bots_state" });
+
+    // 5. A member cannot turn the bots on.
+    member.sendBots("doodle_on");
+    assert.deepEqual(await member.waitFor((message) => message.type === "bots_denied", { label: "refusal" }), { type: "bots_denied", action: "doodle_on", reason: "not_host" });
+    await sleep(300);
+    assert.equal(member.last("bots_state").doodle, false, "no state change");
+    assert.equal(host.all("bots_state").every((message) => message.doodle === false), true);
+    assert.equal(botOpsOf(member).length, 0);
+
+    // The host can. Two people: two bots.
+    const on = await doodleOn(host);
+    assert.equal(on.bots.length, 2);
+    await member.waitFor(() => botOpsOf(member).length >= 2, { timeoutMs: 15_000, label: "bot ops reach the member" });
+
+    // ... and the member can send them home.
+    const goneForMember = nextBotsState(member, (message) => message.bots.length === 0, "bots gone");
+    const goneForHost = nextBotsState(host, (message) => message.bots.length === 0, "the host hears it too");
+    member.sendBots("home");
+    assert.equal((await goneForMember).doodle, false);
+    assert.equal((await goneForHost).doodle, false);
+    assert.equal(member.all("bots_denied").length, 1, "sending bots home is not refused");
+    const afterMember = botOpsOf(host).length;
+    await sleep(600);
+    assert.equal(botOpsOf(host).length, afterMember);
+
+    // 6. The host sends them home.
+    const again = await doodleOn(host);
+    await host.waitFor(fromNow(host, (message) => message.type === "op" && isBotOp(message.op)), { timeoutMs: 15_000, label: "the bots draw again" });
+    const leavesBefore = host.all("cursor_leave").length;
+    const homeState = nextBotsState(host, (message) => message.bots.length === 0, "home");
+    host.sendBots("home");
+    const home = await homeState;
+    assert.deepEqual([home.bots, home.doodle], [[], false]);
+    const leaves = host.all("cursor_leave").slice(leavesBefore).map((message) => message.userId);
+    for (const bot of again.bots) assert.ok(leaves.includes(bot.id), `cursor_leave for ${bot.id}`);
+    const settled = botOpsOf(host).length;
+    await sleep(2000);
+    assert.equal(botOpsOf(host).length, settled, "no bot op in the next two seconds");
+    assertBotStrokesClosed(botOpsOf(host), "after home");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("7. Empty room: the bots stop the moment the last person leaves", async () => {
+  const server = await startServer({ BOT_PACE: "10" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    await doodleOn(host);
+    await host.waitFor(() => botOpsOf(host).length >= 4, { timeoutMs: 20_000, label: "bot ops" });
+    const room = host.room;
+    await host.close();
+    await sleep(1000);
+
+    // In and straight out again: the visit is too short for a bot to start anything.
+    const second = await joinRoom(server, clients, room, { name: "second" });
+    const before = second.last("history").ops.filter(isBotOp);
+    await second.close();
+    assert.ok(before.length >= 4);
+    assertBotStrokesClosed(before, "left behind");
+    await sleep(1500);
+    const third = await joinRoom(server, clients, room, { name: "third" });
+    const after = third.last("history").ops.filter(isBotOp);
+    await third.close();
+    assert.equal(after.length, before.length, "no bot op was added while the room was empty");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("8. Persistence: the toggle is saved with the room and survives a restart", async () => {
+  let server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    await doodleOn(host);
+    await host.waitFor(() => botOpsOf(host).length >= 3, { timeoutMs: 15_000, label: "bot ops" });
+    const room = host.room;
+    const dataDir = server.dataDir;
+    assert.equal(await server.stop({ keep: true }), 0, "SIGTERM with bots drawing: a clean exit");
+    await Promise.all(clients.map((client) => client.close()));
+    clients.length = 0;
+    assert.equal(readRoomMeta(dataDir, room).botPrefs.doodle, true);
+    const stored = readRoomHistory(dataDir, room);
+    assert.ok(stored.filter(isBotOp).length >= 3);
+    assertBotStrokesClosed(stored, "on disk");
+
+    server = await startServer({}, { dataDir });
+    const back = await joinRoom(server, clients, room, { name: "back" });
+    const state = await back.waitFor((message) => message.type === "bots_state", { label: "bots_state after the restart" });
+    assert.equal(state.doodle, true);
+    assert.equal(state.bots.length, 3, "and the bots are back with the first person");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("9. Room kinds: a lock or symmetry sends the bots home; a coloring-sheet room refuses them", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    await doodleOn(host);
+    await host.waitFor(() => botOpsOf(host).length >= 2, { timeoutMs: 15_000, label: "bot ops" });
+
+    const lockedState = nextBotsState(host, (message) => message.allowed === false, "bots_state after the lock");
+    host.send({ type: "lock" });
+    const locked = await lockedState;
+    assert.deepEqual([locked.why, locked.bots], ["locked", []]);
+    await sleep(200);
+    const whileLocked = botOpsOf(host).length;
+    await sleep(800);
+    assert.equal(botOpsOf(host).length, whileLocked, "no bot op in a locked room");
+    assertBotStrokesClosed(botOpsOf(host), "after the lock");
+    // Unlocked again: the toggle is still on, so the bots come back by themselves.
+    const backState = nextBotsState(host, (message) => message.allowed === true && message.bots.length > 0, "bots back after the unlock");
+    host.send({ type: "unlock" });
+    await backState;
+
+    const mirroredState = nextBotsState(host, (message) => message.allowed === false, "bots_state after symmetry");
+    host.send({ type: "set_symmetry", mode: "mirror" });
+    const mirrored = await mirroredState;
+    assert.deepEqual([mirrored.why, mirrored.bots], ["room_kind", []]);
+    host.sendBots("doodle_on");
+    assert.deepEqual(await host.waitFor((message) => message.type === "bots_denied", { label: "refused in a symmetry room" }), { type: "bots_denied", action: "doodle_on", reason: "room_kind" });
+    assertBotStrokesClosed(botOpsOf(host), "after symmetry");
+
+    // A room with a coloring sheet.
+    const other = await joinRoom(server, clients, freshCode(), { name: "other" });
+    other.send({ type: "set_sheet", sheetId: "animals/cat-01" });
+    await other.waitFor((message) => message.type === "sheet", { label: "the sheet is set" });
+    other.sendBots("doodle_on");
+    assert.deepEqual(await other.waitFor((message) => message.type === "bots_denied", { label: "refused in a sheet room" }), { type: "bots_denied", action: "doodle_on", reason: "room_kind" });
+    other.sendBots("state");
+    const sheetState = await other.waitFor((message) => message.type === "bots_state" && message.allowed === false, { label: "state in a sheet room" });
+    assert.deepEqual([sheetState.why, sheetState.doodle, sheetState.bots], ["room_kind", false, []]);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("13. History cap, private: bot ops are trimmed in their turn, never ahead of older art", async () => {
+  const server = await startServer({ MAX_HISTORY: "400", OP_RATE_PER_SEC: "5000", OP_RATE_BURST: "5000" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    const draw = (from, count) => {
+      for (let i = from; i < from + count; i += 1) {
+        host.sendOp(personOp(`h${i}`, [{ x: 3600 + (i % 20) * 10, y: 2200 + Math.floor(i / 20) * 6, pressure: 0.5 }, { x: 3604 + (i % 20) * 10, y: 2203 + Math.floor(i / 20) * 6, pressure: 0.5 }], i + 1));
+      }
+    };
+    draw(0, 100);
+    await doodleOn(host);
+    await host.waitFor(() => botOpsOf(host).filter((op) => op.end).length >= 2, { timeoutMs: 15_000, label: "two finished bot strokes" });
+    const off = nextBotsState(host, (message) => message.bots.length === 0, "bots gone");
+    host.sendBots("doodle_off");
+    await off;
+    await sleep(200);
+    const botOps = botOpsOf(host).length;
+    assert.ok(botOps >= 2 && botOps <= 80, `${botOps} bot ops`);
+    draw(100, 320); // 420 people's ops and the bots' in a room that holds 400
+
+    const joiner = await joinRoom(server, clients, host.room, { name: "joiner" });
+    await joiner.waitFor(() => [...joiner.last("history").ops, ...joiner.all("op").map((message) => message.op)].some((op) => op.strokeId === "h419"), { timeoutMs: 8000, label: "the last op" });
+    const history = [...joiner.last("history").ops, ...joiner.all("op").map((message) => message.op)];
+    assert.equal(history.length, 400);
+    assert.equal(history.filter(isBotOp).length, botOps, "every bot op is still there: the oldest ops went first");
+    assert.equal(history[0].strokeId, `h${20 + botOps}`, "what was trimmed is the oldest art, whoever drew it");
+    assert.equal(history.at(-1).strokeId, "h419");
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
+test("14. Forged author: an op that claims to be a bot's is stamped with the sender's own id", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    member.sendOp({ ...personOp("forged", [{ x: 500, y: 500, pressure: 0.5 }, { x: 520, y: 520, pressure: 0.5 }]), userId: "bot:pip" });
+    const relayed = (await host.waitFor((message) => message.type === "op" && message.op.strokeId === "forged", { label: "the relayed op" })).op;
+    assert.equal(relayed.userId, member.connected.userId);
+    assert.match(relayed.userId, /^u/);
+    const late = await joinRoom(server, clients, host.room, { name: "late" });
+    assert.equal(late.last("history").ops.some(isBotOp), false, "nothing in the room is a bot's");
+    host.sendBots("state");
+    await host.waitFor((message) => message.type === "bots_state", { label: "state" });
+    assert.deepEqual(host.last("bots_state").bots, []);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
 
 test("bots_state: a private room's joiner is told bots may come; a public room and a spectator are told nothing", async () => {
   const server = await startServer();
@@ -409,7 +673,7 @@ test("bots_state: a private room's joiner is told bots may come; a public room a
     });
     assert.equal(host.connected.isHost, true, "the first guest in a new private room hosts it");
 
-    // The featured public rooms: the admin switch does not exist yet, so bots are off there.
+    // The featured public rooms: the admin switch is off by default, so bots are off there.
     const visitor = await joinRoom(server, clients, "DOODLE", { name: "visitor" });
     const spectator = new SimClient(server.wsBase, { room: "DOODLE", name: "spectator", spectate: true });
     clients.push(spectator);
@@ -451,18 +715,19 @@ test("17. Fresh state on request: a member's state action sees a lock that pushe
     assert.deepEqual([state.allowed, state.why, state.canPlay], [false, "locked", false]);
     assert.equal(host.all("bots_state").length, 1, "the answer goes to the sender only");
 
-    // Things the engine does not act on yet are ignored, and the socket stays open.
+    // What a member may not start is refused; nonsense is ignored; the socket stays open.
     for (const action of ["doodle_on", "messy_start", "nonsense"]) member.sendBots(action);
     member.send({ type: "bots" });
+    await member.waitFor(() => member.all("bots_denied").length === 2, { label: "two refusals" });
     await sleep(300);
     assert.equal(member.closed, false);
     assert.equal(member.all("bots_state").length, 2);
-    assert.equal(member.all("bots_denied").length, 0);
+    assert.deepEqual(member.all("bots_denied").map((message) => [message.action, message.reason]), [["doodle_on", "not_host"], ["messy_start", "off"]]);
 
     // Twelve bots messages a minute per socket, whatever they ask; the thirteenth is refused.
     // Five were sent above, so seven of the next twelve are answered.
     for (let i = 0; i < 12; i += 1) member.sendBots("state");
-    await member.waitFor(() => member.all("bots_denied").length === 5, { label: "five refusals" });
+    await member.waitFor(() => member.all("bots_denied").length === 2 + 5, { label: "five more refusals" });
     assert.deepEqual(member.last("bots_denied"), { type: "bots_denied", action: "state", reason: "slow_down" });
     assert.equal(member.all("bots_state").length, 2 + 7);
   } finally {
@@ -471,7 +736,7 @@ test("17. Fresh state on request: a member's state action sees a lock that pushe
   }
 });
 
-test("16. Engine off (ROOM_BOTS=off): no bots_state at join, and the state action says why", async () => {
+test("16. Engine off (ROOM_BOTS=off): no bots_state at join, starting is refused, stopping still works", async () => {
   const server = await startServer({ ROOM_BOTS: "off" });
   const clients = [];
   try {
@@ -481,6 +746,14 @@ test("16. Engine off (ROOM_BOTS=off): no bots_state at join, and the state actio
     host.sendBots("state");
     const state = await host.waitFor((message) => message.type === "bots_state", { label: "state answer" });
     assert.deepEqual([state.allowed, state.why, state.canPlay, state.playWhy], [false, "off", false, "off"]);
+    host.sendBots("doodle_on");
+    assert.deepEqual(await host.waitFor((message) => message.type === "bots_denied", { label: "refusal" }), { type: "bots_denied", action: "doodle_on", reason: "off" });
+    // A stop action is accepted: it is answered with the state, not refused.
+    host.sendBots("home");
+    await host.waitFor(() => host.all("bots_state").length === 2, { label: "the answer to home" });
+    await sleep(200);
+    assert.equal(host.all("bots_denied").length, 1);
+    assert.deepEqual([host.last("bots_state").doodle, host.last("bots_state").bots], [false, []]);
     // Drawing is untouched by the switch.
     host.sendOp({ kind: "draw", strokeId: "s1", end: true, points: [{ x: 500, y: 500 }], settings: { brush: "marker", size: 10, color: "#225577", opacity: 1 } });
     const peer = await joinRoom(server, clients, host.room, { name: "peer" });
@@ -491,30 +764,36 @@ test("16. Engine off (ROOM_BOTS=off): no bots_state at join, and the state actio
   }
 });
 
-test("15. Shutdown: with the bot engine ticking and people in two rooms, SIGTERM exits with code 0 inside 8 seconds", async () => {
-  // The part of item 15 that can run before doodle mode exists: no wire action
-  // can make a bot draw yet. "With bots drawing" is added with doodle mode.
-  const server = await startServer();
+test("15. Shutdown: with bots drawing in two rooms, SIGTERM exits with code 0 inside 8 seconds", async () => {
+  // Slow enough that a stroke is very likely open when the signal arrives.
+  const server = await startServer({ BOT_PACE: "6" });
   const clients = [];
   try {
     const first = await joinRoom(server, clients, freshCode(), { name: "first" });
     const second = await joinRoom(server, clients, freshCode(), { name: "second" });
-    await first.waitFor((message) => message.type === "bots_state", { label: "first bots_state" });
-    await second.waitFor((message) => message.type === "bots_state", { label: "second bots_state" });
     for (const client of [first, second]) {
       for (let i = 0; i < 5; i += 1) {
         client.sendOp({ kind: "draw", strokeId: `s${i}`, end: true, points: [{ x: 300 + i * 40, y: 400 }, { x: 320 + i * 40, y: 430 }], settings: { brush: "marker", size: 10, color: "#225577", opacity: 1 } });
       }
     }
-    await sleep(300);
+    await doodleOn(first);
+    await doodleOn(second);
+    // Stop while a bot is in the middle of a stroke in one of the rooms.
+    await Promise.all([first, second].map((client) => client.waitFor(() => botOpsOf(client).length >= 2, { timeoutMs: 20_000, label: "bot ops" })));
+    await Promise.race([first, second].map((client) => client.waitFor((message) => message.type === "op" && isBotOp(message.op) && !message.op.end && client.messages.indexOf(message) >= client.messages.length - 1, { timeoutMs: 20_000, label: "a stroke under way" })));
     const startedAt = Date.now();
     const code = await server.stop({ keep: true });
     const took = Date.now() - startedAt;
     assert.equal(code, 0, `a clean exit (output: ${server.output().slice(-400)})`);
     assert.ok(took < 8000, `inside 8 seconds (${took} ms)`);
-    // What people drew is on disk.
-    assert.equal(readRoomHistory(server.dataDir, first.room).length, 5);
-    assert.equal(readRoomHistory(server.dataDir, second.room).length, 5);
+    // On disk: what people drew, and every bot stroke closed.
+    for (const client of [first, second]) {
+      const stored = readRoomHistory(server.dataDir, client.room);
+      assert.equal(stored.filter((op) => !isBotOp(op)).length, 5);
+      assert.ok(stored.filter(isBotOp).length >= 2);
+      assertBotStrokesClosed(stored, "on disk");
+      assert.equal(readRoomMeta(server.dataDir, client.room).opCount, 5, "the saved op count is people's ops");
+    }
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();

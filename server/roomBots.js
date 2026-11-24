@@ -22,11 +22,14 @@ import { BOTS } from '../src/data/bots.js';
 import { botLabel, botUserId, isBotId, isGameBotId } from '../src/utils/botIdentity.js';
 import { samplePenPath } from '../src/utils/penPath.js';
 import {
-  CELL, FIRST_SLOT, MESS, PAGE_H, PAGE_W, PAINT,
+  CELL, FIRST_SLOT, FREE, GRID_H, GRID_W, MESS, PAGE_H, PAGE_W, PAINT,
   advanceBuilder, createGrid, createGridBuilder, discIsMessOrFree, discIsOwn, freeWindows,
   markOp, opBoundsIn, paintRadius, releaseSlot, reserveBox,
 } from './botCanvas.js';
-import { DOODLE_SPACING, SPEEDS, brushSettings, isSkinLikeHex, timeStroke } from './botDoodles.js';
+import {
+  DOODLES, DOODLE_BOX, DOODLE_MAX_ROT, DOODLE_SPACING, SPEEDS, WANDER_BOX,
+  brushSettings, doodleBrush, isSkinLikeHex, placeStrokes, seeded, timeStroke, wanderLine,
+} from './botDoodles.js';
 
 // ---- The numbers the engine runs on (spec section 8.1) ---------------------------
 
@@ -79,6 +82,42 @@ const PAINTER = Object.freeze({
   capMargin: 512, // ops a job must leave free under the history cap
   botOpsCeiling: 2000, // bot ops one private room may hold
 });
+// Doodle mode (spec 5.4, "Doodle step"): how many bots, how often, how much.
+// A private room is one whose host switched doodle bots on; a public room is a
+// featured room while the admin switch is on.
+const DOODLE = Object.freeze({
+  private: Object.freeze({
+    bots: (people) => (people <= 1 ? 3 : people === 2 ? 2 : 1),
+    gapMs: [35_000, 80_000], // between two doodles of one bot
+    firstMs: [5000, 10_000], // the first doodle after a person arrives or the toggle goes on
+    maxBotOps: 1200, // bot ops the room's history may hold
+    opsPerMinute: 90,
+    historyShare: 0.6, // no new doodle once the history is this full
+  }),
+  public: Object.freeze({
+    bots: (people) => (people <= 2 ? 2 : people <= 5 ? 1 : 0),
+    gapMs: [45_000, 100_000],
+    firstMs: [8000, 15_000],
+    maxBotOps: 400,
+    opsPerMinute: 45,
+    historyShare: 0.5,
+  }),
+});
+const DOODLE_NAMES = Object.freeze(Object.keys(DOODLES));
+const DOODLE_RING = 2; // empty cells kept on every side of a doodle's box (50 px)
+const DOODLE_OPS_SPARE = 40; // more ops than any one doodle stores
+const WANDER_SHARE = 0.12; // doodles that are a meandering line instead of a shape
+const STAGGER_MS = [6000, 14_000]; // each further bot's first doodle comes this much later
+const TURN_MS = [1500, 4000]; // look again this soon when it was not this bot's turn
+const PEOPLE_MARGIN_PX = 320; // bots keep this far from where a person painted ...
+const PEOPLE_MARGIN_MS = 12_000; // ... in the last 12 seconds
+const NEAR_PAINT_PX = [150, 600]; // a doodle likes to sit this far from the nearest paint
+const START_VIEW = Object.freeze({ x: 950, y: 590, w: 2100, h: 1320 }); // what a new visitor's screen shows
+const MAX_PLANS_PER_TICK = 1; // doodles placed in one tick, on the whole site
+const WAIT_POLL_MS = 1000; // how often rooms that are waiting for bots are looked at
+const REST_MS = 600_000; // bots stay away this long after a moderation event
+const HOME_QUIET_MS = 30 * 60_000; // ... and this long after being sent home from a public room
+
 const PAINTER_NAME = /^[A-Za-z][A-Za-z ]{0,22}$/;
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
@@ -394,6 +433,76 @@ function opInHistory(history, opId) {
   return false;
 }
 
+// How far every grid cell is from the nearest cell that is not free, in px
+// (a two-pass sweep, straight steps and diagonals). All Infinity on an empty page.
+function paintDistances(cells) {
+  const distance = new Float32Array(GRID_W * GRID_H);
+  const straight = CELL;
+  const diagonal = CELL * Math.SQRT2;
+  for (let index = 0; index < distance.length; index += 1) {
+    distance[index] = cells[index] === FREE ? Infinity : 0;
+  }
+  for (let cy = 0; cy < GRID_H; cy += 1) {
+    for (let cx = 0; cx < GRID_W; cx += 1) {
+      const index = cy * GRID_W + cx;
+      let best = distance[index];
+      if (best === 0) continue;
+      if (cx > 0) best = Math.min(best, distance[index - 1] + straight);
+      if (cy > 0) {
+        best = Math.min(best, distance[index - GRID_W] + straight);
+        if (cx > 0) best = Math.min(best, distance[index - GRID_W - 1] + diagonal);
+        if (cx < GRID_W - 1) best = Math.min(best, distance[index - GRID_W + 1] + diagonal);
+      }
+      distance[index] = best;
+    }
+  }
+  for (let cy = GRID_H - 1; cy >= 0; cy -= 1) {
+    for (let cx = GRID_W - 1; cx >= 0; cx -= 1) {
+      const index = cy * GRID_W + cx;
+      let best = distance[index];
+      if (best === 0) continue;
+      if (cx < GRID_W - 1) best = Math.min(best, distance[index + 1] + straight);
+      if (cy < GRID_H - 1) {
+        best = Math.min(best, distance[index + GRID_W] + straight);
+        if (cx < GRID_W - 1) best = Math.min(best, distance[index + GRID_W + 1] + diagonal);
+        if (cx > 0) best = Math.min(best, distance[index + GRID_W - 1] + diagonal);
+      }
+      distance[index] = best;
+    }
+  }
+  return distance;
+}
+
+// A room's doodle bots, in an order that depends only on the room code: the
+// same room always meets the same bots first.
+function doodleOrder(code) {
+  let hash = 2166136261;
+  for (const char of String(code)) {
+    hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0;
+  }
+  const pick = seeded(hash);
+  const order = BOTS.map((bot) => bot.id);
+  for (let i = order.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(pick() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
+
+// Op ids as a moderation call hands them over: anything that is not a list of numbers is empty.
+function cleanOpIds(opIds) {
+  const ids = new Set();
+  if (Array.isArray(opIds)) {
+    for (const value of opIds) {
+      const id = Number(value);
+      if (Number.isFinite(id)) {
+        ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
 // Test knobs (spec section 9). server.js hands the environment over only
 // under NODE_ENV=test, so none of these can mis-tune a real server.
 function readKnobs(env) {
@@ -569,6 +678,7 @@ function checkPainting(job) {
  *     env,                        test knobs (BOT_TICK_MS, BOT_PACE, ...), or {}
  *     settings,                   () => { publicRoomBots, botsPaused }
  *     appendRoomOp, broadcast, historyCapFor, visibleHistory, persistRoom,
+ *     recountFrameOps, invalidateRoomSnapshot, isHost, wipePersonKey,
  *     isFeatured, isFlagRoom, inkEnforcedFor, isShuttingDown, rateOk,
  *     now, random, autoStart, buildClock, log    optional, for tests
  *   })
@@ -592,6 +702,14 @@ export function createRoomBots(deps) {
   const batchMs = BATCH_MS / pace;
 
   const active = new Set(); // rooms that carry a botRun
+  // Rooms where doodle bots are wanted and people are present, but the bots
+  // cannot be there right now (a quiet period, a full budget, a locked room,
+  // too many people, the 40-room cap). Looked at once a second.
+  const waiting = new Set();
+  const quiet = new WeakMap(); // room -> the time until which bots stay away from it
+  const shedding = new Set(); // rooms whose bot ops are being shed right now (shedForCap)
+  let nextPollAt = 0;
+  let plansLeft = MAX_PLANS_PER_TICK;
   const pendingDone = []; // painting callbacks waiting for the next tick
   const hiddenCounts = new WeakMap(); // room -> how many of its ops are hidden
   const ownRate = new Map(); // the fallback limiter's hits, when no rateOk was given
@@ -610,6 +728,7 @@ export function createRoomBots(deps) {
   const shuttingDown = () => typeof deps.isShuttingDown === 'function' && deps.isShuttingDown() === true;
   const off = () => !enabled || stopped || shuttingDown();
   const paused = () => siteSettings().botsPaused === true;
+  const isHost = (room, user) => typeof deps.isHost === 'function' && deps.isHost(room, user) === true;
 
   function rateOk(key, max, windowMs) {
     if (typeof deps.rateOk === 'function') {
@@ -699,13 +818,16 @@ export function createRoomBots(deps) {
       playWhy,
       invite: prefs.gameRoom === true,
       solo: Boolean(prefs.soloKey) && !room.ownerProfileId,
-      resting: Boolean(room.botRun && room.botRun.resting),
+      // Doodle is on but nothing can be drawn: no free space is left, or the
+      // bots are staying away (a quiet period, or their budget here is used up).
+      resting: why === null && (Boolean(room.botRun && room.botRun.resting) || doodleAway(room)),
       bots,
     };
   }
 
   // Tell the room its bots_state, when it differs from what was last sent.
-  function announce(room) {
+  // `exceptId` leaves out one person (a joiner who was just told directly).
+  function announce(room, exceptId = null) {
     const run = room.botRun;
     const message = stateOf(room);
     const text = JSON.stringify(message);
@@ -715,7 +837,7 @@ export function createRoomBots(deps) {
       }
       run.lastState = text;
     }
-    deps.broadcast(room.code, message);
+    deps.broadcast(room.code, message, exceptId);
   }
 
   // ---- Rooms the engine is working in ----------------------------------------------------
@@ -861,8 +983,11 @@ export function createRoomBots(deps) {
       return null;
     }
     const op = { ...raw, layerId: job.layerId, userId: job.bot.id, opId: (room.opSeq = (room.opSeq || 0) + 1) };
+    const gen = room.historyGen;
     deps.appendRoomOp(room.code, room, op, job.frameId, null); // null: nobody is excluded
-    if (room.botOpsGen === room.historyGen && typeof room.botOps === 'number') {
+    // (A public room at its cap sheds its bot ops inside that call: the history
+    // is then a new one and the count is taken again when it is next asked for.)
+    if (room.historyGen === gen && room.botOpsGen === gen && typeof room.botOps === 'number') {
       room.botOps += 1;
     }
     return op;
@@ -912,6 +1037,8 @@ export function createRoomBots(deps) {
   // end: true, so every client lands its buffer and no stored stroke is left
   // open. It is stored when the stroke's ops are still in the history, and
   // only relayed when a clear took them (a cleared room holds no bot op).
+  // `store`: true, false (say nothing: the room is going away) or 'relay'
+  // (tell the clients, store nothing: the stroke's ops are being removed).
   function closeStroke(room, run, job, stroke, store = true) {
     job.stroke = null;
     if (stroke.sent === 0 || stroke.closed) {
@@ -922,7 +1049,7 @@ export function createRoomBots(deps) {
       return;
     }
     const raw = { kind: 'draw', strokeId: stroke.id, points: [], settings: stroke.settings, end: true };
-    if (stroke.gen === room.historyGen || opInHistory(room.history, stroke.lastOpId)) {
+    if (store !== 'relay' && (stroke.gen === room.historyGen || opInHistory(room.history, stroke.lastOpId))) {
       const op = commitBotOp(room, job, raw);
       if (op) {
         job.ops.push(op);
@@ -1453,6 +1580,479 @@ export function createRoomBots(deps) {
       room.bots.clear();
     }
     deactivate(room);
+    // Not straight back in: a room that trips the engine is left alone for a while.
+    quiet.set(room, clock() + REST_MS);
+    if (doodleWanted(room) && room.users && room.users.size > 0) {
+      waiting.add(room);
+    }
+  }
+
+  // ---- Doodle mode ---------------------------------------------------------------------------------
+  //
+  // One to three bots draw small line doodles on empty space while people are
+  // in the room: where a private room's host switched them on, and in the
+  // featured public rooms while the admin switch is on. Bots take turns (one
+  // doodle at a time in a room), keep a ring of empty cells around every
+  // doodle, stay away from where people are painting right now, and stop
+  // adding once their budget in the room is used up.
+
+  function doodleWanted(room) {
+    if (room.audience === 'friends') {
+      return Boolean(room.botPrefs && room.botPrefs.doodle === true);
+    }
+    return room.audience === 'kid_safe' && deps.isFeatured(room.code) === true && siteSettings().publicRoomBots === true;
+  }
+
+  function doodleMode(room) {
+    return room.audience === 'friends' ? DOODLE.private : DOODLE.public;
+  }
+
+  // People, not tabs: two tabs of one browser or one account are one person.
+  function peopleIn(room) {
+    const size = room.users.size;
+    if (size <= 1 || typeof deps.wipePersonKey !== 'function') {
+      return size;
+    }
+    const keys = new Set();
+    for (const user of room.users.values()) {
+      keys.add(deps.wipePersonKey(user));
+    }
+    return keys.size;
+  }
+
+  /**
+   * How many doodle bots belong in this room right now, and when none: why.
+   *   off, unwanted, blocked, quiet, round   the bots leave at once
+   *   budget, crowd, empty                   a bot finishes its doodle, then leaves
+   */
+  function doodlePlan(room, now) {
+    if (off() || paused()) return { bots: 0, why: 'off' };
+    if (!doodleWanted(room)) return { bots: 0, why: 'unwanted' };
+    if (botBlockReason(room, blockDeps)) return { bots: 0, why: 'blocked' };
+    if (now < (quiet.get(room) || 0)) return { bots: 0, why: 'quiet' };
+    if (roundActive(room)) return { bots: 0, why: 'round' };
+    const mode = doodleMode(room);
+    if (room.history.length >= mode.historyShare * deps.historyCapFor(room)
+      || botOpsIn(room) > mode.maxBotOps - DOODLE_OPS_SPARE) {
+      return { bots: 0, why: 'budget' };
+    }
+    const people = peopleIn(room);
+    if (people === 0) return { bots: 0, why: 'empty' };
+    const bots = mode.bots(people);
+    return { bots, why: bots === 0 ? 'crowd' : null };
+  }
+
+  // Doodle is on here, but the bots are staying away: a quiet period after a
+  // moderation event or after being sent home, or their budget here is used up.
+  function doodleAway(room) {
+    const { why } = doodlePlan(room, clock());
+    return why === 'quiet' || why === 'budget';
+  }
+
+  /**
+   * Start doodle mode in a room if it applies there right now. When doodle is
+   * wanted but cannot run yet, the room is remembered and looked at again once
+   * a second. Returns true when this call made the room active.
+   */
+  function wake(room, now) {
+    if (room.botRun) {
+      waiting.delete(room);
+      doodleStep(room, room.botRun, now); // the roster follows the people at once
+      return false;
+    }
+    if (off() || !doodleWanted(room) || !room.users || room.users.size === 0) {
+      waiting.delete(room);
+      return false;
+    }
+    if (doodlePlan(room, now).bots === 0) {
+      waiting.add(room);
+      return false;
+    }
+    const run = activate(room, now);
+    if (!run) {
+      waiting.add(room); // forty rooms already have bots: this one waits its turn
+      return false;
+    }
+    waiting.delete(room);
+    doodleStep(room, run, now); // the bots are in the roster from the first moment
+    return true;
+  }
+
+  // The engine has nothing left to do in a room: forget it, but keep an eye on
+  // it while doodle bots are wanted there.
+  function retire(room) {
+    deactivate(room);
+    if (!off() && doodleWanted(room) && room.users && room.users.size > 0) {
+      waiting.add(room);
+    }
+  }
+
+  function pollWaiting(now) {
+    if (waiting.size === 0 || now < nextPollAt) {
+      return;
+    }
+    nextPollAt = now + WAIT_POLL_MS;
+    for (const room of [...waiting]) {
+      try {
+        if (deps.rooms.get(room.code) !== room) {
+          waiting.delete(room);
+        } else if (wake(room, now)) {
+          announce(room);
+        }
+      } catch (error) {
+        waiting.delete(room);
+        failRoom(room, error);
+      }
+    }
+  }
+
+  // Where a doodle of cw x ch cells may go: the top-left cell of a free window
+  // (the box plus its ring), 'none' when the page has no such window, or
+  // 'crowded' when the only ones are where people are painting right now.
+  function findDoodleSpot(run, cw, ch, now) {
+    const { grid } = run;
+    const ww = cw + DOODLE_RING * 2;
+    const wh = ch + DOODLE_RING * 2;
+    let windows = freeWindows(grid, ww, wh);
+    if (windows.length === 0) {
+      return 'none';
+    }
+    // Stay away from where anyone painted in the last few seconds.
+    const fresh = run.recent.filter((point) => now - point.at < PEOPLE_MARGIN_MS);
+    if (fresh.length > 0) {
+      const cells = Uint8Array.from(grid.cells);
+      for (const point of fresh) {
+        const cx0 = Math.max(0, Math.floor((point.x - PEOPLE_MARGIN_PX) / CELL));
+        const cx1 = Math.min(GRID_W - 1, Math.floor((point.x + PEOPLE_MARGIN_PX) / CELL));
+        const cy0 = Math.max(0, Math.floor((point.y - PEOPLE_MARGIN_PX) / CELL));
+        const cy1 = Math.min(GRID_H - 1, Math.floor((point.y + PEOPLE_MARGIN_PX) / CELL));
+        for (let cy = cy0; cy <= cy1; cy += 1) {
+          cells.fill(PAINT, cy * GRID_W + cx0, cy * GRID_W + cx1 + 1);
+        }
+      }
+      windows = freeWindows({ cells, blind: false }, ww, wh);
+      if (windows.length === 0) {
+        return 'crowded';
+      }
+    }
+    // Prefer a spot near the art that is already there (not on top of it, not
+    // in a far corner) and inside what a new visitor's screen shows; on an
+    // empty page, the middle. Then pick at random among the best fifth.
+    const distance = paintDistances(grid.cells);
+    const empty = !Number.isFinite(distance[0]);
+    const costs = new Float32Array(windows.length);
+    const buckets = new Uint32Array(1024);
+    for (let i = 0; i < windows.length; i += 1) {
+      const wx = windows[i] % GRID_W;
+      const wy = Math.floor(windows[i] / GRID_W);
+      const x = (wx + ww / 2) * CELL;
+      const y = (wy + wh / 2) * CELL;
+      let cost;
+      if (empty) {
+        cost = Math.hypot(x - PAGE_W / 2, y - PAGE_H / 2);
+      } else {
+        const near = distance[Math.min(GRID_H - 1, Math.floor(y / CELL)) * GRID_W + Math.min(GRID_W - 1, Math.floor(x / CELL))];
+        cost = near < NEAR_PAINT_PX[0] ? NEAR_PAINT_PX[0] - near : near > NEAR_PAINT_PX[1] ? near - NEAR_PAINT_PX[1] : 0;
+        const dx = x < START_VIEW.x ? START_VIEW.x - x : x > START_VIEW.x + START_VIEW.w ? x - START_VIEW.x - START_VIEW.w : 0;
+        const dy = y < START_VIEW.y ? START_VIEW.y - y : y > START_VIEW.y + START_VIEW.h ? y - START_VIEW.y - START_VIEW.h : 0;
+        cost += Math.hypot(dx, dy);
+      }
+      costs[i] = cost;
+      buckets[Math.min(1023, Math.floor(cost / 8))] += 1;
+    }
+    const fifth = Math.max(1, Math.ceil(windows.length / 5));
+    let bucket = 0;
+    for (let seen = 0; bucket < 1024; bucket += 1) {
+      seen += buckets[bucket];
+      if (seen >= fifth) {
+        break;
+      }
+    }
+    const limit = bucket >= 1023 ? Infinity : (bucket + 1) * 8;
+    const best = [];
+    for (let i = 0; i < windows.length; i += 1) {
+      if (costs[i] < limit) {
+        best.push(windows[i]);
+      }
+    }
+    const index = best[Math.floor(rnd() * best.length)];
+    return { wx: index % GRID_W, wy: Math.floor(index / GRID_W) };
+  }
+
+  function opsLastMinute(run, now) {
+    let count = 0;
+    for (const at of run.rate) {
+      if (now - at < 60_000) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  // Plan one doodle for a bot and start drawing it. 'started'; 'none' when the
+  // page has no empty space for even the smallest doodle; 'later' when it
+  // could not start for a reason that passes.
+  function startDoodle(room, run, bot, mode, now) {
+    const character = BOT_BY_ID.get(bot.charId);
+    const smallest = { w: DOODLE_BOX.min, h: DOODLE_BOX.min, wander: false };
+    const tries = [];
+    if (rnd() < WANDER_SHARE) {
+      tries.push({ w: WANDER_BOX.w, h: WANDER_BOX.h, wander: true });
+    } else {
+      const size = Math.round(DOODLE_BOX.min + rnd() * (DOODLE_BOX.max - DOODLE_BOX.min));
+      if (size > DOODLE_BOX.min) {
+        tries.push({ w: size, h: size, wander: false });
+      }
+    }
+    tries.push(smallest);
+    let crowded = false;
+    for (const shape of tries) {
+      const cw = Math.ceil(shape.w / CELL);
+      const ch = Math.ceil(shape.h / CELL);
+      const spot = findDoodleSpot(run, cw, ch, now);
+      if (spot === 'none') {
+        continue;
+      }
+      if (spot === 'crowded') {
+        crowded = true;
+        continue;
+      }
+      // The box sits in the middle of its cells, the ring around it.
+      const box = {
+        x: (spot.wx + DOODLE_RING) * CELL + Math.floor((cw * CELL - shape.w) / 2),
+        y: (spot.wy + DOODLE_RING) * CELL + Math.floor((ch * CELL - shape.h) / 2),
+        w: shape.w,
+        h: shape.h,
+      };
+      const brush = doodleBrush(rnd, Math.min(shape.w, shape.h));
+      const placed = shape.wander
+        ? wanderLine(rnd, () => true, box)
+        : placeStrokes(DOODLES[DOODLE_NAMES[Math.floor(rnd() * DOODLE_NAMES.length)]](rnd), box, {
+          spacing: DOODLE_SPACING,
+          rot: (rnd() * 2 - 1) * DOODLE_MAX_ROT,
+        });
+      if (placed.length === 0) {
+        continue;
+      }
+      const strokes = placed.map((stroke) => ({
+        brush: brush.brush,
+        size: brush.size,
+        color: character.inks[stroke.ink === 1 ? 1 : 0],
+        points: stroke.points,
+      }));
+      // The budgets, with this doodle's own ops counted in: an op carries
+      // BATCH_MS of drawing, and every stroke may need a closing op of its own.
+      let ops = 0;
+      for (const stroke of strokes) {
+        ops += Math.ceil(timeStroke(stroke.points, SPEEDS.doodle).durationMs / BATCH_MS) + 2;
+      }
+      if (botOpsIn(room) + ops > mode.maxBotOps || opsLastMinute(run, now) + ops > mode.opsPerMinute * pace) {
+        return 'later';
+      }
+      return startJob(room, run, { kind: 'doodle', bot, box, strokes, speed: SPEEDS.doodle }, now) ? 'started' : 'later';
+    }
+    return crowded ? 'later' : 'none';
+  }
+
+  // The doodle step of one room's tick: who is here, and whose turn it is.
+  function doodleStep(room, run, now) {
+    const plan = doodlePlan(room, now);
+    let state = run.doodle;
+    if (!state) {
+      if (plan.bots === 0) {
+        return;
+      }
+      // next: charId -> when that bot plans its next doodle (null while it draws).
+      state = { order: doodleOrder(room.code), next: new Map() };
+      run.doodle = state;
+    }
+    const mode = doodleMode(room);
+    const wanted = state.order.slice(0, plan.bots);
+    const hard = plan.why === 'off' || plan.why === 'unwanted' || plan.why === 'blocked' || plan.why === 'quiet' || plan.why === 'round';
+    // Bots that no longer belong here leave: at once when doodling is off or
+    // on hold, otherwise when their doodle is finished.
+    let left = false;
+    for (const bot of [...room.bots.values()]) {
+      if (bot.role !== 'doodle' || wanted.includes(bot.charId)) {
+        continue;
+      }
+      const job = run.jobs.find((other) => other.bot === bot);
+      if (job && !hard) {
+        continue;
+      }
+      if (job) {
+        endJob(room, run, job, 'canceled', plan.why);
+      }
+      removeBot(room, bot);
+      state.next.delete(bot.charId);
+      left = true;
+    }
+    if (left && room.bots.size === 0) {
+      run.resting = false;
+    }
+    // Bots that belong here arrive. (A bot busy with a painting keeps that
+    // role until the painting is done.)
+    wanted.forEach((charId, index) => {
+      if (room.bots.has(botUserId(charId))) {
+        return;
+      }
+      addBot(room, charId, { role: 'doodle' });
+      state.next.set(charId, now + (between(rnd, mode.firstMs) + index * between(rnd, STAGGER_MS)) / pace);
+    });
+    for (const charId of wanted) {
+      const bot = room.bots.get(botUserId(charId));
+      if (!bot || bot.role !== 'doodle') {
+        continue;
+      }
+      if (run.jobs.some((job) => job.bot === bot)) {
+        state.next.set(charId, null);
+        continue;
+      }
+      const gap = () => now + between(rnd, mode.gapMs) / pace;
+      let next = state.next.get(charId);
+      if (next == null) {
+        next = gap(); // it just finished a doodle
+        state.next.set(charId, next);
+      }
+      if (now < next || !run.builder.done) {
+        continue; // not yet, or the map of the page is still being drawn up
+      }
+      if (run.grid.blind) {
+        run.resting = true; // an op the grid cannot read: nothing here can be called empty
+        state.next.set(charId, gap());
+        continue;
+      }
+      // Not now: the server is strained, the room is voting on a wipe, or
+      // another bot is drawing (bots take turns).
+      if (strained || room.wipeReq || run.jobs.some((job) => job.buffered)) {
+        state.next.set(charId, now + between(rnd, TURN_MS) / pace);
+        continue;
+      }
+      if (plansLeft <= 0) {
+        continue; // enough doodles were placed in this tick: the next one will do
+      }
+      plansLeft -= 1;
+      const outcome = startDoodle(room, run, bot, mode, now);
+      if (outcome === 'started') {
+        run.resting = false;
+        state.next.set(charId, null);
+      } else if (outcome === 'none') {
+        run.resting = true; // the bot rests and tries again after its next gap
+        state.next.set(charId, gap());
+      } else {
+        state.next.set(charId, now + between(rnd, TURN_MS) / pace);
+      }
+    }
+  }
+
+  // A person arrived where bots are doodling: one of them draws soon.
+  function greet(room, run, now) {
+    const state = run.doodle;
+    if (!state) {
+      return;
+    }
+    let soonest = null;
+    for (const [charId, next] of state.next) {
+      if (typeof next === 'number' && (soonest === null || next < state.next.get(soonest))) {
+        soonest = charId;
+      }
+    }
+    if (soonest !== null) {
+      const soon = now + between(rnd, doodleMode(room).firstMs) / pace;
+      if (state.next.get(soonest) > soon) {
+        state.next.set(soonest, soon);
+      }
+    }
+  }
+
+  // ---- Sending bots home ------------------------------------------------------------------------------
+
+  // A Messy Bots round stops (server/messyBots.js plugs in as parts.round).
+  function stopRound(room, reason) {
+    if (parts.round && typeof parts.round.stop === 'function' && roundActive(room)) {
+      parts.round.stop(room, reason);
+    }
+  }
+
+  function setDoodlePref(room, on) {
+    const prefs = normalizeBotPrefs(room.botPrefs);
+    if (prefs.doodle === on) {
+      return false;
+    }
+    room.botPrefs = { ...prefs, doodle: on };
+    deps.persistRoom(room.code);
+    return true;
+  }
+
+  /**
+   * Bots leave now and stay away from this room for `ms` (ten minutes): a
+   * moderation event happened here (a corroborated flag, a moderator hid or
+   * removed a bot's stroke). A running round stops.
+   */
+  function rest(room, reason = 'rest', ms = REST_MS) {
+    if (!room) {
+      return;
+    }
+    guarded(room, () => {
+      const now = clock();
+      const span = finiteNumber(ms) && ms > 0 ? ms : REST_MS;
+      quiet.set(room, Math.max(quiet.get(room) || 0, now + span));
+      stopRound(room, 'changed');
+      const present = Boolean(room.botRun) || Boolean(room.bots && room.bots.size > 0);
+      if (present) {
+        quit(room, typeof reason === 'string' && reason ? reason.slice(0, 40) : 'rest');
+      }
+      if (doodleWanted(room) && room.users && room.users.size > 0) {
+        waiting.add(room); // the bots come back when the quiet period is over
+        if (!present) {
+          announce(room);
+        }
+      }
+    });
+  }
+
+  /**
+   * Every bot leaves now: a host's "Send the bots home", or a moderator
+   * removing a bot. In a private room the doodle toggle goes off (and is
+   * saved); a public room is left alone for half an hour. A running round
+   * stops. Returns true. (server.js also hands over who asked; nothing here
+   * uses a person's name: bots never write text.)
+   */
+  function sendHome(room) {
+    if (!room) {
+      return false;
+    }
+    return guarded(room, () => {
+      const now = clock();
+      stopRound(room, 'host');
+      if (room.audience === 'friends') {
+        setDoodlePref(room, false);
+      } else {
+        quiet.set(room, Math.max(quiet.get(room) || 0, now + HOME_QUIET_MS));
+      }
+      if (room.botRun || (room.bots && room.bots.size > 0)) {
+        quit(room, 'home');
+      } else {
+        announce(room);
+      }
+      if (doodleWanted(room) && room.users && room.users.size > 0) {
+        waiting.add(room);
+      } else {
+        waiting.delete(room);
+      }
+      return true;
+    }) === true;
+  }
+
+  /** A moderator hid or removed these ops. If any of them is a bot's, the bots rest. */
+  function noteModerated(room, opIds) {
+    if (!room || botOpsIn(room) === 0) {
+      return;
+    }
+    const ids = cleanOpIds(opIds);
+    if (ids.size > 0 && splitBotOps(room, ids).bots.length > 0) {
+      rest(room, 'moderated');
+    }
   }
 
   // ---- The ticker -------------------------------------------------------------------------------
@@ -1501,7 +2101,8 @@ export function createRoomBots(deps) {
     lastTickAt = now;
   }
 
-  // Has the engine nothing left to do in this room?
+  // Has the engine nothing left to do in this room? (Doodle bots that belong
+  // here are in room.bots, so a room they doodle in is never idle.)
   function idle(room, run, now) {
     return run.jobs.length === 0 && room.bots.size === 0 && now >= run.keepUntil;
   }
@@ -1525,7 +2126,7 @@ export function createRoomBots(deps) {
         announce(room);
       }
       if (idle(room, run, now)) {
-        deactivate(room);
+        retire(room);
       }
       return;
     }
@@ -1542,12 +2143,14 @@ export function createRoomBots(deps) {
         advanceJob(room, run, job, now);
       }
     }
-    // 5. The Messy Bots round step and 6. the doodle step go here (later steps).
+    // 5. The Messy Bots round step goes here (server/messyBots.js, a later step).
+    // 6. Doodle mode: who is here, and whose turn it is to draw.
+    doodleStep(room, run, now);
     penStep(room, run, now);
     // 7. Tell the room what changed; forget a room with nothing left to do.
     announce(room);
     if (idle(room, run, now)) {
-      deactivate(room);
+      retire(room);
     }
   }
 
@@ -1555,13 +2158,14 @@ export function createRoomBots(deps) {
   function tick(now = clock()) {
     noteLateness(now);
     flushDone();
-    if (stopped || active.size === 0 || shuttingDown()) {
+    if (stopped || shuttingDown()) {
       return;
     }
     if (paused()) {
       // The admin pause: every bot leaves, in every room, at once.
       for (const room of [...active]) {
         try {
+          stopRound(room, 'paused');
           quit(room, 'paused');
         } catch (error) {
           failRoom(room, error);
@@ -1569,7 +2173,12 @@ export function createRoomBots(deps) {
       }
       return;
     }
+    pollWaiting(now);
+    if (active.size === 0) {
+      return;
+    }
     ticks += 1;
+    plansLeft = MAX_PLANS_PER_TICK;
     // One grid-building budget for all rooms together, starting from a
     // different room each tick so every room gets its share.
     const budget = { left: GRID_BUDGET_MS };
@@ -1610,11 +2219,22 @@ export function createRoomBots(deps) {
         room.botPrefs = { ...prefs, soloKey: null };
         deps.persistRoom(room.code);
       }
+      // A person arriving wakes doodle mode where it is switched on, and one of
+      // the bots already there draws soon.
+      const now = clock();
+      const had = room.botRun;
+      const woke = wake(room, now);
+      if (had) {
+        greet(room, had, now);
+      }
       // Most rooms never see a bots_state: it is only sent where bots may run
       // or are present.
       const state = stateOf(room);
       if (state.allowed || state.bots.length > 0) {
         send(user.ws, state);
+      }
+      if (woke) {
+        announce(room, user.id); // everyone else hears that the bots are here
       }
     });
   }
@@ -1631,12 +2251,16 @@ export function createRoomBots(deps) {
 
   /** A person left (they are already out of room.users). */
   function onLeave(room, user) {
+    if (room.users.size === 0) {
+      waiting.delete(room);
+    }
     const run = room.botRun;
     if (!run && !(room.bots && room.bots.size > 0)) {
       return;
     }
     guarded(room, () => {
       if (room.users.size === 0) {
+        stopRound(room, 'empty');
         quit(room, 'empty'); // bots never keep a room company on their own
         return;
       }
@@ -1714,24 +2338,160 @@ export function createRoomBots(deps) {
         deny(user, action, 'slow_down');
         return;
       }
+      if (!action) {
+        return;
+      }
       if (action === 'state') {
         // To the sender only, whatever it holds: an idle room pushes no
         // bots_state by itself, so the panel asks when it opens.
         send(user.ws, stateOf(room));
+        return;
       }
-      // The start and stop actions arrive with doodle mode and the game.
+      const now = clock();
+      const priv = room.audience === 'friends';
+      const host = isHost(room, user);
+      // The room hears about a change; the sender always gets an answer.
+      const answer = (changed) => {
+        if (changed) {
+          announce(room);
+        } else {
+          send(user.ws, stateOf(room));
+        }
+      };
+      // The two start actions are refused while the engine is off or paused.
+      // The three stop actions always work: they can only remove bots.
+      if (action === 'doodle_on' || action === 'messy_start') {
+        if (off()) {
+          deny(user, action, 'off');
+          return;
+        }
+        if (paused()) {
+          deny(user, action, 'paused');
+          return;
+        }
+      }
+      if (action === 'doodle_on') {
+        if (!host) {
+          deny(user, action, 'not_host');
+          return;
+        }
+        if (!priv) {
+          deny(user, action, 'not_private');
+          return;
+        }
+        const block = botBlockReason(room, blockDeps);
+        if (block) {
+          deny(user, action, block);
+          return;
+        }
+        const changed = setDoodlePref(room, true);
+        const woke = wake(room, now);
+        answer(changed || woke);
+        return;
+      }
+      if (action === 'doodle_off') {
+        if (!host) {
+          deny(user, action, 'not_host');
+          return;
+        }
+        if (!priv) {
+          deny(user, action, 'not_private');
+          return;
+        }
+        const changed = setDoodlePref(room, false);
+        const present = Boolean(room.bots) && [...room.bots.values()].some((bot) => bot.role === 'doodle');
+        waiting.delete(room);
+        if (present) {
+          // The doodle bots close their stroke and leave; the room is told.
+          sendBotsAway(room, 'doodle_off', { only: (bot) => bot.role === 'doodle' });
+        } else {
+          answer(changed);
+        }
+        return;
+      }
+      if (action === 'home') {
+        if (host) {
+          sendHome(room); // every bot, in any room; a running round stops
+          return;
+        }
+        if (!priv) {
+          deny(user, action, 'not_host');
+          return;
+        }
+        // Any member of a private room may send the doodle and painter bots
+        // home: stopping a bot is never a privileged act there. A running
+        // round is left alone (it ends by itself).
+        const changed = setDoodlePref(room, false);
+        const leaving = (bot) => bot.role === 'doodle' || bot.role === 'painter';
+        const present = Boolean(room.bots) && [...room.bots.values()].some(leaving);
+        waiting.delete(room);
+        if (present) {
+          sendBotsAway(room, 'home', { only: leaving });
+        } else {
+          answer(changed);
+        }
+        return;
+      }
+      // messy_start and messy_stop belong to the round (server/messyBots.js).
+      if (parts.round && typeof parts.round.onAction === 'function') {
+        parts.round.onAction(room, user, action, { host, deny: (reason) => deny(user, action, reason) });
+      } else if (action === 'messy_start') {
+        deny(user, action, 'off'); // no game on this server (bots_state says playWhy: 'off')
+      }
     });
   }
 
   /**
-   * At the history cap, a public room sheds its bot ops before any person's
-   * op is trimmed. Bots cannot paint in a public room yet; the shedding
-   * arrives with the public switch.
+   * A public room reached its history cap: every bot op leaves the history,
+   * in one pass, before any person's op is trimmed. That is what makes "a
+   * bot's op never pushes a person's art out of a public room" exact. The
+   * bots leave first; nothing is re-sent (people who are there keep the
+   * pixels, as they do for the ordinary trim). Private rooms are not touched:
+   * there a bot's op is trimmed in its turn like anyone's.
+   *
+   * server.js calls this from inside appendRoomOp, which may be this engine's
+   * own commit: nothing here stores an op, and a second call for the same
+   * room while the first is running returns at once.
    */
-  function shedForCap() {}
+  function shedForCap(room) {
+    if (!room || room.audience !== 'kid_safe' || shedding.has(room) || botOpsIn(room) === 0) {
+      return;
+    }
+    shedding.add(room);
+    try {
+      if (room.botRun || (room.bots && room.bots.size > 0)) {
+        // An open stroke is closed for the clients, not stored: its ops are going.
+        sendBotsAway(room, 'cap', { store: 'relay' });
+      }
+      let hiddenChanged = false;
+      room.history = room.history.filter((op) => {
+        if (!op || !isBotId(op.userId)) {
+          return true;
+        }
+        if (room.hiddenOpIds && room.hiddenOpIds.delete(op.opId)) {
+          hiddenChanged = true;
+        }
+        return false;
+      }); // one reassign: historyGen moves on, the base is rewritten once
+      if (hiddenChanged) {
+        room.hiddenGen = (room.hiddenGen || 0) + 1;
+      }
+      if (typeof deps.recountFrameOps === 'function') {
+        deps.recountFrameOps(room);
+      }
+      if (typeof deps.invalidateRoomSnapshot === 'function') {
+        deps.invalidateRoomSnapshot(room);
+      }
+    } catch (error) {
+      log(`[room-bots] shedForCap: ${error && error.message ? error.message : error}`);
+    } finally {
+      shedding.delete(room);
+    }
+  }
 
   /** The room is being closed and deleted: forget it. Nothing is stored or sent. */
   function dropRoom(room) {
+    waiting.delete(room);
     if (!room.botRun && !(room.bots && room.bots.size > 0)) {
       return;
     }
@@ -1751,6 +2511,7 @@ export function createRoomBots(deps) {
         failRoom(room, error);
       }
     }
+    waiting.clear();
     stopped = true;
     flushDone(); // no later tick will come
   }
@@ -1887,6 +2648,9 @@ export function createRoomBots(deps) {
       if (botBlockReason(room, blockDeps)) {
         return refuse('room_kind');
       }
+      if (clock() < (quiet.get(room) || 0)) {
+        return refuse('paused'); // bots are staying away from this room after a moderation event
+      }
       if (roundActive(room) || (room.botRun && room.botRun.jobs.some((other) => other.kind === 'painter'))) {
         return refuse('busy');
       }
@@ -1996,6 +2760,114 @@ export function createRoomBots(deps) {
     };
   }
 
+  /**
+   * An admin switch changed (server/siteSettings.js calls this after the new
+   * value is saved). Pause: every bot leaves and every round stops, at once.
+   * Public switch off: the public rooms' bots leave. Public switch on, or the
+   * pause lifted: doodle mode wakes wherever it is wanted and people are present.
+   */
+  function onSettings() {
+    guarded(null, () => {
+      if (off()) {
+        return;
+      }
+      const now = clock();
+      if (paused()) {
+        for (const room of [...active]) {
+          try {
+            stopRound(room, 'paused');
+            quit(room, 'paused');
+          } catch (error) {
+            failRoom(room, error);
+          }
+        }
+        return;
+      }
+      const publicOn = siteSettings().publicRoomBots === true;
+      for (const room of deps.rooms.values()) {
+        if (!room || !(room.users instanceof Map) || room.users.size === 0) {
+          continue;
+        }
+        try {
+          const featured = room.audience === 'kid_safe' && deps.isFeatured(room.code) === true;
+          if (room.audience !== 'friends' && !publicOn) {
+            waiting.delete(room);
+            if (room.botRun || (room.bots && room.bots.size > 0)) {
+              quit(room, 'public_off');
+            } else if (featured) {
+              announce(room); // the room learns that bots no longer come here
+            }
+            continue;
+          }
+          if (doodleWanted(room)) {
+            const woke = wake(room, now);
+            if (woke || featured) {
+              announce(room);
+            }
+          }
+        } catch (error) {
+          failRoom(room, error);
+        }
+      }
+    });
+  }
+
+  /**
+   * The engine's HTTP routes (spec 4.3). The two admin routes read and flip
+   * the site-wide switches and report what the engine is doing:
+   *   GET /api/admin/bots   { settings, engine }
+   *   PUT /api/admin/bots   { publicRoomBots?: boolean, botsPaused?: boolean }
+   * routeDeps: { adminGuard, siteSettings } (the room route needs more, later).
+   */
+  function registerRoutes(app, routeDeps) {
+    const { adminGuard, siteSettings: store } = routeDeps;
+    const report = () => {
+      const current = store.get();
+      return {
+        settings: { publicRoomBots: current.publicRoomBots === true, botsPaused: current.botsPaused === true },
+        engine: adminStatus(),
+      };
+    };
+    app.get('/api/admin/bots', (req, res) => {
+      if (!adminGuard(req, res)) {
+        return;
+      }
+      res.json(report());
+    });
+    app.put('/api/admin/bots', (req, res) => {
+      if (!adminGuard(req, res)) {
+        return;
+      }
+      const body = req.body;
+      const keys = isPlainObject(body) ? Object.keys(body) : [];
+      const known = keys.every((key) => key === 'publicRoomBots' || key === 'botsPaused');
+      if (keys.length === 0 || !known || keys.some((key) => typeof body[key] !== 'boolean')) {
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      try {
+        store.set(body); // saved first; the engine hears through the store's onChange
+      } catch {
+        res.status(503).json({ error: 'persistence_failed' });
+        return;
+      }
+      res.json(report());
+    });
+    // A body that is not JSON never reaches the handler above.
+    app.use('/api/admin/bots', (error, _req, res, next) => {
+      if (res.headersSent) {
+        next(error);
+        return;
+      }
+      if (error && error.status >= 400 && error.status < 500) {
+        res.set('Cache-Control', 'no-store');
+        res.status(400).json({ error: 'invalid_request' });
+        return;
+      }
+      next(error);
+    });
+  }
+
   if (enabled && deps.autoStart !== false) {
     timer = setInterval(() => tick(clock()), tickMs);
     if (timer.unref) {
@@ -2010,9 +2882,14 @@ export function createRoomBots(deps) {
     onLeave,
     onPeopleOp,
     onMessage,
+    onSettings,
     shedForCap,
+    noteModerated,
+    rest,
+    sendHome,
     dropRoom,
     stopAll,
+    registerRoutes,
     // Cheap tests.
     isBot: isBotId,
     hasBotPaint: (room) => botOpsIn(room) > 0,
@@ -2027,6 +2904,9 @@ export function createRoomBots(deps) {
     // The job runner itself, for this module's own modes (doodle mode, the
     // Messy Bots round) and their tests. Other features paint through
     // enqueueBotPainting, which checks everything first.
-    internals: { activate, addBot, startJob, endJob, sendBotsAway, announce, stateOf, parts, knobs },
+    internals: {
+      activate, addBot, startJob, endJob, sendBotsAway, announce, stateOf, parts, knobs,
+      wake, doodlePlan, quietUntil: (room) => quiet.get(room) || 0, waiting,
+    },
   };
 }
