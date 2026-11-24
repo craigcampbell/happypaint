@@ -225,6 +225,14 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     // itself: the view goes there once, as soon as it is.
     if (next.area && live.fitRound !== roundId && (phase === "countdown" || phase === "playing")) {
       live.fitRound = roundId;
+      // Someone may be in the middle of a stroke (or dragging out a shape)
+      // when the host starts the round. The view is about to move under
+      // their pointer: the same place on the screen is then another place on
+      // the page, and the stroke would leap there in one straight line. So
+      // the stroke ends here, keeping what was painted (a shape that is
+      // still being dragged out is dropped with its preview); the next
+      // pen-down starts a new one in the new view.
+      studio.abortActiveStroke?.();
       studio.fitViewToRect?.(next.area);
     }
 
