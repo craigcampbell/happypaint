@@ -2880,8 +2880,8 @@ export function createRoomBots(deps) {
    */
   function registerRoomRoute(app, routeDeps) {
     const { getRoom, genRoomCode, sanitizeKey, blockFor, clientIp } = routeDeps;
-    if (typeof getRoom !== 'function' || typeof genRoomCode !== 'function') {
-      return;
+    if ([getRoom, genRoomCode, sanitizeKey, blockFor, clientIp].some((dep) => typeof dep !== 'function')) {
+      return; // the admin routes alone (a test, or a caller that has no rooms)
     }
     const accounts = routeDeps.accountsConfigured === true;
     const limited = typeof routeDeps.rateOk === 'function' ? routeDeps.rateOk : rateOk;
