@@ -225,6 +225,9 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
 
     if (phase === "countdown" || phase === "playing") {
       showPanel(false); // the round has the screen now
+      // ...and so does the canvas: on a phone or tablet the Tools sheet the
+      // panel was opened from would otherwise stay over the play area.
+      studio.closeTools?.();
       setNotice(null);
     }
 

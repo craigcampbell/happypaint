@@ -11422,6 +11422,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     setBrushSize,
     abortActiveStroke,
     fitViewToRect,
+    // The Tools sheet covers the canvas on the phone and tablet tiers; the
+    // desktop rail is docked beside it and stays as the painter left it.
+    closeTools: () => {
+      if (layoutTierRef.current !== "desktop") setToolsOpen(false);
+    },
     clearUndo: () => {
       historyRef.current = [];
       redoRef.current = [];
