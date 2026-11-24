@@ -486,7 +486,41 @@ const UNREADABLE = Symbol('unreadable');
 // above the line. The server cannot measure a font it does not have, so for
 // such a text the whole band of the page to the right of where it starts is
 // marked, with more height (see boxOf).
-const PLAIN_TEXT = /^[\n\u0020-\u007e\u00a0-\u017f\u0384-\u03ce\u0400-\u045f\u2010-\u2027\u2032-\u203a\u20ac\u200d\ufe0f\u3000-\u3029\u3030-\u3098\u309b-\u30ff\u4e00-\u9fff\uac00-\ud7a3\uff01-\uff60\u{1f1e6}-\u{1f1ff}\u{1f300}-\u{1faff}]*$/u;
+const PLAIN_RANGES = [
+  [0x0a, 0x0a], // the line break
+  [0x20, 0x7e], // printable ASCII
+  [0xa0, 0x17f], // Latin-1 and Latin Extended-A
+  [0x384, 0x3ce], // Greek
+  [0x400, 0x45f], // basic Cyrillic
+  [0x200d, 0x200d], // the joiner inside an emoji (no width)
+  [0x2010, 0x2027], // hyphens, dashes up to one em, quotes, bullets, the ellipsis
+  [0x2032, 0x203a], // primes and angle quotes
+  [0x20ac, 0x20ac], // the euro sign
+  [0x3000, 0x3029], [0x3030, 0x3098], [0x309b, 0x30ff], // CJK punctuation and kana
+  [0x4e00, 0x9fff], // CJK ideographs
+  [0xac00, 0xd7a3], // Hangul syllables
+  [0xfe0f, 0xfe0f], // the "draw as emoji" selector (no width)
+  [0xff01, 0xff60], // full-width forms
+  [0x1f1e6, 0x1f1ff], // flag letters
+  [0x1f300, 0x1faff], // emoji
+];
+
+function isPlainText(text) {
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    let plain = false;
+    for (const [from, to] of PLAIN_RANGES) {
+      if (code >= from && code <= to) {
+        plain = true;
+        break;
+      }
+    }
+    if (!plain) {
+      return false;
+    }
+  }
+  return true;
+}
 const TEXT_MARKS = /\p{M}+/gu;
 
 // The longest run of combining marks in a text (marks stacked on one letter).
@@ -541,7 +575,7 @@ function boxOf(op) {
     for (const line of lines) {
       longest = Math.max(longest, line.length);
     }
-    if (opts.fontFamily === undefined && PLAIN_TEXT.test(text)) {
+    if (opts.fontFamily === undefined && isPlainText(text)) {
       return [
         op.point.x - fontSize, op.point.y - fontSize,
         op.point.x + fontSize * (1.25 * longest + 2), op.point.y + fontSize * (1.2 * lines.length + 1),
