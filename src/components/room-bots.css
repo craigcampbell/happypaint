@@ -156,6 +156,9 @@ button.rb-hud-stop {
   color: #17212b;
   box-shadow: 6px 6px 0 rgba(16, 16, 16, 0.3);
 }
+/* The card itself takes the keyboard when it appears (useCardFocus): its
+   border is the cue, no second ring around the whole card. */
+.rb-card:focus { outline: none; }
 .rb-card h2 { margin: 0; font-size: 1.3rem; font-weight: 900; line-height: 1.2; }
 .rb-card p { margin: 0; font-size: 0.95rem; line-height: 1.45; }
 .rb-card .rb-fine { font-size: 0.84rem; color: #47596a; }

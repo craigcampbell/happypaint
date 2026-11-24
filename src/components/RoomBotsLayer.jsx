@@ -8,7 +8,7 @@
 // ticks its own display from the milliseconds-left the server sent, never
 // from a timestamp, so a device with a wrong clock still counts down right.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import BotsPanel from "./BotsPanel";
 import "./room-bots.css";
@@ -57,17 +57,54 @@ function useMsLeft(messy) {
 }
 
 // Keys pressed inside a card or on the HUD's button. Escape puts a card away.
-// Space and Enter are kept from the studio's window shortcuts (Space pans the
-// canvas there), so they press the focused button as they do everywhere else.
+// Space, Enter and Tab are kept from the studio's window shortcuts (Space
+// pans the canvas there, Tab opens the tools), so they press the focused
+// button and move the focus as they do everywhere else.
 function cardKeys(onEscape) {
   return (event) => {
     if (event.key === "Escape" && onEscape) {
       event.stopPropagation();
       onEscape();
-    } else if (event.key === " " || event.key === "Enter") {
+    } else if (event.key === " " || event.key === "Enter" || event.key === "Tab") {
       event.stopPropagation();
     }
   };
+}
+
+const isTyping = (el) => Boolean(el) && (/^(input|textarea|select)$/i.test(el.tagName) || el.isContentEditable);
+const inModal = (el) => Boolean(el) && typeof el.closest === "function" && Boolean(el.closest('[aria-modal="true"]'));
+
+// A card takes the keyboard when it appears, so Tab reaches its buttons and
+// Escape puts it away. The card itself is focused, not a button: a key that
+// was already on its way down (Space held to pan, Enter) presses nothing.
+// Someone typing (the chat box, a name field) or working in another dialog
+// keeps their focus. The card is not a modal (the canvas around it stays
+// usable), so Tab can walk on out of it; Escape still puts the card away
+// from wherever the focus then is, except from a text field or a modal.
+function useCardFocus(onEscape) {
+  const ref = useRef(null);
+  const escapeRef = useRef(onEscape);
+  escapeRef.current = onEscape;
+  useEffect(() => {
+    const card = ref.current;
+    const active = document.activeElement;
+    if (card && !isTyping(active) && !inModal(active)) {
+      try {
+        card.focus({ preventScroll: true });
+      } catch {
+        card.focus();
+      }
+    }
+    // Keys from inside the card never get here (cardKeys stops them).
+    const onKey = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (isTyping(event.target) || inModal(event.target) || document.querySelector('[aria-modal="true"]')) return;
+      escapeRef.current?.();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return ref;
 }
 
 function scoreLabel(row, myId) {
@@ -152,9 +189,12 @@ function MessyHud({ messy, myId, isHost, onStop }) {
 
 function StartCard({ isHost, solo, roomId, connected, onStart, onDismiss }) {
   const signInHref = `/signup?mode=login&return=${encodeURIComponent(`/join/${roomId}`)}`;
+  const cardRef = useCardFocus(onDismiss);
   return (
     <div className="rb-card-wrap">
       <section
+        ref={cardRef}
+        tabIndex={-1}
         className="rb-card rb-start"
         role="dialog"
         aria-labelledby="rb-start-title"
@@ -204,6 +244,7 @@ function wantsLessMotion() {
 function EndCard({ messy, myId, isHost, connected, onAgain, onDone }) {
   const left = useMsLeft(messy);
   const [calm] = useState(wantsLessMotion);
+  const cardRef = useCardFocus(onDone);
   const result = messy.result || {};
   const pct = Math.max(0, Math.min(100, Math.round(Number(result.cleanedPct) || 0)));
   const { outcome } = result;
@@ -239,6 +280,8 @@ function EndCard({ messy, myId, isHost, connected, onAgain, onDone }) {
   return (
     <div className="rb-card-wrap">
       <section
+        ref={cardRef}
+        tabIndex={-1}
         className={`rb-card rb-end is-${outcome || "stopped"}`}
         role="dialog"
         aria-labelledby="rb-end-title"
