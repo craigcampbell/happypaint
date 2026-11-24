@@ -1082,10 +1082,15 @@ test("14. Moderation: hiding a bot's stroke puts the bots to rest; hiding a pers
     const stroke = botOpsOf(host).find((op) => op.end);
     const strokeOps = botOpsOf(host).filter((op) => op.strokeId === stroke.strokeId).map((op) => op.opId);
     const rested = nextBotsState(host, (message) => message.bots.length === 0, "the bots rest");
+    // Both answers are looked for from here on: the server sends the bots'
+    // leaving and the new picture in the same breath, and when the two frames
+    // arrive together a wait that only starts after the first has already
+    // missed the second (seen once in about fifteen runs).
+    const repainted = host.waitFor(fromNow(host, (message) => message.type === "history" && !message.ops.some((op) => strokeOps.includes(op.opId))), { timeoutMs: 6000, label: "the picture without the bot's stroke" });
     moderator.send({ type: "mod_hide", opIds: strokeOps });
     const state = await rested;
-    assert.deepEqual([state.doodle, state.resting], [true, true]);
-    const hiddenHistory = (await host.waitFor(fromNow(host, (message) => message.type === "history" && !message.ops.some((op) => strokeOps.includes(op.opId))), { timeoutMs: 6000, label: "the picture without the bot's stroke" })).ops;
+    assert.deepEqual([state.doodle, state.resting, state.restWhy], [true, true, "quiet"]);
+    const hiddenHistory = (await repainted).ops;
     assert.equal(hiddenHistory.some((op) => op.strokeId === stroke.strokeId), false);
     await sleep(200);
     const settled = botOpsOf(host).length;
