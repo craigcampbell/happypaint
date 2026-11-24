@@ -17,6 +17,7 @@
 // server.js calls.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { BOTS } from '../src/data/bots.js';
 import { BOT_STROKE_PREFIX, botLabel, botUserId, isBotId, isGameBotId } from '../src/utils/botIdentity.js';
@@ -41,7 +42,7 @@ const MAX_ACTIVE_ROOMS = 40; // rooms that have bots or a grid at one time
 // counts for every person in it, and a room gets bots as long as at least one
 // person in it is under both numbers.
 const MAX_ROOMS_PER_DEVICE = 2; // per person key (an account, or a browser's device key)
-const MAX_ROOMS_PER_ADDRESS = 12; // per network address (a classroom shares one)
+const MAX_ROOMS_PER_ADDRESS = 12; // per network (networkOf: an IPv4 address or an IPv6 /64; a classroom shares one)
 const MAX_OPEN_STROKES = 12; // buffered bot strokes open at once, site-wide
 const BATCH_MS = 240; // drawing time carried by one op
 const MAX_BATCH_POINTS = 400;
@@ -291,6 +292,44 @@ export function dropCrashedRoundOps(history) {
     kept.push(op);
   }
   return kept;
+}
+
+// ---- A visitor's network ------------------------------------------------------------
+
+/**
+ * The network an address counts for when the rooms with bots are shared out.
+ * An IPv4 address stands for one home, school or phone and is kept whole. An
+ * IPv6 customer is handed a /64 at least and a device may use any address in
+ * it, so IPv6 is counted by its first 64 bits ("2001:db8:1:2::/64"): counted
+ * singly, one line could hold every place by changing its address. An
+ * IPv4-mapped IPv6 address counts as its IPv4 address. Anything that is not
+ * an address is returned trimmed, as it came.
+ */
+export function networkOf(address) {
+  const text = String(address ?? '').trim().toLowerCase().split('%')[0];
+  if (isIP(text) !== 6) {
+    return text; // an IPv4 address, or nothing that is an address
+  }
+  // Write it out as eight groups of 16 bits: a dotted tail becomes two
+  // groups, and "::" as many zero groups as are missing.
+  let body = text;
+  const dotted = body.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [b0, b1, b2, b3] = dotted.slice(1).map(Number);
+    body = `${body.slice(0, dotted.index)}${(b0 * 256 + b1).toString(16)}:${(b2 * 256 + b3).toString(16)}`;
+  }
+  const [left, right] = body.split('::');
+  const head = left ? left.split(':') : [];
+  const rest = right ? right.split(':') : [];
+  const missing = body.includes('::') ? Math.max(0, 8 - head.length - rest.length) : 0;
+  const groups = [...head, ...new Array(missing).fill('0'), ...rest].map((group) => parseInt(group, 16));
+  if (groups.length !== 8 || groups.some((group) => !(group >= 0 && group <= 0xffff))) {
+    return text;
+  }
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    return `${groups[6] >> 8}.${groups[6] & 255}.${groups[7] >> 8}.${groups[7] & 255}`;
+  }
+  return `${groups.slice(0, 4).map((group) => group.toString(16)).join(':')}::/64`;
 }
 
 // ---- The solo practice room -------------------------------------------------------
@@ -880,7 +919,7 @@ export function createRoomBots(deps) {
       keys.push(`d:${deps.wipePersonKey(user)}`);
     }
     if (user && typeof user.ip === 'string' && user.ip) {
-      keys.push(`a:${user.ip}`);
+      keys.push(`a:${networkOf(user.ip)}`);
     }
     return keys;
   }

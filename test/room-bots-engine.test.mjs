@@ -13,7 +13,7 @@ import {
 import { BOTS } from "../src/data/bots.js";
 import { MESS_INKS, brushSettings, seeded } from "../server/botDoodles.js";
 import { chooseArea } from "../server/messyBots.js";
-import { botOpsIn, createRoomBots, noteTrimmedOps, peopleOpCount } from "../server/roomBots.js";
+import { botOpsIn, createRoomBots, networkOf, noteTrimmedOps, peopleOpCount } from "../server/roomBots.js";
 
 const FEATURED = new Set(["MAIN", "DOODLE"]);
 const TICK = 100;
@@ -2209,6 +2209,38 @@ test("share: a room is given bots when anyone in it still has a share; a network
   // Someone on another address is not affected, and people with no address on record are never limited by it.
   assert.equal(sharedRoom(world, "ELSE01", { deviceKey: "elsewhere-device-key-1", ip: "198.51.100.77" }).bots.size, 3);
   assert.equal(sharedRoom(world, "ELSE02", { deviceKey: "no-address-device-key" }).bots.size, 3);
+});
+
+test("share: an IPv6 visitor is counted by the /64 they were handed, not by each address in it", () => {
+  // What an address counts for.
+  assert.equal(networkOf("203.0.113.5"), "203.0.113.5");
+  assert.equal(networkOf("::ffff:203.0.113.5"), "203.0.113.5", "an IPv4-mapped address is its IPv4 address");
+  assert.equal(networkOf("0:0:0:0:0:ffff:cb00:7105"), "203.0.113.5");
+  assert.equal(networkOf("2001:db8:12:34:aaaa:bbbb:cccc:dddd"), "2001:db8:12:34::/64");
+  assert.equal(networkOf("2001:DB8:12:34::1"), "2001:db8:12:34::/64");
+  assert.equal(networkOf("2001:0db8:0012:0034:0:0:0:1"), "2001:db8:12:34::/64", "however it is written");
+  assert.equal(networkOf("2001:db8:12:35::1"), "2001:db8:12:35::/64", "the next /64 is another network");
+  assert.equal(networkOf("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.equal(networkOf("::1"), "0:0:0:0::/64");
+  assert.equal(networkOf("fe80::1%eth0"), "fe80:0:0:0::/64");
+  assert.equal(networkOf("64:ff9b::203.0.113.5"), "64:ff9b:0:0::/64");
+  for (const odd of ["anon", "", "not an address", "2001:db8:::1", "1.2.3"]) {
+    assert.equal(networkOf(odd), odd, "what is not an address is left as it came");
+  }
+  assert.equal(networkOf(null), "");
+  assert.equal(networkOf(undefined), "");
+
+  // Fourteen devices, each on its own address inside one /64: twelve rooms get bots.
+  const world = makeWorld({ seed: 79 });
+  const rooms = [];
+  for (let i = 0; i < 14; i += 1) {
+    rooms.push(sharedRoom(world, `SIXA${10 + i}`, { deviceKey: `v6-device-key-${10 + i}`, ip: `2001:db8:12:34:${(i + 1).toString(16)}::${(i + 7).toString(16)}` }));
+  }
+  assert.equal(rooms.filter((room) => room.botRun).length, 12);
+  const waiting = rooms.find((room) => !room.botRun);
+  assert.equal(hostOf(waiting).ws.sent.filter((message) => message.type === "bots_state").at(-1).restWhy, "busy");
+  // The neighbouring /64 is somebody else.
+  assert.equal(sharedRoom(world, "SIXB01", { deviceKey: "v6-neighbour-key-01", ip: "2001:db8:12:35::1" }).bots.size, 3);
 });
 
 test("doodle: a wipe vote in progress holds new doodles without sending the bots away", () => {
