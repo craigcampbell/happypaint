@@ -145,14 +145,16 @@ export const DOODLES = {
     ];
   },
 
-  // A small disc with eight short rays that stop well short of it.
+  // A small disc with eight rays that stop well short of it. The rays are
+  // long enough to read as lines: at 0.38 to 0.46 of the box they were 16 to
+  // 25 px, no longer than the brush is wide, and looked like dabs.
   sun(rnd) {
     const ink = rnd() < 0.5 ? 0 : 1;
     const turn = rnd() * TAU;
-    const strokes = [line(wobble(rnd, ring(0.5, 0.5, 0.15, 0.15, turn), 0.01), ink, { closed: true })];
+    const strokes = [line(wobble(rnd, ring(0.5, 0.5, 0.13, 0.13, turn), 0.01), ink, { closed: true })];
     for (let i = 0; i < 8; i += 1) {
       const angle = turn + (TAU * i) / 8;
-      const from = 0.38;
+      const from = 0.31;
       const to = 0.455 + rnd() * 0.01;
       strokes.push(line(corners([
         [0.5 + Math.cos(angle) * from, 0.5 + Math.sin(angle) * from],
