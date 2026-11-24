@@ -47,7 +47,7 @@ const HOLD_MS = 9000;
 const PACE = 1.75; // marker speed, in headline heights per second
 const PREPARE_AFTER_S = 4; // seconds of watched painting before the next round is got ready
 const SETTLE_MS = 120; // a resize replays the strokes once the width has been still this long
-const GLYPH_CELL = 96; // px: the size letters are rasterised at to work out their fill
+const GLYPH_CELL = 72; // px: the size letters are rasterised at to work out their fill (a larger cell colours no better and starts the first round later)
 const LETTER_BRUSH = 0.09; // marker width for letters, in em
 const LETTER_TOUCH = 0.05; // the finer marker that closes what the first one left
 const SLICE_MS = 16; // working out letter fills: no new letter is begun in a task that has already run this long
@@ -166,7 +166,7 @@ function glyphFill(char) {
     const dist = distanceField(mask, w, h);
     if (dist.max < 2) return null;
     const { strokes } = layeredFill(mask, w, h, [LETTER_BRUSH * GLYPH_CELL, LETTER_TOUCH * GLYPH_CELL], {
-      dist, bleed: 0.011 * GLYPH_CELL, spacing: 0.3, rand: seeded(char.codePointAt(0)), touch: { bridge: 3, minLength: 1.5 },
+      dist, bleed: 0.011 * GLYPH_CELL, spacing: 0.3, ridge: 0.75, rand: seeded(char.codePointAt(0)), touch: { bridge: 3, minLength: 1.5 },
     });
     if (!strokes.length) return null;
     // Pixel centres to em units, relative to the pen position on the baseline.

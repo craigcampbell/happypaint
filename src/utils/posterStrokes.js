@@ -286,6 +286,11 @@ const nearest = (loop, p) => {
 //   bleed    how far the marker's edge may pass the region's edge, in pixels
 //   spacing  distance between points, as a fraction of the brush
 //   rand     seeded 0..1 generator: start point and direction
+//   ridge    px by which the region's core is taken to be thicker than the
+//            pixel grid says (default 0). Where two laps only just meet
+//            along the middle of a straight stem, the grid calls the stem
+//            covered, and a hairline of paper shows once the strokes are
+//            drawn larger. With 0.75 the marker takes one more lap there.
 //   dist     an already computed distanceField(mask, w, h)
 // Returns [] when the region is too thin for this marker, otherwise strokes
 // (arrays of [x, y]).
@@ -295,7 +300,7 @@ const nearest = (loop, p) => {
 // corner is never reached. That is by design: layeredFill's second marker and
 // the generator's later phases close those places with one long stroke.
 export function contourFill(mask, w, h, brush, options = {}) {
-  const { step = 0.8, bleed = 0, spacing = 0.35, rand = Math.random, maxLoops = 40 } = options;
+  const { step = 0.8, bleed = 0, spacing = 0.35, rand = Math.random, maxLoops = 40, ridge = 0 } = options;
   const { field, max } = options.dist || distanceField(mask, w, h);
   const first = Math.max(0.3, brush / 2 - bleed);
   if (max < first) return [];
@@ -304,7 +309,7 @@ export function contourFill(mask, w, h, brush, options = {}) {
   if (!levels.length) return [];
   const last = levels[levels.length - 1];
   // One more lap near the ridge when the core is wider than the last lap reaches.
-  if (max - last > 0.5 * brush) levels.push(Math.max(last + 0.4 * brush, max - 0.3 * brush));
+  if (max + ridge - last > 0.5 * brush) levels.push(Math.max(last + 0.4 * brush, max - 0.3 * brush));
 
   const clockwise = rand() < 0.5;
   const rings = [];

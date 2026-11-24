@@ -37,6 +37,54 @@ const maskOf = (w, h, inside) => {
   for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) if (inside(x, y)) mask[y * w + x] = 1;
   return mask;
 };
+// A letter's straight stem, filled the way the poster fills a letter (the
+// letter rasterised at `cell` px: markers of 0.09 and 0.05 em, a bleed of
+// 0.011 em), then drawn four times larger, as on a desktop headline. Returns
+// the barest column of the stem's middle part: 1 means a full-height hairline
+// of paper.
+const stemHairline = (width, ridge, cell) => {
+  const scale = 4;
+  const w = width + 8;
+  const h = 88;
+  const mask = maskOf(w, h, (x, y) => x >= 4 && x < 4 + width && y >= 4 && y < 84);
+  const { strokes } = layeredFill(mask, w, h, [0.09 * cell, 0.05 * cell], {
+    bleed: 0.011 * cell, spacing: 0.3, ridge, rand: seeded(73), touch: { bridge: 3, minLength: 1.5 },
+  });
+  const paper = new Uint8Array(w * scale * h * scale).fill(1);
+  for (const stroke of strokes) {
+    stamp(paper, w * scale, h * scale, stroke.points.map(([x, y]) => [(x + 0.5) * scale - 0.5, (y + 0.5) * scale - 0.5]), stroke.width * scale, 0);
+  }
+  let barest = 0;
+  for (let x = 4 * scale; x < (4 + width) * scale; x += 1) {
+    let bare = 0;
+    for (let y = 14 * scale; y < 74 * scale; y += 1) bare += paper[y * w * scale + x];
+    barest = Math.max(barest, bare / (60 * scale));
+  }
+  return { barest, strokes };
+};
+
+test('layeredFill with a ridge allowance leaves no hairline down a straight stem', () => {
+  // Without it: the two laps of the wide marker only just meet in the middle
+  // of some stems (16 px wide at a 96 px cell, 12 px at the poster's 72), the
+  // grid calls the stem covered, and drawn larger a ruler-straight line of
+  // paper runs its whole height. That was the letter I on a desktop.
+  assert.equal(stemHairline(16, 0, 96).barest, 1, 'the hairline this test is about');
+  assert.equal(stemHairline(12, 0, 72).barest, 1, 'and at the cell the poster uses');
+  // With the allowance the poster passes for letters (JamPoster.jsx,
+  // glyphFill), at every stem width, and with no flurry of extra strokes.
+  for (const cell of [72, 96]) {
+    for (let width = 8; width <= 44; width += 1) {
+      const { barest, strokes } = stemHairline(width, 0.75, cell);
+      assert.ok(barest <= 0.05, `a ${width} px stem at a ${cell} px cell: the barest column is ${(barest * 100).toFixed(0)}% paper`);
+      assert.ok(strokes.length >= 1 && strokes.length <= stemHairline(width, 0, cell).strokes.length + 1, `a ${width} px stem at a ${cell} px cell: ${strokes.length} strokes`);
+    }
+  }
+  // Nothing changes for a caller that does not ask (the picture generator):
+  // the default is no allowance.
+  const disc = maskOf(W, H, (x, y) => (x - 50) ** 2 + (y - 50) ** 2 <= 30 * 30);
+  assert.deepEqual(contourFill(disc, W, H, 8, { bleed: 1, rand: seeded(4) }), contourFill(disc, W, H, 8, { bleed: 1, rand: seeded(4), ridge: 0 }));
+});
+
 const starTest = (outer, inner) => {
   const corners = [];
   for (let i = 0; i < 10; i += 1) {
