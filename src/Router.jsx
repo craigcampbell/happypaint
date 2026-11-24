@@ -4,6 +4,7 @@ import PageInkWorkspace from "./components/PageInkWorkspace";
 import { adminRoomCode } from "./utils/adminRoomCode";
 import { getCommunityEvent } from "./data/communityEvents";
 import { getPageSeo } from "./data/discoverySeo";
+import { posterSheetId } from "./data/posterPictures";
 import inktober from "./data/inktober2026.json";
 
 // Visiting a guide or the homepage should not download the drawing studio,
@@ -114,7 +115,7 @@ export default function Router() {
     } else {
       // Only an official event prompt may override the public invitation's default.
       const dailyInk = event?.id === "inktober-2026" && inktober.prompts.some((entry) => entry.prompt === prompt);
-      page = <StudioApp initialLocal initialEvent={event?.id || ""} initialPrompt={dailyInk ? prompt : event?.prompt || ""} />;
+      page = <StudioApp initialLocal initialEvent={event?.id || ""} initialPrompt={dailyInk ? prompt : event?.prompt || ""} initialSheet={posterSheetId(params.get("sheet"))} />;
     }
   } else if (path.startsWith("/studio") && !path.startsWith("/studios")) {
     const prompt = (new URLSearchParams(window.location.search).get("prompt") || "").slice(0, 180);

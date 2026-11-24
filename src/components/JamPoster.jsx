@@ -24,6 +24,7 @@ import { BOTS } from '../data/bots';
 import { selectPosterPictures } from '../data/posterPictures';
 import { QUANTUM, curvePoint, flattenPainter, nextPicture, schedulePainters } from '../utils/posterPlan';
 import { boxSpiral, clipBand, distanceField, layeredFill, pathLength, seeded, smooth } from '../utils/posterStrokes';
+import { sheetFullUrl } from '../utils/sheetAssets';
 import './jam-poster.css';
 
 const FONT = 'Anton, Impact, "Haettenschweiler", "Arial Narrow Bold", sans-serif';
@@ -51,6 +52,7 @@ const LETTER_BRUSH = 0.09; // marker width for letters, in em
 const LETTER_TOUCH = 0.05; // the finer marker that closes what the first one left
 const SLICE_MS = 16; // working out letter fills: no new letter is begun in a task that has already run this long
 const LOAD_TIMEOUT_MS = 12000; // a picture that has not arrived by then is passed over
+const PROBE_TIMEOUT_MS = 4000; // how long the question "is the real sheet there?" may take
 const FIRST = { kind: 'headline', index: 0 }; // the round that shows the page's own headline
 
 // Phones get one or two short words per line so every line can be poster-sized.
@@ -236,21 +238,38 @@ const loadImage = src => new Promise((resolve, reject) => {
   image.src = src;
 });
 
-// Fetches a picture's plan (and line art) and checks it. Never rejects: every
-// path settles the cache entry.
+// Is the real coloring page there to be opened? Only a 200 that is an image,
+// in time, counts: the caption must never offer a link that leads to nothing.
+async function probe(url) {
+  let timer = 0;
+  try {
+    const control = new AbortController();
+    timer = setTimeout(() => control.abort(), PROBE_TIMEOUT_MS);
+    const response = await fetch(url, { method: 'HEAD', signal: control.signal });
+    return response.status === 200 && /^image\//.test(response.headers.get('content-type') || '');
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Fetches a picture's plan (and line art), checks it, and asks whether its
+// real sheet can be opened. Never rejects: every path settles the cache entry.
 async function loadPicture(entry) {
   const tries = (pictureCache.get(entry.id)?.tries || 0) + 1;
   pictureCache.set(entry.id, { status: 'loading', tries });
   let timer = 0;
   try {
-    const [plan, art, kit] = await Promise.race([
-      Promise.all([entry.load(), entry.art ? loadImage(entry.art) : null, pictureKit || import('../utils/posterPicture')]),
+    const [plan, art, kit, link] = await Promise.race([
+      Promise.all([entry.load(), entry.art ? loadImage(entry.art) : null, pictureKit || import('../utils/posterPicture'),
+        entry.sheetId ? probe(sheetFullUrl(entry.sheetId)) : false]),
       new Promise((_, reject) => { timer = setTimeout(reject, LOAD_TIMEOUT_MS); }),
     ]);
     pictureKit = kit;
     const scene = kit.decodePicture(plan.default);
     if (scene.id !== entry.id) throw new Error('id');
-    pictureCache.set(entry.id, { status: 'ready', tries, scene, art, link: false });
+    pictureCache.set(entry.id, { status: 'ready', tries, scene, art, link });
   } catch {
     pictureCache.set(entry.id, { status: 'failed', tries });
   }

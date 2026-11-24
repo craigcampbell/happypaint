@@ -9,29 +9,35 @@
 //   POSTER_VERIFY_PORT=<n>   port for the test server (default: a free port
 //                            the OS hands out; never the live site's)
 //   ONLY=3,10                run only the scenarios that cover these items
+//   COLORING_DIR=<dir>       a real coloring library (only read) for the caption
+//                            link checks, instead of the two-sheet stand-in the
+//                            script makes from the committed line art
 //
 // Nothing leaves this machine: every request that is not for the test server
 // is aborted. The admin key is generated in memory for the Curator check.
 //
-// The item numbers are those of the feature's browser checklist. Covered: 1 to
-// 5, 6 (without the caption link, which needs the sheet probe), 7 to 18 and 20
-// to 23, plus the resize rules on a headline round (8h, 9h) and two failure
-// modes (ONLY=fallback, ONLY=safety). Not yet: the link half of 6, and 19.
-// Other ONLY names: tour (1 to 7), mona (8, 9, 11, 12), captions, timeout, frames.
+// The item numbers are those of the feature's browser checklist: all of 1 to
+// 23, plus the resize rules on a headline round (8h, 9h) and failure modes
+// (ONLY=fallback, ONLY=safety, ONLY=timeout, ONLY=probe, ONLY=visible). The
+// main server has no coloring library, so its sheet rounds show no link; a
+// second server with one covers the link (ONLY=link: the link halves of 6 and
+// 12, and 19).
+// Other ONLY names: tour (1 to 7), mona (8, 9, 11, 12), captions, frames.
 /* eslint-env browser */ // the functions handed to the page run in the browser
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import sharp from 'sharp';
 
 import { getCuratorDefaults } from '../src/data/curatorContent.js';
-import { POSTER_PICTURES } from '../src/data/posterPictures.js';
+import { POSTER_PICTURES, POSTER_SHEET_IDS } from '../src/data/posterPictures.js';
 import { pictureLayout } from '../src/utils/posterPlan.js';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -153,10 +159,14 @@ function probe() {
 let browser;
 async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion = 'no-preference', admin = false, clock = true, init = null, routes = null }) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, reducedMotion, serviceWorkers: 'block' });
-  const seen = { requests: [], outside: [], errors: [] };
+  const seen = { requests: [], calls: [], outside: [], errors: [] }; // calls: "METHOD /path", for the checks that care which
   await context.route('**/*', (route) => {
     const url = route.request().url();
-    if (url.startsWith(base + '/')) { seen.requests.push(url.slice(base.length)); return route.continue(); }
+    if (url.startsWith(base + '/')) {
+      seen.requests.push(url.slice(base.length));
+      seen.calls.push(route.request().method() + ' ' + url.slice(base.length));
+      return route.continue();
+    }
     seen.outside.push(url);
     return route.abort();
   });
@@ -171,8 +181,8 @@ async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion =
   return { page, context, seen };
 }
 
-// Picture data, the code that reads it, and line art.
-const pictureRequests = seen => seen.requests.filter(url => url.startsWith('/media/poster/') || /^\/assets\/(monaLisa|snail|whale|posterPicture)-/.test(url));
+// Picture data, the code that reads it, line art, and the question whether a real sheet is there.
+const pictureRequests = seen => seen.requests.filter(url => url.startsWith('/media/poster/') || url.startsWith('/coloring-sheets/') || /^\/assets\/(monaLisa|snail|whale|posterPicture)-/.test(url));
 
 const stageData = page => page.evaluate(() => ({ ...document.querySelector('.jam-poster-stage').dataset }));
 const events = page => page.evaluate(() => window.__poster.events);
@@ -749,7 +759,7 @@ async function reducedMotion(base, viewport) {
   pass(`${label}: finished headline, no tags, no pause button, unchanged after 120 s (item 15)`);
 }
 
-// Item 18 (the renamed option label is checked once it lands).
+// Item 18.
 async function curatorPreview(base, viewport) {
   const label = `${viewport.width}px Curator preview`;
   const run = await openPage({ viewport, base, path: '/admin/curator', admin: true });
@@ -773,12 +783,16 @@ async function curatorPreview(base, viewport) {
   assert.equal(seen.tools, 0, `${label}: no marker tools`);
   assert.equal(seen.errors, 0, `${label}: no data-error`);
   assert.ok(seen.caption.includes('demo bots'));
+  // The editor names the preset for what it is now.
+  const art = await page.getByLabel('Artwork preset').evaluate(select => ({ chosen: select.selectedOptions[0]?.textContent, all: [...select.options].map(option => option.textContent) }));
+  assert.equal(art.chosen, 'Live poster', `${label}: the artwork preset reads "Live poster"`);
+  assert.ok(!art.all.includes('Painting replay'), `${label}: the old option label is gone (${art.all.join(', ')})`);
   const stats = await canvasStats(page);
   assert.ok(stats.share <= 0.04, `${label}: the preview poster is finished (${(stats.share * 100).toFixed(2)}% paper)`);
   assert.deepEqual(run.seen.errors, [], `${label}: no pageerror`);
   assert.deepEqual(pictureRequests(run.seen), [], `${label}: no picture requests after 60 s`);
   await run.context.close();
-  pass(`${label}: still poster, no tags, no picture requests after 60 s (item 18)`);
+  pass(`${label}: still poster, no tags, no picture requests after 60 s, the preset is called "Live poster" (item 18)`);
 }
 
 // Item 20: real clock, CPU slowed four times, three runs.
@@ -1247,6 +1261,267 @@ async function tabletFrames(some) {
   pass(`${label}: frames snail-100-tablet and whale-100-tablet saved (item 23)`);
 }
 
+// ---- the caption link (the link halves of items 6 and 12, and item 19) -----------
+
+// A coloring library for the link checks: the real one when COLORING_DIR names
+// it (it is only read), otherwise a stand-in made here from the committed line
+// art that holds just the two sheets the poster shows.
+async function libraryDir() {
+  if (process.env.COLORING_DIR) return resolve(process.env.COLORING_DIR);
+  const dir = join(scratch, 'library');
+  await mkdir(join(dir, 'full'), { recursive: true });
+  for (const entry of POSTER_PICTURES.filter(item => item.sheetId)) {
+    const art = await readFile(join(root, 'public', entry.art));
+    await sharp(art).resize(1080, 1400, { fit: 'fill' }).flatten({ background: '#ffffff' }).png().toFile(join(dir, 'full', entry.sheetId + '.png'));
+  }
+  return dir;
+}
+const sheetPath = id => `/coloring-sheets/full/${id}.png?v=2`;
+const sheetCalls = run => run.seen.calls.filter(call => call.split(' ')[1].startsWith('/coloring-sheets/'));
+const visibleLinks = page => page.evaluate(() => [...document.querySelectorAll('.jam-caption-link')].filter(node => getComputedStyle(node).visibility !== 'hidden').length);
+const oneLine = text => text.replace(/\s+/g, ' ').trim();
+
+// The share of the studio's canvas that is near black: a coloring sheet's lines are.
+const studioDark = page => page.evaluate(() => {
+  const source = document.querySelector('.display-canvas');
+  const copy = document.createElement('canvas');
+  copy.width = source.width;
+  copy.height = source.height;
+  const ctx = copy.getContext('2d');
+  ctx.drawImage(source, 0, 0);
+  const { data } = ctx.getImageData(0, 0, copy.width, copy.height);
+  let dark = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200 && data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 90) dark += 1;
+  return dark / (data.length / 4);
+});
+
+// The link under a coloring page, on a server whose library holds the sheets
+// (POSTER_PICTURES=snail,whale, so the snail is the first picture): it is
+// there, it can be tapped, it survives the visitor joining, it is gone on a
+// headline, and a click opens the sheet in the studio without a reload.
+async function sheetLinks(library, viewport) {
+  const label = `${viewport.width}px caption link`;
+  const phone = viewport.width < 600;
+  const { base } = library;
+  const run = await openPage({ viewport, base, scale: phone ? 2 : 1 });
+  const { page } = run;
+  await startRoundZero(page);
+  const first = await measure(page);
+  assert.equal(await visibleLinks(page), 0, `${label}: no link on the page headline`);
+  const sameBox = (seen, when) => {
+    assert.ok(Math.abs(seen.stage.height - first.stage.height) <= 0.5 && Math.abs(seen.caption.height - first.caption.height) <= 0.5 && Math.abs(seen.paragraph - first.paragraph) <= 0.5,
+      `${label}: ${when}, the stage and the caption box are round 0's (${seen.stage.height} / ${seen.caption.height} / ${seen.paragraph})`);
+    assert.equal(seen.visibleParagraphs, 1, `${label}: ${when}, one caption is shown`);
+    assert.ok(seen.overflow <= 0, `${label}: ${when}, no horizontal overflow`);
+  };
+
+  // Item 6 with the real sheet reachable: the whole snail round.
+  let next = await toNextRound(page, { load: 'snail', step: 1000 });
+  assert.equal(next.round, 'snail', `${label}: the first picture`);
+  assert.deepEqual(sheetCalls(run), ['HEAD ' + sheetPath(PICTURE.snail.sheetId)], `${label}: the sheet was asked about once, with HEAD, and not fetched`);
+  const snail = await pictureRound(run, viewport, base, 'snail', next.startedAt, first, { finished: 'snail-100-link' });
+  assert.equal(snail.done.light, 0, `${label}: only printed lines on the paper`);
+  next = await intoNextRound(page);
+  assert.equal(next.round, 'headline');
+  assert.equal(await visibleLinks(page), 0, `${label}: no link on a headline`);
+  next = await toNextRound(page, { load: 'whale', step: 1000 });
+  assert.equal(next.round, 'whale', `${label}: the second picture`);
+  const whale = PICTURE.whale;
+  assert.deepEqual(await captionLink(page), { href: '/draw?sheet=' + whale.sheetId, text: 'Color this whale yourself ↗' }, `${label}: the whale's link`);
+  sameBox(await measure(page), 'with the whale\'s link');
+
+  // Item 12: the link can be tapped (on a phone, without scrolling).
+  const target = await page.evaluate(() => {
+    const node = [...document.querySelectorAll('.jam-caption-link')].find(link => getComputedStyle(link).visibility !== 'hidden');
+    const r = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, onTop: hit === node || node.contains(hit), inner: window.innerWidth, tall: window.innerHeight };
+  });
+  assert.ok(target.left >= 0 && target.right <= target.inner, `${label}: the link is inside the viewport width (${target.left.toFixed(1)} to ${target.right.toFixed(1)})`);
+  assert.ok(target.top >= 0 && target.bottom <= target.tall && target.onTop, `${label}: the link is on screen without scrolling and not covered (${target.top.toFixed(1)} to ${target.bottom.toFixed(1)} of ${target.tall})`);
+  assert.ok(target.height >= 30 && target.width >= 30, `${label}: the link is ${target.width.toFixed(0)} x ${target.height.toFixed(0)} px`);
+
+  // The visitor joins in on the page: the caption keeps the link and its words.
+  await page.clock.runFor(1500);
+  const box = await pictureBox(page, 'whale');
+  const y = first.stage.top + box.y + box.h * 0.3;
+  await page.mouse.move(first.stage.left + box.x + box.w * 0.2, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 8; i += 1) await page.mouse.move(first.stage.left + box.x + box.w * (0.2 + 0.075 * i), y);
+  await page.mouse.up();
+  let joined = await measure(page);
+  assert.equal(oneLine(joined.captionText), 'You’re in. The other markers are demo bots. Color this whale yourself ↗', `${label}: the joined caption on a sheet`);
+  sameBox(joined, 'after joining');
+  assert.equal(await visibleLinks(page), 1, `${label}: one link can be reached, the hidden ones cannot`);
+  await frame(page, 'whale-joined-link', viewport);
+
+  // The next headline has no link; the snail comes round again with its own.
+  next = await toNextRound(page, { step: 1000 });
+  assert.equal(next.round, 'headline');
+  joined = await measure(page);
+  assert.equal(joined.captionText, 'You’re in. The other markers are demo bots. In a real room, your friends hold them.', `${label}: the joined caption on a headline`);
+  assert.equal(await visibleLinks(page), 0, `${label}: no link on a headline after joining`);
+  sameBox(joined, 'on the headline after joining');
+  next = await toNextRound(page, { step: 1000 });
+  assert.equal(next.round, 'snail', `${label}: the snail again`);
+  const snailHref = '/draw?sheet=' + PICTURE.snail.sheetId;
+  assert.deepEqual(await captionLink(page), { href: snailHref, text: 'Color this snail yourself ↗' }, `${label}: the snail's link after joining`);
+  assert.deepEqual(sheetCalls(run).sort(), ['HEAD ' + sheetPath(PICTURE.snail.sheetId), 'HEAD ' + sheetPath(whale.sheetId)].sort(), `${label}: each sheet was asked about once and never fetched by the homepage`);
+  await healthy(run, label, { pictures: true });
+
+  // Item 19, second half: a plain click stays in the app and opens that sheet.
+  await page.evaluate(() => { window.__stayed = true; });
+  await page.locator('.jam-caption-link').filter({ visible: true }).click();
+  await page.clock.resume();
+  await page.waitForURL(base + snailHref, { timeout: 15000 });
+  await page.locator('.display-canvas').waitFor({ timeout: 30000 });
+  await waitReal(async () => run.seen.calls.includes('GET ' + sheetPath(PICTURE.snail.sheetId)), 'the studio to fetch the sheet');
+  await waitReal(async () => (await studioDark(page)) > 0.005, 'the sheet to be on the studio canvas');
+  assert.equal(await page.evaluate(() => window.__stayed), true, `${label}: the click did not reload the page`);
+  assert.deepEqual(run.seen.errors, [], `${label}: no pageerror in the studio`);
+  await run.context.close();
+  pass(`${label}: the snail round with its link (${snail.seconds.toFixed(1)} s), a ${target.width.toFixed(0)} x ${target.height.toFixed(0)} px tap target, the joined caption keeps the link and "demo bots", none on a headline, and a click opens the sheet in the studio without a reload (items 6, 12, 19)`);
+}
+
+// Item 19, first half: the address itself. Only the poster's own two sheets
+// open; anything else in ?sheet= is ignored and nothing is fetched for it.
+async function deepLinks(library, main) {
+  const label = '375px /draw?sheet=';
+  const open = async (base, path) => {
+    const run = await openPage({ viewport: PHONE, base, path, scale: 2, clock: false });
+    await run.page.locator('.display-canvas').waitFor({ timeout: 30000 });
+    return run;
+  };
+  const rest = ms => new Promise(done => setTimeout(done, ms));
+  const plain = await open(library.base, '/draw');
+  await rest(1500);
+  const blank = await studioDark(plain.page);
+  assert.deepEqual(sheetCalls(plain), [], `${label}: /draw alone fetches no sheet`);
+  assert.deepEqual(plain.seen.errors, [], `${label}: /draw alone has no pageerror`);
+  await plain.context.close();
+
+  for (const entry of POSTER_PICTURES.filter(item => item.sheetId)) {
+    const run = await open(library.base, '/draw?sheet=' + entry.sheetId);
+    await waitReal(async () => run.seen.calls.includes('GET ' + sheetPath(entry.sheetId)), `the studio to fetch the ${entry.noun}`);
+    await waitReal(async () => (await studioDark(run.page)) > blank + 0.005, `the ${entry.noun} to be on the studio canvas`);
+    await rest(500);
+    assert.deepEqual(sheetCalls(run), ['GET ' + sheetPath(entry.sheetId)], `${label}: exactly that sheet is fetched`);
+    assert.deepEqual(run.seen.errors, [], `${label}: no pageerror with the ${entry.noun}`);
+    const overflow = await run.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `${label}: no horizontal overflow with the ${entry.noun}`);
+    await run.page.screenshot({ path: join(shots, `draw-sheet-${entry.noun}-375.png`) });
+    await run.context.close();
+  }
+  assert.equal(POSTER_SHEET_IDS.length, 2);
+
+  const ignored = ['some-other-sheet', '../x', '..%2Fx', POSTER_SHEET_IDS[0] + '/', POSTER_SHEET_IDS[0].toUpperCase(), 'lib:' + POSTER_SHEET_IDS[0], ''];
+  for (const value of ignored) {
+    const run = await open(library.base, '/draw?sheet=' + value);
+    await rest(1500);
+    assert.deepEqual(sheetCalls(run), [], `${label}: "${value}" fetches nothing under /coloring-sheets/`);
+    assert.ok(Math.abs((await studioDark(run.page)) - blank) < 0.002, `${label}: "${value}" leaves the canvas as /draw alone does`);
+    assert.deepEqual(run.seen.errors, [], `${label}: no pageerror with "${value}"`);
+    await run.context.close();
+  }
+
+  // A server with no library never offers the link, but a typed address must still open the studio.
+  const bare = await open(main.base, '/draw?sheet=' + POSTER_SHEET_IDS[0]);
+  await waitReal(async () => bare.seen.calls.includes('GET ' + sheetPath(POSTER_SHEET_IDS[0])), 'the studio to ask for the sheet');
+  await rest(1000);
+  assert.deepEqual(bare.seen.errors, [], `${label}: no pageerror when the library is not there`);
+  assert.ok(Math.abs((await studioDark(bare.page)) - blank) < 0.002, `${label}: a missing sheet leaves a plain canvas`);
+  await bare.page.screenshot({ path: join(shots, 'draw-sheet-missing-375.png') });
+  await bare.context.close();
+  pass(`${label}: the two poster sheets open on the private canvas; ${ignored.length} other values are ignored and fetch nothing; a missing library leaves a plain studio (item 19)`);
+}
+
+// The question "is the real sheet there?" has its own rules: one that is never
+// answered is given up after 4 s of the page's clock and the round plays
+// without a link, and a 200 that is not an image (a host that answers every
+// path with its page shell) is not a sheet.
+async function probeRules(library) {
+  const label = '375px sheet probe';
+  const plainCaption = `${NAMES} are demo bots coloring one of our pages. Grab a marker and join in.`;
+  let asked = 0;
+  let run = await openPage({ viewport: PHONE, base: library.base, scale: 2, routes: context => context.route('**/coloring-sheets/full/**', () => { asked += 1; }) });
+  await startRoundZero(run.page);
+  let askedAt = 0;
+  let arrivedAt = 0;
+  for (let spent = 0; spent < 20000 && !arrivedAt; spent += 250) {
+    await run.page.clock.runFor(250);
+    await new Promise(done => setTimeout(done, 80)); // real time, for the plan and the line art
+    if (asked && !askedAt) askedAt = await now(run.page);
+    if (((await stageData(run.page)).pictures || '').split(' ').includes('snail')) arrivedAt = await now(run.page);
+  }
+  assert.equal(asked, 1, `${label}: the sheet was asked about once`);
+  const waited = arrivedAt - askedAt;
+  assert.ok(arrivedAt > 0 && waited >= 3400 && waited <= 4600, `${label}: an unanswered question is given up after about 4 s (${waited.toFixed(0)} ms), long before the picture's own 12 s`);
+  let next = await toNextRound(run.page, { step: 1000 });
+  assert.equal(next.round, 'snail', `${label}: the picture still plays`);
+  assert.equal(await visibleLinks(run.page), 0, `${label}: no link when the question was never answered`);
+  assert.equal((await measure(run.page)).captionText, plainCaption, `${label}: the caption without a link`);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+
+  run = await openPage({
+    viewport: PHONE, base: library.base, scale: 2,
+    routes: context => context.route('**/coloring-sheets/full/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>shell</title>' })),
+  });
+  await startRoundZero(run.page);
+  next = await toNextRound(run.page, { load: 'snail', step: 1000 });
+  assert.equal(next.round, 'snail', `${label}: the picture plays`);
+  assert.equal(await visibleLinks(run.page), 0, `${label}: no link when the answer is a 200 that is not an image`);
+  assert.equal((await measure(run.page)).captionText, plainCaption, `${label}: the caption without a link`);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: an unanswered question is dropped after ${(waited / 1000).toFixed(1)} s and a 200 that is not an image is not a sheet; both rounds play without a link`);
+}
+
+// Off-screen pausing: the poster stops while it is out of view and goes on
+// when it is back. The browser can report "left" and "came back" in one call
+// (a quick scroll, a viewport that bounces); the poster must then be painting.
+async function offScreen(base) {
+  const label = '375px off screen';
+  const run = await openPage({
+    viewport: PHONE, base, scale: 2,
+    init: () => {
+      const Native = window.IntersectionObserver;
+      window.__watchers = [];
+      window.IntersectionObserver = class extends Native {
+        constructor(callback, options) { super(callback, options); this.told = callback; }
+        observe(target) { super.observe(target); if (target.classList?.contains('jam-poster-stage')) window.__watchers.push(this.told); }
+      };
+    },
+  });
+  const { page } = run;
+  await startRoundZero(page);
+  await page.clock.runFor(2000);
+  const tell = states => page.evaluate((list) => {
+    const stage = document.querySelector('.jam-poster-stage');
+    for (const callback of window.__watchers) callback(list.map(isIntersecting => ({ isIntersecting, target: stage })));
+  }, states);
+  const paints = async () => {
+    const before = (await canvasStats(page)).hash;
+    await page.clock.runFor(1500);
+    return (await canvasStats(page)).hash !== before;
+  };
+  assert.ok(await page.evaluate(() => window.__watchers.length) >= 1, `${label}: the poster watches whether it is in view`);
+  assert.ok(await paints(), `${label}: painting while in view`);
+  await tell([false]);
+  assert.ok(!(await paints()), `${label}: nothing is painted while the poster is out of view`);
+  await tell([true]);
+  assert.ok(await paints(), `${label}: painting goes on when it is back`);
+  await tell([false, true]);
+  assert.ok(await paints(), `${label}: out and back in one report leaves it painting`);
+  await tell([true, false]);
+  assert.ok(!(await paints()), `${label}: back and out in one report leaves it stopped`);
+  await tell([true]);
+  assert.ok(await paints(), `${label}: and it goes on again`);
+  await healthy(run, label, { pictures: true });
+  await run.context.close();
+  pass(`${label}: the poster stops out of view and goes on in view, also when both changes arrive in one report`);
+}
+
 // ---- Curator content (items 21 and 22) -------------------------------------------
 
 async function publishHome(server, change) {
@@ -1419,10 +1694,17 @@ try {
   if (wanted('fallback')) await readBackBlocked(base, PHONE);
   if (wanted('safety')) await safetyNet(base, PHONE);
   if (wanted('timeout')) await loadTimeout(base, PHONE);
+  if (wanted('visible')) await offScreen(base);
   if (wanted(17, 23)) {
     const { off, some } = await killSwitch(main);
     if (wanted(17)) for (const viewport of SIZES) await switchedOff(off, some, viewport);
     if (wanted(23)) await tabletFrames(some);
+  }
+  if (wanted(6, 12, 19, 'link', 'probe')) {
+    const library = await startServer('library', { POSTER_PICTURES: 'snail,whale', COLORING_DIR: await libraryDir() });
+    if (wanted(6, 12, 'link')) for (const viewport of SIZES) await sheetLinks(library, viewport);
+    if (wanted(19, 'link')) await deepLinks(library, main);
+    if (wanted('probe')) await probeRules(library);
   }
   if (wanted(21, 22)) {
     const curator = await startServer('curator');

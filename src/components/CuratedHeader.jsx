@@ -49,7 +49,7 @@ function HomeMasthead({ content, onNavigate, preview, heading, id, orbit }) {
     <div className="jam-layout">
       {content.kicker && <p className="jam-kicker">{content.kicker}</p>}
       <h1 id={id} className="jam-title-text">{content.title.split('\n').join(' ')}</h1>
-      <JamPoster lines={content.title.split('\n')} preview={preview} />
+      <JamPoster lines={content.title.split('\n')} preview={preview} onNavigate={onNavigate} />
       <svg className="jam-sticker" viewBox="0 0 200 200" role="img" aria-label="Free to draw. No sign-up needed.">
         <path d="M100 4 117 27 143 14 149 42 178 41 172 69 197 82 180 105 197 128 170 136 172 165 144 160 133 187 110 170 86 189 77 161 49 166 52 137 24 130 41 106 22 82 49 73 42 44 71 46 79 17Z" fill="#181916" />
         <text x="100" y="84" textAnchor="middle">FREE</text>
