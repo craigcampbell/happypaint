@@ -116,6 +116,31 @@ function scoreLabel(row, myId) {
 function MessyHud({ messy, myId, isHost, onStop }) {
   const left = useMsLeft(messy);
   const { phase } = messy;
+  const stopRef = useRef(null);
+
+  // The studio's own Tab shortcut opens the brush menu whenever the focus is
+  // not on a button or a link, and when play begins the focus is on the page
+  // itself (the start card that held it is gone): Tab never reached Stop.
+  // While the host's Stop button is up, a Tab pressed from there lands on it.
+  // The button is not focused by itself: Space pans the canvas, and a player
+  // who holds it must not stop the round for everyone.
+  useEffect(() => {
+    if (!isHost || phase !== "playing") return undefined;
+    const onKey = (event) => {
+      if (event.key !== "Tab" || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+      const { target } = event;
+      const tag = String(target?.tagName || "").toLowerCase();
+      if (tag === "button" || tag === "a" || isTyping(target) || inModal(target)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const stop = stopRef.current;
+      if (!stop) return;
+      event.preventDefault();
+      event.stopPropagation(); // the studio listens on the window
+      stop.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isHost, phase]);
 
   if (phase === "countdown") {
     return (
@@ -162,7 +187,7 @@ function MessyHud({ messy, myId, isHost, onStop }) {
           <span className="rb-bar-text">Mess left {pct}%</span>
         </div>
         {isHost ? (
-          <button type="button" className="rb-hud-stop" onClick={onStop} onKeyDown={cardKeys(null)} title="Stop this round for everyone">
+          <button ref={stopRef} type="button" className="rb-hud-stop" onClick={onStop} onKeyDown={cardKeys(null)} title="Stop this round for everyone">
             Stop
           </button>
         ) : null}
