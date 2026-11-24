@@ -61,7 +61,7 @@ import { questMissions, questSetFor } from './server/questDeck.js';
 import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js';
 import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps, soloGuestDoor } from './server/roomBots.js';
 import { createSiteSettings } from './server/siteSettings.js';
-import { isReservedBotName } from './src/utils/botIdentity.js';
+import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -5520,6 +5520,12 @@ wss.on('connection', async (ws, req) => {
           if (raw.length > MAX_DRAW_MESSAGE_CHARS) break;
           if (!Array.isArray(data.op.points) || data.op.points.length > MAX_DRAW_POINTS_PER_OP) break;
           if (typeof data.op.strokeId !== 'string' || !data.op.strokeId || data.op.strokeId.length > 128) break;
+          // A paint bot's stroke ids are a bot's alone (src/utils/botIdentity.js).
+          // Clients key the strokes they are receiving by stroke id, so a
+          // person's op under a bot's open stroke id would come down as more
+          // of the bot's stroke, in its brush, across whatever the points
+          // cross, and be listed under the bot's name on the watch page.
+          if (isBotStrokeId(data.op.strokeId)) break;
           if (data.op.points.some((point) => !point || typeof point !== 'object' || !Number.isFinite(point.x) || !Number.isFinite(point.y))) break;
           if (data.op.settings != null && (typeof data.op.settings !== 'object' || Array.isArray(data.op.settings))) break;
           if (data.op.settings?.symmetry) {

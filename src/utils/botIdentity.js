@@ -20,6 +20,19 @@ export function isBotId(id) {
   return typeof id === 'string' && id.startsWith(BOT_ID_PREFIX);
 }
 
+// A bot's brush strokes carry ids of their own kind ("bot-<time>-<n>"), and
+// only a bot's may: every screen keeps the strokes it is still receiving by
+// stroke id, so a person's op under a bot's stroke id would be painted as
+// more of that bot's stroke, in the bot's brush, wherever its points lie.
+// The server drops such an op (server.js, the 'op' case). A browser's own
+// stroke ids are "<time in base 36>-<six random characters>": eight
+// characters before the dash, so one never begins with "bot-".
+export const BOT_STROKE_PREFIX = 'bot-';
+
+export function isBotStrokeId(id) {
+  return typeof id === 'string' && id.startsWith(BOT_STROKE_PREFIX);
+}
+
 // True for a bot playing a Messy Bots round ("bot:pip:messy").
 export function isGameBotId(id) {
   return isBotId(id) && id.endsWith(GAME_BOT_SUFFIX);

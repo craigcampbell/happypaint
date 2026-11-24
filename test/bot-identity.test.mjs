@@ -8,11 +8,13 @@ import test from "node:test";
 import { BOTS } from "../src/data/bots.js";
 import {
   BOT_ID_PREFIX,
+  BOT_STROKE_PREFIX,
   GAME_BOT_SUFFIX,
   botFromUserId,
   botLabel,
   botUserId,
   isBotId,
+  isBotStrokeId,
   isGameBotId,
   isReservedBotName,
 } from "../src/utils/botIdentity.js";
@@ -131,5 +133,21 @@ test("no generated guest name is reserved", () => {
       assert.equal(isReservedBotName(`${adjective} ${animal}`), false, `${adjective} ${animal}`);
       assert.equal(isReservedBotName(`${adjective} ${animal}7`), false, `${adjective} ${animal}7`);
     }
+  }
+});
+
+test("a bot's stroke ids are told from a browser's", () => {
+  assert.equal(BOT_STROKE_PREFIX, "bot-");
+  assert.equal(isBotStrokeId("bot-mi3k2a1f-1"), true);
+  assert.equal(isBotStrokeId("bot-"), true);
+  // What the studio makes: the time in base 36, a dash, six random characters.
+  for (const at of [Date.now(), Date.UTC(2020, 0, 1), Date.UTC(2090, 0, 1)]) {
+    assert.equal(isBotStrokeId(`${at.toString(36)}-bot-xy`), false);
+  }
+  assert.equal(isBotStrokeId("Bot-1"), false, "another id altogether: it cannot meet a bot's stroke");
+  assert.equal(isBotStrokeId(" bot-1"), false);
+  assert.equal(isBotStrokeId("robot-1"), false);
+  for (const other of [null, undefined, 7, {}, ["bot-1"]]) {
+    assert.equal(isBotStrokeId(other), false);
   }
 });

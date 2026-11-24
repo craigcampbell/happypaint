@@ -655,6 +655,68 @@ test("14. Forged author: an op that claims to be a bot's is stamped with the sen
   }
 });
 
+test("Borrowed stroke id: a person's op under a paint bot's stroke id is dropped, open stroke or not", async () => {
+  // A slower pace, so a bot stroke stays open long enough to be written into.
+  const server = await startServer({ BOT_PACE: "4" });
+  const clients = [];
+  try {
+    const host = await joinRoom(server, clients, freshCode(), { name: "host" });
+    const member = await joinRoom(server, clients, host.room, { name: "member" });
+    // Something of the host's that the borrowed stroke would be dragged across.
+    const mine = personOp("host-art", [{ x: 3300, y: 1900, pressure: 0.7 }, { x: 3800, y: 2300, pressure: 0.7 }], 3);
+    host.sendOp(mine);
+    await member.waitFor((message) => message.type === "op" && message.op.strokeId === "host-art", { label: "the host's art" });
+    await doodleOn(host);
+
+    const across = [{ x: 3250, y: 1850, pressure: 0.7 }, { x: 3850, y: 2350, pressure: 0.7 }];
+    const borrowed = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const open = (await member.waitFor(
+        (message) => message.type === "op" && isBotOp(message.op) && !message.op.end && !borrowed.includes(message.op.strokeId),
+        { timeoutMs: 30_000, label: "a bot stroke in progress" },
+      )).op;
+      borrowed.push(open.strokeId);
+      assert.match(open.strokeId, /^bot-/, "a paint bot's stroke ids start with bot-");
+      // The way a patched client would do it: the bot's own settings, then
+      // none at all (an old-protocol continuation), neither with an end.
+      member.sendOp({ kind: "draw", strokeId: open.strokeId, points: across, settings: open.settings, layerId: open.layerId });
+      member.sendOp({ kind: "draw", strokeId: open.strokeId, points: across, layerId: open.layerId });
+      member.sendOp({ kind: "draw", strokeId: open.strokeId, points: [], end: true, layerId: open.layerId });
+    }
+    // An id no bot has used yet is refused the same way, and so is a closed stroke's.
+    member.sendOp({ ...personOp("bot-zz-1", across, 5) });
+    // The member's own next stroke marks the place in the stream: everything
+    // sent before it has been dealt with by the time it comes round.
+    const marker = personOp("after-borrowing", [{ x: 200, y: 2300, pressure: 0.5 }, { x: 230, y: 2320, pressure: 0.5 }], 6);
+    member.sendOp(marker);
+    await host.waitFor((message) => message.type === "op" && message.op.strokeId === "after-borrowing", { label: "the member's own stroke" });
+
+    const memberId = member.connected.userId;
+    const relayed = host.all("op").map((message) => message.op);
+    const fromMember = relayed.filter((op) => op.userId === memberId);
+    assert.deepEqual(fromMember.map((op) => op.strokeId), ["after-borrowing"], "only the member's own stroke was relayed");
+    for (const op of relayed.filter((entry) => String(entry.strokeId).startsWith("bot-"))) {
+      assert.equal(isBotOp(op), true, `${op.strokeId} is carried by a bot only`);
+      for (const point of op.points) {
+        assert.ok(distanceToSegment(point, mine.points[0], mine.points[1]) > paintRadius(mine.settings), "no bot point on the host's art");
+      }
+    }
+    // The bots were not disturbed either: the borrowed strokes went on to
+    // their own end (a dropped op is never shown to the engine).
+    await host.waitFor(() => borrowed.every((id) => botOpsOf(host).some((op) => op.strokeId === id && op.end)), { timeoutMs: 20_000, label: "the borrowed strokes end by themselves" });
+
+    // What a later joiner is sent, and what is saved, hold the same.
+    const late = await joinRoom(server, clients, host.room, { name: "late" });
+    const stored = late.last("history").ops;
+    assert.deepEqual(stored.filter((op) => op.userId === memberId).map((op) => op.strokeId), ["after-borrowing"]);
+    assert.equal(stored.some((op) => String(op.strokeId).startsWith("bot-") && !isBotOp(op)), false);
+    assert.equal(stored.some((op) => op.strokeId === "host-art"), true);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.stop();
+  }
+});
+
 test("11. Public switch: off by default; an admin flips it live; bots never move a public number", async () => {
   const server = await startServer({ OP_RATE_PER_SEC: "5000", OP_RATE_BURST: "5000" });
   const clients = [];

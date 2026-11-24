@@ -19,7 +19,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { BOTS } from '../src/data/bots.js';
-import { botLabel, botUserId, isBotId, isGameBotId } from '../src/utils/botIdentity.js';
+import { BOT_STROKE_PREFIX, botLabel, botUserId, isBotId, isGameBotId } from '../src/utils/botIdentity.js';
 import { samplePenPath } from '../src/utils/penPath.js';
 import {
   CELL, FIRST_SLOT, FREE, GRID_H, GRID_W, MESS, PAGE_H, PAGE_W, PAINT,
@@ -1069,7 +1069,7 @@ export function createRoomBots(deps) {
 
   function nextStrokeId(now) {
     strokeCounter += 1;
-    return `bot-${Math.floor(now).toString(36)}-${strokeCounter.toString(36)}`;
+    return `${BOT_STROKE_PREFIX}${Math.floor(now).toString(36)}-${strokeCounter.toString(36)}`;
   }
 
   // The one place a bot op is stamped and stored. It goes through the same
