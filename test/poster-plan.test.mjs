@@ -1,22 +1,33 @@
-// Planning behind the homepage poster: what marker travel costs and how the
-// four demo bots share a round. The test numbers follow the feature's test
-// plan; the ones missing here belong to the picture data and the layout.
+// Planning behind the homepage poster: what marker travel costs, how the four
+// demo bots share a round, and the committed picture plans (the Mona Lisa and
+// the two coloring pages). The test numbers follow the feature's test plan;
+// the ones missing here belong to the picture layout.
 // Run: node --test test/poster-plan.test.mjs
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+import sharp from 'sharp';
 
+import { BOTS } from '../src/data/bots.js';
+import { POSTER_PICTURES, POSTER_SHEET_IDS, posterSheetId, selectPosterPictures } from '../src/data/posterPictures.js';
 import {
   MIN_COST,
   QUANTUM,
   TRAVEL_BOOST,
   curvePoint,
+  decodePicture,
   flattenPainter,
   jobCost,
   jobSegments,
   schedulePainters,
   travel,
+  validatePicturePlan,
 } from '../src/utils/posterPlan.js';
 import { seeded } from '../src/utils/posterStrokes.js';
+import { penDownRate, pictureTimeline, scanTriples, shortStrokeShare } from '../scripts/poster/raster.mjs';
 
 const UNIT = 60;
 const STAGE = { w: 362, h: 416 };
@@ -424,4 +435,326 @@ test('11. travel and curvePoint: curved, eased, exact at both ends', () => {
   assert.ok(Math.abs(short.length - 10) < 1e-9);
   const still = travel([5, 5], [5, 5], 0.7);
   assert.deepEqual(still, { ctrl: [5, 5], length: 0 });
+});
+
+// ---- picture plans: the format, and the three committed pictures -------------
+
+const KB = 1024;
+const PLAN_FILE = { 'mona-lisa': 'monaLisa.js', snail: 'snail.js', whale: 'whale.js' };
+const repoFile = relative => fileURLToPath(new URL(`../${relative}`, import.meta.url));
+// The committed plans, loaded the way the page loads them. The module's object
+// is shared, so tests that change a plan work on a copy.
+const committed = async () => Promise.all(POSTER_PICTURES.map(async entry => ({ entry, plan: (await entry.load()).default })));
+const strokesOf = scene => scene.phases.flatMap(perBot => perBot.flatMap(jobs => jobs.flatMap(job => job.strokes)));
+const strokeLength = (stroke) => {
+  let total = 0;
+  for (let i = 1; i < stroke.points.length; i += 1) total += span(stroke.points[i - 1], stroke.points[i]);
+  return total;
+};
+
+// A small valid plan: w 200, so a marker may pass the paper by 6 units.
+// Pip has one job of one three-point stroke, Momo a dab in a second phase.
+const tinyPlan = () => ({
+  v: 1, id: 'tiny', w: 200, h: 300, inks: ['#112233', '#aabbcc'],
+  bots: [[[[0, [10, 50, 50, 20, 0, 0, 20]]]], [[]], [[], [[1, [4, 100, 100]]]], [[]]],
+});
+// One stroke of `count` points that never leaves (100, 100).
+const longStroke = count => [10, 100, 100, ...new Array((count - 1) * 2).fill(0)];
+
+test('1. validatePicturePlan and decodePicture: the format', () => {
+  assert.deepEqual(validatePicturePlan(tinyPlan()), { ok: true });
+  assert.deepEqual(decodePicture(tinyPlan()), {
+    id: 'tiny', w: 200, h: 300, inks: ['#112233', '#aabbcc'],
+    phases: [
+      [[{ ink: '#112233', strokes: [{ width: 10, points: [[50, 50], [70, 50], [70, 70]] }] }], [], [], []],
+      // Every phase has a list for every bot, also for bots with fewer phases.
+      [[], [], [{ ink: '#aabbcc', strokes: [{ width: 4, points: [[100, 100]] }] }], []],
+    ],
+  });
+
+  const rejects = (label, change, error) => {
+    const plan = tinyPlan();
+    const changed = change(plan) || plan;
+    const result = validatePicturePlan(changed);
+    assert.equal(result.ok, false, `${label} must be rejected`);
+    assert.equal(typeof result.error, 'string');
+    if (error) assert.equal(result.error, error, label);
+    assert.throws(() => decodePicture(changed), `${label}: decodePicture must throw`);
+  };
+  const accepts = (label, change) => {
+    const plan = tinyPlan();
+    const changed = change(plan) || plan;
+    assert.deepEqual(validatePicturePlan(changed), { ok: true }, label);
+  };
+  const firstStroke = plan => plan.bots[0][0][0][1];
+
+  // The cases the test plan names.
+  rejects('a wrong version', (plan) => { plan.v = 2; }, 'version');
+  rejects('three bots', (plan) => { plan.bots.pop(); }, 'bots');
+  rejects('a coordinate that is not a whole number', (plan) => { firstStroke(plan)[1] = 50.5; }, 'stroke');
+  rejects('an unknown top-level key', (plan) => { plan.spots = []; }, 'keys');
+  rejects('a malformed ink', (plan) => { plan.inks[1] = '#abc'; }, 'inks');
+  rejects('more than 20,000 points', (plan) => { plan.bots[1][0].push([0, longStroke(19997)]); }, 'points');
+  accepts('exactly 20,000 points', (plan) => { plan.bots[1][0].push([0, longStroke(19996)]); });
+
+  // A marker (width 10) may reach 3% of w = 6 units past the paper and no
+  // further, on every side: its middle may be at -1 and at 201 / 301.
+  for (const [x, y, fine] of [[-1, 50, true], [-2, 50, false], [201, 50, true], [202, 50, false], [50, -1, true], [50, -2, false], [50, 301, true], [50, 302, false]]) {
+    const place = (plan) => { plan.bots[0][0][0][1] = [10, x, y]; };
+    if (fine) accepts(`a marker middle at ${x}, ${y}`, place);
+    else rejects(`a marker middle at ${x}, ${y}`, place, 'paper');
+  }
+  // The rule follows the pen along the stroke, not only its first point.
+  rejects('a stroke that walks off the paper', (plan) => { firstStroke(plan).push(140, 0); }, 'paper');
+  // A wider marker has to stay further in: width 40 reaches 20, so its middle stops at 14.
+  accepts('a wide marker 14 units in', (plan) => { plan.bots[0][0][0][1] = [40, 14, 150]; });
+  rejects('a wide marker 13 units in', (plan) => { plan.bots[0][0][0][1] = [40, 13, 150]; }, 'paper');
+
+  // Everything else that is not the format.
+  rejects('a version as text', (plan) => { plan.v = '1'; }, 'version');
+  rejects('a missing key', (plan) => { delete plan.inks; }, 'keys');
+  rejects('five bots', (plan) => { plan.bots.push([[]]); }, 'bots');
+  rejects('a bot with no phase', (plan) => { plan.bots[3] = []; }, 'phases');
+  rejects('a bot with five phases', (plan) => { plan.bots[3] = [[], [], [], [], []]; }, 'phases');
+  rejects('a phase that is not a list', (plan) => { plan.bots[3][0] = 'x'; }, 'phase');
+  rejects('an id with other characters', (plan) => { plan.id = '../x'; }, 'id');
+  rejects('a size that is not a whole number', (plan) => { plan.w = 200.5; }, 'size');
+  rejects('a size of nothing', (plan) => { plan.h = 0; }, 'size');
+  rejects('a huge size', (plan) => { plan.w = 5000; }, 'size');
+  rejects('an upper-case ink', (plan) => { plan.inks[0] = '#AABBCC'; }, 'inks');
+  rejects('an ink that is not text', (plan) => { plan.inks[0] = 0x112233; }, 'inks');
+  rejects('25 inks', (plan) => { plan.inks = Array.from({ length: 25 }, () => '#112233'); }, 'inks');
+  accepts('24 inks', (plan) => { plan.inks = Array.from({ length: 24 }, () => '#112233'); });
+  rejects('an ink index past the list', (plan) => { plan.bots[0][0][0][0] = 2; }, 'job');
+  rejects('a negative ink index', (plan) => { plan.bots[0][0][0][0] = -1; }, 'job');
+  rejects('an ink index that is not a whole number', (plan) => { plan.bots[0][0][0][0] = 0.5; }, 'job');
+  rejects('a job with no stroke', (plan) => { plan.bots[0][0][0] = [0]; }, 'job');
+  rejects('a stroke with half a point', (plan) => { firstStroke(plan).push(3); }, 'stroke');
+  rejects('a stroke with no point', (plan) => { plan.bots[0][0][0][1] = [10]; }, 'stroke');
+  rejects('a width that is not a whole number', (plan) => { firstStroke(plan)[0] = 2.5; }, 'stroke');
+  rejects('a marker of no width', (plan) => { firstStroke(plan)[0] = 0; }, 'width');
+  rejects('a marker wider than a fifth of the paper', (plan) => { plan.bots[0][0][0][1] = [41, 100, 100]; }, 'width');
+  accepts('a marker a fifth of the paper wide', (plan) => { plan.bots[0][0][0][1] = [40, 100, 100]; });
+  rejects('more than 1,500 jobs', (plan) => { plan.bots[1][0] = Array.from({ length: 1499 }, () => [0, [4, 100, 100]]); }, 'jobs');
+  accepts('exactly 1,500 jobs', (plan) => { plan.bots[1][0] = Array.from({ length: 1498 }, () => [0, [4, 100, 100]]); });
+  rejects('more than 3,000 strokes', (plan) => { plan.bots[1][0] = [[0, ...Array.from({ length: 2999 }, () => [4, 100, 100])]]; }, 'strokes');
+  accepts('exactly 3,000 strokes', (plan) => { plan.bots[1][0] = [[0, ...Array.from({ length: 2998 }, () => [4, 100, 100])]]; });
+  rejects('a plan with nothing to paint', (plan) => { plan.bots = [[[]], [[]], [[]], [[]]]; }, 'empty');
+  // The broken plan the browser checklist feeds the page.
+  rejects('no inks and no bots', () => ({ v: 1, id: 'mona-lisa', w: 672, h: 1000, inks: [], bots: [] }), 'bots');
+
+  // Never throws, whatever it is handed.
+  for (const junk of [null, undefined, 0, 'plan', [], [1, 2, 3], () => {}, { v: 1 }]) {
+    assert.equal(validatePicturePlan(junk).ok, false);
+    assert.throws(() => decodePicture(junk));
+  }
+});
+
+test('1. validatePicturePlan accepts the three committed pictures', async () => {
+  const pictures = await committed();
+  assert.deepEqual(pictures.map(({ entry }) => entry.id), ['mona-lisa', 'snail', 'whale']);
+  for (const { entry, plan } of pictures) {
+    assert.deepEqual(validatePicturePlan(plan), { ok: true }, entry.id);
+    assert.deepEqual(Object.keys(plan), ['v', 'id', 'w', 'h', 'inks', 'bots']);
+    const scene = decodePicture(plan);
+    assert.equal(scene.id, entry.id, 'the plan carries the id of its manifest entry');
+    assert.deepEqual([scene.w, scene.h], entry.kind === 'sheet' ? [1080, 1400] : [672, 1000]);
+    for (const perBot of scene.phases) assert.equal(perBot.length, 4);
+
+    // What the real plans rule out, tried on a copy of each.
+    const broken = (change) => {
+      const copy = structuredClone(plan);
+      change(copy);
+      return validatePicturePlan(copy);
+    };
+    const somewhere = copy => copy.bots.find(phases => phases[0].length)[0][0][1];
+    assert.equal(broken((copy) => { copy.v = 2; }).error, 'version');
+    assert.equal(broken((copy) => { copy.bots.length = 3; }).error, 'bots');
+    assert.equal(broken((copy) => { somewhere(copy)[3] += 0.5; }).error, 'stroke');
+    assert.equal(broken((copy) => { copy.spots = [[10, 10, 5]]; }).error, 'keys');
+    assert.equal(broken((copy) => { copy.inks[0] = 'red'; }).error, 'inks');
+    assert.equal(broken((copy) => { somewhere(copy)[1] = -Math.round(0.04 * copy.w); }).error, 'paper');
+    assert.equal(broken((copy) => { copy.bots[0][0].push([0, longStroke(20001)]); }).error, 'points');
+  }
+});
+
+test('2. the picture files are small, and the line art is 540 x 700 with alpha', async () => {
+  for (const { entry, plan } of await committed()) {
+    const text = readFileSync(repoFile(`src/data/poster/${PLAN_FILE[entry.id]}`), 'utf8');
+    // The module is two comment lines and the plan on one line: nothing else
+    // (no photograph, no image data) can be in it.
+    assert.equal(text, [
+      '// GENERATED by scripts/poster/build.mjs. Do not edit; rerun the script.',
+      '// Stroke plan only: no photograph or third-party image data is in this file.',
+      `export default ${JSON.stringify(plan)};`,
+      '',
+    ].join('\n'), `${entry.id}: the module is exactly the generated header and the plan`);
+    assert.ok(!text.includes('eslint-disable'), 'an unneeded directive would fail the zero-warning lint');
+    const gzip = gzipSync(text, { level: 9 }).length;
+    if (entry.kind === 'painting') {
+      assert.ok(gzip <= 20 * KB, `${entry.id}: ${gzip} B gzip`);
+      assert.ok(Buffer.byteLength(text) <= 64 * KB, `${entry.id}: ${Buffer.byteLength(text)} B`);
+      assert.equal(entry.art, undefined, 'the painting ships no image at all');
+    } else {
+      assert.ok(gzip <= 8 * KB, `${entry.id}: ${gzip} B gzip`);
+      assert.match(entry.art, /^\/media\/poster\/[a-z]+\.webp$/);
+      const file = repoFile(`public${entry.art}`);
+      assert.ok(statSync(file).size <= 20 * KB, `${entry.art}: ${statSync(file).size} B`);
+      const meta = await sharp(file).metadata();
+      assert.deepEqual([meta.format, meta.width, meta.height, meta.hasAlpha], ['webp', 540, 700, true]);
+      // The drawing is in the alpha channel; the colour under it is black.
+      const { data, info } = await sharp(file).raw().toBuffer({ resolveWithObject: true });
+      assert.equal(info.channels, 4);
+      let lines = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 128) continue;
+        lines += 1;
+        assert.ok(data[i] < 40 && data[i + 1] < 40 && data[i + 2] < 40, `${entry.art}: a printed line that is not black`);
+      }
+      const share = lines / (info.width * info.height);
+      assert.ok(share > 0.03 && share < 0.25, `${entry.art}: ${(share * 100).toFixed(1)}% of the page is line`);
+    }
+  }
+});
+
+test('3. the Mona Lisa plan: four phases, every bot in its own inks, the eyes last', async () => {
+  const scene = decodePicture((await POSTER_PICTURES[0].load()).default);
+  assert.equal(scene.id, 'mona-lisa');
+  assert.equal(scene.phases.length, 4);
+
+  // Every ink is used, and by exactly one bot.
+  const users = scene.inks.map(() => new Set());
+  const lengths = [0, 0, 0, 0];
+  scene.phases.forEach(perBot => perBot.forEach((jobs, bot) => jobs.forEach((job) => {
+    users[scene.inks.indexOf(job.ink)].add(bot);
+    for (const stroke of job.strokes) lengths[bot] += strokeLength(stroke);
+  })));
+  assert.equal(new Set(scene.inks).size, scene.inks.length, 'no ink is listed twice');
+  users.forEach((bots, index) => assert.equal(bots.size, 1, `ink ${scene.inks[index]} is used by ${bots.size} bots`));
+  // Each bot's two own inks are part of its family.
+  BOTS.forEach((bot, index) => {
+    for (const ink of bot.inks) assert.deepEqual([...users[scene.inks.indexOf(ink)] || []], [index], `${bot.name} paints with its own ${ink}`);
+  });
+  // Nobody stands by: each bot paints at least 12% of the picture.
+  const total = lengths.reduce((sum, value) => sum + value, 0);
+  lengths.forEach((length, bot) => assert.ok(length / total >= 0.12, `${BOTS[bot].name} paints ${((100 * length) / total).toFixed(1)}%`));
+
+  // No back-and-forth scan fill anywhere.
+  for (const stroke of strokesOf(scene)) assert.equal(scanTriples(stroke.points, stroke.width), 0);
+
+  // The last phase is Zed's alone (the dark lines), and its last two strokes
+  // are the eyes, left then right.
+  const finale = scene.phases[3];
+  assert.deepEqual(finale.map(jobs => jobs.length > 0), [false, false, false, true]);
+  const last = finale[3].slice(-2);
+  const eyes = [[270, 233], [340, 233]];
+  last.forEach((job, index) => {
+    assert.equal(job.strokes.length, 1);
+    const [stroke] = job.strokes;
+    assert.ok(stroke.points.length <= 2 && strokeLength(stroke) <= 2, 'an eye is a dab');
+    for (const point of stroke.points) assert.ok(span(point, eyes[index]) <= 2, `eye ${index} at ${point}`);
+    assert.ok(stroke.width >= 8, 'a dab wide enough to read as an iris');
+    assert.equal(job.ink, '#2d1668');
+  });
+  // The mouth has its pink stroke, in the same phase.
+  assert.ok(finale[3].some(job => job.ink === BOTS[3].inks[0]), 'a pink lip stroke');
+});
+
+test('4. the coloring-page plans: one phase, the bots\' own inks, inside the page', async () => {
+  for (const { entry, plan } of (await committed()).filter(({ entry: candidate }) => candidate.kind === 'sheet')) {
+    const scene = decodePicture(plan);
+    assert.equal(scene.phases.length, 1, `${entry.id} is coloured in one phase`);
+    assert.ok(POSTER_SHEET_IDS.includes(entry.sheetId));
+    scene.phases[0].forEach((jobs, bot) => {
+      assert.ok(jobs.length > 0, `${BOTS[bot].name} has something to colour on the ${entry.id}`);
+      for (const job of jobs) {
+        assert.ok(BOTS[bot].inks.includes(job.ink), `${BOTS[bot].name} paints the ${entry.id} with ${job.ink}`);
+        for (const stroke of job.strokes) {
+          assert.equal(scanTriples(stroke.points, stroke.width), 0);
+          for (const [x, y] of stroke.points) assert.ok(x >= 0 && x <= scene.w && y >= 0 && y <= scene.h, `${entry.id}: a point at ${x}, ${y}`);
+        }
+      }
+    });
+    // No ink the four bots do not own, and no ink listed that nobody uses.
+    const used = new Set(scene.phases[0].flatMap(jobs => jobs.map(job => job.ink)));
+    assert.deepEqual([...used].sort(), scene.inks.slice().sort());
+  }
+});
+
+test('5. no stippling: few short strokes, and no pen goes down more than 16 times a second', async () => {
+  for (const { entry, plan } of await committed()) {
+    const scene = decodePicture(plan);
+    const strokes = strokesOf(scene);
+    // Strokes shorter than half their own marker's width read as dots.
+    const short = strokes.filter(stroke => strokeLength(stroke) < stroke.width / 2).length;
+    assert.ok(short / strokes.length <= 0.08, `${entry.id}: ${short} of ${strokes.length} strokes are shorter than half their width`);
+    assert.equal(shortStrokeShare(scene), short / strokes.length);
+
+    // The round in time, priced like the poster prices it (travel divided by
+    // TRAVEL_BOOST, the last phase of a layered picture `finale` times slower).
+    const timeline = pictureTimeline(scene, { finale: entry.finale });
+    assert.equal(timeline.strokes.length, strokes.length);
+    assert.equal(timeline.barriers.length, scene.phases.length);
+    assert.ok(Math.abs(timeline.makespan - timeline.barriers[timeline.barriers.length - 1]) < 1e-6);
+    // The phases stay in order: every stroke falls between its own barriers.
+    for (const stroke of timeline.strokes) {
+      const from = stroke.phase ? timeline.barriers[stroke.phase - 1] : 0;
+      assert.ok(stroke.times[0] >= from - 1e-6 && stroke.times[stroke.times.length - 1] <= timeline.barriers[stroke.phase] + 1e-6);
+    }
+    const perSecond = timeline.makespan / entry.seconds;
+    let busiest = 0;
+    timeline.busy.forEach((perPhase, bot) => perPhase.forEach(({ cost, strokes: downs }, phase) => {
+      assert.equal(downs, scene.phases[phase][bot].reduce((count, job) => count + job.strokes.length, 0));
+      const from = phase ? timeline.barriers[phase - 1] : 0;
+      assert.ok(cost <= timeline.barriers[phase] - from + 1e-6, 'nobody is busy for longer than the phase lasts');
+      // Over the time the painter is busy; a painter busy for under a second
+      // cannot put its pen down more often in a second than it has strokes.
+      const rate = downs / Math.max(1, cost / perSecond);
+      busiest = Math.max(busiest, rate);
+      assert.ok(rate <= 16, `${entry.id}: ${BOTS[bot].name} puts its pen down ${rate.toFixed(1)} times a second in phase ${phase}`);
+    }));
+    assert.ok(Math.abs(penDownRate(timeline, entry.seconds) - busiest) < 1e-9);
+
+    if (entry.finale) {
+      // The dark lines and the eyes are drawn deliberately: the last phase
+      // takes at least 4 s, and without `finale` it would flash by.
+      const lastPhase = (timeline.makespan - timeline.barriers[timeline.barriers.length - 2]) / perSecond;
+      assert.ok(lastPhase >= 4, `${entry.id}: the last phase takes ${lastPhase.toFixed(1)} s`);
+      const plain = pictureTimeline(scene, {});
+      const quick = ((plain.makespan - plain.barriers[plain.barriers.length - 2]) / plain.makespan) * entry.seconds;
+      assert.ok(quick < lastPhase / 1.5, `without the slow finale the last phase would take ${quick.toFixed(1)} s`);
+    }
+  }
+});
+
+test('12. selectPosterPictures and posterSheetId', () => {
+  const ids = list => list.map(entry => entry.id);
+  assert.deepEqual(ids(POSTER_PICTURES), ['mona-lisa', 'snail', 'whale']);
+  assert.deepEqual(ids(selectPosterPictures(null, false)), ['mona-lisa', 'snail', 'whale']);
+  assert.deepEqual(ids(selectPosterPictures(undefined, false)), ['mona-lisa', 'snail', 'whale']);
+  assert.equal(selectPosterPictures(null, false), POSTER_PICTURES, 'the same list every time, so the page can keep it');
+  assert.deepEqual(selectPosterPictures('off', false), []);
+  assert.deepEqual(selectPosterPictures('', false), []);
+  assert.deepEqual(ids(selectPosterPictures('snail,whale', false)), ['snail', 'whale']);
+  assert.deepEqual(ids(selectPosterPictures('whale,snail', false)), ['snail', 'whale'], 'manifest order, not the list\'s');
+  assert.deepEqual(ids(selectPosterPictures('mona-lisa', false)), ['mona-lisa']);
+  assert.deepEqual(selectPosterPictures('octopus,<script>', false), []);
+  // Save-Data wins over everything.
+  assert.deepEqual(selectPosterPictures(null, true), []);
+  assert.deepEqual(selectPosterPictures('snail,whale', true), []);
+
+  assert.deepEqual(POSTER_SHEET_IDS, ['rainbow-shell-snail-coloring-page', 'happy-whale-splashing-water-coloring-page']);
+  for (const id of POSTER_SHEET_IDS) assert.equal(posterSheetId(id), id);
+  for (const other of ['../x', '', null, undefined, 'some-other-sheet', 'rainbow-shell-snail-coloring-page/..', ['rainbow-shell-snail-coloring-page']]) {
+    assert.equal(posterSheetId(other), '');
+  }
+
+  // What the page shows and says about each picture.
+  for (const entry of POSTER_PICTURES) {
+    assert.match(entry.words, /^(Paint|Color) with us\.$/);
+    assert.ok(entry.seconds >= 15 && entry.seconds <= 40);
+    assert.equal(typeof entry.load, 'function');
+    assert.ok(['painting', 'sheet'].includes(entry.kind));
+    if (entry.kind === 'sheet') assert.ok(entry.noun && entry.sheetId && entry.art);
+  }
 });

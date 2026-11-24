@@ -1,7 +1,10 @@
 // Raster helpers that only the offline poster generator (scripts/poster/) and
 // the tests need. They are kept out of src/ so they are never shipped to
-// visitors. The shared geometry lives in src/utils/posterStrokes.js; this file
-// imports from it, never the other way round.
+// visitors. The shared geometry lives in src/utils/posterStrokes.js and the
+// cost model in src/utils/posterPlan.js; this file imports from them, never the
+// other way round.
+
+import { jobSegments, schedulePainters } from '../../src/utils/posterPlan.js';
 
 export * from '../../src/utils/posterStrokes.js';
 
@@ -243,4 +246,100 @@ export function rgbToLab(r, g, b) {
   const Z = (0.0193339 * R + 0.119192 * G + 0.9503041 * B) / 1.08883;
   const f = t => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
   return [116 * f(Y) - 16, 500 * (f(X) - f(Y)), 200 * (f(Y) - f(Z))];
+}
+
+// A picture round in time, when the four bots paint nothing but the picture:
+// who draws which stroke when, priced with the poster's own cost model
+// (posterPlan.js) in plan units. The generator's budget report, the tests and
+// render.mjs all read the picture's timing from here.
+//   scene   decodePicture(plan)
+//   finale  the manifest's slow-down of the last phase of a layered picture
+//   unit    the page headline's mean type size in plan units; it decides when
+//           a hop is long enough to earn a pause. On a phone and on a desktop
+//           stage it comes to about half the paper's width.
+// Returns { strokes, barriers, makespan, busy }.
+//   strokes         every pen-down, earliest first: { bot, phase, color, width,
+//                   points, times } with times[i] the cost clock at points[i]
+//   barriers        the cost clock at the end of every phase
+//   busy[bot][p]    { cost, strokes }: what that painter spends on its own jobs
+//                   in phase p (travel to them included, waiting excluded) and
+//                   how often it puts its pen down
+// On the real poster the letters of the message line are coloured in the
+// waiting time and after the picture, so a real round is a little longer.
+export function pictureTimeline(scene, { finale = 1, unit = 0.55 * scene.w } = {}) {
+  const last = scene.phases.length - 1;
+  const phaseOf = new Map();
+  const phases = scene.phases.map((perBot, p) => perBot.map(jobs => jobs.map((job) => {
+    const made = { layer: 'fill', color: job.ink, strokes: job.strokes, bulge: 0.5, pause: 0.5, picture: true };
+    if (last > 0 && p === last && finale > 1) made.slow = finale;
+    phaseOf.set(made, p);
+    return made;
+  })));
+  const starts = [0, 1, 2, 3].map(bot => [scene.w * (0.15 + 0.23 * bot), -40]);
+  const parks = [0, 1, 2, 3].map(bot => [scene.w * (0.12 + 0.25 * bot), scene.h + 0.1 * scene.w]);
+  const { lists, barriers, makespan } = schedulePainters({ phases, fillers: [], starts, parks, unit });
+  const strokes = [];
+  const busy = lists.map(() => scene.phases.map(() => ({ cost: 0, strokes: 0 })));
+  lists.forEach((items, bot) => {
+    let at = starts[bot];
+    let clock = 0;
+    for (const item of items) {
+      if (item.park) at = item.park;
+      else if (item.wait !== undefined) clock = barriers[item.phase];
+      if (!item.job) continue;
+      const phase = phaseOf.get(item.job);
+      let open = null;
+      for (const segment of jobSegments(at, item.job, unit)) {
+        if (!segment.draw) open = null;
+        else {
+          if (!open) {
+            open = { bot, phase, color: segment.color, width: segment.width, points: [segment.from], times: [clock] };
+            strokes.push(open);
+            busy[bot][phase].strokes += 1;
+          }
+          open.points.push(segment.to);
+          open.times.push(clock + segment.cost);
+        }
+        clock += segment.cost;
+        busy[bot][phase].cost += segment.cost;
+      }
+      // The scheduler leaves the pen on the job's last point.
+      for (const stroke of item.job.strokes) if (stroke.points.length) at = stroke.points[stroke.points.length - 1];
+    }
+  });
+  strokes.sort((a, b) => (a.times[0] - b.times[0]) || (a.bot - b.bot));
+  return { strokes, barriers, makespan, busy };
+}
+
+// The most pen-downs a second any painter makes in any phase when the picture
+// is painted in `seconds`: its strokes in that phase over the time it is busy
+// there. A painter that is busy for under a second cannot put its pen down
+// more often in a second than it has strokes, so that second is the floor.
+export function penDownRate(timeline, seconds) {
+  const rate = timeline.makespan / seconds; // plan units of cost per second
+  let most = 0;
+  for (const perPhase of timeline.busy) {
+    for (const { cost, strokes } of perPhase) most = Math.max(most, strokes / Math.max(1, cost / rate));
+  }
+  return most;
+}
+
+// The share of a decoded picture's strokes that are shorter than half their
+// own marker's width: pen-downs that read as a dot, not as a stroke.
+export function shortStrokeShare(scene) {
+  let all = 0;
+  let short = 0;
+  for (const perBot of scene.phases) {
+    for (const jobs of perBot) {
+      for (const job of jobs) {
+        for (const stroke of job.strokes) {
+          all += 1;
+          let length = 0;
+          for (let i = 1; i < stroke.points.length; i += 1) length += Math.hypot(stroke.points[i][0] - stroke.points[i - 1][0], stroke.points[i][1] - stroke.points[i - 1][1]);
+          if (length < stroke.width / 2) short += 1;
+        }
+      }
+    }
+  }
+  return all ? short / all : 0;
 }

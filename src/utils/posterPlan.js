@@ -30,6 +30,93 @@ const FALLBACK_BULGE = 0.3;
 
 const distance = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
+// ---- picture plans ----------------------------------------------------------
+// A picture (the Mona Lisa, a coloring page) arrives as a generated data module:
+//   { v: 1, id, w, h, inks: ['#rrggbb', ...], bots: [pip, fern, momo, zed] }
+// Each bot is a list of 1 to 4 phases, each phase a list of jobs in painting
+// order, each job [inkIndex, stroke, ...] and each stroke
+// [width, x0, y0, dx1, dy1, ...], all whole numbers in plan units (w x h).
+// It is checked like any other input before a round is built on it. A marker
+// may pass the paper's edge by at most 3% of the paper's width, half the
+// marker's own width included: picture strokes land on every opaque pixel of
+// the fill canvas, and the letters of the message line are opaque pixels a
+// little further out.
+
+// Reads a plan in one pass: throws on the first thing that is wrong (the
+// message names it), otherwise returns the plan decoded.
+function readPlan(plan) {
+  const whole = Number.isInteger;
+  const isList = Array.isArray;
+  const fail = (what) => { throw new Error(what); };
+  if (!plan || typeof plan !== 'object' || Object.keys(plan).sort().join() !== 'bots,h,id,inks,v,w') fail('keys');
+  const { v, id, w, h, inks, bots } = plan;
+  if (v !== 1) fail('version');
+  if (typeof id !== 'string' || !/^[a-z0-9-]{1,32}$/.test(id)) fail('id');
+  if (!whole(w) || !whole(h) || w < 16 || h < 16 || w > 4096 || h > 4096) fail('size');
+  if (!isList(inks) || inks.length > 24 || !inks.every(ink => typeof ink === 'string' && /^#[0-9a-f]{6}$/.test(ink))) fail('inks');
+  if (!isList(bots) || bots.length !== 4) fail('bots');
+  const edge = 0.03 * w;
+  const phases = [];
+  let jobs = 0;
+  let strokes = 0;
+  let points = 0;
+  bots.forEach((list, bot) => {
+    if (!isList(list) || !list.length || list.length > 4) fail('phases');
+    list.forEach((phase, p) => {
+      if (!isList(phase)) fail('phase');
+      while (phases.length <= p) phases.push([[], [], [], []]);
+      for (const job of phase) {
+        if (!isList(job) || job.length < 2 || !whole(job[0]) || !inks[job[0]]) fail('job');
+        if ((jobs += 1) > 1500) fail('jobs');
+        const decoded = { ink: inks[job[0]], strokes: [] };
+        for (let s = 1; s < job.length; s += 1) {
+          const stroke = job[s];
+          if (!isList(stroke) || stroke.length < 3 || stroke.length % 2 !== 1 || !stroke.every(whole)) fail('stroke');
+          if ((strokes += 1) > 3000) fail('strokes');
+          if ((points += (stroke.length - 1) / 2) > 20000) fail('points');
+          const width = stroke[0];
+          if (width < 1 || width > 0.2 * w) fail('width');
+          // How close to an edge the middle of the marker may come.
+          const reach = width / 2 - edge;
+          const path = [];
+          let x = 0;
+          let y = 0;
+          for (let i = 1; i < stroke.length; i += 2) {
+            x += stroke[i];
+            y += stroke[i + 1];
+            if (x < reach || x > w - reach || y < reach || y > h - reach) fail('paper');
+            path.push([x, y]);
+          }
+          decoded.strokes.push({ width, points: path });
+        }
+        phases[p][bot].push(decoded);
+      }
+    });
+  });
+  if (!jobs) fail('empty');
+  return { id, w, h, inks, phases };
+}
+
+// { ok: true } or { ok: false, error }, where error names what is wrong:
+// keys, version, id, size, inks, bots, phases, phase, job, stroke, width,
+// paper (a marker leaves the paper), jobs, strokes or points (too many), empty.
+// Never throws.
+export function validatePicturePlan(plan) {
+  try {
+    readPlan(plan);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+}
+
+// { id, w, h, inks, phases } with phases[p][bot] = [{ ink: '#rrggbb',
+// strokes: [{ width, points }] }] in plan units; every phase has an entry for
+// every bot. Throws when the plan is not valid.
+export function decodePicture(plan) {
+  return readPlan(plan);
+}
+
 // A hop with the pen up follows a quadratic curve that leans to one side.
 // `bulge` (0..1) picks the side and how far. Returns the control point and the
 // length of the curve.
