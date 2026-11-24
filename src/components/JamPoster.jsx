@@ -74,21 +74,27 @@ function rowsFor(lines, narrow) {
 // One entry per visible character: its advance box and where its pen starts.
 // `x` is the pen position (kerning before the glyph included), so a fill worked
 // out for the character alone lands exactly on the character in the row.
+// A row in a joined or right-to-left script is printed as one piece, and a
+// letter's own outline says nothing about where it lands in it: such a row is
+// cut into plain boxes side by side instead (no character, so no outline: the
+// loop fallback colours each box, and the mask keeps the colour in the letters).
 function glyphsFor(ctx, rows) {
   const glyphs = [];
   for (const row of rows) {
     ctx.font = `400 ${row.size}px ${FONT}`;
+    const whole = /[\u0590-\u08ff\ufb1d-\ufefc]/.test(row.text) && ctx.measureText(row.text);
     let before = '';
     for (const char of row.text) {
       before += char;
-      if (!char.trim()) continue;
-      const box = ctx.measureText(char);
+      if (!whole && !char.trim()) continue; // (a space inside a row printed as a whole is a box like any other: nobody knows where it lands)
+      const box = whole || ctx.measureText(char);
       const top = box.actualBoundingBoxAscent || row.capHeight;
+      const w = whole ? (row.width * char.length) / row.text.length : box.width;
       glyphs.push({
-        char,
-        x: row.x + ctx.measureText(before).width - box.width,
+        char: whole ? '' : char,
+        x: row.x + (whole ? (row.width * before.length) / row.text.length : ctx.measureText(before).width) - w,
         y: row.baseline - top,
-        w: box.width,
+        w,
         h: top + (box.actualBoundingBoxDescent || 0),
         size: row.size,
         baseline: row.baseline,

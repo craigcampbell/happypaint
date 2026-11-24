@@ -1666,6 +1666,26 @@ async function curatorTitles(server) {
   await healthy(wide, 'one-word title, resized', { pictures: true });
   await wide.context.close();
   pass(`one-word Curator title at 1280: the Mona Lisa plays in a ${tall} px stage; narrowed to a phone mid-round it gives way to the page headline, and comes back when widened`);
+
+  // A title in other scripts. A joined, right-to-left row (Arabic) is printed
+  // as one piece, so it cannot be coloured letter by letter: it is coloured in
+  // plain boxes, and must come out as covered as any other row.
+  await publishHome(server, { title: 'عربي رسم\n日本語 テスト\nПривет мир' });
+  for (const viewport of SIZES) {
+    const where = `${viewport.width}px Curator title in three scripts`;
+    const still = await openPage({ viewport, base: server.base, reducedMotion: 'reduce' });
+    await still.page.locator('.jam-poster-stage').waitFor();
+    await still.page.waitForFunction(() => document.fonts.check('400 100px Anton') && document.querySelector('.jam-poster-top').width > 200, null, { timeout: 15000 });
+    await pauseClock(still.page);
+    await runUntil(still.page, () => !document.querySelector('.jam-poster-stage').dataset.waiting, { step: 16, limit: 8000, what: 'the still poster' });
+    const stats = await canvasStats(still.page);
+    assert.ok(stats.share <= 0.03, `${where}: under reduced motion ${(stats.share * 100).toFixed(2)}% of the letter interiors are uncovered (at most 3%)`);
+    assert.ok((await measure(still.page)).overflow <= 0, `${where}: no horizontal overflow`);
+    await frame(still.page, 'scripts-title-still', viewport);
+    await healthy(still, where);
+    await still.context.close();
+    pass(`${where}: still poster ${(stats.share * 100).toFixed(2)}% uncovered`);
+  }
   await publishHome(server, {});
 }
 
