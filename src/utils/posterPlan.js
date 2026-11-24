@@ -92,12 +92,13 @@ const body = (job) => {
     const { points } = stroke;
     if (!points.length) continue;
     if (pen) segments.push({ from: pen, to: points[0], draw: false, cost: Math.max(MIN_COST, distance(pen, points[0]) / TRAVEL_BOOST) });
-    const ink = { draw: true, layer: job.layer, color: job.color, width: stroke.width };
+    const { layer, color } = job;
+    const { width } = stroke;
     if (points.length === 1) {
-      segments.push({ from: points[0], to: [points[0][0] + DAB, points[0][1]], ...ink, cost: Math.max(MIN_COST, DAB * slow) });
+      segments.push({ from: points[0], to: [points[0][0] + DAB, points[0][1]], draw: true, layer, color, width, cost: Math.max(MIN_COST, DAB * slow) });
     }
     for (let i = 1; i < points.length; i += 1) {
-      segments.push({ from: points[i - 1], to: points[i], ...ink, cost: Math.max(MIN_COST, distance(points[i - 1], points[i]) * slow) });
+      segments.push({ from: points[i - 1], to: points[i], draw: true, layer, color, width, cost: Math.max(MIN_COST, distance(points[i - 1], points[i]) * slow) });
     }
     pen = points[points.length - 1];
   }
@@ -109,8 +110,10 @@ const firstPoint = (job) => {
   return null;
 };
 
-// The part of a job's cost that does not depend on where the painter comes
-// from, worked out once per job.
+// The part of a job that does not depend on where the painter comes from,
+// worked out once per job: its segments, what they cost together, and where
+// they leave the pen. (A job's colour may be set after it was priced, so the
+// kept segments are given the colour again when a painter's list is flattened.)
 const priced = new WeakMap();
 const bodyCost = (job) => {
   let known = priced.get(job);
@@ -120,7 +123,7 @@ const bodyCost = (job) => {
     for (const segment of segments) cost += segment.cost;
     let end = null;
     for (const stroke of job.strokes) if (stroke.points.length) end = stroke.points[stroke.points.length - 1];
-    known = { cost, end };
+    known = { cost, end, segments };
     priced.set(job, known);
   }
   return known;
@@ -240,8 +243,13 @@ export function flattenPainter(items, start, park, unit) {
     if (item.job) {
       const first = firstPoint(item.job);
       if (!first) continue;
-      segments.push(...approach(at, first, item.job, unit), ...body(item.job));
-      at = bodyCost(item.job).end;
+      const known = bodyCost(item.job);
+      for (const segment of approach(at, first, item.job, unit)) segments.push(segment);
+      for (const segment of known.segments) {
+        if (segment.draw) segment.color = item.job.color;
+        segments.push(segment);
+      }
+      at = known.end;
       if (item.job.bulge !== undefined) bulge = item.job.bulge;
     } else if (item.park) {
       segments.push(hopSegment(at, item.park, item.bulge ?? bulge));

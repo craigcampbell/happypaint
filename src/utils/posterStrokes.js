@@ -92,26 +92,37 @@ export function distanceField(mask, w, h) {
 
 // ---- iso-contours -----------------------------------------------------------
 
+// Scratch space for isoLoops, kept between calls (a letter fill traces a dozen
+// levels on the same small grid) and left clean by every call: one slot per
+// grid edge.
+const edges = { size: 0, linkA: null, linkB: null, px: null, py: null, state: null };
+const edgeSpace = (total) => {
+  if (edges.size < total) {
+    edges.size = total;
+    edges.linkA = new Int32Array(total).fill(-1);
+    edges.linkB = new Int32Array(total).fill(-1);
+    edges.px = new Float64Array(total);
+    edges.py = new Float64Array(total);
+    edges.state = new Uint8Array(total); // 0 untouched, 1 has a crossing, 2 already on a loop
+  }
+  return edges;
+};
+
 // Closed loops where the field crosses `level`: marching squares with linear
 // interpolation, segments chained into loops. The field counts as 0 outside
 // the grid, so every loop closes. Saddle cells are resolved by the cell
 // average. Loops under 3 points are dropped.
 export function isoLoops(field, w, h, level) {
   const stride = (w + 2) * 2;
-  const total = stride * (h + 2);
   // Every crossing sits on one grid edge, and an edge joins at most two cells.
-  const linkA = new Int32Array(total).fill(-1);
-  const linkB = new Int32Array(total).fill(-1);
-  const px = new Float64Array(total);
-  const py = new Float64Array(total);
-  const made = new Uint8Array(total);
+  const { linkA, linkB, px, py, state } = edgeSpace(stride * (h + 2));
   const order = [];
   const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : field[y * w + x]);
   const cross = (x0, y0, x1, y1) => {
     // Horizontal edges get even keys, vertical edges odd ones.
     const key = y0 === y1 ? (y0 + 1) * stride + (x0 + 1) * 2 : (y0 + 1) * stride + (x0 + 1) * 2 + 1;
-    if (!made[key]) {
-      made[key] = 1;
+    if (!state[key]) {
+      state[key] = 1;
       order.push(key);
       const a = at(x0, y0);
       const b = at(x1, y1);
@@ -127,11 +138,18 @@ export function isoLoops(field, w, h, level) {
   };
   const link = (a, b) => { attach(a, b); attach(b, a); };
   for (let y = -1; y < h; y += 1) {
+    // Corners of the cell at (x, y): a top left, b top right, c bottom right,
+    // d bottom left. Walking right, this cell's left side is the last one's right.
+    const upper = y >= 0 ? y * w : -1;
+    const lower = y + 1 < h ? (y + 1) * w : -1;
+    let b = 0;
+    let c = 0;
     for (let x = -1; x < w; x += 1) {
-      const a = at(x, y);
-      const b = at(x + 1, y);
-      const c = at(x + 1, y + 1);
-      const d = at(x, y + 1);
+      const a = b;
+      const d = c;
+      const inside = x + 1 < w;
+      b = inside && upper >= 0 ? field[upper + x + 1] : 0;
+      c = inside && lower >= 0 ? field[lower + x + 1] : 0;
       const code = (a > level ? 1 : 0) | (b > level ? 2 : 0) | (c > level ? 4 : 0) | (d > level ? 8 : 0);
       if (code === 0 || code === 15) continue;
       // Edges of this cell: top, right, bottom, left (each always x0 <= x1, y0 <= y1).
@@ -156,19 +174,24 @@ export function isoLoops(field, w, h, level) {
     }
   }
   const loops = [];
-  const used = new Uint8Array(total);
   for (const start of order) {
-    if (used[start]) continue;
+    if (state[start] === 2) continue;
     const loop = [];
     let key = start;
-    while (key >= 0 && !used[key]) {
-      used[key] = 1;
+    while (key >= 0 && state[key] !== 2) {
+      state[key] = 2;
       loop.push([px[key], py[key]]);
       const a = linkA[key];
       const b = linkB[key];
-      key = a >= 0 && !used[a] ? a : (b >= 0 && !used[b] ? b : -1);
+      key = a >= 0 && state[a] !== 2 ? a : (b >= 0 && state[b] !== 2 ? b : -1);
     }
     if (loop.length >= 3) loops.push(loop);
+  }
+  // Leave the scratch space clean for the next call.
+  for (const key of order) {
+    state[key] = 0;
+    linkA[key] = -1;
+    linkB[key] = -1;
   }
   return loops;
 }
@@ -421,12 +444,14 @@ export function keepNeeded(strokes, need, w, h, brush, { bridge = 2, minLength =
 // draws where paper still shows, and only as real strokes at least
 // `touch.minLength` marker widths long (never dots).
 // Returns { strokes: [{ width, points }], bare } with `bare` the fraction of
-// the region left uncovered.
+// the region left uncovered. `options.dist` may carry an already computed
+// distanceField(mask, w, h).
 export function layeredFill(mask, w, h, brushes, options = {}) {
   const { bridge = 3, minLength = 1 } = options.touch || {};
   const bleed = options.bleed || 0;
-  const need = Uint8Array.from(mask, value => (value ? 1 : 0));
-  const dist = distanceField(mask, w, h);
+  const need = new Uint8Array(mask.length);
+  for (let i = 0; i < mask.length; i += 1) if (mask[i]) need[i] = 1;
+  const dist = options.dist || distanceField(mask, w, h);
   const strokes = [];
   brushes.forEach((brush, pass) => {
     if (dist.max < Math.max(0.3, brush / 2 - bleed)) return; // too thin for this marker
