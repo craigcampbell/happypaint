@@ -117,6 +117,82 @@ export function decodePicture(plan) {
   return readPlan(plan);
 }
 
+// Where a picture and its line of poster type go on a stage of width x height.
+//   aspect   the picture's width / height
+//   words    the message, e.g. 'Paint with us.' (printed in capitals)
+//   measure  (text, size) -> { width, cap } for the poster face at that size
+// A narrow stage stacks the picture above one line of type; a wide one puts
+// the picture on the right, under half the width, beside one word per row.
+// Returns { narrow, box: { x, y, w, h }, rows } with rows shaped like the
+// headline's ({ text, size, x, baseline, width, capHeight }), or null when the
+// picture would come out smaller than PICTURE_MIN.
+export function pictureLayout({ width, height, aspect, words, measure }) {
+  const narrow = width < 620;
+  const pad = Math.max(10, 0.025 * width);
+  const text = words.toUpperCase().trim();
+  let box;
+  let rows;
+  if (narrow) {
+    const size = Math.min(0.24 * width, ((width - 2 * pad) / measure(text, 100).width) * 100);
+    const type = measure(text, size);
+    const bottom = Math.max(6, 0.12 * size); // room for the print shadow under the type
+    const gap = Math.max(10, 0.2 * size);
+    const top = Math.max(6, 0.02 * width);
+    let ph = height - top - gap - type.cap - bottom;
+    let pw = ph * aspect;
+    if (pw > width - 2 * pad) { pw = width - 2 * pad; ph = pw / aspect; }
+    // A stage taller than the block needs gets the block centred.
+    const y = top + Math.max(0, (height - top - (ph + gap + type.cap + bottom)) / 2);
+    box = { x: (width - pw) / 2, y, w: pw, h: ph };
+    rows = [{ text, size, x: (width - type.width) / 2, baseline: y + ph + gap + type.cap, width: type.width, capHeight: type.cap }];
+  } else {
+    const top = Math.max(8, 0.02 * height);
+    const shadow = 10;
+    let ph = height - top - shadow;
+    let pw = ph * aspect;
+    if (pw > 0.5 * width) { pw = 0.5 * width; ph = pw / aspect; }
+    box = { x: width - pad - pw - 4, y: top + (height - top - shadow - ph) / 2, w: pw, h: ph };
+    const column = box.x - Math.max(24, 0.04 * width) - pad;
+    // One word per row, in the headline's own rhythm; `tall` is the stack's
+    // height, the last row's descent and print shadow included.
+    const build = (shrink) => {
+      const placed = [];
+      let y = 0;
+      let tall = 0;
+      for (const word of text.split(/\s+/)) {
+        const size = Math.min(0.5 * column, (column / measure(word, 100).width) * 100) * shrink;
+        const type = measure(word, size);
+        if (!placed.length) y = 0.16 * size;
+        const baseline = y + type.cap;
+        placed.push({ text: word, size, x: pad, baseline, width: type.width, capHeight: type.cap });
+        y = baseline + 0.17 * size;
+        tall = y + 0.06 * size;
+      }
+      return { placed, tall };
+    };
+    let stack = build(1);
+    if (stack.tall > height) stack = build(height / stack.tall);
+    rows = stack.placed;
+  }
+  if (!(box.h >= PICTURE_MIN.h && box.w >= PICTURE_MIN.w)) return null;
+  return { narrow, box, rows };
+}
+
+// Which picture a picture slot shows, keeping the manifest's order. statusOf
+// (entry) is 'idle', 'loading', 'ready' or 'failed'. From `cursor` on, once
+// round the list: the first ready picture is returned with the cursor for the
+// next slot; a failed one is passed over; one that is not loaded yet means
+// "skip this slot and ask again" (null, and the cursor stays where it is).
+export function nextPicture(entries, cursor, statusOf) {
+  for (let i = cursor; i < cursor + entries.length; i += 1) {
+    const entry = entries[i % entries.length];
+    const status = statusOf(entry);
+    if (status === 'ready') return { entry, cursor: i + 1 };
+    if (status !== 'failed') return null;
+  }
+  return null;
+}
+
 // A hop with the pen up follows a quadratic curve that leans to one side.
 // `bulge` (0..1) picks the side and how far. Returns the control point and the
 // length of the curve.

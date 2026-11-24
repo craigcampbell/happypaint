@@ -1,7 +1,7 @@
 // Planning behind the homepage poster: what marker travel costs, how the four
 // demo bots share a round, and the committed picture plans (the Mona Lisa and
-// the two coloring pages). The test numbers follow the feature's test plan;
-// the ones missing here belong to the picture layout.
+// the two coloring pages), where a picture goes on the stage and which picture
+// a round shows. The test numbers follow the feature's test plan.
 // Run: node --test test/poster-plan.test.mjs
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -15,6 +15,7 @@ import { BOTS } from '../src/data/bots.js';
 import { POSTER_PICTURES, POSTER_SHEET_IDS, posterSheetId, selectPosterPictures } from '../src/data/posterPictures.js';
 import {
   MIN_COST,
+  PICTURE_MIN,
   QUANTUM,
   TRAVEL_BOOST,
   curvePoint,
@@ -22,6 +23,8 @@ import {
   flattenPainter,
   jobCost,
   jobSegments,
+  nextPicture,
+  pictureLayout,
   schedulePainters,
   travel,
   validatePicturePlan,
@@ -399,6 +402,148 @@ test('8. with no phases the fillers are shared out evenly', () => {
   const aside = flattenPainter([], STARTS[1], PARKS[1], UNIT);
   assert.equal(aside.length, 1);
   assert.deepEqual([aside[0].from, aside[0].to, aside[0].draw], [STARTS[1], PARKS[1], false]);
+});
+
+// ---- where a picture goes, and which picture is next ---------------------------
+
+// Anton's real metrics: the width of each line at 100 px, and the cap height
+// as a share of the size.
+const ANTON = { 'PAINT WITH US.': 554, 'COLOR WITH US.': 579, PAINT: 208, COLOR: 233, WITH: 184, 'US.': 116 };
+const anton = (text, size) => {
+  assert.ok(text in ANTON, `an unexpected line was measured: "${text}"`);
+  return { width: (ANTON[text] * size) / 100, cap: 0.86 * size };
+};
+const MONA = 672 / 1000;
+const SHEET = 1080 / 1400;
+const fitted = (width, height, aspect, words) => pictureLayout({ width, height, aspect, words, measure: anton });
+const near = (actual, expected, what) => assert.ok(Math.abs(actual - expected) <= 1, `${what}: ${actual.toFixed(2)}, expected ${expected} to within 1 px`);
+
+test('9. pictureLayout: the picture and its line of type fit the stage', () => {
+  // The phone stage of the layout table: the picture above one line of type.
+  let fit = fitted(362, 416, MONA, 'Paint with us.');
+  assert.equal(fit.narrow, true);
+  near(fit.box.w, 226, 'Mona Lisa box width at 362');
+  near(fit.box.h, 336, 'Mona Lisa box height at 362');
+  assert.equal(fit.rows.length, 1);
+  assert.equal(fit.rows[0].text, 'PAINT WITH US.');
+  near(fit.rows[0].size, 62, 'strip type size');
+  near(fit.box.x + fit.box.w / 2, 181, 'the picture is centred');
+  near(fit.rows[0].x + fit.rows[0].width / 2, 181, 'the type is centred');
+
+  fit = fitted(362, 416, SHEET, 'Color with us.');
+  near(fit.box.w, 261, 'sheet box width at 362');
+  near(fit.box.h, 339, 'sheet box height at 362');
+  near(fit.rows[0].size, 59, 'strip type size');
+
+  // The desktop stage: three words on the left, the picture on the right.
+  fit = fitted(755, 457, MONA, 'Paint with us.');
+  assert.equal(fit.narrow, false);
+  near(fit.box.w, 294, 'Mona Lisa box width at 755');
+  near(fit.box.h, 438, 'Mona Lisa box height at 755');
+  assert.deepEqual(fit.rows.map(row => row.text), ['PAINT', 'WITH', 'US.']);
+  [135, 140, 140].forEach((size, i) => near(fit.rows[i].size, size, `row ${i}`));
+  assert.ok(fit.box.x > 755 / 2, 'the picture is on the right');
+
+  fit = fitted(755, 457, SHEET, 'Color with us.');
+  near(fit.box.w, 338, 'sheet box width at 755');
+  near(fit.box.h, 438, 'sheet box height at 755');
+  assert.deepEqual(fit.rows.map(row => row.text), ['COLOR', 'WITH', 'US.']);
+  [125, 145, 145].forEach((size, i) => near(fit.rows[i].size, size, `row ${i}`));
+
+  // Every stage of the layout table, both kinds of picture.
+  for (const [width, height] of [[292, 333], [362, 416], [441, 504], [604, 693], [755, 457], [840, 508]]) {
+    for (const [aspect, words] of [[MONA, 'Paint with us.'], [SHEET, 'Color with us.']]) {
+      const where = `${width} x ${height}, aspect ${aspect.toFixed(3)}`;
+      const { narrow, box, rows } = fitted(width, height, aspect, words);
+      assert.equal(narrow, width < 620, where);
+      assert.ok(Math.abs(box.w / box.h - aspect) < 1e-9, `${where}: the picture keeps its proportions`);
+      assert.ok(box.w >= PICTURE_MIN.w && box.h >= PICTURE_MIN.h, `${where}: big enough to show`);
+      assert.ok(box.x >= 4 && box.y >= 4 && box.x + box.w <= width - 4 && box.y + box.h <= height - 4, `${where}: the box is inside the stage with 4 px to spare`);
+      if (!narrow) assert.ok(box.w <= width / 2 + 1e-9, `${where}: the picture takes at most half a wide stage`);
+      assert.equal(rows.length, narrow ? 1 : 3, where);
+      for (const row of rows) {
+        // The same fields as a headline row, and what was measured.
+        assert.deepEqual(Object.keys(row).sort(), ['baseline', 'capHeight', 'size', 'text', 'width', 'x']);
+        assert.deepEqual({ width: row.width, cap: row.capHeight }, anton(row.text, row.size));
+        const top = row.baseline - row.capHeight;
+        assert.ok(row.x >= 0 && row.x + row.width <= width + 1e-9 && top >= 0 && row.baseline <= height + 1e-9, `${where}: "${row.text}" stays inside the stage`);
+        // Clear of the paper by 10 px, so no picture stroke can tint a letter.
+        const apart = row.x + row.width <= box.x - 10 + 1e-9 || row.x >= box.x + box.w + 10 - 1e-9
+          || row.baseline <= box.y - 10 + 1e-9 || top >= box.y + box.h + 10 - 1e-9;
+        assert.ok(apart, `${where}: "${row.text}" keeps 10 px from the paper`);
+        // Further than a picture marker may leave the paper (3% of its width).
+        const reach = narrow ? top - (box.y + box.h) : box.x - (row.x + row.width);
+        assert.ok(reach > 0.03 * box.w + 1, `${where}: the type is out of the picture markers' reach (${reach.toFixed(1)} px against ${(0.03 * box.w).toFixed(1)})`);
+      }
+      for (let i = 1; i < rows.length; i += 1) assert.ok(rows[i].baseline - rows[i].capHeight > rows[i - 1].baseline, `${where}: the rows do not overlap`);
+    }
+  }
+
+  // A stage taller than the block needs: the block is centred, top margin kept.
+  fit = fitted(300, 900, MONA, 'Paint with us.');
+  assert.ok(Math.abs(fit.box.w - 280) < 1e-9, 'the picture is as wide as the stage allows');
+  const under = 900 - fit.rows[0].baseline;
+  assert.ok(fit.box.y > 100 && Math.abs((fit.box.y - 6) - (under - Math.max(6, 0.12 * fit.rows[0].size))) < 1e-6, 'the spare height is shared above and below');
+
+  // Too small to show a picture: a one-word title on a phone, a sliver.
+  assert.equal(fitted(300, 120, MONA, 'Paint with us.'), null);
+  assert.equal(fitted(362, 176, MONA, 'Paint with us.'), null);
+  assert.equal(fitted(362, 176, SHEET, 'Color with us.'), null);
+  assert.equal(fitted(700, 150, MONA, 'Paint with us.'), null, 'a wide stage that is too low');
+  assert.equal(fitted(180, 600, MONA, 'Paint with us.').box.w, 160);
+  assert.equal(fitted(110, 600, MONA, 'Paint with us.'), null, 'a stage too narrow for a 100 px picture');
+  // Same input, same layout.
+  assert.deepEqual(fitted(755, 457, MONA, 'Paint with us.'), fitted(755, 457, MONA, 'Paint with us.'));
+});
+
+test('10. nextPicture: the owner\'s order, loading pictures wait, failed ones are passed over', () => {
+  const entries = [{ id: 'mona-lisa' }, { id: 'snail' }, { id: 'whale' }];
+  const statusOf = table => entry => table[entry.id] || 'idle';
+  const all = statusOf({ 'mona-lisa': 'ready', snail: 'ready', whale: 'ready' });
+
+  // All ready: Mona Lisa, snail, whale, and round again.
+  const shown = [];
+  let cursor = 0;
+  for (let slot = 0; slot < 7; slot += 1) {
+    const pick = nextPicture(entries, cursor, all);
+    shown.push(pick.entry.id);
+    assert.equal(pick.cursor, cursor + 1);
+    cursor = pick.cursor;
+  }
+  assert.deepEqual(shown, ['mona-lisa', 'snail', 'whale', 'mona-lisa', 'snail', 'whale', 'mona-lisa']);
+
+  // The picture whose turn it is has not arrived: the slot is skipped and the
+  // same picture is asked for again, even when a later one is ready.
+  for (const status of ['loading', 'idle']) {
+    assert.equal(nextPicture(entries, 0, statusOf({ 'mona-lisa': status, snail: 'ready', whale: 'ready' })), null);
+    assert.equal(nextPicture(entries, 4, statusOf({ 'mona-lisa': 'ready', snail: status, whale: 'ready' })), null);
+  }
+  assert.equal(nextPicture(entries, 0, () => undefined), null, 'an unknown status is not "ready"');
+
+  // A failed picture is passed over.
+  let pick = nextPicture(entries, 0, statusOf({ 'mona-lisa': 'failed', snail: 'ready', whale: 'ready' }));
+  assert.deepEqual([pick.entry.id, pick.cursor], ['snail', 2]);
+  pick = nextPicture(entries, 2, statusOf({ 'mona-lisa': 'failed', snail: 'ready', whale: 'failed' }));
+  assert.deepEqual([pick.entry.id, pick.cursor], ['snail', 5], 'once round the list, past two failures');
+  // ... but not past one that is still on its way.
+  assert.equal(nextPicture(entries, 0, statusOf({ 'mona-lisa': 'failed', snail: 'loading', whale: 'ready' })), null);
+  // With the snail gone for good the poster shows Mona Lisa, whale, Mona Lisa, whale.
+  const noSnail = statusOf({ 'mona-lisa': 'ready', snail: 'failed', whale: 'ready' });
+  const order = [];
+  cursor = 0;
+  for (let slot = 0; slot < 4; slot += 1) {
+    pick = nextPicture(entries, cursor, noSnail);
+    order.push(pick.entry.id);
+    cursor = pick.cursor;
+  }
+  assert.deepEqual(order, ['mona-lisa', 'whale', 'mona-lisa', 'whale']);
+
+  assert.equal(nextPicture(entries, 0, statusOf({ 'mona-lisa': 'failed', snail: 'failed', whale: 'failed' })), null);
+  assert.equal(nextPicture([], 0, all), null);
+  assert.equal(nextPicture([], 5, all), null);
+  // One picture allowed by the operator: it is every picture slot.
+  pick = nextPicture([entries[1]], 3, all);
+  assert.deepEqual([pick.entry.id, pick.cursor], ['snail', 4]);
 });
 
 test('11. travel and curvePoint: curved, eased, exact at both ends', () => {
