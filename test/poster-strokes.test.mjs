@@ -38,16 +38,17 @@ const maskOf = (w, h, inside) => {
   return mask;
 };
 // A letter's straight stem, filled the way the poster fills a letter (the
-// letter rasterised at `cell` px: markers of 0.09 and 0.05 em, a bleed of
+// letter rasterised at `cell` px: markers of 0.09 and `touch` em, a bleed of
 // 0.011 em), then drawn four times larger, as on a desktop headline. Returns
 // the barest column of the stem's middle part: 1 means a full-height hairline
-// of paper.
-const stemHairline = (width, ridge, cell) => {
+// of paper. The poster's second marker is 0.04 em (LETTER_TOUCH); it was 0.05
+// when the hairline was found.
+const stemHairline = (width, ridge, cell, touch = 0.04) => {
   const scale = 4;
   const w = width + 8;
   const h = 88;
   const mask = maskOf(w, h, (x, y) => x >= 4 && x < 4 + width && y >= 4 && y < 84);
-  const { strokes } = layeredFill(mask, w, h, [0.09 * cell, 0.05 * cell], {
+  const { strokes } = layeredFill(mask, w, h, [0.09 * cell, touch * cell], {
     bleed: 0.011 * cell, spacing: 0.3, ridge, rand: seeded(73), touch: { bridge: 3, minLength: 1.5 },
   });
   const paper = new Uint8Array(w * scale * h * scale).fill(1);
@@ -68,15 +69,18 @@ test('layeredFill with a ridge allowance leaves no hairline down a straight stem
   // of some stems (16 px wide at a 96 px cell, 12 px at the poster's 72), the
   // grid calls the stem covered, and drawn larger a ruler-straight line of
   // paper runs its whole height. That was the letter I on a desktop.
-  assert.equal(stemHairline(16, 0, 96).barest, 1, 'the hairline this test is about');
-  assert.equal(stemHairline(12, 0, 72).barest, 1, 'and at the cell the poster uses');
+  assert.equal(stemHairline(16, 0, 96, 0.05).barest, 1, 'the hairline this test is about');
+  assert.equal(stemHairline(12, 0, 72, 0.05).barest, 1, 'and at the cell the poster uses');
   // With the allowance the poster passes for letters (JamPoster.jsx,
   // glyphFill), at every stem width, and with no flurry of extra strokes.
   for (const cell of [72, 96]) {
-    for (let width = 8; width <= 44; width += 1) {
-      const { barest, strokes } = stemHairline(width, 0.75, cell);
-      assert.ok(barest <= 0.05, `a ${width} px stem at a ${cell} px cell: the barest column is ${(barest * 100).toFixed(0)}% paper`);
-      assert.ok(strokes.length >= 1 && strokes.length <= stemHairline(width, 0, cell).strokes.length + 1, `a ${width} px stem at a ${cell} px cell: ${strokes.length} strokes`);
+    for (const touch of [0.04, 0.05]) {
+      for (let width = 8; width <= 44; width += 1) {
+        const { barest, strokes } = stemHairline(width, 0.75, cell, touch);
+        const what = `a ${width} px stem at a ${cell} px cell, second marker ${touch} em`;
+        assert.ok(barest <= 0.05, `${what}: the barest column is ${(barest * 100).toFixed(0)}% paper`);
+        assert.ok(strokes.length >= 1 && strokes.length <= stemHairline(width, 0, cell, touch).strokes.length + 1, `${what}: ${strokes.length} strokes`);
+      }
     }
   }
   // Nothing changes for a caller that does not ask (the picture generator):
