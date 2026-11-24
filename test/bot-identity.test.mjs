@@ -1,0 +1,129 @@
+// Paint bot identity: author ids, labels, and the names saved for the bots.
+//
+//   node --test test/bot-identity.test.mjs
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { BOTS } from "../src/data/bots.js";
+import {
+  BOT_ID_PREFIX,
+  GAME_BOT_SUFFIX,
+  botFromUserId,
+  botLabel,
+  botUserId,
+  isBotId,
+  isGameBotId,
+  isReservedBotName,
+} from "../src/utils/botIdentity.js";
+
+test("bot ids round-trip for the four characters", () => {
+  assert.equal(BOT_ID_PREFIX, "bot:");
+  assert.equal(GAME_BOT_SUFFIX, ":messy");
+  assert.deepEqual(BOTS.map((bot) => bot.id), ["pip", "fern", "momo", "zed"]);
+  for (const bot of BOTS) {
+    const plain = botUserId(bot.id);
+    const game = botUserId(bot.id, true);
+    assert.equal(plain, `bot:${bot.id}`);
+    assert.equal(game, `bot:${bot.id}:messy`);
+    assert.equal(isBotId(plain), true);
+    assert.equal(isBotId(game), true);
+    assert.equal(isGameBotId(plain), false);
+    assert.equal(isGameBotId(game), true);
+    assert.deepEqual(botFromUserId(plain), {
+      charId: bot.id, name: `${bot.name} the bot`, color: bot.tag, game: false,
+    });
+    assert.deepEqual(botFromUserId(game), {
+      charId: bot.id, name: `${bot.name} the bot`, color: bot.tag, game: true,
+    });
+  }
+  assert.deepEqual(botFromUserId("bot:pip"), { charId: "pip", name: "Pip the bot", color: "#d93a22", game: false });
+});
+
+test("a person's session id is never a bot id", () => {
+  for (const id of ["umwu0j5e71", "u1", "", "robot:pip", "Bot:pip", " bot:pip", null, undefined, 7, {}, ["bot:pip"]]) {
+    assert.equal(isBotId(id), false, String(id));
+    assert.equal(isGameBotId(id), false, String(id));
+    assert.equal(botFromUserId(id), null, String(id));
+  }
+  // The prefix alone marks a bot author, but only the four characters resolve.
+  assert.equal(isBotId("bot:nobody"), true);
+  assert.equal(botFromUserId("bot:nobody"), null);
+  assert.equal(botFromUserId("bot:nobody:messy"), null);
+  assert.equal(botFromUserId("bot:"), null);
+  assert.equal(botFromUserId("bot::messy"), null);
+  assert.equal(isGameBotId("u1:messy"), false);
+});
+
+test("botLabel always ends with the word bot, once", () => {
+  assert.equal(botLabel("Pip"), "Pip the bot");
+  assert.equal(botLabel("Buddy bot"), "Buddy bot");
+  assert.equal(botLabel("Pip the bot"), "Pip the bot");
+  assert.equal(botLabel("Paint Bot"), "Paint Bot");
+  assert.equal(botLabel("  Fern  "), "Fern the bot");
+  // "Abbot" only contains the letters: it is not the word.
+  assert.equal(botLabel("Abbot"), "Abbot the bot");
+  for (const bot of BOTS) {
+    assert.match(botLabel(bot.name), / the bot$/);
+    assert.equal(botLabel(botLabel(bot.name)), botLabel(bot.name));
+  }
+});
+
+test("names that read like a bot's are reserved", () => {
+  const reserved = [
+    // The table in the spec (5.1).
+    "Pip the bot", "Paint Bot", "b o t", "B0T", "R0b0t", "Bot3000", "CoolBot", "Robot Rita", "Drawesome Team", "Fernbot",
+    // Every bot's own label, and the plain words.
+    ...BOTS.map((bot) => `${bot.name} the bot`),
+    ...BOTS.map((bot) => `${bot.name}bot`),
+    "bot", "BOT", "Bots", "robot", "ROBOTS", "paintbot", "Paint bots", "MessyBot", "messy bots", "Drawesome", "drawesome",
+    // Spelled around the edges.
+    "B.O.T", "b-o-t", "_bot_", "bot!", "the bot", "Zed The Bot", "ZedTheBot", "pip_the_b0t", "Helper Bot", "bot 7",
+    "Cool B0t", "R0B0T5", "Momo B07", "DRAWESOME!",
+    // Full-width letters, accents, invisible characters and look-alike letters.
+    "\uff42\uff4f\uff54", "b\u00f3t", "b\u200bot", "bo\u200dt", "b\u043et", "\u0432\u043e\u0442",
+  ];
+  for (const name of reserved) {
+    assert.equal(isReservedBotName(name), true, `${JSON.stringify(name)} should be reserved`);
+  }
+});
+
+test("ordinary names are not reserved", () => {
+  const fine = [
+    // The table in the spec (5.1).
+    "Abbot", "Talbot", "Botany", "Robin", "Fern", "Pip", "Botticelli",
+    // The other characters' plain names, and everyday names near the words.
+    "Momo", "Zed", "Mia", "Neon Fox", "Bottle", "Robota", "Sabot", "Roberta", "Bo", "Bob", "Bob07", "TALBOT",
+    "Paint Fan", "Messy Mia", "Draw Some", "Awesome Sam", "Rob", "Otto", "Tobi", "Ziggy 3000", "Zo\u00eb", "\u041c\u0438\u0448\u0430",
+    "", "   ",
+  ];
+  for (const name of fine) {
+    assert.equal(isReservedBotName(name), false, `${JSON.stringify(name)} should be allowed`);
+  }
+});
+
+test("isReservedBotName never throws on odd input", () => {
+  for (const value of [null, undefined, 0, 42, {}, [], true, "\ud800", "x".repeat(5000)]) {
+    assert.equal(typeof isReservedBotName(value), "boolean");
+  }
+});
+
+test("no generated guest name is reserved", () => {
+  // The join path falls back to a generated guest name when a reserved name is
+  // asked for, so the generator itself must never produce one.
+  const source = readFileSync(new URL("../server.js", import.meta.url), "utf8");
+  const list = (name) => {
+    const match = source.match(new RegExp(`const ${name} = \\[([^\\]]+)\\]`));
+    assert.ok(match, `${name} not found in server.js`);
+    return [...match[1].matchAll(/'([^']+)'/g)].map((entry) => entry[1]);
+  };
+  const adjectives = list("GUEST_ADJECTIVES");
+  const animals = list("ANIMAL_NAMES");
+  assert.ok(adjectives.length >= 10 && animals.length >= 10);
+  for (const adjective of adjectives) {
+    for (const animal of animals) {
+      assert.equal(isReservedBotName(`${adjective} ${animal}`), false, `${adjective} ${animal}`);
+      assert.equal(isReservedBotName(`${adjective} ${animal}7`), false, `${adjective} ${animal}7`);
+    }
+  }
+});

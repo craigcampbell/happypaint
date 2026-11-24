@@ -59,6 +59,7 @@ import {
 } from './server/sketchbooks.js';
 import { questMissions, questSetFor } from './server/questDeck.js';
 import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js';
+import { isReservedBotName } from './src/utils/botIdentity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -5055,7 +5056,10 @@ wss.on('connection', async (ws, req) => {
 
   const id = nextUserId();
   const friendNickname = identity && friendDirectory.memberName(roomId, identity.profileId);
-  const name = friendNickname || (identity && identity.displayName) || guestNameFor(room);
+  // A name that reads like a paint bot's is never shown for a person: they get
+  // a generated guest name instead (src/utils/botIdentity.js).
+  const wantedName = friendNickname || (identity && identity.displayName);
+  const name = wantedName && !isReservedBotName(wantedName) ? wantedName : guestNameFor(room);
   const color = pick(USER_COLORS);
   const user = {
     id,
@@ -5714,11 +5718,13 @@ wss.on('connection', async (ws, req) => {
           for (const u of room.users.values()) {
             if (u !== user && (u.name || '').trim().toLowerCase() === lower) { duplicate = true; break; }
           }
-          if (severe || impersonates || duplicate) {
+          // Bot names are saved for the paint bots, so a person can never pass as one.
+          const botName = isReservedBotName(proposed);
+          if (severe || impersonates || botName || duplicate) {
             if (user.ws.readyState === 1) {
               user.ws.send(JSON.stringify({
                 type: 'rename_rejected',
-                reason: severe ? "that name isn't allowed" : impersonates ? "that name could impersonate a grown-up" : "someone here already uses that name",
+                reason: severe ? "that name isn't allowed" : impersonates ? "that name could impersonate a grown-up" : botName ? "that name is saved for the paint bots" : "someone here already uses that name",
                 name: user.name,
               }));
             }
