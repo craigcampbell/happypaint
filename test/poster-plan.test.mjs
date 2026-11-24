@@ -510,14 +510,14 @@ test('9. pictureLayout: the picture and its line of type fit the stage', () => {
   near(fit.box.w, 294, 'Mona Lisa box width at 755');
   near(fit.box.h, 438, 'Mona Lisa box height at 755');
   assert.deepEqual(fit.rows.map(row => row.text), ['PAINT', 'WITH', 'US.']);
-  [135, 140, 140].forEach((size, i) => near(fit.rows[i].size, size, `row ${i}`));
+  [133, 138, 138].forEach((size, i) => near(fit.rows[i].size, size, `row ${i}`));
   assert.ok(fit.box.x > 755 / 2, 'the picture is on the right');
 
   fit = fitted(755, 457, SHEET, 'Color with us.');
   near(fit.box.w, 338, 'sheet box width at 755');
   near(fit.box.h, 438, 'sheet box height at 755');
   assert.deepEqual(fit.rows.map(row => row.text), ['COLOR', 'WITH', 'US.']);
-  [125, 145, 145].forEach((size, i) => near(fit.rows[i].size, size, `row ${i}`));
+  [123, 144, 144].forEach((size, i) => near(fit.rows[i].size, size, `row ${i}`));
 
   // The strip is for stacked type only: a wide stage ignores it.
   assert.deepEqual(fitted(755, 457, MONA, 'Paint with us.', STRIP), fitted(755, 457, MONA, 'Paint with us.'));
@@ -550,6 +550,13 @@ test('9. pictureLayout: the picture and its line of type fit the stage', () => {
         assert.ok(reach > 0.03 * box.w + 1, `${where}: the type is out of the picture markers' reach (${reach.toFixed(1)} px against ${(0.03 * box.w).toFixed(1)})`);
       }
       for (let i = 1; i < rows.length; i += 1) assert.ok(rows[i].baseline - rows[i].capHeight > rows[i - 1].baseline, `${where}: the rows do not overlap`);
+      // Beside a picture the last row gets the hand-drawn underline (JamPoster.jsx, underline): it drops 0.12 of the type size, waves by 0.005,
+      // rises 0.03 along the row and ends in a curl 0.14 tall, drawn with a marker 0.035 wide. All of it stays on the stage.
+      if (!narrow) {
+        const last = rows[rows.length - 1];
+        const lowest = last.baseline + (0.12 + 0.005 - 0.03 + 0.14 + 0.0175) * last.size;
+        assert.ok(lowest <= height - 1, `${where}: the underline's curl is not cut off (it reaches ${lowest.toFixed(1)})`);
+      }
     }
   }
 

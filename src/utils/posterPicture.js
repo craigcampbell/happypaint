@@ -219,7 +219,8 @@ export function pictureLayout({ width, height, aspect, words, measure, park = 0 
     box = { x: width - pad - pw - 4, y: top + (height - top - shadow - ph) / 2, w: pw, h: ph };
     const column = box.x - Math.max(24, 0.04 * width) - pad;
     // One word per row, in the headline's own rhythm; `tall` is the stack's
-    // height, the last row's descent and print shadow included.
+    // height, with room under the last row for the hand-drawn underline and
+    // its curl (they reach 0.25 of the type size below the baseline).
     const build = (shrink) => {
       const placed = [];
       let y = 0;
@@ -231,7 +232,7 @@ export function pictureLayout({ width, height, aspect, words, measure, park = 0 
         const baseline = y + type.cap;
         placed.push({ text: word, size, x: pad, baseline, width: type.width, capHeight: type.cap });
         y = baseline + 0.17 * size;
-        tall = y + 0.06 * size;
+        tall = y + 0.1 * size;
       }
       return { placed, tall };
     };
