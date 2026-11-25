@@ -17,6 +17,7 @@ import SocialHandles from "./SocialHandles";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { messagesApi } from "../utils/messagesApi";
 import { friendsApi } from "../utils/friendsApi";
+import { publishUnread } from "../hooks/useUnreadMessages";
 import "./friends-page.css";
 import "./messages-page.css";
 
@@ -441,6 +442,7 @@ function Inbox({ token, onNavigate, onThreadView }) {
       if (!Array.isArray(answer.threads)) throw new TypeError("bad list");
       setList(answer);
       setConnectError(false);
+      publishUnread(token, { enabled: true, off: answer.off === true, count: answer.unread });
     } catch (problem) {
       if (controller.signal.aborted) return;
       const kind = fatalKind(problem) || (problem?.status === 404 ? "disabled" : "");
@@ -506,12 +508,13 @@ function Inbox({ token, onNavigate, onThreadView }) {
   }, [back, refresh]);
 
   const onRead = useCallback((code, total) => {
+    if (typeof total === "number") publishUnread(token, { enabled: true, off: false, count: total });
     setList((old) => (old ? {
       ...old,
       unread: typeof total === "number" ? total : old.unread,
       threads: old.threads.map((t) => (t.code === code ? { ...t, unread: 0 } : t)),
     } : old));
-  }, []);
+  }, [token]);
 
   async function setMessagesOff(messagesOff) {
     if (prefsBusy) return;

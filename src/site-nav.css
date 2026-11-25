@@ -282,3 +282,42 @@
 
   .site-nav .sn-save { display: none; }
 }
+
+/* ---- Friend messages: the Messages tile and the unread badge (Connect) ---- */
+.site-nav .sn-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  margin-inline-start: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #e7472d;
+  color: #fffdf0;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+/* On "My studio" the badge sits on the corner, so the phone bar keeps its width. */
+.site-nav .site-nav-account-cta { position: relative; }
+.site-nav .site-nav-account-cta .sn-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  margin: 0;
+  pointer-events: none;
+}
+
+/* Sheet (below 900px): four tiles make a clean 2 x 2. The site pages set three
+   columns for the usual three tiles (public-pages.css); this outranks it. */
+@media (max-width: 899.98px) {
+  .site-nav .sn-primary.has-messages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* 900-1079px: the inline row has no room for a fourth link; the badge on My studio covers it. */
+@media (min-width: 900px) and (max-width: 1079.98px) {
+  .site-nav .sn-primary .sn-messages { display: none; }
+}
