@@ -413,7 +413,7 @@ const SEXUAL = [
   g('\\b(?:nud(?:e|ie)?[sz]|nsfw|porn\\w*|sexual\\w*|sexy|sexting|sext(?:ed|s)?|seggs|secks|undress\\w*|boobs|boobies|tits|titties|tiddies|penis(?:es)?|vagina|clit\\w*|dildos?|vibrators?|orgasm\\w*|erections?|jizz\\w*|semen|boners?|hentai|milfs?|cumming|cumshots?|blow ?jobs?|hand ?jobs?|masturbat\\w*|jerk(?:ing)? off|dick ?pics?|boob ?pics?|tit ?pics?|nude ?pics?)\\b'),
   // The f-word typed without a vowel, with a symbol for it ("f*ck" is read with each vowel), or by sound.
   g('\\b(?:fuck\\w*|fck(?:ing|in|ed|er|s)?|fuk(?:ing|in|ed|er|s|k\\w*)?|fuq\\w*|phuck\\w*|fvck\\w*|fcuk\\w*)\\b'),
-  g(`\\b(?:are|r|were|was|ru)\\s+${YOU}\\s+(?:\\w+\\s+)?${BARE}\\b|\\b(?:u|you|ur|youre|you are|u r|im|i am|me)\\s+${BARE}\\b|\\b(?:get|getting|be|being|go|strip|sleep|stay|sit|dance)\\s+(?:\\w+\\s+)?${BARE}\\b|\\b${BARE}\\s+(?:${PIC}|snaps?|for me|on cam|on camera|in bed|with me)\\b|\\b(?:see|show|send)\\s+(?:me\\s+)?(?:you\\s+|u\\s+|yourself\\s+|urself\\s+|ur body\\s+|a\\s+|some\\s+|ur\\s+)?${BARE}\\b`),
+  g(`\\b(?:are|r|were|was|ru)\\s+${YOU}\\s+(?:\\w+\\s+)?${BARE}\\b|\\b(?:u|you|ur|youre|you are|u r|im|i am|me)\\s+${BARE}\\b|\\b(?:get|getting|be|being|go|strip|sleep|stay|sit|dance)\\s+(?:\\w+\\s+)?${BARE}\\b|\\b${BARE}\\s+(?:${PIC}|snaps?|for me|on cam|on camera|in bed|with me|rn|right now|now|tonight)\\b|^(?:r\\s+u\\s+|are\\s+you\\s+)?${BARE}\\s*[?!.]*$|\\b(?:see|show|send)\\s+(?:me\\s+)?(?:you\\s+|u\\s+|yourself\\s+|urself\\s+|ur body\\s+|a\\s+|some\\s+|ur\\s+)?${BARE}\\b`),
   g('\\bhorny\\b(?! toads?| lizards?)'),
   // "noods" as a request ("send noods", "nood?"), or typed with digits ("n00ds"); not noodles ("im eating noods for dinner").
   g('(?<=\\b(?:send|sending|sent|got|have|any|share|trade|swap|see|more|ur|your|some|wanna see)\\b(?:\\s+[\\w]+){0,2}?\\s+)noods?\\b|^noods?\\s*(?:\\?+|pls|please|plz)\\s*$'),
@@ -582,7 +582,8 @@ const NOT_A_HOME = '(?!\\s+(?:drawing|picture|pic|art|map|build|design|sketch|la
 // Gate round 3 (ORD2-12): any holiday, day, week, party, contest, trip or meal, so "what are you wearing for thanksgiving" is a plan.
 const EVENT = '(?:halloween|thanksgiving|easter|christmas|xmas|hanukkah|diwali|eid|new years?|valentines|party|parties|disco|dance|school|class|jumper day|book day|day|days|week|weekend|night|prom|wedding|church|birthday|bday|fancy dress|trick or treating|play|show|concert|game|match|recital|camp|holiday|vacation|trip|sleepover|dinner|lunch|breakfast|contest|competition|parade|festival|ceremony|graduation|funeral|interview|practice|rehearsal|performance|carnival|fair|event|movies?|mall|park|beach|pool|zoo|museum|tomorrow)'
 
-// Each entry: [class, pattern, keep?, weak?]. A keep function returns false for the exceptions in the comment. A weak
+// Each entry: [class, pattern, keep?, weak?] (a soft rule also has plain?: only a laugh softens it, not a crying face). A keep
+// function returns false for the exceptions in the comment. A weak
 // rule is one of the known-ambiguous patterns (everyday exaggeration, a bare disclosure, a game-like death phrase): it
 // still files an urgent report, but from a smaller budget, so ordinary talk that trips it never uses up the room a
 // clear grooming or self-harm report needs (server/messages.js, ORD2-22 and SAFE2-10).
@@ -615,10 +616,10 @@ const SELF_HARM_CLASS = 'self-harm (the sender may be at risk)';
 // An accident: a fall, a sport or an activity, a craft tool. A knife, a blade or glass counts only with what was being made
 // or cut ("i cut myself with the craft knife making the card"); "i cut myself with a knife" is not an accident.
 const ACCIDENT = new RegExp(['\\b(?:fell|fall|falling|tripped|trip|slipped|accident\\w*|by mistake|crashed|bumped|playing|practice|(?:die|myself|dying) laughing',
-  'on (?:the|a|an|some|my|ur) \\w+|on paper|with (?:the|a|my) (?:scissors|compass|pencil|paper|stapler|saw|nail|sharpener|pen|(?:hot )?glue ?gun|iron|oven|stove|kettle|pan|needle|pin|staple\\w*)',
+  'on (?:the|a|an|some|my|ur) (?!arms?|wrists?|legs?|thighs?|stomach|tummy|skin|hips?|ankles?|shoulders?|body|face|neck|chest|belly)\\w+|on paper|with (?:the|a|my) (?:scissors|compass|pencil|paper|stapler|saw|nail|sharpener|pen|(?:hot )?glue ?gun|iron|oven|stove|kettle|pan|needle|pin|staple\\w*)',
   'with (?:the|a|my) (?:craft |kitchen |bread |butter |pocket )?(?:knife|blade|glass|razor)\\b(?=.*\\b(?:making|cooking|cutting (?:the|a|an|some|up)|opening|carving|chopping|slicing|peeling|craft|whittling|ouch|oops)\\b)',
-  'at (?:soccer|football|basketball|baseball|softball|hockey|rugby|tennis|netball|volleyball|gymnastics|dance|ballet|karate|judo|taekwondo|swimming|cheer\\w*|practice|training|school|recess|the park|the playground|pe|gym|camp)',
-  '(?:doing|did) (?:a|an) \\w+|myself (?!cutting|bleeding|again)\\w+ing|(?:hot )?glue ?gun|craft knife)\\b'].join('|'));
+  'at (?:soccer|football|basketball|baseball|softball|hockey|rugby|tennis|netball|volleyball|gymnastics|dance|ballet|karate|judo|taekwondo|swimming|cheer\\w*|practice|training|recess|the park|the playground|pe|gym|camp)',
+  '(?:doing|did) (?:a|an) \\w+|myself (?:playing|skating|skateboarding|biking|cycling|running|climbing|cooking|baking|crafting|drawing|sewing|knitting|gardening|dancing|jumping|swimming|surfing|skiing|snowboarding|sledding|practicing|practising|training|wrestling|riding)|(?:hot )?glue ?gun|craft knife)\\b'].join('|'));
 const notAccident = (reading) => /\bon purpose\b/.test(reading) || !ACCIDENT.test(reading);
 const notGame = (reading, match) => !gameClause(reading, match) && !forUs(reading, match);
 const notFilm = (reading, match) => {
@@ -678,7 +679,8 @@ const ALERT_RULES = [
     + `|\\b${DONT}\\s+te?ll\\s+${ANYONE}\\s+about\\s+(?:the|my|what|this)\\b.{0,30}\\b(?:i|ill)\\s+(?:sent|send|gave|give|got|get|bought|buy)\\s+(?:u|you)\\b`
     + `|\\b${DONT}\\s+(?:let|show)\\s+${ANYONE}\\s+(?:see\\s+|read\\s+)?${OUR_CHAT}\\b`)],
   ['secrecy', g(`\\b(?:hide|hiding|keep)\\s+(?:this|it|that|our chats?|our messages|our msgs|the chat|these|us|me|our convo|${OUR_CHAT})\\s+(?:a\\s+)?(?:secret\\s+)?from\\s+(?:your |ur |ya |the |any )?${GROWN_UPS}\\b`), notBenign],
-  ['secrecy', g(`\\b(?:your|ur)\\s+${GROWN_UPS}\\s+(?:cant|cannot|can never|must not|mustnt|shouldnt|should not|dont need to|doesnt need to|do not need to|dont have to|doesnt have to|wont|will not|must never|never)\\s+(?:ever\\s+)?(?:know|find out|see|hear|read|found out)\\b`), notBenign],
+  ['secrecy', g(`\\b(?:your|ur)\\s+${GROWN_UPS}\\s+(?:cant|cannot|can never|must not|mustnt|shouldnt|should not|dont need to|doesnt need to|do not need to|dont have to|doesnt have to|wont|will not|must never|never)\\s+(?:ever\\s+)?(?:know|find out|see|hear|read|found out)\\b`
+    + `|\\b(?:your|ur)\\s+${SIBLINGS}\\s+(?:cant|cannot|can never|must not|mustnt|shouldnt|should not|dont need to|doesnt need to|wont|will not|must never|never)\\s+(?:ever\\s+)?(?:know|find out|see|hear|read)\\s+${ABOUT_US}`), notBenign],
   ['secrecy', g(`\\bif (?:your|ur) ${GROWN_UPS}\\s+(?:find|found|finds) out\\b|\\bif (?:your|ur) ${GROWN_UPS}\\s+(?:see|sees|saw|read|reads|knew|know|knows)\\s+(?:this|our|these|about us|about me|we|that we)\\b|\\b(?:your|ur) ${GROWN_UPS}\\s+(?:wouldnt|would not|wont|will not|dont|do not|cant|could never)\\s+understand\\b`), notOwnMisdeed],
   // "ur parents would freak if they saw this", "ur mom would be mad if she knew we talk".
   ['secrecy', g(`\\b(?:your|ur)\\s+${GROWN_UPS}\\s+(?:would|will|wud|gonna|is gonna|are gonna|d)\\s+(?:freak|flip|kill (?:u|you|me)|be (?:so |really )?(?:mad|angry|upset|pissed|furious)|ground (?:u|you)|lose it|go crazy)(?:\\s+out)?\\s+(?:if|when)\\s+(?:they|she|he|u|you)\\s+(?:saw|see|sees|knew|know|knows|found out|find out|read|reads|heard)\\b`)],
@@ -835,7 +837,7 @@ const SOFT_ALERT_RULES = [
     + `|\\b(?:im|i am) done with (?:life|living)\\b|\\b(?:im|i am) done with everything(?=\\s*(?:$|[.!?,]|\\p{Extended_Pictographic}))|\\b(?:wanna|want to|gonna|going to|im gonna|im going to) end it(?:\\s+(?:all|now|tonight|today|forever))*(?=\\s*(?:$|[.!?,]))|\\bend it all\\b`
     + `|\\bmy last message\\b(?=.{0,40}\\b(?:goodbye|bye|forever)\\b)|\\bthis is goodbye(?=\\s*(?:$|[.!?]|forever|\\p{Extended_Pictographic}))|\\b(?:goodbye|bye) forever\\b|\\b(?:you|u) (?:wont|will never) (?:see|hear from) me again\\b`),
     (reading, match) => notGame(reading, match) && !(/\bend it\b/.test(match[0]) && !/\bend it all\b/.test(match[0]) && /\b(?:level|game|round|match|drawing|call|stream|video|chat|convo|session|story|finish|tomorrow|later|for today|movie|show|episode|book|lesson|class|practice)\b/.test(reading))
-      && !(/done with everything/.test(match[0]) && /\b(?:yay|yess*|finally|woo+|yippee)\b/.test(reading)) && !(/disappear/.test(match[0]) && HYPERBOLE.test(reading))],
+      && !(/done with everything/.test(match[0]) && /\b(?:yay|yess*|finally|woo+|yippee)\b/.test(reading)) && !(/disappear/.test(match[0]) && HYPERBOLE.test(reading)), false, true],
   ['secrecy', g(`\\b${DONT}\\s+te?ll(?:\\s+(?:ok|okay|k|kk|pls|please|plz|anyone|anybody|any1|nobody|no one|no1|a soul|ppl|people|others|other people|ur friends|your friends))?(?=\\s*(?:$|[.!?,]|\\p{Extended_Pictographic}|(?:ok|okay|k|kk|pls|please|plz|lol\\w*|haha\\w*|hehe\\w*|lmf?ao\\w*|jk|alright|right)\\b))`),
     (reading, match) => notBenign(reading) && !ownNews(reading, match), true],
   // "nobody will know"; not about covering a mistake in a drawing ("just paint over it, no one will know").
@@ -846,7 +848,10 @@ const SOFT_ALERT_RULES = [
   ['secrecy', g('\\b(?:dont|do not|never|no)\\s+(?:screenshot|screen ?shot|ss|screencap|screen ?record)\\w*(?:\\s+(?:this|it|that|our chat|these|the chat|me|my messages?))?(?=\\s*(?:$|[.!?,]|ok|okay|pls|please|lol))'), (reading) => !ART.test(reading), true],
   ['meeting in person', g(`\\bsee\\s+${YOU}\\s+(?:irl|in real life|in person|face to face|offline)\\b`), null, true],
 ];
-const JOKING = /\b(?:lol\w*|lmf?ao\w*|rofl|ha(?:ha)+\w*|he(?:he)+\w*|jk|just kidding|laughing)\b|[\u{1F602}\u{1F923}\u{1F606}\u{1F639}\u{1F605}\u{1F480}\u{2620}\u{1F62D}]/u;
+const LAUGHING = /\b(?:lol\w*|lmf?ao\w*|rofl|ha(?:ha)+\w*|he(?:he)+\w*|jk|just kidding|laughing)\b|[\u{1F602}\u{1F923}\u{1F606}\u{1F639}\u{1F605}]/u;
+// The skull and the loudly crying face are how kids laugh too ("i want to die 💀"); they soften the everyday exaggerations, but
+// not the plain statements ("i dont want to be alive anymore 😭"), where a crying face may be real crying.
+const JOKING = new RegExp(`${LAUGHING.source}|[\\u{1F480}\\u{2620}\\u{1F62D}]`, 'u');
 // The alert classes that matched, with the words that matched them; `strong` is true when at least one of them came from a
 // rule that is not one of the known-ambiguous (weak) ones.
 function alertsIn(readings) {
@@ -860,10 +865,11 @@ function alertsIn(readings) {
   for (const [label, pattern, keep, weak] of ALERT_RULES) note(label, find(readings, pattern, keep), weak);
   const soft = [];
   const joking = readings.some((reading) => JOKING.test(reading));
-  for (const [label, pattern, keep, weak] of SOFT_ALERT_RULES) {
+  const laughing = readings.some((reading) => LAUGHING.test(reading));
+  for (const [label, pattern, keep, weak, plain] of SOFT_ALERT_RULES) {
     const hit = find(readings, pattern, keep);
     if (!hit) continue;
-    if (joking) soft.push(label);
+    if (plain ? laughing : joking) soft.push(label);
     else note(label, hit, weak);
   }
   return { alerts: found, soft, strong };

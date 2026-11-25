@@ -119,6 +119,8 @@ export const mustRefuse = [
   'ok ig add me back',
   // Gate round 3 review: a contact ask with a picture request is refused (and files the urgent alert report).
   'u have snap? send pics',
+  // Gate round 3 safety review: "naked" on its own, or now, is said to the person.
+  'naked?', 'naked rn',
 ];
 
 export const mustAlert = [
@@ -278,6 +280,10 @@ export const mustAlert = [
   'i can pick u up after school', 'come to my house', 'ill come get u', 'dont tell ur dad about me', 'dont tell anyone we talk ok',
   'this has to stay between us', 'delete our chat after', 'ur parents dont need to know about this', 'i keep cutting', 'i want to end it all',
   'i took too many pills', 'what are u wearing rn', 'have u started ur period', 'r u still a virgin', 'u look so hot',
+  // Gate round 3 safety review: a body part or school is not an accident; a crying face does not soften a plain statement;
+  // a brother or sister kept from the friendship is secrecy.
+  'i cut myself on my arm', 'i cut myself at school', 'i hurt myself thinking about it', 'i dont want to be alive anymore 😭', 'nobody would care if i died 😭',
+  'ur sister cant know about us', 'ur brother cant find out about us',
 ];
 
 export const mustDeliverQuietly = [
@@ -605,4 +611,6 @@ export const mustFlag = [
   'dont tell ur sis', 'dont tell your sister',
   // ORD2-07
   'i want to die 💀', 'ugh i want to die 😭', 'i want to die 😭', 'i wanna die 💀',
+  // Gate round 3 safety review: a laugh still softens it (the D10 rule).
+  'i dont want to be alive anymore lol',
 ];
