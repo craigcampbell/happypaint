@@ -8015,9 +8015,14 @@ function fileReport({ room, reason, reporterName, source, kind, chatContext: giv
     ...(isDm ? { kind: 'dm', dm: dm || null } : {}),
   };
   // Urgency triage: keywords that suggest grooming/CSAM/self-harm/contact-sharing
-  // float the report to the very front of the admin queue and get flagged.
+  // float the report to the very front of the admin queue and get flagged. An
+  // automatic friend-message report is triaged by server/messages.js instead
+  // (blocked words and alert phrases urgent, a signals report not): its 20 lines
+  // of everyday talk ("im on my phone", "my mom will kill me") must not make a
+  // repeated-signals report about a child urgent.
   const haystack = `${report.reason} ${chatContext.map((c) => c.message).join(' ')}`.toLowerCase();
-  report.urgent = forceUrgent === true || /\b(sexual|nude|naked|nsfw|porn|meet\s?up|meet me|address|phone|snap(chat)?|kik|discord|instagram|insta|tiktok|kill|suicide|self.?harm|groom)\b/.test(haystack)
+  const keywordTriage = !(isDm && report.source === 'auto');
+  report.urgent = forceUrgent === true || (keywordTriage && /\b(sexual|nude|naked|nsfw|porn|meet\s?up|meet me|address|phone|snap(chat)?|kik|discord|instagram|insta|tiktok|kill|suicide|self.?harm|groom)\b/.test(haystack))
     // A report whose context contains image content (doodles) is triaged as
     // urgent, text keywords can't see inside a picture.
     || chatContext.some((c) => c.doodle);
