@@ -1169,6 +1169,32 @@ test('11. Missing cost: the drawing happens, the reservation is charged, and Bud
   }
 });
 
+test('11b. Missing cost on a refusal: that request is charged in full, nobody else rests', async () => {
+  router.reset();
+  const server = await startServer();
+  try {
+    const code = freshCode('NCR');
+    await join(server, code, 'owner');
+    await consentOk(server, 'owner');
+    router.review = { content: 'BLOCK', noCost: true };
+    const refused = await ask(server, 'owner', code, 'a friendly dinosaur');
+    assert.equal(refused.status, 422);
+    assert.deepEqual(refused.body, { error: 'content_blocked', stage: 'review' });
+    assert.equal(rowOf(server, 'owner').microUsd, RESERVE, 'exactly the reservation');
+    assert.equal((await adminStatus(server)).body.breaker.open, false, 'the breaker stays closed');
+    router.review = { content: 'ALLOW' };
+    const theirs = freshCode('NCO');
+    const other = await join(server, theirs, 'other');
+    await consentOk(server, 'other');
+    assert.equal((await status(server, 'other', theirs)).body.reason, null, 'another subscriber is not resting');
+    const drawn = await ask(server, 'other', theirs);
+    assert.equal(drawn.status, 200, drawn.text);
+    await buddyIdle(other);
+  } finally {
+    await server.stop();
+  }
+});
+
 test('13. HTTP 402 on the review: provider_failed, nothing charged, Buddy rests (credits)', async () => {
   router.reset();
   const server = await startServer();

@@ -495,21 +495,20 @@ export function createAiBuddy({
           settle('failed');
           return send(503, { error: 'server_restarting' });
         }
+        // The three outcomes the typed words decide are charged in full when their cost is unknown, but
+        // never open the site-wide breaker: one person must not be able to rest Buddy for everyone (5.7, 7.5).
         if (code === 'content_blocked') {
           settle('refused');
-          if (entry.unknownCost) openBreaker('no_cost', BREAKER.no_cost);
           const stage = ['prompt', 'review', 'plan'].includes(error.stage) ? error.stage : 'plan';
           return send(422, { error: 'content_blocked', stage });
         }
         if (code === 'review_unclear') {
           settle('failed');
-          if (entry.unknownCost) openBreaker('no_cost', BREAKER.no_cost);
           return send(422, { error: 'content_blocked', stage: 'review' });
         }
         if (code === 'bad_plan') {
           settle('failed');
           log('[ai-buddy] bad_plan');
-          if (entry.unknownCost) openBreaker('no_cost', BREAKER.no_cost);
           return send(422, { error: 'bad_plan' });
         }
         if (code === 'not_eligible') {

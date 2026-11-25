@@ -979,6 +979,27 @@ test('the words never move the breaker: unclear verdicts, bad plans and refusals
   assert.equal((await fx.ask()).status, 200);
 });
 
+test('an unknown cost on a word-decided outcome is charged in full but rests nobody else', async (t) => {
+  const { fx } = await ready(t);
+  fx.join(fx.room('ROOM2', 'other'), 'other');
+  fx.store.grantConsent('other', VERSION);
+  for (const code of ['content_blocked', 'review_unclear', 'bad_plan']) {
+    fx.provider.scripts.push(async (input, o) => {
+      o.onUsage(null); // the reviewer's or planner's reply reported no cost
+      throw failure(code, { stage: code === 'content_blocked' ? 'review' : 'plan' });
+    });
+    const before = fx.row('owner')?.microUsd || 0;
+    const res = await fx.ask();
+    assert.equal(res.status, 422, code);
+    assert.equal(fx.row('owner').microUsd - before, 20_000, `${code}: the whole reservation is charged`);
+    assert.equal(fx.service.adminStatus().breaker.open, false, `${code}: the breaker stays closed`);
+    const other = await fx.status('ROOM2', 'other');
+    assert.equal(other.body.reason, null, `${code}: another subscriber is not resting`);
+    fx.clock.t += MINUTE;
+  }
+  assert.equal((await fx.ask('ROOM2', 'other')).status, 200, 'another subscriber can still ask');
+});
+
 test('outcomes are recorded: refused for content_blocked, failed for the rest', async (t) => {
   const { fx } = await ready(t);
   fx.provider.scripts.push(async (input, o) => { o.onUsage(61); throw failure('content_blocked', { stage: 'review' }); });
