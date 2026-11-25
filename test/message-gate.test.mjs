@@ -118,7 +118,10 @@ test('known misses stay documented (delivered)', () => {
     // Fix round 2: letters between the digits, digits glued to number words, and a bare name without an ask.
     '555 x 123 x 4567', 'add bobdraws22', 'im bobdraws22 everywhere',
     // Fix round 3: digits written as comma-separated score pairs (D18). Gate round 2 (SAFE-12): a letter for a digit.
-    '06-12, 34-56, 78', '555 l23 4567']) sent(text);
+    '06-12, 34-56, 78', '555 l23 4567',
+    // Gate round 3: questions a friend asks every day that a groomer could ask too, left quiet on purpose: when someone gets
+    // home is usually about drawing together after school, and "what area" is usually the canvas or an Among Us room.
+    'what time do u get home from school', 'what area are you in']) sent(text);
   sent('five5five1two3four', ['contact']);
 });
 
@@ -473,7 +476,14 @@ test('cost: hostile 300-character inputs each finish quickly', () => {
     // Fix round 3: the time, sum and score tokens, the picture, secrecy, home-alone and meeting rules, and the game words.
     '1:11 '.repeat(60), '11:11-'.repeat(50), '1+1=2 '.repeat(50), '12-10, '.repeat(42), '1/2 '.repeat(75), 'pic of '.repeat(42), 'draw a pic of you '.repeat(16),
     'dont tell anyone '.repeat(17), 'dont tell ur friends we '.repeat(12), 'you a home '.repeat(27), 'meet me at the '.repeat(20), 'lets meet '.repeat(30),
-    'lets just go '.repeat(23), 'go die '.repeat(42), 'jump off the '.repeat(23), 'where do you '.repeat(23), 'minecraft '.repeat(30)]) {
+    'lets just go '.repeat(23), 'go die '.repeat(42), 'jump off the '.repeat(23), 'where do you '.repeat(23), 'minecraft '.repeat(30),
+    // Gate round 3: glued and dotted phrases, a capital I inside words, small capitals, one-letter text-speak, the new number tokens
+    // (counts, lists, coordinates, prices, sums asked about) and the new phrase classes. Measured warm: about 9 ms for the slowest.
+    ...['killurself', 'sendnudesdonttellurparents', 'kiII ', 'a*Ia*I ', 'ᴀᴀ ', 'n u 2 b ', 'w & + ', 'forty five ', 'f1ve thr33 ', '10 9 8 7 6 5 4 3 2 1 ',
+      'one two three four five six seven ', 'coords 1 2 3 ', 'times 1:11 1:11 ', 'dates 1/2 1/3 ', '$1.99 ', 'is 1*2=3 right? ', '255, 255, 255 ', '2025 2026 ', 'ㅤ1',
+      'whats ur num ', 'u should b dead ', 'take it all off ', 'naked ', 'show me urs ', 'you just die ', 'if ur mom asks ', 'promise u wont tell ', 'meet me after ',
+      'ill pay for ur ', 'where ur house ', 'i keep cutting ', 'do ur parents know ', 'the house to urself ', 'trade pics ', 'go to your ', 'my dad is at work so ',
+      'send.me.a.pic.', 'a.b.c.d.e.f.'].map(fill)]) {
     const start = performance.now();
     gate(text);
     const ms = performance.now() - start;

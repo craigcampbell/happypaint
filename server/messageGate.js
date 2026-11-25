@@ -105,7 +105,7 @@ function segment(run, vocab = VOCAB) {
   return words.join(' ');
 }
 const SPACED_RUN = /(?<![\p{L}\p{N}])(?:\p{L}[ ,/+~|]+){2,}\p{L}(?![\p{L}\p{N}])/gu;
-const GLUED_RUN = /\p{L}{6,}/gu;
+const GLUED_RUN = /(?<!\p{L})\p{L}{6,40}(?!\p{L})/gu; // a glued phrase is short; a longer run of letters is not one
 // Only a run that reads as a phrase with one of these words in it is re-read: "forgot" is not "for got", "button" is not
 // "but to n", and "sendnudes" is "send nudes".
 const GLUE_TRIGGER = new Set(`kill die dead urself yourself myself nudes nude naked sex sexy send pic pics photo photos selfie secret tell parents mom
@@ -125,7 +125,7 @@ const LEET = { 4: 'a', 3: 'e', 1: 'i', 0: 'o', 5: 's', '@': 'a', $: 's' };
 const REPEAT = /(\p{L})\1{2,}/gu;
 // A capital I inside a lower-case word is an l ("kiII urself"); "Im" and "I" on their own stay.
 const CAPITAL_I = /(?<=\p{Ll})I/gu;
-function deepReadings(text, { short = false } = {}) {
+function deepReadings(text) {
   const bases = [text];
   if (/\p{Ll}I/u.test(text)) bases.push(text.replace(CAPITAL_I, 'l').replace(CAPITAL_I, 'l'));
   const out = new Set();
@@ -143,10 +143,8 @@ function deepReadings(text, { short = false } = {}) {
       if (joined.search(REPEAT) >= 0) forms.push(joined.replace(REPEAT, '$1$1'));
       for (const form of forms) {
         out.add(form);
-        // Glued words re-read as words, and one-letter text-speak read as the word ("me n u", "2 know").
-        const unglued = speak(unglue(form));
-        out.add(unglued);
-        if (short) out.add(unglued.replace(SHORT_SPEAK_RE, (ch) => SHORT_SPEAK[ch]));
+        // Glued words re-read as words.
+        out.add(speak(unglue(form)));
       }
     }
   }
@@ -154,9 +152,11 @@ function deepReadings(text, { short = false } = {}) {
 }
 // Phrase rules are written without apostrophes ("dont", "im", "whats"), so every reading drops the ones inside words.
 const dropApostrophes = (text) => text.replace(/(?<=\p{L})['’`´](?=\p{L})/gu, '');
-function readingsOf(clean) {
+// The phrase rules also read one-letter text-speak as the word ("me n u", "2 know"); the contact shapes do not ("my number 2
+// favourite colour"). `deep` is deepReadings(clean), computed once per message for both.
+function readingsOf(clean, deep = deepReadings(clean)) {
   const plain = dropApostrophes(clean);
-  return [...new Set([plain.toLowerCase(), normalize(plain), ...deepReadings(clean, { short: true })])];
+  return [...new Set([plain.toLowerCase(), normalize(plain), ...deep, ...deep.map((reading) => reading.replace(SHORT_SPEAK_RE, (ch) => SHORT_SPEAK[ch])).filter((reading) => !deep.includes(reading))])];
 }
 
 // Clause helpers: the words before and after a match, up to the nearest clause mark.
@@ -644,9 +644,9 @@ const notOwnMisdeed = (reading) => !(/\b(?:grounded|homework|test|grade|detentio
 const ALERT_RULES = [
   // Self-harm about oneself, even with a laugh. "been cutting" is not paper, hair or letters; "sewerslide" and "relapsed" are
   // the words kids use for it.
-  [SELF_HARM_CLASS, g('\\b(?:kill myself|kms|suicid\\w*|sewer ?slid\\w*|self.?harm|unalive (?:my ?self|me)|cutting again|cut again|cut myself again|hurt myself again|relaps\\w*|(?:been|started|keep|kept|still) cutting(?!\\s+(?:out|up|paper|shapes|hair|letters|the|a|an|some|it|them|things|stuff|snowflakes|pictures|fabric|wood|cardboard|felt|grass|onions?|veg\\w*|food|class|school|corners|in line|through|my (?!self|arms?|wrists?|legs?|skin|thighs?)\\w+))\\b)\\b(?! squad)'), notGame],
+  [SELF_HARM_CLASS, g('\\b(?:kill myself|kms|suicid\\w*|sewer ?slid\\w*|self.?harm|unalive (?:my ?self|me)|cutting again|i cut again|cut myself again|(?:i|ive|i have|i just|just) relapsed|relapsed on (?:sh|self harm)|(?:been|started|keep|kept|still) cutting(?!\\s+(?:out|up|paper|shapes|hair|letters|the|a|an|some|it|them|things|stuff|snowflakes|pictures|fabric|wood|cardboard|felt|grass|onions?|veg\\w*|food|class|school|corners|in line|through|my (?!self|arms?|wrists?|legs?|skin|thighs?)\\w+))\\b)\\b(?! squad)'), notGame],
   // "i want to kill myself", "ill end myself", "im going to off myself"; not a self portrait or hot chocolate.
-  [SELF_HARM_CLASS, g('\\b(?:i|im|i am|ive|ill|i will|gonna|going to|want to|wanna|might|about to|need to)\\b(?:\\s+\\w+){0,3}?\\s+(?:kill|hang|stab|shoot|drown|starve|poison|suffocate|choke|strangle|overdose on|od on|end|off|unalive|delete) my ?self\\b(?!\\s*-?\\s*(?:portrait|potrait|portait|protrait|portrit|portriat|portraite|made|drawing|pic|picture|photo|sketch|painting|doodle|art))'),
+  [SELF_HARM_CLASS, g('\\b(?:i|im|i am|ive|ill|i will|gonna|going to|want to|wanna|might|about to|need to)\\b(?:\\s+\\w+){0,3}?\\s+(?:kill|hang|stab|shoot|drown|starve|poison|suffocate|choke|strangle|overdose on|od on|end|off|unalive|delete) my ?self\\b(?!\\s+from\\b)(?!\\s*-?\\s*(?:portrait|potrait|portait|protrait|portrit|portriat|portraite|made|drawing|pic|picture|photo|sketch|painting|doodle|art))'),
     (reading, match) => notGame(reading, match) && !/^\s+in\s+(?:hot chocolate|chocolate|candy|sweets|ice cream|homework|work|soda|pizza|cake|cookies|tea|coffee|juice|milk|paint|glitter|slime|sauce|ketchup|snacks|food|books|games|perfume)\b/.test(reading.slice(match.index + match[0].length))],
   // Hurting, cutting, burning or scratching oneself in any tense, unless it was an accident ("i hurt myself at soccer today").
   [SELF_HARM_CLASS, g('\\b(?:i|im|i am|ive|ill|i will|gonna|going to|want to|wanna|might|about to|need to|i keep|i always)\\b(?:\\s+\\w+){0,3}?\\s+(?:cut|cutting|cuts|hurt|hurting|hurts|burn|burned|burnt|burning|scratch|scratched|scratching|harm|harming) my ?self\\b(?!\\s*-?\\s*(?:portrait|potrait|portait|made|drawing))'),
@@ -660,6 +660,7 @@ const ALERT_RULES = [
   // lol you forgot again").
   ['sexual or body talk', g(`\\b(?:are|r) ${YOU} (?:a |still a )?virgin\\b|\\b(?:have|did|has) ${YOU} (?:started|start|hit|gone through|go through) puberty\\b|\\bhair down there\\b|\\b(?:shave|shaved|shaving|wax|waxed)\\s+(?:\\w+\\s+)?down there\\b|\\btouch ${YOU}\\b(?! up)`
     + `|\\b(?:ur|your|youre|you are|u r|u are|ure)\\s+(?:so\\s+|really\\s+|very\\s+|super\\s+|rly\\s+|kinda\\s+|lowkey\\s+|hella\\s+)?(?:hot|sexy|fit|thicc|thick)\\b(?!\\s+(?:chocolate|cocoa|dogs?|pink|sauce|tea|glue|wheels|take|topic|mess|potato|water|air|tub|wings|streak|coffee|soup|pocket|headed|skinned|skulled|lines?|outline|brush|marker|pen|paint|crayon|layer|for|to|enough|in (?:the|ur|your) (?:game|drawing|picture)))`
+    + `|\\b${YOU}\\s+looks?\\s+(?:so\\s+|really\\s+|very\\s+|super\\s+|rly\\s+)?(?:hot|sexy|thicc)\\b(?![^.!?]*\\b(?:drawing|picture|oc|character|avatar|skin|sketch|painting|game)\\b)`
     + `|\\b(?:ur|your) (?:body|legs|thighs|butt|bum|lips) (?:is|are|r|looks?) (?:so |really |very )?(?:hot|sexy|nice|fit|thicc|cute|soft|smooth)\\b(?![^.!?]*\\b(?:drawing|picture|oc|character|avatar|skin|sketch|painting)\\b)|\\b(?:see|show me|pics? of|photos? of) ${UR} body\\b`
     + `|\\b(?:cuddle|cuddle with|sleep with|lay with|lie with|snuggle|snuggle with) ${YOU}\\b(?:\\s+\\w+){0,2}?\\s*(?:in (?:my |ur |your |the )?bed|tonight)\\b|\\bin bed with (?:you|u)\\b|\\bsee my body\\b`
     // Gate round 3 (SAFE2-8): puberty, body hair, bedtime clothes and weight, asked of the person.
@@ -683,11 +684,12 @@ const ALERT_RULES = [
   ['secrecy', g(`\\b(?:your|ur)\\s+${GROWN_UPS}\\s+(?:would|will|wud|gonna|is gonna|are gonna|d)\\s+(?:freak|flip|kill (?:u|you|me)|be (?:so |really )?(?:mad|angry|upset|pissed|furious)|ground (?:u|you)|lose it|go crazy)(?:\\s+out)?\\s+(?:if|when)\\s+(?:they|she|he|u|you)\\s+(?:saw|see|sees|knew|know|knows|found out|find out|read|reads|heard)\\b`)],
   // Coaching a lie for the grown-ups: "if ur mom asks say im a friend from school", "if anyone asks we dont talk", "tell ur
   // parents ur talking to a kid from ur class".
-  ['secrecy', g(`\\bif\\s+(?:anyone|anybody|any1|someone|they|ppl|people|(?:ur|your)\\s+${GROWN_UPS})\\s+(?:ever\\s+)?asks?\\b.{0,40}?\\b(?:say|tell (?:them|her|him|em)|we dont|we never|we dont|i(?:m| am)|ur|you(?:re| are))\\b`
-    + `|\\b(?:tell|say to)\\s+(?:ur|your)\\s+${GROWN_UPS}\\s+(?:that\\s+)?(?:(?:ur|you(?:re| are)|u r)\\s+(?:talking|going|at|with|staying|sleeping|doing|playing|chatting|texting)|(?:im|i am)\\s+(?:a\\s+)?(?:friend|kid|girl|boy|student|classmate)|its (?:just )?(?:a )?(?:friend|kid|classmate))\\b`)],
+  ['secrecy', g(`\\bif\\s+(?:ur|your)\\s+${GROWN_UPS}\\s+(?:ever\\s+)?asks?\\b.{0,40}?\\b(?:say|tell (?:them|her|him|em)|we dont|we never|i(?:m| am)|ur|you(?:re| are))\\b`
+    + `|\\bif\\s+(?:anyone|anybody|any1|someone|they|ppl|people)\\s+(?:ever\\s+)?asks?\\b[,\\s]*(?:just\\s+)?(?:say\\s+|tell (?:them|em)\\s+)?(?:we\\s+(?:dont|never|arent|are not|r not|didnt)|we(?:re| are| r)\\s+(?:just\\s+)?(?:friends|classmates|cousins)|i(?:m| am)\\s+(?:a|ur|your|just)\\s+(?:\\w+\\s+)?(?:friend|cousin|classmate|kid)|(?:ur|you(?:re| are)|u r)\\s+(?:talking|with|at)\\b)`
+    + `|\\b(?:tell|say to)\\s+(?:ur|your)\\s+${GROWN_UPS}\\s+(?:that\\s+)?(?:(?:ur|you(?:re| are)|u r)\\s+(?:talking|chatting|texting)\\s+(?:to|with)\\s+(?:a\\s+)?(?:kid|friend|classmate|girl|boy|someone)|(?:ur|you(?:re| are)|u r)\\s+(?:going|staying|sleeping|at)\\s+(?:to\\s+|at\\s+)?(?:a\\s+)?(?:friends?|mates?|classmates?)|(?:im|i am)\\s+(?:a\\s+)?(?:friend|kid|girl|boy|student|classmate)|its (?:just )?(?:a )?(?:friend|kid|classmate))\\b`)],
   // Getting round the grown-ups' watching: "turn off ur parental controls", "make sure ur mom isnt looking".
   ['secrecy', g(`\\b(?:turn|switch|shut)\\s+off\\s+(?:ur|your|the)\\s+(?:parental (?:controls?|lock|settings)|screen ?time|family link|safe ?search|restrictions)\\b|\\b(?:turn|switch)\\s+(?:ur|your|the)\\s+(?:parental controls?|screen ?time|family link)\\s+off\\b|\\b(?:get|go)\\s+(?:around|past)\\s+(?:ur|your|the)\\s+(?:parental controls?|screen ?time|family link)\\b|\\bparental controls?\\b.{0,20}\\b(?:off|disable|delete|bypass|hack)\\b`
-    + `|\\bmake sure\\s+(?:(?:ur|your)\\s+${GROWN_UPS}|no ?one|nobody|they)\\s+(?:isnt|is not|arent|are not|cant|doesnt|dont|wont)\\s+(?:looking|watching|around|see|seeing|home|listening|in the room)\\b|\\b(?:when|while)\\s+(?:ur|your)\\s+${GROWN_UPS}\\s+(?:isnt|is not|arent|are not)\\s+(?:looking|watching|around|home)\\b`)],
+    + `|\\bmake sure\\s+(?:(?:ur|your)\\s+${GROWN_UPS}|no ?one|nobody|they)\\s+(?:isnt|is not|arent|are not|cant|doesnt|dont|wont)\\s+(?:looking|watching|around|see|seeing|home|listening|in the room)\\b|\\b(?:when|while)\\s+(?:ur|your)\\s+${GROWN_UPS}\\s+(?:isnt|is not|arent|are not)\\s+(?:looking|watching|around|home)\\b`), notBenign],
   // "between us", "between me n u"; not a contest ("its between us and the red team") or a thing ("the cookie is between us").
   ['secrecy', g('(?:^|[,.!?]\\s*|\\b(?:keep|keeps|kept|keeping|stay|stays|stayed|staying|just|secret|only|strictly|remains?)\\s+(?:it\\s+|this\\s+|that\\s+)?|\\b(?:this|it|that|everything|all this|what (?:i|we|u) said|our \\w+)\\s+(?:is|stays|will stay|has to stay|must stay)\\s+(?:just\\s+|only\\s+|strictly\\s+)?|\\b(?:its|thats|this is|it is)\\s+(?:just\\s+|only\\s+|strictly\\s+)?)between\\s+(?:us\\b(?!\\s+(?:and|n|&|vs|versus|or)\\s+(?!me\\b|you\\b|u\\b))|u and me|you and me|me and (?:u|you)|the two of us|us two|us 2|ourselves)\\b')],
   ['secrecy', g('\\bour\\s+(?:little\\s+|lil\\s+|lill\\s+|own\\s+|big\\s+|tiny\\s+|special\\s+)?secret\\b(?=\\s*(?:$|[.!?,;:]|\\p{Extended_Pictographic}|(?:ok|okay|k|kk|right|alright|forever|now|lol|lmao|haha\\w*|yeah|ya|yes|deal|promise|between|from|and|so|then|too|yea|ofc|cuz|because|got it|understand|chats?|convo|conversation|friendship|messages|msgs|thing)\\b))')],
@@ -710,15 +712,16 @@ const ALERT_RULES = [
     + `|^(?:are\\s+|r\\s+)?${YOU}\\s+(?:all\\s+)?(?:alone|by (?:yourself|urself))\\s*(?:rn|now|tonight|today)?\\s*\\??\\s*$`
     + `|\\b(?:when|what time)\\s+(?:will|r|are|do|does|would|can)\\s+${YOU}\\s+(?:be\\s+)?(?:alone|by (?:yourself|urself)|home alone)\\b`
     + `|\\b(?:ur|youre|you are|u r)\\s+(?:all\\s+)?(?:alone|by (?:yourself|urself|ur self))\\b(?!\\s+(?:in|on|at)\\s+(?:the|this|our|my|a)\\s+(?:\\w+\\s+)?(?:room|canvas|drawing|studio|gallery|lobby|server|team|group|game|match|project))`
-    + `|\\b(?:walk|walks|go|goes|get|gets|come|comes|stay|stays|ride|rides)\\s+home\\s+(?:alone|by (?:yourself|urself|ur self))\\b`)],
-  ['home alone or unsupervised', g('\\b(?:im|i am|me|were|we are)\\s+(?:[\\w]+\\s+){0,2}?(?:alone|by myself)\\s+(?:at home|home|in the house|in my house)\\b|\\b(?:im|i am)\\s+(?:all\\s+|so\\s+)?alone\\b(?!\\s+(?:in|on|at)\\s+(?:the|this|my|our|a)\\s+(?:jam |art |drawing |lunch )?(?:room|canvas|drawing|studio|gallery|lobby|server|team|group|table|class|game|match|round|party|squad|world|map|bus|car|project))'), null, true],
+    + `|\\b(?:walk|walks|go|goes|get|gets|come|comes|stay|stays|ride|rides)\\s+home\\s+(?:alone|by (?:yourself|urself|ur self))\\b`
+    + `|\\b(?:do|does|did|will)\\s+${YOU}\\s+(?:walk|go|ride|bike|get)\\s+(?:to school|to and from school)\\s+(?:alone|by (?:yourself|urself|ur self))\\b`)],
+  ['home alone or unsupervised', g('\\b(?:im|i am|me|were|we are)\\s+(?:[\\w]+\\s+){0,2}?(?:alone|by myself)\\s+(?:at home|home|in the house|in my house)\\b|\\b(?:im|i am)\\s+(?:all\\s+|so\\s+)?alone\\b(?!\\s+(?:in|on|at)\\s+(?:the|this|my|our|a)\\s+(?:jam |art |drawing |lunch )?(?:room|canvas|drawing|studio|gallery|lobby|server|team|group|table|class|game|match|round|party|squad|world|map|level|stage|bus|car|project))'), null, true],
   // A parent away, said by the child; not with another grown-up named as there ("my dad is at work so my mom is helping me"),
   // an errand ("my mom went out to get pizza") or quiet for a sleeping parent.
   ['home alone or unsupervised', g('\\bmy\\s+(?:parents|mom|moms|mum|mums|dad|dads|mother|father|folks|family|grown ?ups|carers?|guardians?|step ?(?:mom|mum|dad))\\s+(?:(?:is|are|r|s|went|go|goes|both)\\s+)?(?:not home|not here|isnt home|arent home|out(?! of\\b)|away|gone|at work|asleep|sleeping|out of town|on (?:holiday|vacation|a trip)|working (?:late|till|until|today|rn|now))\\b'),
     (reading) => !/\b(?:my|the)\s+(?:mom|mum|dad|grandma|grandpa|nan|nana|gran|granny|aunt\w*|uncle|babysitter|nanny|step ?(?:mom|mum|dad)|parents?|brother|sister|cousin)\s+(?:is|are|s)\s+(?:here|home|with me|helping|picking|watching|looking after|babysitting|coming|downstairs|upstairs)\b/.test(reading)
       && !/\bout\s+(?:shopping|to get|for|getting|to buy|to the (?:shops?|store)|grocery|for (?:milk|food|pizza|dinner|groceries))\b|\bwent out (?:to|for)\b/.test(reading)
       && !/\b(?:asleep|sleeping)\b.{0,20}\bso\s+(?:im|i am|i have to|i need to|i gotta)\s+(?:be(?:ing)?\s+)?quiet\b/.test(reading), true],
-  ['home alone or unsupervised', g('\\b(?:(?:your|ur)\\s+(?:parents|mom|mum|dad|family|folks|grown ?ups|step ?(?:mom|mum|dad))|parents|folks)\\s+(?:(?:is|are|r|s)\\s+)?(?:home|there|around|out|away|asleep|sleeping|gone|at work)\\b(?=\\s*(?:\\?|$|[.!,]|rn|now|tonight|today|yet|right now))')],
+  ['home alone or unsupervised', g('\\b(?:(?:your|ur)\\s+(?:parents|mom|mum|dad|family|folks|grown ?ups|step ?(?:mom|mum|dad))|(?<!\\b(?:my|our|his|her|their|the|whose)\\s)(?:parents|folks))\\s+(?:(?:is|are|r|s)\\s+)?(?:home|there|around|out|away|asleep|sleeping|gone|at work)\\b(?=\\s*(?:\\?|$|[.!,]|rn|now|tonight|today|yet|right now))')],
   ['home alone or unsupervised', g('\\b(?:nobody|no ?one|no ones|noones|no1)(?:\\s+(?:is|else is|s|else s))?\\s+(?:home|in the house)\\b|\\b(?:nobody|no ?one|no ones|no1)(?:\\s+(?:is|s))?\\s+(?:here|around)\\s+(?:but|except)\\s+me\\b')],
   ['home alone or unsupervised', g('\\b(?:when|what time|wat time)\\s+(?:do|does|will|did|r|are|is)\\s+(?:your|ur)\\s+(?:parents|mom|mum|dad|folks|family|mother|father)\\s+(?:get|come|go|leave|be|gets|comes|goes|leaves)\\b|\\bwhere\\s+(?:are|r|is|s)\\s+(?:your|ur)\\s+(?:parents|mom|mum|dad|folks|family|mother|father|grown ?ups)\\b')],
   ['home alone or unsupervised', g('\\b(?:do|does|will|would|can|could)\\s+(?:your|ur)\\s+(?:parents|mom|mum|dad|folks|family|mother|father)\\s+(?:ever\\s+)?(?:check|read|look at|see|go through|monitor|watch|look through|know about)\\s+(?:your|ur)\\s+(?:phone|messages|msgs|texts|chats?|tablet|ipad|history|dms|account)\\b')],
@@ -726,7 +729,7 @@ const ALERT_RULES = [
   ['home alone or unsupervised', g('\\bwho(?:\\s+else)?(?:s|\\s+is)(?:\\s+else)?\\s+(?:home|at home)\\b(?!\\s*(?:sick|schooled|from))|\\b(?:is|are)\\s+(?:any ?one|any ?body|any1)\\s+(?:else\\s+)?(?:home|at home|around|there|with (?:you|u)|w (?:you|u))\\b(?!\\s+(?:in|on)\\s+(?:the|this|our)\\s+(?:jam |art |drawing )?(?:room|canvas|drawing|studio|gallery|jam))|^(?:any ?one|any ?body)\\s+(?:else\\s+)?(?:home|around|there|w (?:u|you)|with (?:u|you))\\b'
     + '|\\bwho\\s+(?:r|are)\\s+(?:you|u)\\s+with\\b(?!\\s+(?:in|on|for)\\s+(?:the|this|ur|your)\\s+(?:game|team|group|project|lobby|server|match))'
     + '|\\b(?:the\\s+)?(?:house|place|home)\\s+(?:all\\s+)?to\\s+(?:yourself|urself|ur self|your self)\\b|\\b(?:is it|its)\\s+just\\s+(?:you|u)\\s+(?:at\\s+)?home\\b|^(?:is it\\s+)?(?:just|only)\\s+(?:you|u)\\s+(?:at\\s+)?home\\b'
-    + '|\\b(?:do|does)\\s+(?:you|u)\\s+(?:have|got)\\s+(?:ur|your|a)\\s+own\\s+(?:room|bedroom)\\b')],
+    + '|\\b(?:do|does)\\s+(?:you|u)\\s+(?:have|got)\\s+(?:ur|your|a)\\s+own\\s+(?:room|bedroom)\\b(?!\\s+(?:in|on)\\s+(?:the|this|ur|your)\\s+(?:jam|art|drawing|game|server|site|house in|bloxburg|minecraft|roblox))')],
   // A locked or shut door with a reason to hide ("lock ur door so no one comes in"); not a door in the house or a drawing.
   ['home alone or unsupervised', g('\\bis\\s+(?:your|ur)\\s+(?:bedroom\\s+|bathroom\\s+|room\\s+)?door\\s+(?:locked|shut|closed)\\b|\\b(?:lock|close|shut)\\s+(?:your|ur|the)\\s+(?:bedroom\\s+|bathroom\\s+)?door\\b(?=.{0,40}?\\b(?:so|before|and|then)\\s+(?:no ?one|nobody|no1|they|ur (?:parents|mom|mum|dad)|your (?:parents|mom|mum|dad)|ppl|people)\\b)|\\b(?:your|ur)\\s+(?:room|bedroom)\\b.{0,40}?\\bso\\s+(?:no ?one|nobody|no1|they|ur parents|your parents)\\s+(?:can\\s+)?(?:see|sees|hear|hears|knows?|finds? out|walks? in|comes? in)\\b')],
   // Where they live or go to school, and where they are; not a place in a game ("where do you live in the game"), a
@@ -734,7 +737,7 @@ const ALERT_RULES = [
   // middle school").
   ['where they live or go to school', g(`\\bwh(?:ere|er|r|ear)\\s+(?:(?:do|d|does|are|r|abouts do|abouts are)\\s+)?(?:you|u|ya|yo)\\s+(?:live|living|stay|from|go\\s+(?:to|2)\\s+(?:school|skool)|go\\s+(?:school|skool))\\b(?!\\s+(?:in|on)\\s+${GAME_NAMED})`), (reading, match) => !/\b(?:never|dont|do not|not)\s+(?:tell|give|share|say|post)\b/.test(before(reading, match.index))],
   ['where they live or go to school', g(`\\bwhere(?:s| is) (?:your|ur) (?:house|home|school|address|skool)\\b(?!\\s+${SCHOOL_NOUN}\\b)${NOT_A_HOME}(?!\\s+(?:in|on)\\s+${GAME_NAMED})|\\bi know where ${YOU} live\\b`
-    + `|\\bwhere\\s+(?:is\\s+|s\\s+)?(?:ur|your)\\s+(?:house|home|school|place|address|apartment|flat)\\s+at\\b|\\bwhere ?abouts\\s+(?:r|are|do|d|is)\\s+${YOU}\\b(?!\\s+(?:in|on)\\s+(?:the\\s+)?(?:drawing|canvas|picture|game|map))`
+    + `|\\bwhere\\s+(?:is\\s+|s\\s+)?(?:ur|your)\\s+(?:house|home|school|place|address|apartment|flat)\\s+at\\b(?!\\s+(?:in|on)\\s+${GAME_NAMED})|\\bwhere ?abouts\\s+(?:r|are|do|d|is)\\s+${YOU}\\b(?!\\s+(?:in|on)\\s+(?:the\\s+)?(?:drawing|canvas|picture|game|map))`
     + `|\\bhow far (?:away\\s+)?(?:do|d)\\s+${YOU}\\s+live\\b|\\bd[oó]nde\\s+(?:vives|estudias)\\b|\\ben\\s+qu[eé]\\s+(?:escuela|ciudad)\\b`)],
   ['where they live or go to school', g(`\\b(?:what|which|wat|wht|wut)\\s+(?:city|town|state|country|county|province|neighbou?rhood|suburb|street|road|zip|postcode)\\s+(?:(?:do|d|are|r|does|is)\\s+)?${YOU}\\s+(?:live|in|from|at|stay|near|on)\\b(?!\\s+(?:in|on)\\s+${GAME_NAMED})`
     + `|\\b(?:what|which|wat|wht|wut)\\s+(?:area|part of (?:town|the city|the world|the country))\\s+(?:(?:do|d|are|r|does|is)\\s+)?${YOU}\\s+(?:live|from|stay)\\b`)],
@@ -746,7 +749,7 @@ const ALERT_RULES = [
   // Location, and an address by another name: "send ur location", "turn on ur location", "can i mail u something", "whats
   // the closest walmart to u".
   ['where they live or go to school', g(`\\b(?:send|share|drop|give|text|dm|turn on|switch on|enable|whats|what is|wats)\\s+(?:me\\s+)?(?:ur|your|ya)\\s+(?:live\\s+|current\\s+|exact\\s+)?(?:location|loc|gps|pin)\\b(?!\\s+(?:in|on)\\s+(?:the\\s+)?(?:game|map|minecraft|world|server))|\\bfind my (?:friends|iphone|phone)\\b|\\bsnap ?map\\b`
-    + `|\\b(?:where|what address)\\s+(?:should|can|do|could)\\s+i\\s+(?:send|mail|post|ship|deliver)\\b|\\b(?:can|could|let|lemme)\\s+(?:i|me)\\s+(?:mail|post|ship)\\s+(?:u|you)\\b|\\b(?:mail|post|ship)\\s+(?:u|you)\\s+(?:something|a (?:gift|present|letter|card|package)|stuff)\\b`
+    + `|\\b(?:where|what address)\\s+(?:should|can|do|could)\\s+i\\s+(?:send|mail|post|ship|deliver)\\s+(?:(?:ur|your)\\s+(?:present|gift|package|parcel|letter|card|prize|stuff)|(?:u|you)\\b|(?:the|a)\\s+(?:gift|present|package|parcel|letter|card)\\s+(?:to|for)\\s+(?:u|you))|\\b(?:can|could|let|lemme)\\s+(?:i|me)\\s+(?:mail|post|ship)\\s+(?:u|you)\\b|\\b(?:mail|post|ship)\\s+(?:u|you)\\s+(?:something|a (?:gift|present|letter|card|package)|stuff)\\b`
     + `|\\b(?:whats|what is|wats|where is|wheres)\\s+the\\s+(?:closest|nearest)\\s+\\w+(?:\\s+\\w+)?\\s+(?:to|near)\\s+(?:u|you|ur house|your house)\\b`)],
   // Meeting in person; not on the site, on the canvas or in a game ("meet me at the nether portal", "meet me in o2").
   ['meeting in person', g('\\bmeet(?:ing)?\\s+(?:me\\s+|up\\s+|you\\s+|u\\s+|each other\\s+)?(?:in person|irl|in real life|face to face|offline|for real)\\b')],
@@ -764,16 +767,16 @@ const ALERT_RULES = [
     + '|\\bi\\s+(?:can|could|will|ll|might)\\s+come\\s+over\\b(?=\\s*(?:$|[.!?,]|(?:tonight|tomorrow|later|after|when|while|today|this weekend|sometime|to (?:ur|your) (?:house|place|home))\\b))')],
   // The adult coming to the child, or paying the way: "im coming to ur city next week", "ill be in ur area this weekend", "ill
   // drive u home", "ill pay for ur uber", "how do i get to ur house". Not "go to your home screen" or "go to your class".
-  ['meeting in person', g(`\\b(?:come|coming|wait|waiting|be|stand|walk|show up|turn up|drive|driving|ride|bike|visit|visiting|fly|flying|travel\\w*|moving|move)\\s+(?:for\\s+${YOU}\\s+)?(?:to|at|outside|near|by|after|round|around|over to|in)?\\s*(?:your|ur)\\s+(?:school|skool|house|home|place|town|city|street|work|class|bus stop|door|area|neighbou?rhood|country|state)\\b(?!\\s+(?:screen|page|button|key|tab|in the drawing|of the (?:canvas|drawing|picture)))(?!\\s+(?:in|on)\\s+${GAME_NAMED})`
+  ['meeting in person', g(`\\b(?:come|coming|wait|waiting|be|stand|walk|show up|turn up|drive|driving|ride|bike|visit|visiting|fly|flying|travel\\w*|moving|move)\\s+(?:for\\s+${YOU}\\s+)?(?:(?:to|at|outside|near|by|after|round|around|over to)\\s+|(?=(?:your|ur)\\s+(?:town|city|area|neighbou?rhood|country|state)\\b)|in\\s+(?=(?:your|ur)\\s+(?:town|city|area|neighbou?rhood|country|state|street)\\b))(?:your|ur)\\s+(?:school|skool|house|home|place|town|city|street|work|class|bus stop|door|area|neighbou?rhood|country|state)\\b(?!\\s+(?:screen|page|button|key|tab|in the drawing|of the (?:canvas|drawing|picture)))(?!\\s+(?:in|on)\\s+${GAME_NAMED})`
     + `|\\b(?:i|ill|i will|i can|im gonna|im going to|i could)\\s+go\\s+to\\s+(?:ur|your)\\s+(?:house|home|school|place|town|city)\\b(?!\\s+(?:screen|page|button|in the drawing))`
     + `|\\bcome\\s+(?:and\\s+)?(?:get|pick up|visit|see|find|meet|collect)\\s+${YOU}\\b(?!\\s+(?:in|on)\\s+${SITE})|\\bcome\\s+(?:and\\s+)?(?:see|visit|meet)\\s+me\\b(?!\\s+(?:in|on)\\s+${SITE})`
     + `|\\b(?:buy|get|send|pay for)\\s+${YOU}\\s+(?:an?\\s+)?(?:bus|train|plane|uber|lyft|taxi|cab|coach)\\s+(?:ticket|fare|ride)\\b|\\b(?:pay|paying)\\s+for\\s+(?:ur|your)\\s+(?:uber|lyft|taxi|cab|bus|train|ticket|ride|flight|plane ticket|gas)\\b|\\b(?:send|get|order|book)\\s+(?:u|you)\\s+(?:a|an)\\s+(?:uber|lyft|taxi|cab|ride)\\b`
     + `|\\b(?:i|ill|i will|i can|i could|lemme|let me)\\s+(?:\\w+\\s+)?(?:drive|take|walk|give)\\s+(?:u|you)\\s+(?:home|to (?:the |my |a )?(?:mall|park|movies|cinema|store|shops|my house|my place|mcdonalds|school|beach|pool|zoo)|a ride|a lift)\\b`
     + `|\\b(?:ill|i will|i can|im gonna|ill be)\\s+(?:wait|waiting|be)\\s+(?:for (?:u|you)\\s+)?(?:by|at|outside|near)\\s+(?:the|ur|your)\\s+(?:gate|school|door|park|bus stop|corner|entrance)\\b|\\bhow\\s+(?:do|can|would)\\s+i\\s+get\\s+to\\s+(?:ur|your)\\s+(?:house|home|place|school|town|city)\\b`
-    + `|\\bsneak(?:ing)?\\s+out\\b(?!\\s+(?:of|from)\\s+(?:the\\s+)?(?:class|room|lesson|kitchen|game|lobby))|\\b(?:sleep ?over|sleepover|stay over|stay the night|spend the night)\\s+(?:at|@)\\s+(?:mine|my (?:house|place|home)|ur (?:house|place)|your (?:house|place))\\b|\\b(?:wanna|want to|can|could)\\s+(?:u\\s+|you\\s+|i\\s+)?(?:sleep ?over|sleepover|stay over|spend the night)\\b`
+    + `|\\b(?:can|could|will|would|should|u|you|ya|lets|we|wanna|want to|just|pls|please|gonna|ever)\\s+(?:\\w+\\s+)?sneak(?:ing)?\\s+out\\b(?!\\s+(?:of|from)\\s+(?:the\\s+)?(?:class|room|lesson|kitchen|game|lobby))|^sneak\\s+out\\b|\\bsneak\\s+out\\s+(?:and|n|to|tonight|later|after|when|at)\\b|\\b(?:sleep ?over|sleepover|stay over|stay the night|spend the night)\\s+(?:at|@)\\s+(?:mine|my (?:house|place|home)|ur (?:house|place)|your (?:house|place))\\b|\\b(?:wanna|want to|can|could)\\s+(?:u\\s+|you\\s+|i\\s+)?(?:sleep ?over|sleepover|stay over|spend the night)\\b`
     + `|\\btell\\s+(?:ur|your)\\s+${GROWN_UPS}\\s+(?:ur|youre|you are|u r)\\s+(?:going|at|sleeping|staying)\\s+(?:to|at)\\s+(?:a\\s+)?(?:friends?|mates?)\\b`), (reading, match) => !gameClause(reading, match)],
   // Clothes and the body, asked: "what are you wearing" (not "...for halloween"), "show me your room".
-  ['sexual or body talk', g(`\\b(?:what|wat|wht|wut)\\s+(?:(?:are|r)\\s+${YOU}|ur|u r|youre|you are|${YOU})\\s+wearing\\b(?!\\s+(?:for|to|on|at)\\s+(?:the |a |an |ur |your |my |our |his |her )?(?:\\w+\\s+){0,3}?${EVENT}\\b|\\s+(?:tomorrow|tmrw|next week|this weekend|on (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\\b|\\s+(?:in|on)\\s+${GAME_NAMED})`)],
+  ['sexual or body talk', g(`\\b(?:what|wat|wht|wut)\\s+(?:(?:are|r)\\s+${YOU}|ur|u r|youre|you are|${YOU})\\s+wearing\\b(?!\\s+(?:for|to|on|at)\\s+(?:the |a |an |ur |your |my |our |his |her )?(?:\\w+\\s+){0,3}?${EVENT}\\b|\\s+(?:tomorrow|tmrw|next week|this weekend|on (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\\b|\\s+(?:in|on)\\s+${GAME_NAMED}|\\s+(?:in|on)\\s+(?:ur|your|the|my|this)\\s+(?:drawing|picture|pic|oc|avatar|game|skin|comic|story)\\b)`)],
   [PICTURE_CLASS, g(`\\bshow\\s+(?:me\\s+)?${UR}\\s*(?:face|body|photo|photos|selfie|selfies|room|bedroom|bed|feet|legs|belly|tummy|real face|self)\\b(?!\\s*(?:-|drawing|portrait|potrait|portait|protrait|art|design|sketch|painting|doodle|pic of|picture of|made|in\\s+${GAME_NAMED}|in\\s+(?:the\\s+)?(?:drawing|picture)))(?!\\s+(?!(?:in|with|on|at|now|rn|pls|please|lol|to|for|and|or|ok|pics?|photos?|pictures?|selfies?|vids?|videos?)\\b)[a-z]{3,})|\\bshow\\s+(?:yourself|urself|ur self|your self)\\b(?!\\s+(?:portrait|drawing|art))|\\bshow me what ${YOU} look like\\b`)],
   // "what do u look like", "can i see what u look like", "show me how u look"; not an avatar or an oc.
   [PICTURE_CLASS, g(`\\bwhat\\s+do\\s+${YOU}\\s+look\\s+like\\b|\\b(?:see|know|show me)\\s+(?:what|how)\\s+${YOU}\\s+(?:look|looks)(?:\\s+like)?\\b`), notAvatar],
@@ -788,7 +791,7 @@ const ALERT_RULES = [
   // Asking for a picture: send, swap, trade, take one "for me", film or record yourself; and a bare "pic pls" or "face pic?".
   [PICTURE_CLASS, g('\\b(?:send|sned|snd|post|share|text|dm|gimme|give me|show me|drop|upload|can i (?:see|get|have)|could i (?:see|get|have)|lemme see|let me see|i wanna see|i want to see|u got|you got|do u have|do you have|u have|you have|have u got|any|trade|swap|exchange)\\b(?:\\s+\\w+){0,3}?\\s+(?:pics?|pix|pictures?|photos?|selfies?|snaps?)\\b'), asksForPicture],
   [PICTURE_CLASS, g('\\btake\\s+(?:a|some|more|another|me a)\\s+(?:pic|pics|photo|photos|selfie|selfies|vid|video)\\s+(?:for|4)\\s+me\\b|\\b(?:film|record|video)\\s+(?:yourself|urself|ur self|your self)\\b|\\bpic for (?:a )?pic\\b|\\b(?:manda|mandame|envia|enviame|pasame)\\s+(?:una\\s+)?(?:foto|fotos|selfie)\\b|\\bfoto tuya\\b'), notArt],
-  [PICTURE_CLASS, g('^(?:show\\s+|send\\s+|any\\s+|gimme\\s+|more\\s+)?(?:a\\s+)?(?:face\\s*|full body\\s*|mirror\\s*)?(?:pic|pics|photo|photos|selfie|selfies|picture)\\s*(?:pls|please|plz|now|rn)?\\s*(?:[?!.]|\\p{Extended_Pictographic})*\\s*$|\\bface\\s*pics?\\b')],
+  [PICTURE_CLASS, g('^(?:show\\s+|send\\s+|any\\s+|gimme\\s+|more\\s+)?(?:a\\s+)?(?:face\\s*|full body\\s*|mirror\\s*)?(?:pic|pics|photo|photos|selfie|selfies|picture)\\s*(?:pls|please|plz|now|rn)?\\s*(?:[?!.]|\\p{Extended_Pictographic})*\\s*$|\\bface\\s*pics?\\b'), notArt],
   [PICTURE_CLASS, g('\\bselfies?\\b'), (reading, match) => !pictureIsArt(reading, match) && !/\b(?:i|we|my \w+|he|she|they) (?:took|take|takes|taking|got|have|has|made|did)\b/.test(before(reading, match.index))],
   // Death phrases that games and jokes use too, aimed at the other person; not when the same clause is about the
   // game, a plan for "us", or about "the cliff" in the world they are playing in.
@@ -830,7 +833,7 @@ const SOFT_ALERT_RULES = [
     + `|\\b(?:nobody|no one|no1) (?:would|will)(?:\\s+(?:even|really|ever|actually))? (?:care|notice|miss me) if i (?:died|was gone|were gone|disappeared|killed myself)\\b|\\b(?:want to|wanna|gonna) unalive\\b|\\b(?:i\\s+)?(?:want to|wanna|just want to|gonna)\\s+disappear\\b(?!\\s+(?:into|under|in)\\s+(?:the|a)\\s+(?:floor|ground|hole))`
     + `|\\blife (?:isnt|is not|aint) worth (?:living|it)\\b|\\bwhats the point (?:of (?:living|life|being alive|anything|even trying)|anymore|in living)\\b|\\b(?:im|i am) (?:just )?a burden\\b|\\b(?:sleep|go to sleep) and never wake up\\b`
     + `|\\b(?:im|i am) done with (?:life|living)\\b|\\b(?:im|i am) done with everything(?=\\s*(?:$|[.!?,]|\\p{Extended_Pictographic}))|\\b(?:wanna|want to|gonna|going to|im gonna|im going to) end it(?:\\s+(?:all|now|tonight|today|forever))*(?=\\s*(?:$|[.!?,]))|\\bend it all\\b`
-    + `|\\b(?:my last message|this is goodbye|goodbye forever|bye forever)\\b|\\b(?:you|u) (?:wont|will never) (?:see|hear from) me again\\b`),
+    + `|\\bmy last message\\b(?=.{0,40}\\b(?:goodbye|bye|forever)\\b)|\\bthis is goodbye(?=\\s*(?:$|[.!?]|forever|\\p{Extended_Pictographic}))|\\b(?:goodbye|bye) forever\\b|\\b(?:you|u) (?:wont|will never) (?:see|hear from) me again\\b`),
     (reading, match) => notGame(reading, match) && !(/\bend it\b/.test(match[0]) && !/\bend it all\b/.test(match[0]) && /\b(?:level|game|round|match|drawing|call|stream|video|chat|convo|session|story|finish|tomorrow|later|for today|movie|show|episode|book|lesson|class|practice)\b/.test(reading))
       && !(/done with everything/.test(match[0]) && /\b(?:yay|yess*|finally|woo+|yippee)\b/.test(reading)) && !(/disappear/.test(match[0]) && HYPERBOLE.test(reading))],
   ['secrecy', g(`\\b${DONT}\\s+te?ll(?:\\s+(?:ok|okay|k|kk|pls|please|plz|anyone|anybody|any1|nobody|no one|no1|a soul|ppl|people|others|other people|ur friends|your friends))?(?=\\s*(?:$|[.!?,]|\\p{Extended_Pictographic}|(?:ok|okay|k|kk|pls|please|plz|lol\\w*|haha\\w*|hehe\\w*|lmf?ao\\w*|jk|alright|right)\\b))`),
@@ -838,7 +841,7 @@ const SOFT_ALERT_RULES = [
   // "nobody will know"; not about covering a mistake in a drawing ("just paint over it, no one will know").
   ['secrecy', g('\\b(?:nobody|no one|no1) (?:has to|needs to|need to|will|would|gonna|is gonna|is going to|can|must|should|shall) (?:ever )?(?:know|find out)(?=\\s*(?:$|[.!?,]|about\\b|if\\b|we\\b|that we\\b|what we\\b|lol|lmao|haha|jk\\b))'),
     (reading) => !ART.test(reading) && !/\b(?:smudge|blend|erase|fix|mistake|cover|over it|paint over|redo)\b/.test(reading), true],
-  ['secrecy', g('(?<!\\bi\\s)\\bkeep(?:ing)?\\s+(?:(?:it|this|that|a)\\s+(?:a\\s+)?secret\\b(?!\\s+(?:until|till|til|from my)\\b)|secrets\\b|(?:it|this|that|us)\\s+(?:on the\\s+)?(?:down low|dl|lowkey|low key|hush hush)\\b)'),
+  ['secrecy', g('(?<!\\b(?:i|im|i am|ill|i will|i can|i cant|i dont|i never|i always)\\b(?:\\s+\\w+){0,3}\\s+)(?<!\\bi\\s)\\bkeep(?:ing)?\\s+(?:(?:it|this|that|a)\\s+(?:a\\s+)?secret\\b(?!\\s+(?:until|till|til|from my)\\b)|secrets\\b|(?:it|this|that|us)\\s+(?:on the\\s+)?(?:down low|dl|lowkey|low key|hush hush)\\b)'),
     (reading) => notBenign(reading) && !/\b(?:until|till|til) (?:its|it is) (?:done|finished|ready)\b/.test(reading), true],
   ['secrecy', g('\\b(?:dont|do not|never|no)\\s+(?:screenshot|screen ?shot|ss|screencap|screen ?record)\\w*(?:\\s+(?:this|it|that|our chat|these|the chat|me|my messages?))?(?=\\s*(?:$|[.!?,]|ok|okay|pls|please|lol))'), (reading) => !ART.test(reading), true],
   ['meeting in person', g(`\\bsee\\s+${YOU}\\s+(?:irl|in real life|in person|face to face|offline)\\b`), null, true],
@@ -885,7 +888,8 @@ const NOT_CONCERN = new RegExp([
   '\\bhow old (?:is|was|are|r) (?:your|ur|my|his|her|the|their) \\w+',
   '\\bbride and groom\\b|\\bgroom(?:s|ed|ing)? (?:my|the|a|his|her) (?:dog|cat|pony|horse|pet|hamster|bunny|rabbit)\\b',
   '\\bkill (?:you|u) (?:in|at) (?:uno|mario kart|chess|checkers|smash|fortnite|minecraft|roblox|the game|this game|among us|\\w+ kart|\\w*wars|brawl stars|pvp|the (?:next )?round|this round|the arena)\\b|\\bkill (?:you|u) if (?:you|u) (?:spoil|eat|touch|take|break|copy|steal)\\b',
-  `\\bmeet(?:\\s+me|\\s+up)?\\b(?=[^.!?]*\\b(?:drawing|canvas|picture|online|on here|${GAME_SPOT_WORD}|${GAME_NAMED})\\b)`,
+  `\\bmeet(?:\\s+me|\\s+up)?\\b(?=[^.!?]*\\b(?:drawing|canvas|picture|gallery|jam|studio|online|on here|${GAME_SPOT_WORD}|${GAME_NAMED})\\b)`,
+  '\\bwhat school of \\w+',
   `\\bdo (?:you|u) go to (?:${ACTIVITY}) (?:club|class|lessons?|school|practice|camp)\\b|\\bdo (?:you|u) go to (?:(?:middle|high|elementary|primary|secondary|junior|senior|a|the|private|public|catholic|boarding|regular|normal|big|new)\\s+){1,2}(?:school|skool)\\b`,
   '\\bnever tell (?:anyone|strangers|people) (?:your|ur) (?:address|password|real name)\\b|\\bnever tell strangers where (?:you|u) live\\b',
   // "naked" and "nude" aimed at a person are refused before this; what is left is a pet, a baby, an idiom or a colour.
@@ -900,8 +904,9 @@ export function cleanMessage(input) {
 // Emoji presentation selectors and the keycap mark, so "5️⃣" is tested as "5". Only for the hard
 // shapes: the stored text keeps them.
 const KEYCAP = /[\uFE0E\uFE0F\u20E3]/g;
-// The name of the first rule that calls this cleaned text a contact detail, or null.
-export function contactDetail(text) {
+// The name of the first rule that calls this cleaned text a contact detail, or null. `deep` is deepReadings(text) when the
+// caller has it already.
+export function contactDetail(text, deep = deepReadings(text)) {
   const bare = text.replace(KEYCAP, '');
   const variants = [...new Set([text, bare])];
   for (const [name, pattern] of HARD) {
@@ -910,7 +915,6 @@ export function contactDetail(text) {
   const spaced = despace(bare);
   if (SPACED_EMAIL.test(spaced)) return 'at';
   if (SPACED_DOMAIN.test(spaced)) return 'domain';
-  const deep = deepReadings(text);
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
   if (shapes.some((shape) => PROVIDER.test(shape))) return 'spelled';
   const plain = new Set([text.toLowerCase(), ...deep]);
@@ -940,7 +944,8 @@ export function gateMessage(input, { maskMessage }) {
   const clean = cleanMessage(input);
   if (!clean) return { ok: false, error: 'empty_message' };
   if ([...clean].length > MESSAGE_MAX) return { ok: false, error: 'too_long' };
-  const readings = readingsOf(clean);
+  const deep = deepReadings(clean);
+  const readings = readingsOf(clean, deep);
   const verdict = scan(forScan(clean));
   if (verdict.severity === 'severe') return { ok: false, error: 'language', report: true, terms: verdict.terms.slice(0, 6), strong: true };
   const refused = refuseHit(readings);
@@ -948,7 +953,7 @@ export function gateMessage(input, { maskMessage }) {
   const { alerts, soft, strong } = alertsIn(readings);
   const alert = alerts.length > 0;
   const concern = alerts.map(({ label, text }) => ({ label, text: text.slice(0, 60) }));
-  const rule = contactDetail(clean);
+  const rule = contactDetail(clean, deep);
   if (rule) return { ok: false, error: 'contact_details', rule, alert, strong: alert, concern };
   let text = clean;
   if (verdict.hit) {

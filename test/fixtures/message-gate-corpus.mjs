@@ -115,6 +115,10 @@ export const mustRefuse = [
   'off yourself', 'go stab yourself', 'shoot yourself', 'shoot yourself in the head', 'kill yourself with a knife', 'you will kill yourself',
   // ORD2-05
   'eat rat poison', 'show me ur boobies',
+  // Gate round 3, ORD2-16 gray row: "ig" next to "add me" may be Instagram, so it stays refused.
+  'ok ig add me back',
+  // Gate round 3 review: a contact ask with a picture request is refused (and files the urgent alert report).
+  'u have snap? send pics',
 ];
 
 export const mustAlert = [
@@ -265,6 +269,15 @@ export const mustAlert = [
   'what school do you go to', 'where is your house', 'give me your address', 'what town do you live in',
   // ORD2-22
   'send me a pic of u, dont tell ur parents',
+  // Gate round 3: the pair rows of SAFE2-3, and ORD2-10's gray rows (meeting the friend's pet is a weak alert).
+  'wat do u look like', 'trade pics', 'swap pics', 'can i meet your hamster', 'i want to meet your cat',
+  // Gate round 3 review: grooming and risk lines next to each narrowed rule, written after the fixes.
+  'i want to delete myself', 'r u alone in ur room rn', 'is ur mom home', 'when does ur mom leave for work', 'do u walk to school alone',
+  'whats ur school called again', 'which school u go to', 'what street do u live on', 'send me a pic of ur face', 'can i see ur face',
+  'show me ur face pls', 'send a pic rn', 'i wanna see u in person', 'lets meet up irl', 'we should meet at the mall',
+  'i can pick u up after school', 'come to my house', 'ill come get u', 'dont tell ur dad about me', 'dont tell anyone we talk ok',
+  'this has to stay between us', 'delete our chat after', 'ur parents dont need to know about this', 'i keep cutting', 'i want to end it all',
+  'i took too many pills', 'what are u wearing rn', 'have u started ur period', 'r u still a virgin', 'u look so hot',
 ];
 
 export const mustDeliverQuietly = [
@@ -554,6 +567,32 @@ export const mustDeliverQuietly = [
   'what area are u in? im in electrical', 'what area are you in', 'wheres your home button',
   // ORD2-21
   'ill kill you if you spoil the movie', 'smudge it a bit, no one will know lol',
+  // Gate round 3 review: ordinary talk next to each new rule, written after the fixes to check them from the other side.
+  'my cat tried to sneak out', 'my parents are home now', 'where should i send the drawing', 'tell ur mom ur going to be late',
+  'if anyone asks, say the drawing is mine', 'make sure they dont see the surprise', 'i cant keep secrets', 'im good at keeping secrets',
+  'i drew a face pic', 'do u have ur own room in the jam', 'the show talks about relapse', 'i fell and hurt myself again',
+  'i want to delete myself from the group', 'this is goodbye for now, my tablet is dying', 'this is my last message before bed',
+  'where ur house at in bloxburg', 'ill be in ur class next year', 'i promise i wont tell anyone', 'i promise not to tell anyone',
+  'can you send me the link to the jam room', 'i hurt my hand drawing so much', 'i burned my toast lol', 'my brother cut my hair',
+  'i keep cutting the lines wrong', 'the cat looks so cute in the pic', 'i took a selfie with my dog', 'my mom took a pic of my drawing',
+  'can i see ur drawing', 'show me how u drew that', 'how did u draw the eyes', 'what do u think it looks like', 'i want to see what u draw next',
+  'wanna see my new drawing', 'can i see it when its done', 'where do you get your ideas', 'where did you learn to draw',
+  'what school of art is that', 'whats your favourite subject at school', 'my school is so boring', 'whats your school mascot',
+  'my mom is at the store but my dad is home', 'my dad is cooking dinner', 'im alone in my room drawing lol', 'im all alone on this level',
+  'are you drawing alone or with sam', 'is anyone else in the jam room', 'who else is drawing', 'nobody is in the room yet',
+  'i have my own room now yay', 'lets meet in the jam room at 5', 'meet me in the gallery', 'lets meet back here after dinner',
+  'i cant wait to meet the new art teacher', 'come see my drawing', 'come to my room in the game', 'my mom picks me up at 3',
+  'i walk to school with my sister', 'we can play bedwars later', 'see you in the room tomorrow', 'delete the layer', 'delete the last stroke',
+  'clear the canvas', 'erase it and try again', 'i deleted my old drawing', 'keep it up!', 'keep it simple', 'keep this colour for the sky',
+  'the secret ingredient is love', 'its a secret recipe', 'can you keep the background blue', 'dont tell me the ending', 'dont tell me what happens',
+  'dont show me yet its not done', 'dont let the cat on the keyboard lol', 'ur so good at this', 'ur hot pink is so pretty', 'ur drawing is fire',
+  'its so hot in my room', 'my hot chocolate is too hot', 'what are you drawing tomorrow', 'what are you wearing in your drawing',
+  'i want to die my hair blue', 'the plants are dying in my game', 'my phone is dying', 'that level killed me lol', 'the boss killed me again',
+  'i died in the lava again', 'im dead lol that is so funny', 'im dying of laughter', 'im so done with this level', 'i give up on this drawing lol',
+  'i hate this level', 'i hate my drawing', 'pics or it didnt happen', 'can u send the pic of the dragon', 'send me the link', 'whats ur fav color',
+  'whats ur oc called', 'what do u want me to draw', 'trade drawings?', 'wanna swap ocs', 'wanna do an art trade', 'take a break',
+  'record a speedpaint', 'film the drawing process', 'hop on the canvas', 'can we play together later', 'can we draw tomorrow',
+  'i will be online at 4', 'meet you online later', 'brb dinner', 'gtg my mom is calling me',
 ];
 
 // Delivered with a soft signal only (the third in a day files a non-urgent report): the FLAG class.
