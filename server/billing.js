@@ -142,6 +142,7 @@ export function createBilling({
   startMaintenance = true,
   onEntitlementChange = null,
   aiColoringEnabled = false,
+  aiBuddyEnabled = false,
 }) {
   const secretKey = process.env.STRIPE_SECRET_KEY || '';
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
@@ -164,6 +165,7 @@ export function createBilling({
   const pastDueGraceMs = Math.max(0, Math.min(14 * 24, graceHours)) * 3600000;
   const termsVersion = String(process.env.FAMILY_TERMS_VERSION || '2026-09-04').slice(0, 40);
   const stripe = stripeClient || (secretKey ? new Stripe(secretKey, { apiVersion: STRIPE_API_VERSION }) : null);
+  const paidAiEnabled = Boolean(aiColoringEnabled || aiBuddyEnabled); // either feature needs the paid-invoice reads
   const file = join(dataDir, '.billing.json');
   let state = emptyState();
   let catalogValidation = { checked: false, checkedAt: 0, ok: false, error: null };
@@ -485,7 +487,7 @@ export function createBilling({
   }
 
   async function includePaidFamilyLine(subscription, invoice) {
-    if (!aiColoringEnabled || !invoice?.lines?.has_more || !receivedSubscriptionPayment(subscription, invoice) ||
+    if (!paidAiEnabled || !invoice?.lines?.has_more || !receivedSubscriptionPayment(subscription, invoice) ||
         !subscriptionIsFamily(subscription)) return invoice;
     const at = Math.floor(now() / 1000);
     if (paidFamilyLineEnd(subscription, invoice, at)) return invoice;
@@ -675,6 +677,7 @@ export function createBilling({
       res.json({
         configured,
         aiColoringEnabled,
+        aiBuddyEnabled,
         plans: { monthly: configured, yearly: configured },
         display: catalogValidated ? {
           monthly: `$${catalogValidation.amounts.monthly / 100}/month`,
@@ -1037,7 +1040,7 @@ export function createBilling({
         const at = Math.floor(now() / 1000);
         // The newest invoice can be an adjustment. Check the subscription's
         // invoice history once per unverified service period.
-        if (aiColoringEnabled && subscription.livemode === true &&
+        if (paidAiEnabled && subscription.livemode === true &&
             (record.aiColoringHistoryCheckedThrough || 0) < periodEnd(subscription) &&
             ['active', 'past_due'].includes(subscription.status) && subscriptionIsFamily(subscription) &&
             !paidFamilyLineEnd(subscription, subscription.latest_invoice, at)) {
@@ -1068,6 +1071,7 @@ export function createBilling({
     isProfileEntitled: (profileId) => Boolean(profileId && publicStatus(profileId).active),
     isProfilePaidForAiColoring: (profileId) => Boolean(aiColoringPaidUntil(profileId)),
     aiColoringPaidUntil,
+    paidPlanInterval: (profileId) => (aiColoringPaidUntil(profileId) ? publicStatus(profileId).interval : null),
     getOperationalStatus,
     cancelAndDeleteProfile,
     runMaintenance,
