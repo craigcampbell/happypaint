@@ -1,0 +1,91 @@
+/* "Buddy the bot" panel (PaintBuddyPanel.jsx). The shell is the shared
+   .modal-backdrop + .studio-modal, which is already its own scroll container
+   capped to the visual viewport, so the panel works at 375 px with the
+   keyboard open. One column at every width; finger-sized targets. */
+.paint-buddy { width: min(480px, 100%); gap: 12px; color: #17212b; }
+.paint-buddy:focus { outline: none; } /* focused only to keep the keyboard inside */
+.paint-buddy .modal-title-row h2 { margin: 0; font-size: 1.35rem; }
+.paint-buddy p { margin: 0; line-height: 1.45; }
+.paint-buddy-view { display: grid; gap: 12px; min-width: 0; }
+.paint-buddy-strong { font-weight: 800; }
+.paint-buddy-status { font-weight: 700; color: #47596a; }
+.paint-buddy-small { font-size: 0.86rem; color: #47596a; }
+.paint-buddy-heading { margin: 4px 0 0; font-size: 1.05rem; }
+.paint-buddy-list { margin: 0; padding-left: 1.3em; display: grid; gap: 6px; font-size: 0.92rem; line-height: 1.45; }
+.paint-buddy-alert {
+  padding: 8px 12px;
+  border: 2px solid #101010;
+  border-radius: 8px;
+  background: #fff7c2;
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+
+.paint-buddy-form { display: grid; gap: 10px; }
+.paint-buddy-label { font-weight: 800; }
+.paint-buddy-input {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 12px;
+  border: 2px solid #17212b;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 16px; /* 16 px or more: iOS does not zoom the page on focus */
+  box-sizing: border-box;
+}
+.paint-buddy-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+button.paint-buddy-chip {
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+.paint-buddy-wide { width: 100%; min-height: 48px; }
+.paint-buddy-actions { display: grid; gap: 8px; }
+.paint-buddy-actions-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.paint-buddy-actions-row button { min-height: 46px; }
+.paint-buddy-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.paint-buddy-check input { flex: none; width: 24px; height: 24px; margin: 0; }
+button.paint-buddy-link {
+  justify-self: start;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: #1d4f91;
+  font-weight: 700;
+  text-decoration: underline;
+}
+.paint-buddy-confirm {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 2px solid #101010;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.paint-buddy-thinking { justify-items: center; text-align: center; padding: 12px 0; }
+.paint-buddy-glyph { font-size: 2.6rem; line-height: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .paint-buddy-glyph { animation: paint-buddy-pulse 1.2s ease-in-out infinite; }
+}
+@keyframes paint-buddy-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.15); opacity: 0.7; }
+}
+.paint-buddy button:focus-visible,
+.paint-buddy a:focus-visible,
+.paint-buddy input:focus-visible {
+  outline: 3px solid #1d6fd6;
+  outline-offset: 2px;
+}

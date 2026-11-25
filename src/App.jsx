@@ -140,6 +140,8 @@ import FilmStrip from "./components/FilmStrip";
 import PaintSpacePanel from "./components/PaintSpacePanel";
 import ReplayPlayer from "./components/ReplayPlayer";
 import AiAssistPanel from "./components/AiAssistPanel";
+import { usePaintBuddy } from "./hooks/usePaintBuddy";
+import PaintBuddyPanel from "./components/PaintBuddyPanel";
 import BrushStudio from "./components/BrushStudio";
 import Storyboard from "./components/Storyboard";
 import PublishPackModal from "./components/PublishPackModal";
@@ -1034,6 +1036,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const sheetModeRef = useRef("over"); // 'over' = lines on top (color under)
   const [sheetId, setSheetId] = useState(null);
   const [removedAiSheets, setRemovedAiSheets] = useState(() => new Set());
+  // The Jam Pass paint buddy (hooks/usePaintBuddy): the hook, and what it may do to the studio.
+  const paintBuddyRef = useRef(null);
+  const paintBuddyApiRef = useRef({});
   // Flag rooms pin their sheet server-side; the rail hides swap/remove for them.
   const pinnedFlagSheet = typeof sheetId === "string" && /^flag:[A-Z]{2}$/.test(sheetId);
   const [sheetMode, setSheetMode] = useState("over");
@@ -9859,6 +9864,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // A private preview can be open before anyone installs the page.
           setRemovedAiSheets(current => current.has(data.sheetId) ? current : new Set([...current, data.sheetId]));
           break;
+        case "buddy_state":
+          paintBuddyRef.current?.onMessage(data);
+          break;
         case "sheet":
           setSheetId(data.sheetId || null);
           loadSheetImage(data.sheetId || null);
@@ -11693,6 +11701,26 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const postcardAvailable = inPrivateDrawingRoom && mp.familyRoom;
   const canGenerateColoring = inPrivateDrawingRoom && mp.aiColoringPaid && isRoomOwner && !roomAnimation
     && !inkOnly && !roomPhone && !roomGame && !storybook?.enabled && !mpSketchbookPage;
+  const paintBuddy = usePaintBuddy({
+    roomId,
+    token: session?.access_token || "",
+    // The paying owner in their own private room. inPrivateDrawingRoom (two lines up) already means:
+    // signed in, connected, can paint, a "friends" room, joined, not a local drawing.
+    wanted: inPrivateDrawingRoom && mp.aiColoringPaid && isRoomOwner,
+    connected: mp.connected,
+    apiRef: paintBuddyApiRef,
+  });
+  paintBuddyRef.current = paintBuddy;
+  paintBuddyApiRef.current = {
+    showToast,
+    closeTools: () => { if (layoutTierRef.current !== "desktop") setToolsOpen(false); },
+    viewCenter: () => { const { w, h } = getViewportSize(); return screenToWorld(viewRef.current, w / 2, h / 2); },
+    // Reuse "find this painter": seed the bot's position with the middle of its drawing, then pan there.
+    showAt: (bot, area) => {
+      userPosRef.current.set(bot.id, { x: (area.x + area.w / 2) / CANVAS_WIDTH, y: (area.y + area.h / 2) / CANVAS_HEIGHT, name: bot.name, ts: Date.now() });
+      focusUserRef.current(bot.id);
+    },
+  };
   useEffect(() => {
     if (joinStep < 3 || colorEntryRef.current !== "choose") return;
     colorEntryRef.current = "";
@@ -13207,6 +13235,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             <button type="button" onClick={openWallPost} title="Pin your art on the community Fridge Wall">
               🧲 Wall
             </button>
+            {paintBuddy.visible ? (
+              <button type="button" onClick={paintBuddy.open}>
+                {paintBuddy.drawing ? "\u{1F58D} Buddy is drawing" : "\u{1F58D} Ask Buddy"}
+              </button>
+            ) : null}
             <button type="button" onClick={shareRoomLink} title="Share a link to this room">
               📤 Share
             </button>
@@ -14330,6 +14363,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           </section>
         </div>
       ) : null}
+
+      {paintBuddy.panelOpen ? <PaintBuddyPanel buddy={paintBuddy} /> : null}
 
       {showBrushStudio ? (
         <BrushStudio
