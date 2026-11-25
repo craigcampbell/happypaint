@@ -147,6 +147,7 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
   const attempt = useRef(null); // { text, id }: a retried unchanged draft keeps its client id
   const logRef = useRef(null);
   const headingRef = useRef(null);
+  const panelRef = useRef(null);
   const atBottom = useRef(true);
   const mounted = useRef(false);
   const name = friend?.name || summary?.name || "your friend";
@@ -206,6 +207,8 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
 
   // Opening a thread moves focus to its name, so a screen reader hears where it is.
   useEffect(() => { headingRef.current?.focus(); }, []);
+  // An opened Report or Remove panel is brought into view inside the thread (which scrolls as one box then).
+  useEffect(() => { if (panel) panelRef.current?.scrollIntoView?.({ block: "nearest" }); }, [panel]);
 
   useEffect(() => {
     mounted.current = true;
@@ -334,7 +337,7 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
   const left = TEXT_LIMIT - draft.length;
   let previousDay = "";
 
-  return <section className="messages-thread" aria-label={"Messages with " + name}>
+  return <section className="messages-thread" aria-label={"Messages with " + name} data-panel={panel || undefined}>
     <header className="messages-thread-head">
       <div className="messages-thread-title">
         <button type="button" className="friends-quiet messages-back" aria-label="Back to all messages" onClick={onBack}><span aria-hidden="true">←</span> Messages</button>
@@ -372,7 +375,7 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
       })}
     </div>
 
-    {panel === "report" ? <div className="messages-panel" role="group" aria-labelledby="messages-report-title">
+    {panel === "report" ? <div className="messages-panel" role="group" aria-labelledby="messages-report-title" ref={panelRef}>
       <h3 id="messages-report-title">Report this conversation</h3>
       {reportState === "done" ? <>
         <p role="status">Thanks. A moderator will take a look. If you feel unsafe, tell a grown-up you trust.</p>
@@ -393,7 +396,7 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
       </form>}
     </div> : null}
 
-    {panel === "remove" ? <div className="messages-panel" role="group" aria-label={"Remove " + name}>
+    {panel === "remove" ? <div className="messages-panel" role="group" aria-label={"Remove " + name} ref={panelRef}>
       <p>Remove {name}? You won’t be friends any more, and this conversation is deleted for both of you.</p>
       <div className="friends-actions">
         <button type="button" className="friends-quiet" disabled={removing} onClick={removeFriend}>Remove friend</button>
@@ -404,7 +407,8 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
     {alert ? <p className="messages-alert" role="alert">{alert}</p> : null}
     {status ? <p className="messages-status" role="status">{status}</p> : null}
 
-    {canMessage ? <form className="messages-compose" onSubmit={send}>
+    {/* The composer is put away while the Report or Remove panel is open, so the conversation keeps its room. */}
+    {panel ? null : canMessage ? <form className="messages-compose" onSubmit={send}>
       <div className="friends-input-action">
         <input type="text" value={draft} maxLength={TEXT_LIMIT} enterKeyHint="send" autoComplete="off" aria-label={"Message " + name}
           aria-describedby="messages-compose-hint" onChange={(event) => setDraft(event.target.value)} disabled={!loaded} />
