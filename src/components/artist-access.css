@@ -154,6 +154,17 @@
   overflow: hidden;
 }
 
+/* Connect: the owner's opted-in handles, one wrapping row of finger-sized links. */
+.aap-banner-text .social-handles { gap: 0 12px; font-size: 0.78rem; }
+.aap-banner-text .social-handles .social-handle {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding-block: 0;
+}
+
 .aap-banner-actions {
   display: flex;
   align-items: center;

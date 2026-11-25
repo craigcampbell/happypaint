@@ -20,3 +20,11 @@ test('legacy Inktober profiles retain derived seasonal state', () => {
   const state = { id: 'inktober-2026', day: 5, prompt: 'Test prompt' };
   assert.deepEqual(roomProfileFor({ audience: 'artist_public', inktober: true }, state).event, state);
 });
+
+test('studio profile carries owner handles only when given some (Connect)', () => {
+  const room = { audience: 'artist_public', ownerProfileId: 'secret-account', gallery: { description: 'Harbours' } };
+  assert.equal(Object.hasOwn(roomProfileFor(room), 'handles'), false);
+  assert.equal(Object.hasOwn(roomProfileFor(room, null, {}), 'handles'), false);
+  assert.deepEqual(roomProfileFor(room, null, { x: 'BluePaints' }).handles, { x: 'BluePaints' });
+  assert.equal(roomProfileFor({ audience: 'friends' }, null, { x: 'BluePaints' }), null);
+});

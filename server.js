@@ -5243,7 +5243,7 @@ wss.on('connection', async (ws, req) => {
     // description/tags + the server-derived event state). roomProfile is null
     // in every other audience; canPaint is true there (existing guards rule).
     canPaint: user.canPaint !== false,
-    roomProfile: roomProfileFor(room, isArtistRoom(room) && room.inktober ? inktoberState() : null),
+    roomProfile: roomProfileFor(room, isArtistRoom(room) && room.inktober ? inktoberState() : null, studioHandles(room)),
     // A sketchbook page keeps its OWN pinned prompt (the shared Ink & Pencil
     // room and artist studios carry the live event prompt).
     prompt: room.sketchbook ? room.sketchbook.prompt : (isArtistRoom(room) && room.inktober ? inktoberState().prompt : roomPrompt),
@@ -8367,6 +8367,7 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   catch { return res.status(503).json({ error: 'contact_erasure_failed' }); }
   try { friendDirectory.scrub(pid); }
   catch { return res.status(503).json({ error: 'friends_erasure_failed' }); }
+  refreshStudioProfiles(pid); // the handles left the directory; live studio profiles drop them now
   // Resolve related sources BEFORE analytics/ACL erasure. Frozen metadata
   // also retains capture-time provenance, independent of later log retention.
   let featuredScrubbed;
@@ -9137,7 +9138,7 @@ app.post('/api/admin/users/:key/block', (req, res) => {
   persistBlocked();
   // Verified tokens are cached for a minute; drop this account's so nothing
   // (REST included) keeps treating it as signed-in on the strength of the cache.
-  if (key.startsWith('pb:')) forgetProfileTokens(key.slice(3));
+  if (key.startsWith('pb:')) { forgetProfileTokens(key.slice(3)); refreshStudioProfiles(key.slice(3)); }
   // Close any live sockets this block applies to, so the block is effective now
   // and not only on the next join. An anonymous socket matches on its device
   // key (when it sent one) or its IP.
@@ -10297,6 +10298,7 @@ registerFriends(app, {
   // Like an ordinary invite, the unlisted room materializes on its first join.
   mintRoom: () => genRoomCode(8),
   features: { handles: SOCIAL_HANDLES_ENABLED, messages: FRIEND_MESSAGES_ENABLED },
+  onHandlesChanged: refreshStudioProfiles,
 });
 
 // Tiny in-memory rate limiter (per profile/IP) so room creation can't be spammed.
@@ -10589,6 +10591,22 @@ function artistRoomForApi(code) {
 // responses (what ArtistRoomSettings' loadPublishInfo/publish/unpublish
 // callbacks consume). `painters` holds opaque account ids, exposed ONLY to
 // the owner through these owner-only endpoints, never anywhere else.
+// Connect: the owner's handles for a studio's in-room profile, or null.
+function studioHandles(room) {
+  if (!SOCIAL_HANDLES_ENABLED || !isArtistRoom(room) || !room.ownerProfileId || room.sketchbook) return null;
+  if (normalizeGallery(room.gallery).moderationHidden || accountBlocked(room.ownerProfileId)) return null;
+  return friendDirectory.studioHandlesFor(room.ownerProfileId);
+}
+// Re-send the profile to people inside this owner's live studios after their handles changed.
+// Sketchbook pages never show handles, so they are left alone.
+function refreshStudioProfiles(profileId) {
+  if (!SOCIAL_HANDLES_ENABLED || !profileId) return;
+  for (const [code, room] of rooms) {
+    if (!isArtistRoom(room) || room.ownerProfileId !== profileId || room.sketchbook) continue;
+    broadcast(code, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null, studioHandles(room)) });
+  }
+}
+
 function publishInfo(room, code) {
   const gallery = normalizeGallery(room.gallery);
   return {
@@ -10721,7 +10739,7 @@ app.post('/api/rooms/:code/publish', async (req, res) => {
   }
   room.inktober = event === INKTOBER_EVENT;
   if (converted) {
-    broadcast(id, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null) });
+    broadcast(id, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null, studioHandles(room)) });
   }
   room.gallery = {
     ...gallery,
@@ -10883,6 +10901,7 @@ app.post('/api/admin/rooms/:code/unpublish', (req, res) => {
   if (!isArtistRoom(room)) return res.status(400).json({ error: 'not_artist_room' });
   room.gallery = { ...normalizeGallery(room.gallery), moderationHidden: true };
   persistRoom(id);
+  if (room.ownerProfileId) refreshStudioProfiles(room.ownerProfileId); // hidden studios show no handles
   res.json({ ok: true, moderationHidden: true });
 });
 app.post('/api/admin/rooms/:code/restore', (req, res) => {
@@ -10892,6 +10911,7 @@ app.post('/api/admin/rooms/:code/restore', (req, res) => {
   if (!isArtistRoom(room)) return res.status(400).json({ error: 'not_artist_room' });
   room.gallery = { ...normalizeGallery(room.gallery), moderationHidden: false };
   persistRoom(id);
+  if (room.ownerProfileId) refreshStudioProfiles(room.ownerProfileId);
   res.json({ ok: true, moderationHidden: false });
 });
 
