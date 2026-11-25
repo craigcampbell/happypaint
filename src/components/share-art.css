@@ -7,6 +7,8 @@
   border-radius: 18px;
 }
 .share-art-sheet h2 { margin: 0; font-size: 1.3rem; }
+/* On /me the sheet renders inside .studio-main, whose Anton capitals heading rule would otherwise win. */
+.my-studio .studio-main .share-art-sheet h2 { font-family: inherit; font-weight: 700; letter-spacing: 0; text-transform: none; }
 .share-art-preview {
   display: grid;
   place-items: center;
