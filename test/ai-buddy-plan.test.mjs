@@ -12,10 +12,15 @@ import {
 import {
   LIMITS, PALETTE, PLAN_RULES, PLAN_SCHEMA, estimateOps, planToStrokes, validatePlan, widthsFor,
 } from '../server/aiBuddyPlan.js';
+import { HEADROOM_OPS } from '../server/aiBuddy.js';
 import { isSkinLikeHex } from '../server/botDoodles.js';
 import { BORDER_PLAN, SAMPLE_PLAN, hostilePlan } from './fixtures/buddy-plans.mjs';
 
 const area = (side, x = 1560, y = 760) => ({ x, y, w: side, h: side });
+// The engine's op count for a painting job (server/roomBots.js checkPainting, points strokes,
+// default speed 1.3, BATCH_MS 240). P12's HEADROOM_OPS must cover it for every plan.
+const engineOps = (strokes) => strokes.reduce((sum, stroke) => sum
+  + Math.min(stroke.points.length, Math.ceil(stroke.length / (1.3 * 240 * 0.5))) + 2, 0);
 const yes = () => true;
 const no = () => false;
 
@@ -307,6 +312,7 @@ test('the length budget bounds the hostile plan', () => {
       total += stroke.length;
     }
     assert.ok(total <= 26 * side);
+    assert.ok(engineOps(strokes) <= HEADROOM_OPS, `engine ops ${engineOps(strokes)}`);
     assert.deepEqual([...new Set(strokes.map((s) => s.color))].sort(), [PALETTE.black, PALETTE.red].sort());
   }
 });
@@ -411,6 +417,31 @@ function fuzzPlan(rnd) {
   };
 }
 
+test('P12 headroom covers the engine\'s op count for the longest plans', () => {
+  assert.equal(HEADROOM_OPS, 270);
+  let worst = 0;
+  // Forty strokes that use the whole length budget in many short or few long pieces.
+  for (const perStroke of [2, 3, 4, 6, 10, 12, 24]) {
+    for (const shape of ['line', 'polygon', 'curve', 'blob']) {
+      const strokes = [];
+      for (let i = 0; i < 40; i += 1) {
+        const pts = [];
+        for (let j = 0; j < perStroke; j += 1) pts.push(j % 2 ? 100 : 0, (i * 7 + j * 13) % 101);
+        strokes.push({ shape, color: 'black', width: 'thin', pts });
+      }
+      const result = validatePlan({ draw: true, brush: 'marker', strokes });
+      if (!result.ok) continue;
+      for (const side of [480, 700, 900]) {
+        const drawn = planToStrokes(result.plan, area(side), { isWarm: no });
+        const ops = engineOps(drawn);
+        worst = Math.max(worst, ops);
+        assert.ok(ops <= HEADROOM_OPS, `${shape} x${perStroke} at ${side}: ${ops} engine ops`);
+      }
+    }
+  }
+  assert.ok(worst > 200, `the old 200-op headroom was too small for these plans (worst ${worst})`);
+});
+
 test('fuzz: 2,000 seeded plans never break the output bounds', () => {
   const rnd = mulberry32(20261123);
   const colours = new Set(Object.values(PALETTE));
@@ -447,6 +478,7 @@ test('fuzz: 2,000 seeded plans never break the output bounds', () => {
     }
     assert.ok(points <= 12000);
     assert.ok(length <= 26 * sq.side + 1e-6);
+    assert.ok(engineOps(strokes) <= HEADROOM_OPS, `engine ops ${engineOps(strokes)}`);
     assert.ok(checkWarm(strokes, yes) <= LIMITS.warmPx2);
     let engineWarm = 0;
     for (const stroke of strokes) if (isSkinLikeHex(stroke.color)) engineWarm += polylineLength(stroke.points) * stroke.size;

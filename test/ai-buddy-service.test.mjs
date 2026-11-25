@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import express from 'express';
 
-import { BUDDY_SYSTEM_LINE, createAiBuddy } from '../server/aiBuddy.js';
+import { BUDDY_SYSTEM_LINE, HEADROOM_OPS, createAiBuddy } from '../server/aiBuddy.js';
 import { PALETTE, validatePlan } from '../server/aiBuddyPlan.js';
 import { createAiBuddyStore } from '../server/aiBuddyStore.js';
 import { AI_BUDDY_CONSENT_VERSION as VERSION } from '../src/data/aiBuddy.js';
@@ -544,12 +544,13 @@ test('POST refusals before the provider: every row answers its code, nothing is 
   fx.engine.strained = true;
   await expect([503, 'unavailable']);
   fx.engine.strained = false;
-  room.history = new Array(5000 - 512 - 199);
+  assert.equal(HEADROOM_OPS, 270);
+  room.history = new Array(5000 - 512 - HEADROOM_OPS + 1);
   await expect([409, 'page_full']);
   room.history = [];
-  room.botOps = 1801;
+  room.botOps = 2000 - HEADROOM_OPS + 1;
   await expect([409, 'page_full']);
-  room.botOps = 1800;
+  room.botOps = 2000 - HEADROOM_OPS;
   fx.engine.freeQueue.push({ ok: false, reason: 'no_space' });
   await expect([409, 'no_space']);
   fx.engine.freeQueue.push({ ok: false, reason: 'room_kind' });

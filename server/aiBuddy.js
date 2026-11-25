@@ -17,7 +17,7 @@ import { AI_BUDDY_CONSENT_VERSION, BUDDY_LABEL, BUDDY_NAME, getBuddyRequest } fr
 import { BOTS } from '../src/data/bots.js';
 import { botUserId } from '../src/utils/botIdentity.js';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../src/utils/layers.js';
-import { planToStrokes } from './aiBuddyPlan.js';
+import { LIMITS, planToStrokes } from './aiBuddyPlan.js';
 import {
   DEFAULT_BUDDY_FALLBACK, DEFAULT_BUDDY_MODEL, PLAN_TOKENS, blockedLocally, planDrawing,
 } from './aiBuddyProvider.js';
@@ -49,7 +49,14 @@ const WATCHDOG_EXTRA_MS = 60_000;
 const WATCHDOG_MAX_MS = 5 * 60_000;
 const AREA_MIN = 480;
 const AREA_MAX = 900;
-const HEADROOM_OPS = 200;
+// P12's headroom is the engine's own op count for the longest plan Buddy can send. The engine
+// (roomBots checkPainting) counts per stroke min(points, ceil(length / (speed * BATCH_MS * 0.5))) + 2,
+// at its default speed 1.3 and BATCH_MS 240. A plan has at most LIMITS.strokes strokes and
+// LIMITS.lengthSides * side of path in all, so the count is at most 150 + 40 + 80 = 270 at side 900.
+const ENGINE_SPEED = 1.3;
+const ENGINE_BATCH_MS = 240;
+export const HEADROOM_OPS = Math.ceil(LIMITS.lengthSides * AREA_MAX / (ENGINE_SPEED * ENGINE_BATCH_MS * 0.5))
+  + 3 * LIMITS.strokes;
 const HISTORY_MARGIN = 512; // the engine's own margin under the history cap
 const BOT_OPS_CEILING = 2000; // the engine's bot-op ceiling for a private room
 const SYSTEM_LINE_GAP_MS = 10 * 60_000;
