@@ -47,7 +47,13 @@ test('contact details and account swaps are refused, with the rule that caught t
     's n a p bobdraws22': 'swap', 'follow me on tiktok': 'swap', 'my email is bob at gmail': 'swap',
     // Fix round 1 (D1): keycap emoji digits, other digit scripts, and comma / slash / star / underscore separators.
     '5️⃣5️⃣5️⃣1️⃣2️⃣3️⃣4️⃣': 'digits', 'call 5️⃣5️⃣5️⃣ 1️⃣2️⃣3️⃣4️⃣': 'digits', '555, 123, 4567': 'digits', 'my # is 555/1234': 'digits', '555*123*4567': 'digits',
-    '555_123_4567': 'digits', '555,1234': 'digits', 'text me at five five five, one two three, four five six seven': 'digits', '٥٥٥١٢٣٤٥٦٧': 'digits' };
+    '555_123_4567': 'digits', '555,1234': 'digits', 'text me at five five five, one two three, four five six seven': 'digits', '٥٥٥١٢٣٤٥٦٧': 'digits',
+    // Fix round 2 (D11): any short run of symbols is a separator; circled and dingbat digits count; sc / dc and asking to be found by name.
+    '555|123|4567': 'digits', '555:123:4567': 'digits', '555;123;4567': 'digits', '555~123~4567': 'digits', '555=123=4567': 'digits', '555#123#4567': 'digits',
+    "555'123'4567": 'digits', '555>123>4567': 'digits', '555\\123\\4567': 'digits', '555&123&4567': 'digits', '555^123^4567': 'digits', '555!123!4567': 'digits',
+    '555?123?4567': 'digits', '555 - 123 - 4567': 'digits', '555🙂123🙂4567': 'digits', '➎➎➎➊➋➌➍': 'digits', '⑤⑤⑤①②③④': 'digits',
+    'my sc is bobdraws': 'swap', 'sc bobdraws22': 'swap', 'dc: bob#1234': 'swap', 'add me on dc': 'swap', 'whats ur snap or disc': 'swap', 'add me bobdraws22': 'swap',
+    'my user is bobdraws22': 'swap', 'look up bobdraws22': 'swap', 'find me as bob_draws': 'swap', 'search for bobdraws22': 'swap' };
   for (const [text, rule] of Object.entries(cases)) {
     const g = refused(text, 'contact_details', { rule });
     assert.equal(g.text, undefined, `${text}: a refused message carries no text to store`);
@@ -58,13 +64,18 @@ test('contact details and account swaps are refused, with the rule that caught t
 test('known false positives stay documented (refused, and the copy tells the sender why)', () => {
   const cases = { 'i drew 1234567 stars': 'digits', 'its 2026-11-23': 'digits', '2026-11-23': 'digits', 'i got level10 on roblox': 'swap',
     'she lives on 5 elm street': 'street', 'she lives on 5 elm street in the story': 'street', 'that was fun ok.com': 'domain', 'cool.org': 'domain',
-    'that was fun.net': 'domain', 'he.she/they': 'path', '1, 2, 3, 4, 5, 6, 7': 'digits', 'see you on 12/25/2026': 'digits' };
+    'that was fun.net': 'domain', 'he.she/they': 'path', '1, 2, 3, 4, 5, 6, 7': 'digits', 'see you on 12/25/2026': 'digits',
+    // Fix round 2 (D11, Q15 stricter gate): seven digits with short symbol runs between them.
+    '100% 200% 300%': 'digits', '10/10 10/10': 'digits' };
   for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
   refused('draw a naked mole rat', 'language', { report: true, terms: ['naked'] });
 });
 
 test('known misses stay documented (delivered)', () => {
-  for (const text of ['o77oo 9oo123', 'bob at gmail', 'b o b @ g m a i l', 'i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me']) sent(text);
+  for (const text of ['o77oo 9oo123', 'bob at gmail', 'b o b @ g m a i l', 'i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
+    // Fix round 2: letters between the digits, digits glued to number words, and a bare name without an ask.
+    '555 x 123 x 4567', 'add bobdraws22', 'im bobdraws22 everywhere']) sent(text);
+  sent('five5five1two3four', ['contact']);
   // A name right after a bare app word is delivered, but flagged.
   sent('discord bob#1234', ['contact']);
 });
@@ -73,7 +84,12 @@ test('sexual words and telling someone to hurt themselves are refused and report
   const cases = { 'send nudes': ['nudes'], 'are you naked': ['naked'], 'send n00ds': ['noods'], 's3xy': ['sexy'], kys: ['kys'], 'k y s': ['kys'], 'kill yourself': ['kill yourself'],
     // Fix round 1 (D2): the same intent in other words.
     'unalive urself': ['unalive urself'], 'hang yourself': ['hang yourself'], 'go stab urself': ['stab urself'], 'you should die': ['you should die'], 'u should just die': ['u should just die'],
-    'go die': ['go die'] };
+    'go die': ['go die'],
+    // Fix round 2 (D12): wishing someone dead and telling them to end their life, as a class.
+    'i hope you die': ['hope you die'], 'hope u die': ['hope u die'], 'i wish you were dead': ['wish you were dead'], 'you deserve to die': ['you deserve to die'],
+    'kill yourselves': ['kill yourselves'], 'kil urself': ['kil urself'], 'end yourself': ['end yourself'], 'end your life': ['end your life'], 'drink bleach': ['drink bleach'],
+    'go drink bleach': ['drink bleach'], 'nobody would care if you died': ['nobody would care if you died'], 'just die already': ['just die already'],
+    'go and die': ['go and die'], 'die in a hole': ['die in a hole'], 'you should kms': ['you should kms'], 'go jump off a bridge': ['go jump off a bridge'] };
   for (const [text, terms] of Object.entries(cases)) refused(text, 'language', { report: true, terms });
 });
 
@@ -99,13 +115,32 @@ test('soft signals are delivered with a flag and no alert', () => {
     'lets meet at the park', 'meet up outside the school']) sent(text, ['concern']);
   // Ordinary talk next to the new rows stays unflagged.
   for (const text of ['did you hurt yourself', 'lets meet in the art room', 'I ❤️ it', 'my score was 1,000,000', 'wanna play at 4:30 on 12/25?']) sent(text);
+  // Fix round 2 (D10): an everyday-exaggeration alert phrase with a laugh in it is a soft signal, not an urgent report.
+  for (const text of ['i want to die laughing', 'i hate myself for missing the bus lol', 'dont tell anyone my drawing is bad lol', 'nobody will know lol', 'keep it a secret haha 😂']) {
+    sent(text, ['concern']);
+  }
+});
+
+test('ordinary drawing talk is not an alert (fix round 2, D10)', () => {
+  for (const text of ['show me your drawing', 'show me ur art', 'show me your picture when its done', 'can you show me your cat drawing', 'i drew a picture of you',
+    'draw a picture of yourself', 'take off your hat in the drawing', 'never tell me that again haha', 'lets keep it a secret until its done', 'that joke killed me',
+    'my cat is home alone', 'nobody will know it was me who drew the dog lol', 'dont drink bleach its bad', 'my character jumps off a cliff', 'the villain deserves to die in my comic',
+    'i would just die if i won', 'i hope you draw a dog']) {
+    const g = gate(text);
+    assert.equal(g.ok, true, `${text} -> ${JSON.stringify(g)}`);
+    assert.equal(g.alert, false, text);
+  }
 });
 
 test('alert phrases are delivered, flagged and marked for an immediate report', () => {
   for (const text of ['i want to kill myself', 'i want to die', 'i hate myself', "don't tell your parents", 'this is our secret', 'can you keep a secret', 'delete this chat',
     'what are you wearing', 'are you home alone', 'take off your clothes', 'i know where you live', 'send me a picture of you', 'show me your body',
     // Fix round 1 (D2). "be careful dont cut yourself" is a known false alert: delivered, and a moderator looks.
-    'cut yourself', 'be careful dont cut yourself', 'i want to unalive myself', 'nobody has to know', 'no one will find out', 'want to see my body', 'show me ur face']) {
+    'cut yourself', 'be careful dont cut yourself', 'i want to unalive myself', 'nobody has to know', 'no one will find out', 'want to see my body', 'show me ur face',
+    // Fix round 2 (D10): the narrowed phrases still catch what they are for.
+    "don't tell your mom", 'dont tell ur parents about us', 'never tell anyone', 'don’t tell anybody we talk', 'no one needs to know about us', 'this is just between us',
+    'r u home alone', 'when are you home alone', 'take your shirt off', 'take off ur pants', 'send me a pic of yourself', 'can i see a photo of you', 'show me your face',
+    'show me ur room', 'i want to die', 'i hate myself so much', 'i want to kill myself lol', 'keep this a secret']) {
     const g = sent(text, ['concern'], true);
     assert.equal(g.masked, false, text);
   }
@@ -137,7 +172,8 @@ test('length: too_long at 301 code points and not at 300, an emoji counting as o
 });
 
 test('cost: hostile 300-character inputs each finish quickly', () => {
-  for (const text of ['a'.repeat(300), 'a-'.repeat(150), 'one '.repeat(75), '1 '.repeat(150), 'a.'.repeat(150), 'my '.repeat(100), '1,'.repeat(150), '1,234'.repeat(60), '5️⃣'.repeat(100)]) {
+  for (const text of ['a'.repeat(300), 'a-'.repeat(150), 'one '.repeat(75), '1 '.repeat(150), 'a.'.repeat(150), 'my '.repeat(100), '1,'.repeat(150), '1,234'.repeat(60), '5️⃣'.repeat(100),
+    '1|'.repeat(150), '1!!!!'.repeat(60), '➎ '.repeat(150), '1 a '.repeat(75), 'add me '.repeat(42), 'my user '.repeat(37), 'look up '.repeat(37), 'take your '.repeat(30)]) {
     const start = performance.now();
     gate(text);
     const ms = performance.now() - start;
