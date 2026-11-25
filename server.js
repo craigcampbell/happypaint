@@ -70,7 +70,7 @@ import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropC
 import { createSiteSettings } from './server/siteSettings.js';
 import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
 import { FILL_PAGES_PER_FRAME, FILL_RATE_SERVER, createFillBudget, fillPageWeight, fillReplayPlan, normalizeFillOp } from './src/utils/fill.js';
-import { fillDependents, mayHaveDependents } from './server/fillDeps.js';
+import { fillDependents, scanFills } from './server/fillDeps.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -2578,17 +2578,44 @@ function fillFitsFrame(room, fill, frameId) {
   return { ok: pages <= FILL_PAGES_PER_FRAME + 1e-9, chain };
 }
 
-// A fill poured against an op the history cap just cut off would flood a
-// different shape (a box of colour) on every later rebuild, so it goes with
-// that op, and so do the fills after it that lean on it (server/fillDeps.js).
-// Live screens keep what they have, as for the trimmed ops themselves. An op
-// that was already hidden took its fills with it when it was hidden.
+// A fill poured into an outline the history cap just cut off would flood its
+// whole box on every later rebuild (a square of colour nobody drew), so it
+// goes with that outline (server/fillDeps.js says which fills lean on an op:
+// only those inside it, never a background fill around a doodle). Live
+// screens keep what they have, as for the trimmed ops themselves. An op that
+// was already hidden took its fills with it when it was hidden.
+//
+// This runs on every op once a room is at its cap, so it stays cheap: nothing
+// at all while the room holds no fill (room.fillScan, re-read only when the
+// history is replaced or a fill arrives), and a stroke is looked at once, at
+// its first trimmed op (its whole outline is still in the history then; the
+// rest of its ops follow it out over the next trims).
+const TRIM_ROOTS_REMEMBERED = 1024;
+function roomMayHoldFills(room) {
+  const scan = room.fillScan;
+  return !(scan && scan.gen === room.historyGen && !scan.any);
+}
 function dropFillsLeaningOn(room, removed) {
-  const history = room.history;
-  const gone = removed.filter((op) => op && !room.hiddenOpIds.has(op.opId));
+  if (!roomMayHoldFills(room)) return;
+  if (!room.trimRoots) room.trimRoots = new Set();
+  const seen = room.trimRoots;
+  const gone = [];
+  for (const op of removed) {
+    if (!op || op.kind === 'fill' || room.hiddenOpIds.has(op.opId)) continue;
+    if (op.kind === 'draw' && typeof op.strokeId === 'string') {
+      const key = strokeHistoryKey(op);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (seen.size > TRIM_ROOTS_REMEMBERED) seen.delete(seen.values().next().value);
+    }
+    gone.push(op);
+  }
   if (!gone.length) return;
+  const history = room.history;
   const layerKeyOf = opLayerKeyFn(room);
-  if (!mayHaveDependents(gone, history, layerKeyOf)) return; // the per-op common case: no fill nearby
+  const scan = scanFills(history, new Set(gone.map(layerKeyOf)), layerKeyOf);
+  if (!scan.fills) room.fillScan = { gen: room.historyGen, any: false };
+  if (!scan.onLayers) return; // the per-op common case: no fill on that layer
   const goneSet = new Set(gone);
   const leaning = fillDependents([removed, history], (op) => goneSet.has(op), layerKeyOf);
   if (!leaning.size) return;
@@ -2610,6 +2637,7 @@ function dropFillsLeaningOn(room, removed) {
 // (server/roomBots.js) both end here, so the two paths can never drift apart.
 function appendRoomOp(roomId, room, op, countKey, exceptId = null) {
   room.history.push(op);
+  if (op.kind === 'fill' && room.fillScan) room.fillScan.any = true; // see dropFillsLeaningOn
   room.frameOpCounts.set(countKey, (room.frameOpCounts.get(countKey) || 0) + 1);
   // Multi-frame rooms (animation on, or a preserved flipbook with the toggle
   // off) live under per-frame caps, the global FIFO trim would silently rot

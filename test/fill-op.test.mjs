@@ -29,7 +29,7 @@ import {
   floodFill,
   normalizeFillOp,
 } from "../src/utils/fill.js";
-import { fillDependents, mayHaveDependents } from "../server/fillDeps.js";
+import { fillDependents, scanFills } from "../server/fillDeps.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from "../src/utils/layers.js";
 import { FREE, GRID_H, GRID_W, PAGE_H, PAGE_W, PAINT, createGrid, markOp, opBounds } from "../server/botCanvas.js";
 import { createCheckpointService } from "../server/checkpoints.js";
@@ -366,29 +366,55 @@ test("a run of recolours replays as one fill with the same pixels as the whole r
   assert.ok(FILL_PAGES_PER_FRAME >= 4 && FILL_PAGES_PER_FRAME <= 16);
 });
 
-test("the fills leaning on a gone op: same layer, after it, box meeting where it painted", () => {
+test("the fills leaning on a gone op: same layer, after it, its box inside the op's box", () => {
   const outline = { kind: "shape", tool: "rect", start: { x: 100, y: 100 }, end: { x: 300, y: 300 }, opts: { size: 8 }, layerId: "L0", opId: 1, userId: "u" };
   const inside = { ...good, x: 200, y: 200, box: [105, 105, 191, 191], n: 191 * 191, layerId: "L0", opId: 2 };
   const far = { ...good, x: 3000, y: 2000, box: [2900, 1900, 50, 50], n: 2500, layerId: "L0", opId: 3 };
   const otherLayer = { ...good, x: 200, y: 200, box: [105, 105, 191, 191], n: 191 * 191, layerId: "L1", opId: 4 };
   const onTheFill = { ...good, x: 150, y: 150, box: [120, 120, 60, 60], n: 3600, layerId: "L0", opId: 5 };
   const before = { ...good, x: 200, y: 200, box: [105, 105, 191, 191], n: 191 * 191, layerId: "L0", opId: 0 };
-  const history = [before, outline, inside, far, otherLayer, onTheFill];
+  // A background fill around the outline: the outline lies inside ITS box.
+  const background = { ...good, x: 10, y: 10, box: [0, 0, PAGE_W, PAGE_H], n: PAGE_W * PAGE_H - 200 * 200, layerId: "L0", opId: 6 };
+  const history = [before, outline, inside, far, otherLayer, onTheFill, background];
   const key = (op) => op.layerId;
   const gone = fillDependents([history], (op) => op.opId === 1, key);
-  assert.deepEqual([...gone.keys()].sort(), [2, 5], "the fill inside, and the fill poured on that fill");
+  assert.deepEqual([...gone.keys()].sort(), [2, 5], "the fills inside the outline go; the background fill around it stays");
   assert.deepEqual([...gone.get(5)], [1], "each names the op it leans on");
-  // A stroke: its settings come from the stroke's first op.
-  const s1 = { kind: "draw", strokeId: "s", userId: "u", opId: 10, layerId: "L0", points: [{ x: 1000, y: 1000 }], settings: { brush: "marker", size: 10, color: "#000" } };
-  const s2 = { kind: "draw", strokeId: "s", userId: "u", opId: 11, layerId: "L0", points: [{ x: 1100, y: 1000 }], end: true };
-  const nearStroke = { ...good, x: 1050, y: 1010, box: [1040, 1006, 30, 30], n: 900, layerId: "L0", opId: 12 };
-  const farFromStroke = { ...good, x: 1500, y: 1500, box: [1400, 1400, 30, 30], n: 900, layerId: "L0", opId: 13 };
-  assert.deepEqual([...fillDependents([[s1, s2, nearStroke, farFromStroke]], (op) => op.opId === 11, key).keys()], [12]);
+  // A gone fill takes no other fill with it (the background recoloured later stays).
+  assert.equal(fillDependents([history], (op) => op.opId === 2, key).size, 0);
+  // A stroke counts as a whole: a ring drawn as several ops encloses the fill
+  // even though no single op of it does, and any one of its ops going takes it.
+  const ring = Array.from({ length: 13 }, (_, i) => {
+    const angle = (i / 12) * Math.PI * 2;
+    return { x: 1000 + Math.cos(angle) * 200, y: 1000 + Math.sin(angle) * 200 };
+  });
+  const settings = { brush: "marker", size: 10, color: "#000" };
+  const strokeOps = [0, 1, 2, 3].map((part) => ({
+    kind: "draw", strokeId: "s", userId: "u", opId: 10 + part, layerId: "L0",
+    points: ring.slice(part * 3, part * 3 + 4), ...(part === 0 ? { settings } : {}), ...(part === 3 ? { end: true } : {}),
+  }));
+  const inRing = { ...good, x: 1000, y: 1000, box: [810, 810, 381, 381], n: 100000, layerId: "L0", opId: 20 };
+  const besideRing = { ...good, x: 1300, y: 1000, box: [1215, 700, 300, 600], n: 90000, layerId: "L0", opId: 21 };
+  const pageAround = { ...good, x: 5, y: 5, box: [0, 0, PAGE_W, PAGE_H], n: 9000000, layerId: "L0", opId: 22 };
+  const strokeHistory = [...strokeOps, inRing, besideRing, pageAround];
+  for (const part of [10, 11, 12, 13]) {
+    assert.deepEqual([...fillDependents([strokeHistory], (op) => op.opId === part, key).keys()], [20], `stroke op ${part}`);
+  }
+  // A fill made before any op of the stroke went is not taken by a later op going.
+  const midStroke = [strokeOps[0], strokeOps[1], { ...inRing, opId: 30 }, strokeOps[2], strokeOps[3]];
+  assert.equal(fillDependents([midStroke], (op) => op.opId === 13, key).size, 0);
+  // Symmetry: each copy is an outline of its own; the space between two
+  // mirrored doodles is not inside either.
+  const mirrored = { kind: "shape", tool: "ellipse", start: { x: 400, y: 400 }, end: { x: 800, y: 800 }, opts: { size: 6, symmetry: "mirror" }, layerId: "L0", opId: 40, userId: "u" };
+  const inCopy = { ...good, x: 3400, y: 600, box: [3210, 410, 380, 380], n: 100000, layerId: "L0", opId: 41 };
+  const between = { ...good, x: 2000, y: 600, box: [1000, 500, 2000, 200], n: 300000, layerId: "L0", opId: 42 };
+  assert.deepEqual([...fillDependents([[mirrored, inCopy, between]], (op) => op.opId === 40, key).keys()], [41]);
   // Several lists walk as one (a trim's cut-off ops, then the history that stays).
-  assert.deepEqual([...fillDependents([[outline], [inside, far]], (op) => op === outline, key).keys()], [2]);
-  // The quick look agrees: nothing near, no walk needed.
-  assert.equal(mayHaveDependents([outline], [far, otherLayer], key), false);
-  assert.equal(mayHaveDependents([outline], [inside], key), true);
+  assert.deepEqual([...fillDependents([[outline], [inside, far, background]], (op) => op === outline, key).keys()], [2]);
+  // The quick look: how many fills, and whether one is on the layers asked about.
+  assert.deepEqual(scanFills([outline, far, otherLayer], new Set(["L2"]), key), { fills: 2, onLayers: false });
+  assert.deepEqual(scanFills([outline, far, otherLayer], new Set(["L1"]), key), { fills: 2, onLayers: true });
+  assert.deepEqual(scanFills([outline], new Set(["L0"]), key), { fills: 0, onLayers: false });
 });
 
 // Trusted checkpoints: a stub worker, the same as test/checkpoint-prefix-guard.test.mjs.

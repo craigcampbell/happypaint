@@ -721,6 +721,50 @@ export function opBounds(op, settings = null, from = null) {
   return { x0: x0 - grow, y0: y0 - grow, x1: x1 + grow, y1: y1 + grow };
 }
 
+/**
+ * opBounds one box per copy: a stroke or shape made in a symmetry room paints
+ * one copy per mirror or turn, and each copy gets its own box here (opBounds
+ * is the box around all of them). Same slack and same answers otherwise: an
+ * array of { x0, y0, x1, y1 }, null when the op changes nothing, the whole
+ * page for an op that cannot be read.
+ */
+export function opCopyBoxes(op, settings = null, from = null) {
+  if (!isObject(op)) {
+    return [WHOLE_PAGE];
+  }
+  if (op.kind !== 'draw') {
+    const boxes = boxesOf(op);
+    if (boxes === UNREADABLE) {
+      return [WHOLE_PAGE];
+    }
+    return boxes ? boxes.map((b) => ({ x0: b[0], y0: b[1], x1: b[2], y1: b[3] })) : null;
+  }
+  const points = pointsOf(op);
+  const used = isObject(op.settings) ? op.settings : settings;
+  if (!points || !isObject(used)) {
+    return [WHOLE_PAGE];
+  }
+  const paths = pathsOf(points, used, from);
+  if (paths.length === 0) {
+    return null;
+  }
+  const r = paintRadius(used);
+  const grow = r + Math.max(CELL / 2, r / 4) + CELL;
+  return paths.map((path) => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const point of path) {
+      x0 = Math.min(x0, point.x);
+      y0 = Math.min(y0, point.y);
+      x1 = Math.max(x1, point.x);
+      y1 = Math.max(y1, point.y);
+    }
+    return { x0: x0 - grow, y0: y0 - grow, x1: x1 + grow, y1: y1 + grow };
+  });
+}
+
 /** opBounds for an op about to be folded: its stroke's settings and last point come from the grid. */
 export function opBoundsIn(grid, op) {
   const known = isObject(op) && op.kind === 'draw' ? grid.open.get(strokeKey(op)) : null;

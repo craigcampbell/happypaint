@@ -177,6 +177,67 @@ test("when the history cap trims an outline, the fill poured into it goes too, f
   }
 });
 
+test("a background fill stays when the doodles it flowed around go: hidden, removed or trimmed at the cap (fix round 2, D1/D2)", async () => {
+  const server = await startServer({ MAX_HISTORY: "40" });
+  const clients = [];
+  try {
+    const room = freshCode("FG");
+    const host = await joinRoom(server, clients, room, { name: "host" });
+    const guest = await joinRoom(server, clients, room, { name: "guest" });
+    // Two small doodles, then a fill of the page around them.
+    await sendAndSettle(guest, host, [line("doodle-a", 1000, 800), line("doodle-b", 3000, 1800), PAGE_FILL]);
+    const background = opsOf(host, "fill")[0];
+    const doodle = opsOf(host, "draw").find((op) => op.strokeId === "doodle-a");
+    // Hiding one doodle leaves the background fill.
+    let from = guest.messages.length;
+    host.modHide([doodle.opId]);
+    let ops = (await rebuild(guest, from)).ops;
+    assert.equal(ops.some((op) => op.opId === doodle.opId), false, "the doodle is hidden");
+    assert.equal(ops.some((op) => op.opId === background.opId), true, "the background fill stays");
+    from = guest.messages.length;
+    host.modRestore([doodle.opId]);
+    await rebuild(guest, from, (message) => message.restored === true);
+    // Removing it leaves the background fill too.
+    from = guest.messages.length;
+    host.modRemove([doodle.opId]);
+    ops = (await rebuild(guest, from)).ops;
+    assert.equal(ops.some((op) => op.opId === background.opId), true, "removing a doodle keeps the background fill");
+    // Fill the room to its cap with small strokes (far from everything), then
+    // one op past it: the oldest op (the other doodle) is trimmed, the
+    // background fill stays. (History now: doodle-b, the fill, a marker.)
+    for (let i = 0; i < 37; i += 1) guest.sendOp(line(`cap-${i}`, 200 + (i % 10) * 350, 200 + Math.floor(i / 10) * 500));
+    await sendAndSettle(guest, host, []);
+    await sleep(150);
+    let late = await joinRoom(server, clients, room, { name: "late" });
+    ops = late.last("history").ops;
+    assert.equal(ops.some((op) => op.strokeId === "doodle-b"), false, "the other doodle was trimmed");
+    assert.equal(ops.some((op) => op.opId === background.opId), true, "the background fill outlives the trim");
+    // A background fill made at the cap is stored, and stays stored.
+    await sendAndSettle(guest, host, [{ ...PAGE_FILL, x: 60, color: "#264653" }]);
+    const atCap = opsOf(host, "fill").at(-1);
+    for (let i = 0; i < 5; i += 1) guest.sendOp(line(`more-${i}`, 3600, 300 + i * 100));
+    await sendAndSettle(guest, host, []);
+    await sleep(150);
+    late = await joinRoom(server, clients, room, { name: "late2" });
+    ops = late.last("history").ops;
+    assert.equal(ops.length <= 40, true, "the room is at its cap");
+    assert.equal(ops.some((op) => op.opId === atCap.opId), true, "a background fill made at the cap is stored");
+    // The outline rule still holds at the cap: an outline and its fill, then trimmed away.
+    await sendAndSettle(guest, host, [OUTLINE, INSIDE]);
+    const inside = opsOf(host, "fill").at(-1);
+    for (let i = 0; i < 45; i += 1) guest.sendOp(line(`push-${i}`, 2200 + (i % 9) * 150, 2100 + Math.floor(i / 9) * 60));
+    await sendAndSettle(guest, host, []);
+    await sleep(150);
+    late = await joinRoom(server, clients, room, { name: "late3" });
+    ops = late.last("history").ops;
+    assert.equal(ops.some((op) => op.kind === "shape"), false, "the outline was trimmed");
+    assert.equal(ops.some((op) => op.opId === inside.opId), false, "the fill inside it went with it");
+  } finally {
+    await Promise.all(clients.map((client) => client.close().catch(() => {})));
+    await server.stop();
+  }
+});
+
 test(`a frame holds ${FILL_PAGES_PER_FRAME} pages of fills; a recolour is free; a false recolour claim is dropped`, async () => {
   const server = await startServer();
   const clients = [];
