@@ -7,7 +7,7 @@
 // account's copies. Everything here reads existing stores, so there is no new
 // durable client data to add to the account-deletion wipe lists.
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import MyRooms from "./MyRooms";
@@ -18,6 +18,9 @@ import { friendsApi } from "../utils/friendsApi";
 import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import { createInviteCode } from "../utils/social";
 import "./my-studio.css";
+
+// The share sheet is only fetched when someone taps Share on a saved picture.
+const ShareArtSheet = lazy(() => import("./ShareArtSheet"));
 
 function useCopy() {
   const [copied, setCopied] = useState("");
@@ -104,6 +107,7 @@ function SavedArt({ session }) {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
+  const [shareItem, setShareItem] = useState(null);
 
   const headers = useCallback(() => (token ? { Authorization: `Bearer ${token}` } : { "X-Drawesome-Device-Key": getDeviceKey() }), [token]);
   const load = useCallback(async () => {
@@ -117,6 +121,14 @@ function SavedArt({ session }) {
     }
   }, [headers]);
   useEffect(() => { setState({ status: "loading", items: [], max: 0 }); load(); }, [load]);
+  // The stored 1600 x 1000 picture, for the share sheet (signed in only).
+  const shareImage = useCallback(() => {
+    if (!shareItem) return Promise.resolve(null);
+    return fetch(`/api/artworks/${encodeURIComponent(shareItem.id)}`, { cache: "no-store", headers: headers() })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => (data?.image?.startsWith("data:image/") ? data.image : null));
+  }, [headers, shareItem]);
+  const closeShare = useCallback(() => setShareItem(null), []);
 
   const download = async (item) => {
     setBusy(item.id);
@@ -174,10 +186,14 @@ function SavedArt({ session }) {
               <button type="button" className="studio-link" disabled={busy === item.id} onClick={() => remove(item)}>Yes, delete</button>
               <button type="button" className="studio-link" onClick={() => setConfirm("")}>Keep</button></div>
             : <div className="studio-art-actions">
+              {token ? <button type="button" className="studio-link" onClick={() => setShareItem(item)} aria-label={`Share ${item.name || "My drawing"}`}>Share</button> : null}
               <button type="button" className="studio-link" disabled={busy === item.id} onClick={() => download(item)}>Download</button>
               <button type="button" className="studio-link is-quiet" onClick={() => setConfirm(item.id)}>Delete</button></div>}
         </li>)}
       </ul>}
+    {token && shareItem ? <Suspense fallback={null}>
+      <ShareArtSheet key={shareItem.id} getImage={shareImage} onClose={closeShare} />
+    </Suspense> : null}
   </section>;
 }
 

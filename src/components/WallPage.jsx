@@ -7,14 +7,17 @@
 // while it's on screen). CTA cards are mixed into the masonry so an empty or
 // sparse wall invites you to add your own art instead of looking dead.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getDeviceKey as deviceKey } from "../utils/deviceIdentity";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
-import { getSession } from "../utils/auth";
+import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { getCommunityEvent } from "../data/communityEvents";
 import { DiscoveryLink } from "./DiscoveryPage";
 import EventSharingReceipt from "./EventSharingReceipt";
+
+// Signed-in visitors get the share sheet; it is fetched on the first tap only.
+const ShareArtSheet = lazy(() => import("./ShareArtSheet"));
 
 const CTA_MESSAGES = [
   { emoji: "🧲", line: "This wall is missing YOUR artwork!", action: "Draw now" },
@@ -129,6 +132,20 @@ export default function WallPage({ onNavigate, initialPostId = "" }) {
   // Monotonic request id, only the newest feed response is allowed to land, so
   // a slow older fetch can't overwrite a newer one (search/tag/sort race).
   const reqSeqRef = useRef(0);
+  // Signed-in session, kept in a ref too so the share handler stays synchronous
+  // (a share sheet must open in the same tap). Accounts off: always null.
+  const [session, setSession] = useState(null);
+  const sessionRef = useRef(null);
+  const [shareTarget, setShareTarget] = useState(null);
+  useEffect(() => {
+    if (!isCloudConfigured) return undefined;
+    let active = true;
+    let changed = false;
+    const apply = (value) => { sessionRef.current = value || null; setSession(value || null); };
+    const unsubscribe = onAuthStateChange((value) => { changed = true; if (active) apply(value); });
+    getSession().catch(() => null).then((value) => { if (active && !changed) apply(value); });
+    return () => { active = false; unsubscribe(); };
+  }, []);
 
   const say = useCallback((text) => {
     setToast(text);
@@ -188,6 +205,7 @@ export default function WallPage({ onNavigate, initialPostId = "" }) {
   }, [initialPostId]);
 
   const share = useCallback(async (post) => {
+    if (isCloudConfigured && sessionRef.current) { setShareTarget(post); return; }
     const url = `${window.location.origin}/wall/${encodeURIComponent(post.id)}`;
     const payload = {
       title: `“${post.title}” on Drawesome`,
@@ -210,6 +228,33 @@ export default function WallPage({ onNavigate, initialPostId = "" }) {
       }
     }
   }, [say]);
+
+  // The post's picture for the share sheet, only for the signed-in owner
+  // (the server says canUnpublish). Everyone else shares the link only.
+  const shareImage = useCallback(async () => {
+    const token = sessionRef.current?.access_token;
+    if (!shareTarget || !token) return null;
+    const id = encodeURIComponent(shareTarget.id);
+    let owned = false;
+    try {
+      const res = await fetch(`/api/wall/${id}/permissions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: "{}",
+        cache: "no-store",
+      });
+      owned = res.ok && (await res.json())?.canUnpublish === true;
+    } catch {
+      owned = false;
+    }
+    if (!owned) return null;
+    const frame = await fetch(`/api/wall/${id}/frame/0`, { cache: "no-store" });
+    if (!frame.ok) throw new Error("frame");
+    const blob = await frame.blob();
+    if (!blob.type.startsWith("image/")) throw new Error("frame");
+    return blob;
+  }, [shareTarget]);
+  const closeShare = useCallback(() => setShareTarget(null), []);
 
   // Debounced search; tag + sort reload immediately. All three cancel any
   // pending debounced search first so a stale keystroke can't clobber them.
@@ -375,6 +420,17 @@ export default function WallPage({ onNavigate, initialPostId = "" }) {
         ) : null}
       </main>
       {toast ? <div className="wall-toast" role="status">{toast}</div> : null}
+      {shareTarget && isCloudConfigured && session ? (
+        <Suspense fallback={null}>
+          <ShareArtSheet
+            key={shareTarget.id}
+            getImage={shareImage}
+            title={shareTarget.title}
+            publicUrl={`${window.location.origin}/wall/${encodeURIComponent(shareTarget.id)}`}
+            onClose={closeShare}
+          />
+        </Suspense>
+      ) : null}
       <SiteFooter onNavigate={onNavigate} />
     </div>
   );
