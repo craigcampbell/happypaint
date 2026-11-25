@@ -110,6 +110,17 @@ real browser. Test anonymous drawing and a second client's replay in a fresh
 private room. Do not test paint, clear, or chat in a community room. Confirm
 coloring sheets and the existing account-service health still work.
 
+Paint bots: in a fresh private room, turn the bots on, see one doodle, send them
+home; never test in a community room. `ROOM_BOTS=off` in `.env` switches the
+whole bot engine off (no doodles, no Messy Bots rounds, and the Play Messy Bots
+page says the bots are resting). `/admin` has two live switches: "Doodle bots in
+public rooms" (off by default) and "Pause all paint bots".
+
+Homepage poster pictures: `POSTER_PICTURES` empty or `on` shows every picture;
+`off` shows headlines only; a comma list (`mona-lisa,snail,whale`) allows only
+those. Recreate the app container after changing it. It takes effect on the next
+page load; tabs that are already open keep what they have.
+
 ## Roll back the app
 
 ```powershell

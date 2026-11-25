@@ -3,6 +3,11 @@
 The implementation is deliberately anonymous-first. With every value below
 empty, drawing, rooms, invitations, saves, and games behave exactly as before.
 
+Paint bots and Messy Bots are free for everyone and are not a Jam Pass benefit.
+Messy Bots can credit 1 to 3 play Drops per finished round to the device's local
+play wallet (ledger source `game_earn`). It uses no server economy route, no
+purchase and no payout.
+
 ## Jam Pass subscriptions
 
 1. Use the existing subscription product in Stripe, or create **Drawesome Jam Pass** for a new catalog. The supported prices are

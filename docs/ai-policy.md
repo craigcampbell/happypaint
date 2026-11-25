@@ -8,6 +8,19 @@ This is the AI safety, consent, and rollout policy for Happy Paint. Happy Paint 
 
 This document is a policy/spec, not code. It is written to stay consistent with the backend schema (`ai_consent`, `ai_generations`, `ai_credits`, `asset_moderation_queue`) and with `docs/product-research.md` (§"AI Assist, Not AI Replacement", §"Safety and Compliance Notes") and `docs/paint-economy.md` (§"AI assist credits").
 
+## Paint bots are not AI
+
+Room paint bots and the Messy Bots game use no model. Every doodle is generated
+on the Drawesome server from a fixed set of hand-authored shapes with seeded
+randomness. Nothing is sent to a provider, nothing is learned from user art, and
+no consent version applies. Bots never produce text. This is why they may run in
+kid_safe rooms, where open-ended generation is excluded.
+
+The homepage poster uses no AI either. Its bots replay stroke plans that a script
+computed in advance; the Mona Lisa plan was derived from a photograph of the
+public-domain painting, and the two coloring pages are sheets from our own
+library.
+
 ## Jam Pass coloring pages
 
 In the PocketBase deployment, a signed-in Jam Pass owner in their private drawing

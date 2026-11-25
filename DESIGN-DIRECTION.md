@@ -110,7 +110,12 @@ Font licenses ship with the assets under `public/fonts/`.
 - Oversized rounded boxes replacing actual composition.
 - Tiny labels and low-contrast text in the name of sophistication.
 - Navigation duplicated across a sidebar, tabs, topics, and header on the homepage.
-- Fake artists, fake artwork, fake popularity, or invented live counts.
+- Fake artists, fake artwork, fake popularity, or invented live counts. Bots are
+  allowed only when they are labelled as bots in their visible name on every
+  surface, kept out of every people count, and unable to keep a room open or lift
+  it in a list. The homepage poster's Mona Lisa is the site's own marker
+  rendition, painted by labelled demo bots; it is never presented as community
+  artwork.
 - Empty modules that consume a large section merely to announce they are empty.
 
 ## 4. The participation model

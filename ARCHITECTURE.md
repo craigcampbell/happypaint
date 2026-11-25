@@ -51,10 +51,17 @@ nothing breaks when unconfigured. This is the single most important invariant.
 - **Route loading.** `src/Router.jsx` owns the `pathname` router and lazy-loads
   the studio and supporting pages. `src/main.jsx` loads shared styles once.
   SPA routing uses `pushState` + `popstate`; switching rooms remounts the studio.
-  The homepage masthead (`JamPoster.jsx`) draws the headline as a coloring
-  page on a canvas: four labelled demo bots color it in, and a visitor can
-  draw on it. It pauses off screen, has a pause button, and renders the
-  finished poster for reduced motion and the Curator preview. Its random-room CTA goes through
+  The homepage masthead (`JamPoster.jsx`) is a canvas poster. Four labelled
+  demo bots (the identities in `src/data/bots.js`, shared with the room bots)
+  color the headline, then alternate between further headlines and three
+  pictures (a marker Mona Lisa and two library coloring pages) replayed from
+  stroke plans in `src/data/poster/`, generated offline by
+  `scripts/poster/build.mjs`. Fills follow each shape's outline
+  (`src/utils/posterStrokes.js`); round scheduling is in
+  `src/utils/posterPlan.js`. A visitor can draw on it. It pauses off screen,
+  has a pause button, renders only the finished headline for reduced motion and
+  the Curator preview, skips pictures under Save-Data, and can be limited with
+  `POSTER_PICTURES`. Its random-room CTA goes through
   `/api/rooms/quick-join`, which prefers occupied, joinable public canvases.
 - **Canvas** lives in `src/utils/layers.js` (CANVAS_WIDTH 4000 × HEIGHT 2500,
   `MAX_LAYERS` 6). The viewport (`viewRef {scale,tx,ty}`) maps world→CSS px;
@@ -283,6 +290,28 @@ trail is never touched). All paths share `wipeMural`.
 Client hook: `src/hooks/useMultiplayer.js` (`useMultiplayer(roomId, onMessage,
 token)`), returns `send*` emitters + `disconnect()`.
 
+### Paint bots and Messy Bots
+
+`server/roomBots.js` (engine: one ticker, job runner, `enqueueBotPainting`),
+`server/messyBots.js` (the round), `server/botCanvas.js` (occupancy grid),
+`server/botDoodles.js` (doodle and mess shapes), `server/siteSettings.js`
+(admin switches in `DATA_DIR/.site-settings.json`: `publicRoomBots`,
+`botsPaused`), `src/utils/botIdentity.js`. Bots live in `room.bots` (an
+ephemeral `Map`, never in `room.users`) with author ids `bot:<id>` and
+`bot:<id>:messy`; `userId.startsWith('bot:')` is the only bot test, and stroke
+ids starting with `bot-` are a bot's alone. Persisted room key: `botPrefs`
+(`{ doodle, gameRoom, soloKey }`). Messages: `bots` (client to server; actions
+`state`, `doodle_on`, `doodle_off`, `home`, `messy_start`, `messy_stop`),
+`bots_state`, `bots_denied`, `messy_state`, `messy_tick`, and the
+`room_blocked` reason `solo_room`. REST: `POST /api/bots/messy-room`, `GET` and
+`PUT /api/admin/bots`. Invariants: bots never write `room.lastActivity`;
+`opCount` and the lobby `ops` count people's ops only; in a public room bot ops
+are dropped before people's at the history cap; a bot stroke is closed before a
+person's op that reaches into it is stored; the occupancy grid only fills up
+(erasers never free it); a Messy Bots round removes its own ops when it ends,
+and at the next load if the server died mid-round. `ROOM_BOTS=off` makes the
+engine inert.
+
 ## Identity, ownership & host control
 
 - **Client** `auth.js`: lazy-loads the PocketBase JS SDK, Google OAuth
@@ -380,6 +409,8 @@ true`: **Drops are earned by painting** (`earnDropsForPainting`, throttled), spe
 on cosmetic items. The real-money rails (in-app purchase catalog, $-equivalence
 display, creator payouts, tips-as-cash) are **OFF and must stay off**, real money
 + minors = app-store/COPPA/money-transmission obligations. See [ROADMAP.md](ROADMAP.md).
+Messy Bots credits 1 to 3 play Drops per finished round to the device's local
+wallet (ledger source `game_earn`); it uses no server economy route.
 
 ## Storage layout
 
