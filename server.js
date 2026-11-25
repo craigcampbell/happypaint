@@ -7595,11 +7595,11 @@ const contactInbox = createContactInbox(DATA_DIR);
 contactInbox.registerRoutes(app, { adminGuard, clientIp, rateOk, contactEmail: process.env.CONTACT_EMAIL });
 // Friend messages: their own store and routes, small JSON bodies, above the 16 MB parser.
 const messageStore = createMessages(DATA_DIR); // 100 messages a thread, 90 days, 2,000 threads: constants in the module
-registerMessages(app, {
+const messageRoutes = registerMessages(app, {
   store: messageStore, friends: friendDirectory,
   configured: ACCOUNTS_CONFIGURED, enabled: FRIEND_MESSAGES_ENABLED, handles: SOCIAL_HANDLES_ENABLED,
   identity: (req) => verifyAccessToken(bearerToken(req)), ip: clientIp, isBlocked: accountBlocked,
-  rateOk, fileReport, maskMessage,
+  rateOk, fileReport, updateReport, maskMessage,
   // Called by the daily sweep, first 60 s after start, so `reports` (declared further down) is ready.
   expireReports: (cutoff) => { if (expireMessageReports(reports, cutoff) > 0) persistReports(); },
 });
@@ -8044,6 +8044,17 @@ function fileReport({ room, reason, reporterName, source, kind, chatContext: giv
   return report;
 }
 
+// Grow an open report in place (server/messages.js adds the newer lines of a
+// conversation when the same sender trips another alert the same day). Returns
+// the report, or null when it is gone or no longer open: the caller files a new one.
+function updateReport(id, mutate) {
+  const report = reports.find((r) => r.id === id);
+  if (!report || report.status !== 'open') return null;
+  mutate(report);
+  persistReports();
+  return report;
+}
+
 // Notify just the room's hosts (and nobody else) about a moderation event, a
 // host/admin decides whether to hide/restore/remove. Never broadcast to kids.
 function alertHosts(room, payload) {
@@ -8428,6 +8439,7 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   // failure leaves the friendship exactly as it was.
   try {
     messageStore.scrub(pid);
+    messageRoutes.forget(pid); // stamps, refused lines and held automatic reports kept in memory
     scrubMessageReports(reports, pid);
     // Written every time, not only when something changed: after a failed write the
     // change is already in memory, and a retry must still put it on disk.

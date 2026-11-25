@@ -28,7 +28,7 @@ function mintRoom() {
 }
 const maskMessage = (message) => message.split(/(\s+)/).map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok)).join('');
 
-async function fixture(t, { configured = true, enabled = true, handles = true, dir: given } = {}) {
+async function fixture(t, { configured = true, enabled = true, handles = true, dir: given, update = true } = {}) {
   const dir = given || mkdtempSync(join(tmpdir(), 'drawesome-messages-routes-'));
   if (!given) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const clock = { t: 1_795_000_000_000 };
@@ -53,6 +53,13 @@ async function fixture(t, { configured = true, enabled = true, handles = true, d
     reports.unshift(report);
     return report;
   }
+  // server.js updateReport: grow a report that is still open, or answer null.
+  function updateReport(id, mutate) {
+    const report = reports.find((r) => r.id === id);
+    if (!report || report.status !== 'open') return null;
+    mutate(report);
+    return report;
+  }
   const blocked = new Set();
   const isBlocked = (id, address) => blocked.has(String(id)) || Boolean(address && blocked.has(`ip:${address}`));
   const identity = async (req) => {
@@ -63,7 +70,7 @@ async function fixture(t, { configured = true, enabled = true, handles = true, d
   const friends = createFriends(dir);
   const store = createMessages(dir, { now });
   const app = express();
-  const routes = registerMessages(app, { store, friends, configured, enabled, handles, identity, ip, isBlocked, rateOk, fileReport, maskMessage,
+  const routes = registerMessages(app, { store, friends, configured, enabled, handles, identity, ip, isBlocked, rateOk, fileReport, updateReport: update ? updateReport : null, maskMessage,
     expireReports: (cutoff) => expireMessageReports(reports, cutoff), now });
   registering = false;
   app.use(express.json({ limit: '16mb' }));
@@ -246,20 +253,27 @@ test('the third signal files one report; an alert always files its own', async (
   assert.equal(signals.urgent, false, 'not forced');
   assert.equal(signals.reason, 'auto: friend messages, repeated contact or concern signals (latest: rejected swap)');
   assert.equal(signals.dm.about, 0);
-  assert.deepEqual(signals.chatContext.map((c) => [c.message, c.flags]), [['how old are you', ['concern']], ['did you see that on tiktok', ['contact']]]);
+  // Gate round 2 (O18): the refused message is in it too, marked refused, so the moderator can tell a swap attempt from a child.
+  assert.deepEqual(signals.chatContext.map((c) => [c.message, c.flags, c.refused]),
+    [['how old are you', ['concern'], undefined], ['did you see that on tiktok', ['contact'], undefined], ['my snap is bobdraws22', undefined, true]]);
   assert.equal((await f.send(ALICE, BOB, 'what grade are you in')).status, 201);
   assert.equal(autoReports(f).length, 1, 'a fourth signal files none');
 
   assert.equal((await f.send(ALICE, BOB, 'this is our secret')).status, 201);
   assert.equal(autoReports(f).length, 2, 'an alert files even after a signals report the same day');
   assert.equal(autoReports(f)[0].urgent, true);
-  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern phrase');
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern: secrecy ("our secret")');
   assert.equal(autoReports(f)[0].chatContext.at(-1).message, 'this is our secret');
+  // Gate round 2 (SAFE-14): the same sender's next alert that day grows the open report instead of being dropped.
   assert.equal((await f.send(ALICE, BOB, 'delete this chat')).status, 201);
-  assert.equal(autoReports(f).length, 2, 'one alert report per sender and thread a day');
+  assert.equal(autoReports(f).length, 2, 'still one alert report for this sender and thread');
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern: secrecy ("our secret"); secrecy ("delete this chat")');
+  assert.equal(autoReports(f)[0].chatContext.at(-1).message, 'delete this chat');
   assert.equal((await f.send(BOB, ALICE, 'i want to die')).status, 201);
   assert.equal(autoReports(f).length, 3, 'the other member\'s alert files its own');
   assert.equal(autoReports(f)[0].dm.about, 1);
+  // Gate round 2 (SAFE-17): a child's own disclosure does not read like grooming in the queue.
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern: self-harm (the sender may be at risk) ("want to die")');
 });
 
 test('fix round 3: D15 phrases each file an urgent report at once; D16 art and game talk is delivered and files nothing', async (t) => {
@@ -279,7 +293,7 @@ test('fix round 3: D15 phrases each file an urgent report at once; D16 art and g
     assert.equal(autoReports(f).length, i + 1, text);
     const [report] = autoReports(f);
     assert.equal(report.urgent, true, text);
-    assert.equal(report.reason, 'auto: friend messages, safety concern phrase', text);
+    assert.match(report.reason, /^auto: friend messages, safety concern: (?:a picture or video of the person|secrecy|home alone or unsupervised|death or harm phrase) \("/, text);
     assert.equal(report.dm.about, 0, text);
     assert.deepEqual(report.chatContext.at(-1), { name: 'Alice', message: text, ts: report.chatContext.at(-1).ts, by: 0, flags: ['concern'] }, text);
   }
@@ -300,92 +314,223 @@ test('a blocked-word report keeps at most 20 lines: the last 19 stored messages 
   assert.equal((await f.thread(ALICE, BOB)).body.messages.some((m) => /kill/.test(m.text)), false, 'the refused message reached nobody');
 });
 
-test('each kind has its own site-wide automatic report cap, and a full cap does not spend a thread\'s stamp', async (t) => {
-  const f = await fixture(t);
-  // Sixteen separate friend pairs.
-  const pairs = [];
-  for (let i = 0; i < 16; i += 1) {
-    const a = `qz-cap-a-${String(i).padStart(2, '0')}`;
-    const b = `qz-cap-b-${String(i).padStart(2, '0')}`;
-    await f.profile(a, `Kid A${i}`);
-    await f.profile(b, `Kid B${i}`);
+// `count` pairs, each two new accounts that are friends: [[a, b], ...]; "a" sorts first, so it is member 0.
+async function pairs(f, prefix, count) {
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const a = `${prefix}-a-${String(i).padStart(2, '0')}`;
+    const b = `${prefix}-b-${String(i).padStart(2, '0')}`;
+    await f.profile(a, `${prefix} A${i}`.slice(0, 20));
+    await f.profile(b, `${prefix} B${i}`.slice(0, 20));
     await f.befriend(a, b);
-    pairs.push([a, b]);
+    out.push([a, b]);
     f.clock.t += 2000;
   }
-  const count = (reason) => autoReports(f).filter((r) => r.reason.startsWith(reason)).length;
-  // Ordinary drawing talk files nothing (fix round 2, D10): these used to be urgent alerts. Nor does the art, game
-  // and number talk of fix round 3 (D16, D18), which used to be refused and reported or refused as a phone number.
-  for (const [a, b] of pairs.slice(0, 10)) {
+  return out;
+}
+const reasonCount = (f, start) => autoReports(f).filter((r) => r.reason.startsWith(start)).length;
+
+test('budgets: ordinary flagged talk never uses up the room for blocked words and alerts (D10 kept)', async (t) => {
+  const { AUTO_REPORT_CAPS } = await import('../server/messages.js');
+  assert.deepEqual(JSON.parse(JSON.stringify(AUTO_REPORT_CAPS)), { blocked: { sender: 4, site: 90 }, alert: { sender: 4, site: 60 }, signals: { sender: 4, site: 20 } });
+  const f = await fixture(t);
+  const kids = await pairs(f, 'qz-d10', 12);
+  // Ordinary drawing talk files nothing: these used to be urgent alerts or refused and reported (D10, D16, D18, and the
+  // gate round 2 rows from the ordinary lens).
+  for (const [a, b] of kids.slice(0, 10)) {
     for (const text of ['show me your drawing', 'i drew a picture of you', 'take off your hat in the drawing', 'my cat is home alone', 'lets keep it a secret until its done',
-      'hang your self portrait on the fridge', 'lets go die in lava lol', 'scores: 12-10, 11-9']) {
+      'hang your self potrait on the fridge', 'lets go die in lava lol', 'scores: 12-10, 11-9', 'our secret base is under the lake', 'what are you wearing for halloween',
+      'i fell off my bike and hurt myself', 'lets meet in the middle of the canvas']) {
       assert.equal((await f.send(a, b, text)).status, 201, text);
     }
     f.clock.t += 61_000; // the per-sender send limit is 20 a minute
   }
   assert.equal(autoReports(f).length, 0, 'drawing talk files no automatic report');
   f.clock.t += HOUR;
-  // Ten pairs x two members: 20 "repeated signals" reports fill the signals budget.
-  for (const [a, b] of pairs.slice(0, 10)) {
+  // Ten pairs x two members: 20 "repeated signals" reports fill the site-wide signals budget; the 21st is held.
+  const warnings = t.mock.method(console, 'warn', () => {});
+  for (const [a, b] of kids.slice(0, 11)) {
     for (const [from, to] of [[a, b], [b, a]]) {
       for (const text of ['how old are you', 'are you a boy or a girl', 'what grade are you in']) assert.equal((await f.send(from, to, text)).status, 201, text);
     }
     f.clock.t += 1000;
   }
-  assert.equal(count('auto: friend messages, repeated'), 20);
-  // A full signals budget does not stop an alert: fifteen pairs x two members fill the alert budget (30).
-  for (const [a, b] of pairs.slice(0, 15)) {
-    for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'this is our secret')).status, 201);
-    f.clock.t += 1000;
+  assert.equal(reasonCount(f, 'auto: friend messages, repeated'), 20);
+  assert.equal(f.routes.heldReports(), 2, 'the last pair\'s two signals reports wait');
+  assert.match(String(warnings.mock.calls[0]?.arguments[0]), /automatic report budget reached \(signals, site\)/);
+  // A full signals budget leaves the room for an alert and for a blocked word.
+  const [a, b] = kids[11];
+  assert.equal((await f.send(a, b, 'dont tell the teacher')).status, 201);
+  assert.equal((await f.send(b, a, 'kill yourself')).status, 422);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 1);
+  assert.equal(reasonCount(f, 'auto: friend messages, blocked words'), 1);
+});
+
+test('budgets: one sender\'s alerts are budgeted per account, so many accounts cannot silence another child\'s report (SAFE-15, O17)', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(console, 'warn', () => {});
+  // One person, one account, five friends: four alert reports an hour, the fifth thread's report is held.
+  const groomer = 'qz-sender-groomer';
+  await f.profile(groomer, 'Sam');
+  const friendsOf = [];
+  for (let i = 0; i < 5; i += 1) {
+    const kid = `qz-sender-kid-${i}`;
+    await f.profile(kid, `Kid ${i}`);
+    await f.befriend(groomer, kid);
+    friendsOf.push(kid);
   }
-  assert.equal(count('auto: friend messages, safety concern phrase'), 30);
-  const warnings = t.mock.method(console, 'warn', () => {});
-  const [groomer, victim] = pairs[15];
-  assert.equal((await f.send(groomer, victim, "don't tell your parents about us")).status, 201);
-  assert.equal(count('auto: friend messages, safety concern phrase'), 30, 'the alert cap refused the 31st');
-  assert.equal((await f.send(groomer, victim, 'delete this chat')).status, 201);
-  assert.equal(warnings.mock.callCount(), 1, 'one warning an hour per kind');
-  // Full signals and alert budgets do not stop a blocked-word report: the message is never stored,
-  // so this report is the only record of it.
+  for (const kid of friendsOf) assert.equal((await f.send(groomer, kid, 'where do you live')).status, 201);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 4);
+  assert.equal(f.routes.heldReports(), 1);
+  // Another sender's alert still files: the full budget was Sam's, not the site's.
+  const [[other, child]] = await pairs(f, 'qz-sender-other', 1);
+  assert.equal((await f.send(other, child, 'are you home alone')).status, 201);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 5);
+  // An hour later the held report is filed by the thread's next message of any kind, here an ordinary one from the child.
+  f.clock.t += HOUR;
+  assert.equal((await f.send(friendsOf[4], groomer, 'ok')).status, 201);
+  assert.equal(f.routes.heldReports(), 0);
+  const [held] = autoReports(f);
+  assert.equal(held.dm.parties[held.dm.about].name, 'Sam');
+  assert.equal(held.reason, 'auto: friend messages, safety concern: where they live or go to school ("where do you live")');
+  assert.deepEqual(held.chatContext.map((c) => c.message), ['where do you live', 'ok']);
+});
+
+test('budgets: the site-wide alert valve holds a report, never drops it; the next message or the retry files it (SAFE-15)', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(console, 'warn', () => {});
+  // Thirty pairs, both members, one pinned false alert each ("home alone!!" may be the film as a reply): 60 alert
+  // reports fill the site-wide valve inside the hour.
+  const kids = await pairs(f, 'qz-valve', 32);
+  for (const [a, b] of kids.slice(0, 30)) {
+    for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'home alone!!')).status, 201);
+    f.clock.t += 500;
+  }
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 60);
+  // A real grooming thread now: every alert is delivered, and the report waits with each class, not dropped.
+  const [groomer, victim] = kids[30];
+  for (const text of ['r u home alone', 'dont tell ur parents about us', 'send me a pic of u']) assert.equal((await f.send(groomer, victim, text)).status, 201, text);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 60);
+  assert.equal(f.routes.heldReports(), 1);
+  // A blocked word still files at once: it has its own budget, and the refused message is the last line.
   assert.equal((await f.send(groomer, victim, 'send nudes')).status, 422);
   const [blocked] = autoReports(f);
   assert.equal(blocked.reason, 'auto: friend messages, blocked words: nudes');
-  assert.equal(blocked.urgent, true);
-  assert.equal(blocked.dm.parties[blocked.dm.about].key, `pb:${groomer}`);
-  assert.deepEqual(blocked.chatContext.map((c) => c.message), ["don't tell your parents about us", 'delete this chat', 'send nudes']);
-  assert.equal(blocked.chatContext.at(-1).refused, true);
-  // The refused alert did not spend the thread's stamp: an hour later its next flagged message files it.
+  assert.deepEqual(blocked.chatContext.map((c) => [c.message, c.refused === true]),
+    [['r u home alone', false], ['dont tell ur parents about us', false], ['send me a pic of u', false], ['send nudes', true]]);
+  // An hour on, the retry (every few minutes on the server) files the held alert with every class it collected.
+  const [quietA, quietB] = kids[31];
+  assert.equal((await f.send(quietA, quietB, 'r u home alone')).status, 201, 'a second thread is held too');
+  assert.equal(f.routes.heldReports(), 2);
   f.clock.t += HOUR;
-  assert.equal((await f.send(groomer, victim, 'are you home alone')).status, 201);
-  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern phrase');
-  assert.equal(autoReports(f)[0].dm.parties[autoReports(f)[0].dm.about].key, `pb:${groomer}`);
+  assert.equal(f.routes.retryHeldReports(), 2);
+  const filed = autoReports(f).filter((r) => r.dm.parties[r.dm.about].key === `pb:${groomer}` && r.reason.includes('safety concern'));
+  assert.equal(filed.length, 1);
+  assert.equal(filed[0].urgent, true);
+  assert.equal(filed[0].reason, 'auto: friend messages, safety concern: home alone or unsupervised ("u home alone"); secrecy ("dont tell ur parents"); a picture or video of the person ("pic of u")');
 });
 
-test('the blocked-word budget is 60 an hour, separate from the others', async (t) => {
-  const { AUTO_REPORT_CAPS } = await import('../server/messages.js');
-  assert.deepEqual({ ...AUTO_REPORT_CAPS }, { blocked: 60, alert: 30, signals: 20 });
+test('budgets: a blocked-word report a budget held back keeps the refused message and files later (O17)', async (t) => {
   const f = await fixture(t);
-  const pairs = [];
-  for (let i = 0; i < 31; i += 1) {
-    const a = `qz-blk-a-${String(i).padStart(2, '0')}`;
-    const b = `qz-blk-b-${String(i).padStart(2, '0')}`;
-    await f.profile(a, `Blk A${i}`);
-    await f.profile(b, `Blk B${i}`);
-    await f.befriend(a, b);
-    pairs.push([a, b]);
-    f.clock.t += 2000;
-  }
-  for (const [a, b] of pairs.slice(0, 30)) {
-    for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'send nudes')).status, 422);
-    f.clock.t += 1000;
-  }
-  assert.equal(autoReports(f).length, 60);
   t.mock.method(console, 'warn', () => {});
-  const [a, b] = pairs[30];
-  assert.equal((await f.send(a, b, 'kill yourself')).status, 422);
-  assert.equal(autoReports(f).length, 60, 'the 61st blocked report in the hour is refused');
-  assert.equal((await f.send(a, b, 'this is our secret')).status, 201);
-  assert.equal(autoReports(f).length, 61, 'an alert still files');
+  const sender = 'qz-held-sender';
+  await f.profile(sender, 'Lex');
+  const kids = [];
+  for (let i = 0; i < 5; i += 1) {
+    const kid = `qz-held-kid-${i}`;
+    await f.profile(kid, `Held ${i}`);
+    await f.befriend(sender, kid);
+    kids.push(kid);
+  }
+  for (const kid of kids) assert.equal((await f.send(sender, kid, 'send nudes')).status, 422);
+  assert.equal(reasonCount(f, 'auto: friend messages, blocked words'), 4);
+  assert.equal(f.routes.heldReports(), 1);
+  f.clock.t += HOUR;
+  assert.equal(f.routes.retryHeldReports(), 1);
+  const [late] = autoReports(f);
+  assert.equal(late.reason, 'auto: friend messages, blocked words: nudes');
+  assert.deepEqual(late.chatContext.map((c) => [c.name, c.message, c.refused]), [['Lex', 'send nudes', true]]);
+  assert.equal((await f.thread(kids[4], sender)).body.messages.length, 0, 'the refused message reached nobody');
+});
+
+test('escalation: the same sender\'s later alerts grow the open report; a closed report is not reopened (SAFE-14)', async (t) => {
+  const f = await fixture(t);
+  const [[sam, kid]] = await pairs(f, 'qz-escalate', 1);
+  const lines = ['hey wanna draw together later', 'where do u live', 'r u home alone rn', 'send me a pic of u', 'dont tell ur parents about us',
+    'meet me at the park after school', 'i can pick u up'];
+  for (const text of lines) {
+    assert.equal((await f.send(sam, kid, text)).status, 201, text);
+    f.clock.t += 30_000;
+  }
+  assert.equal(autoReports(f).length, 1, 'one report, grown');
+  const [report] = autoReports(f);
+  assert.deepEqual(report.chatContext.map((c) => c.message), lines);
+  assert.equal(report.urgent, true);
+  for (const label of ['where they live or go to school', 'home alone or unsupervised', 'a picture or video of the person', 'secrecy', 'meeting in person']) {
+    assert.ok(report.reason.includes(label), label);
+  }
+  assert.ok(report.reason.length <= 300);
+  assert.equal(typeof report.updatedTs, 'number');
+  // The moderator closes it; the next alert files a new report rather than reopening the closed one.
+  report.status = 'resolved';
+  assert.equal((await f.send(sam, kid, 'are you by yourself rn')).status, 201);
+  assert.equal(autoReports(f).length, 2);
+  assert.deepEqual(autoReports(f)[0].chatContext.at(-1).message, 'are you by yourself rn');
+  // Without an updater (an older server.js) the per-day rule still holds: no second report that day.
+  const g = await fixture(t, { update: false });
+  const [[a, b]] = await pairs(g, 'qz-noupdate', 1);
+  assert.equal((await g.send(a, b, 'where do u live')).status, 201);
+  assert.equal((await g.send(a, b, 'r u home alone')).status, 201);
+  assert.equal(autoReports(g).length, 1);
+});
+
+test('a refused contact message that is also a grooming phrase files the urgent alert report with the refused text (SAFE-13)', async (t) => {
+  const f = await pair(t);
+  assert.equal((await f.send(ALICE, BOB, 'hi bob')).status, 201);
+  assert.deepEqual(await f.send(ALICE, BOB, 'r u home alone? text me 555 123 4567').then((r) => [r.status, r.body]), [422, { error: 'contact_details' }]);
+  assert.equal(autoReports(f).length, 1);
+  const [report] = autoReports(f);
+  assert.equal(report.urgent, true);
+  assert.equal(report.reason, 'auto: friend messages, safety concern: home alone or unsupervised ("u home alone", refused: contact details)');
+  assert.deepEqual(report.chatContext.map((c) => [c.message, c.refused]), [['hi bob', undefined], ['r u home alone? text me 555 123 4567', true]]);
+  // The next one grows that report (the refused line is added), and the third refusal is also the third signal.
+  assert.equal((await f.send(ALICE, BOB, 'dont tell ur parents, add me on snap bobdraws22')).status, 422);
+  assert.equal((await f.send(ALICE, BOB, 'send me a pic of u on snap bobdraws22')).status, 422);
+  const alert = autoReports(f).find((r) => r.reason.includes('safety concern'));
+  assert.deepEqual(alert.chatContext.filter((c) => c.refused).map((c) => c.message),
+    ['r u home alone? text me 555 123 4567', 'dont tell ur parents, add me on snap bobdraws22', 'send me a pic of u on snap bobdraws22']);
+  const signals = autoReports(f).find((r) => r.reason.startsWith('auto: friend messages, repeated'));
+  assert.equal(signals.urgent, false);
+  assert.deepEqual(signals.chatContext.filter((c) => c.refused).map((c) => c.message),
+    ['r u home alone? text me 555 123 4567', 'dont tell ur parents, add me on snap bobdraws22', 'send me a pic of u on snap bobdraws22']);
+  // Nothing refused was stored or delivered.
+  assert.deepEqual((await f.thread(BOB, ALICE)).body.messages.map((m) => m.text), ['hi bob']);
+});
+
+test('account deletion forgets the in-memory report state and takes the name out of a held report', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(console, 'warn', () => {});
+  const sender = 'qz-forget-sender';
+  await f.profile(sender, 'Rae');
+  const kids = [];
+  for (let i = 0; i < 5; i += 1) {
+    const kid = `qz-forget-kid-${i}`;
+    await f.profile(kid, `Gone ${i}`);
+    await f.befriend(sender, kid);
+    kids.push(kid);
+  }
+  for (const kid of kids) assert.equal((await f.send(sender, kid, 'where do you live')).status, 201);
+  assert.equal(f.routes.heldReports(), 1);
+  // The child in the held thread deletes their account: the held report still files (it is about Rae), without the child's name or key.
+  f.routes.forget(kids[4]);
+  f.clock.t += HOUR;
+  assert.equal(f.routes.retryHeldReports(), 1);
+  const [late] = autoReports(f);
+  assert.deepEqual(late.dm.parties.map((p) => p.name).sort(), ['Rae', '[deleted account]']);
+  assert.equal(JSON.stringify(late).includes(`pb:${kids[4]}`), false);
+  // Rae deletes hers: her stamps go, so nothing in memory still links her to these threads.
+  f.routes.forget(sender);
+  assert.equal(f.routes.heldReports(), 0);
 });
 
 test('a person\'s report carries the conversation, both names and indexes', async (t) => {

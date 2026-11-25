@@ -332,23 +332,167 @@ export function createMessages(dataDir, { now = Date.now, maxThreads = LIMITS.ma
 // ---- Routes ------------------------------------------------------------------
 
 const DAY = 86_400_000;
+const HOUR = 3_600_000;
 const DELETED = '[deleted account]';
-// `${kind}:${key}:${pid}` -> when that sender last caused that kind of automatic
-// report in that thread. A plain map, not a limiter, so a report the site-wide
-// cap refused is filed on the thread's next flagged message instead of being lost.
-const lastAuto = new Map();
-// Site-wide automatic reports an hour, one budget per kind, so ordinary flagged talk can never use up
-// the room for a blocked word or an alert phrase. A blocked message is never stored, so its report is
-// the only record and its budget is the largest; an alert message is stored, so a refused alert report
-// is filed on the thread's next flagged message.
-export const AUTO_REPORT_CAPS = Object.freeze({ blocked: 60, alert: 30, signals: 20 });
+// New automatic reports an hour, one budget per kind and two scopes. Each sender account has its own, so one
+// person's many accounts cannot use up the room a real report needs; the site-wide one is a valve that keeps a
+// flood from pushing people's own reports out of the moderators' queue. The kinds are separate, so ordinary
+// flagged talk ("signals") never touches the room for a blocked word or an alert phrase. Adding lines to a report
+// that is still open spends nothing. A report a budget holds back is not lost: it waits, with any refused
+// message, and the thread's next message of any kind or the retry every few minutes files it.
+export const AUTO_REPORT_CAPS = Object.freeze({
+  blocked: Object.freeze({ sender: 4, site: 90 }),
+  alert: Object.freeze({ sender: 4, site: 60 }),
+  signals: Object.freeze({ sender: 4, site: 20 }),
+});
+export const HELD_REPORT_RETRY_MS = 5 * 60_000;
+const MAX_TRACKED = 5000; // per map: every stamp, held report and refused line here lives in memory only
+const FIRST_LINES = 20; // lines in an automatic report's first snapshot
+const MAX_LINES = 100; // lines an open automatic report can grow to
+const REFUSED_KEPT = 3; // a sender's last refused messages in a thread, shown in the signals report
+
+const reasonOf = (kind, parts) => (kind === 'blocked' ? `blocked words: ${parts.join(', ')}`
+  : kind === 'alert' ? `safety concern: ${parts.join('; ')}`
+    : `repeated contact or concern signals (latest: ${parts.at(-1)})`);
+const union = (a, b) => [...new Set([...a, ...b])];
+
+// The automatic reports of one registration. `ctx` is a resolved thread (see resolve() below): the sender, the
+// pair, both names and the stored conversation. Refused messages are never stored or delivered; the moderator's
+// copy of a report is the only place they are kept, and the lines held here wait for that copy in memory.
+function createAutoReports({ now, fileReport, updateReport, warn }) {
+  const last = new Map(); // `${kind}:${key}:${pid}` -> { ts, id, parts }: the report that sender last caused of that kind there
+  const held = new Map(); // same key -> { ctx, kind, parts, urgent, lines }: a report a budget held back
+  const refused = new Map(); // `${key}:${pid}` -> [{ text, ts }]: that sender's last refused messages in that thread
+  const spent = new Map(); // budget key -> report times inside the last hour
+  const keep = (map) => { if (map.size > MAX_TRACKED) map.delete(map.keys().next().value); };
+
+  function takeBudget(kind, pid) {
+    const t = now();
+    const caps = AUTO_REPORT_CAPS[kind];
+    const scopes = [[`${kind}:site`, caps.site, 'site'], [`${kind}:${pid}`, caps.sender, 'sender']];
+    const windows = scopes.map(([key]) => (spent.get(key) || []).filter((ts) => t - ts < HOUR));
+    const full = scopes.find(([, cap], i) => windows[i].length >= cap);
+    scopes.forEach(([key], i) => {
+      if (!full) windows[i].push(t);
+      if (windows[i].length) spent.set(key, windows[i]); else spent.delete(key);
+    });
+    if (spent.size > MAX_TRACKED) for (const [key, times] of spent) if (!times.some((ts) => t - ts < HOUR)) spent.delete(key);
+    if (full) warn(kind, full[2]);
+    return !full;
+  }
+  const refusedLine = (ctx, text, ts = now()) => ({ name: ctx.names[ctx.mine], message: text, ts, by: ctx.mine, refused: true });
+  // The stored conversation and the extra (refused) lines, in time order, the newest `limit`.
+  const snapshot = (ctx, extra, limit = FIRST_LINES) => [...ctx.contextLines(limit), ...extra].sort((a, b) => a.ts - b.ts).slice(-limit).map((line) => ({ ...line }));
+
+  function file(ctx, kind, parts, urgent, lines) {
+    const id = `${kind}:${ctx.key}:${ctx.pid}`;
+    if (!takeBudget(kind, ctx.pid)) {
+      held.delete(id);
+      held.set(id, { ctx, kind, parts, urgent, lines: lines.slice(-MAX_LINES) });
+      if (held.size > MAX_TRACKED) {
+        held.delete(held.keys().next().value);
+        console.error('[messages] too many held automatic reports: the oldest was dropped');
+      }
+      return 'held';
+    }
+    try {
+      const report = fileReport({ kind: 'dm', source: 'auto', urgent, reporterName: 'auto-mod', reason: `auto: friend messages, ${reasonOf(kind, parts)}`,
+        chatContext: snapshot(ctx, lines), dm: { reporter: null, about: ctx.mine, parties: ctx.parties.map((party) => ({ ...party })) } });
+      last.set(id, { ts: now(), id: report?.id ?? null, kind, parts });
+      keep(last);
+      return 'filed';
+    } catch {
+      console.error('[messages] an automatic report could not be filed');
+      return 'failed';
+    }
+  }
+  // A later blocked word or alert from the same sender in the same thread the same day: the report that is still
+  // open grows (its newer lines and its reason), so the moderator's copy shows the escalation. A closed one is not
+  // reopened; the caller files a new report instead.
+  function extend(ctx, prev, parts, lines) {
+    if (!updateReport || !prev.id) return false;
+    const grown = union(prev.parts, parts);
+    const done = updateReport(prev.id, (report) => {
+      const context = Array.isArray(report.chatContext) ? report.chatContext : [];
+      const seen = new Set(context.map((c) => `${c.ts}|${c.by}|${c.message}`));
+      const after = context.at(-1)?.ts ?? 0;
+      const newer = snapshot(ctx, lines, MAX_LINES).filter((c) => c.ts >= after && !seen.has(`${c.ts}|${c.by}|${c.message}`));
+      report.chatContext = [...context, ...newer].slice(-MAX_LINES);
+      report.reason = `auto: friend messages, ${reasonOf(prev.kind, grown)}`.slice(0, 300);
+      report.updatedTs = now();
+    });
+    if (done) prev.parts = grown;
+    return Boolean(done);
+  }
+
+  return {
+    refusedLine,
+    // kind: 'blocked' | 'alert' | 'signals'; parts: the matched words (blocked), the alert classes (alert) or what
+    // the latest signal was (signals); lines: refused messages to show after the stored conversation.
+    report(ctx, kind, parts, urgent, lines = []) {
+      const id = `${kind}:${ctx.key}:${ctx.pid}`;
+      const pending = held.get(id);
+      if (pending) {
+        held.delete(id);
+        return file(ctx, kind, union(pending.parts, parts), urgent || pending.urgent, [...pending.lines, ...lines]);
+      }
+      const prev = last.get(id);
+      if (prev && now() - prev.ts < DAY) {
+        if (kind === 'signals' || !updateReport) return 'skipped'; // one signals report per sender, thread and day
+        if (extend(ctx, prev, parts, lines)) return 'updated';
+      }
+      return file(ctx, kind, parts, urgent, lines);
+    },
+    // A refused message, kept (in memory, at most three a sender and thread, for a day) for the signals report.
+    remember(ctx, text) {
+      const id = `${ctx.key}:${ctx.pid}`;
+      const t = now();
+      const list = [...(refused.get(id) || []).filter((r) => t - r.ts < DAY), { text, ts: t }].slice(-REFUSED_KEPT);
+      refused.delete(id);
+      refused.set(id, list);
+      keep(refused);
+    },
+    refusedLines(ctx) {
+      const t = now();
+      return (refused.get(`${ctx.key}:${ctx.pid}`) || []).filter((r) => t - r.ts < DAY).map((r) => refusedLine(ctx, r.text, r.ts));
+    },
+    // Held reports of one thread (its next message), or of every thread (the retry timer), oldest first.
+    retry(key = null) {
+      let filed = 0;
+      for (const [id, pending] of [...held]) {
+        if (key !== null && pending.ctx.key !== key) continue;
+        held.delete(id);
+        if (file(pending.ctx, pending.kind, pending.parts, pending.urgent, pending.lines) === 'filed') filed += 1;
+      }
+      return filed;
+    },
+    held: () => held.size,
+    // An account is being deleted: drop its stamps and refused lines, and take its name and key out of any held
+    // report (the report itself still files, like a filed report keeps its text: scrubMessageReports).
+    forget(profileId) {
+      const pid = String(profileId);
+      for (const map of [last, refused]) for (const id of [...map.keys()]) if (id.endsWith(`:${pid}`)) map.delete(id);
+      for (const id of [...spent.keys()]) if (id.endsWith(`:${pid}`)) spent.delete(id);
+      for (const pending of held.values()) {
+        const i = pending.ctx.order.indexOf(pid);
+        if (i < 0) continue;
+        pending.ctx.names[i] = DELETED;
+        pending.ctx.parties[i] = { key: null, name: DELETED };
+        for (const line of pending.lines) if (line.by === i) line.name = DELETED;
+      }
+    },
+  };
+}
 
 // Registered before the global 16 MB body parser, so non-GET routes mount their
 // own 4 KB one. Nothing here may call rateOk while registering: the limiter's
 // state is declared further down server.js. Every call below runs in a request
 // or a timer.
-export function registerMessages(app, { store, friends, configured, enabled, handles, identity, ip, isBlocked, rateOk, fileReport, maskMessage, expireReports, now = Date.now }) {
+export function registerMessages(app, { store, friends, configured, enabled, handles, identity, ip, isBlocked, rateOk, fileReport, updateReport = null, maskMessage, expireReports, now = Date.now }) {
   const handlesOn = Boolean(handles);
+  const reports = createAutoReports({ now, fileReport, updateReport, warn: (kind, scope) => {
+    if (rateOk(`msg-auto-warn:${kind}:${scope}`, 1, HOUR)) console.warn(`[messages] automatic report budget reached (${kind}, ${scope}); held reports are filed by the thread's next message or the retry`);
+  } });
   const json = express.json({ limit: '4kb' });
   const limits = { text: MESSAGE_MAX };
   const blocked = (id) => isBlocked(id);
@@ -400,28 +544,13 @@ export function registerMessages(app, { store, friends, configured, enabled, han
     const contextLines = (limit) => store.context(key, pair, limit).map((m) => ({
       name: names[m.from], message: m.kind === 'invite' ? '(invited to draw)' : m.text, ts: m.ts, by: m.from, ...(m.flags.length ? { flags: m.flags } : {}),
     }));
-    // kind: 'blocked' | 'alert' | 'signals'. One per sender, thread and kind a day; AUTO_REPORT_CAPS[kind] an hour site-wide.
-    // `refused` is the cleaned text of a message the filter refused: it is never stored or delivered, so it rides
-    // in the report as the last line (marked refused, after up to 19 stored ones) for the moderator to judge.
-    function autoReport(kind, why, urgent, refused = '') {
-      const id = `${kind}:${key}:${pid}`;
-      const last = lastAuto.get(id);
-      if (last !== undefined && now() - last < DAY) return;
-      if (!rateOk(`msg-auto:${kind}`, AUTO_REPORT_CAPS[kind], 3_600_000)) { // this kind's site-wide cap; the thread's daily stamp is NOT spent
-        if (rateOk(`msg-auto-warn:${kind}`, 1, 3_600_000)) console.warn(`[messages] automatic report cap reached (${kind}); flagged conversations are waiting`);
-        return;
-      }
-      if (lastAuto.size >= 5000) lastAuto.clear();
-      try {
-        const chatContext = refused ? [...contextLines(19), { name: names[mine], message: refused, ts: now(), by: mine, refused: true }] : contextLines(20);
-        fileReport({ kind: 'dm', source: 'auto', urgent, reporterName: 'auto-mod', reason: `auto: friend messages, ${why}`,
-          chatContext, dm: { reporter: null, about: mine, parties } });
-        lastAuto.set(id, now());
-      } catch { console.error('[messages] an automatic report could not be filed'); }
-    }
-    // The third signal from one sender in one thread within a day files a report.
-    const softSignal = (what) => { if (!rateOk(`msg-soft:${pid}:${key}`, 2, DAY)) autoReport('signals', `repeated contact or concern signals (latest: ${what})`, false); };
-    return { pid, address, me, friend, key, pair, mine, parties, contextLines, autoReport, softSignal };
+    const ctx = { pid, key, mine, order, names, parties, contextLines };
+    // The third signal from one sender in one thread within a day files a report; it shows the refused ones too.
+    const softSignal = (what, refusedText = '') => {
+      if (refusedText) reports.remember(ctx, refusedText);
+      if (!rateOk(`msg-soft:${pid}:${key}`, 2, DAY)) reports.report(ctx, 'signals', [what], false, reports.refusedLines(ctx));
+    };
+    return { pid, address, me, friend, key, pair, mine, parties, contextLines, ctx, softSignal };
   }
   function canWrite(ctx) {
     if (ctx.me.messagesOff) throw new MessageError(403, 'messages_off');
@@ -470,27 +599,39 @@ export function registerMessages(app, { store, friends, configured, enabled, han
     if (!rateOk(`msg-send:${ctx.pid}`, 20, 60_000) || !rateOk(`msg-send-h:${ctx.pid}`, 300, 3_600_000)) {
       return res.status(429).json({ error: 'slow_down' });
     }
-    const verdict = gateMessage(req.body?.text, { maskMessage });
-    if (!verdict.ok) {
-      if (verdict.error === 'language') {
-        // Not stored or delivered. The report shows the conversation before it and the whole refused message,
-        // so the moderator judges the sentence and not only the matched words; the reason names the words.
-        if (verdict.report) ctx.autoReport('blocked', `blocked words: ${verdict.terms.join(', ')}`, true, cleanMessage(req.body?.text));
-        return res.status(422).json({ error: 'language' });
+    // A report a budget held back for this thread is filed by its next message of any kind, after that message.
+    try {
+      const verdict = gateMessage(req.body?.text, { maskMessage });
+      // Each alert class and the words that matched it, so the moderator's queue says which ("self-harm (the sender may
+      // be at risk)" reads differently from "home alone or unsupervised").
+      const concern = (refusedAs = '') => (verdict.concern || []).map(({ label, text }) => `${label} ("${text}"${refusedAs})`);
+      if (!verdict.ok) {
+        const refusedText = cleanMessage(req.body?.text);
+        if (verdict.error === 'language') {
+          // Not stored or delivered. The report shows the conversation before it and the whole refused message,
+          // so the moderator judges the sentence and not only the matched words; the reason names the words.
+          if (verdict.report) reports.report(ctx.ctx, 'blocked', verdict.terms, true, [reports.refusedLine(ctx.ctx, refusedText)]);
+          return res.status(422).json({ error: 'language' });
+        }
+        if (verdict.error === 'contact_details') {
+          // A contact detail that is also a grooming phrase ("r u home alone? text me 555 123 4567") files the urgent
+          // alert report with the refused message as its last line; every refusal also counts as a signal.
+          if (verdict.alert) reports.report(ctx.ctx, 'alert', concern(', refused: contact details'), true, [reports.refusedLine(ctx.ctx, refusedText)]);
+          ctx.softSignal(`rejected ${verdict.rule}`, refusedText);
+          return res.status(422).json({ error: 'contact_details' });
+        }
+        return res.status(400).json({ error: verdict.error });
       }
-      if (verdict.error === 'contact_details') {
-        ctx.softSignal(`rejected ${verdict.rule}`);
-        return res.status(422).json({ error: 'contact_details' });
+      const clientId = typeof req.body?.clientId === 'string' && /^[a-f0-9]{16,32}$/.test(req.body.clientId) ? req.body.clientId : null;
+      const { message, duplicate } = store.append(ctx.key, ctx.pair, ctx.pid, { text: verdict.text, flags: verdict.flags, clientId });
+      if (!duplicate) {
+        if (verdict.alert) reports.report(ctx.ctx, 'alert', concern(), true);
+        else if (verdict.flags.length) ctx.softSignal(`flagged ${verdict.flags.join(' and ')}`);
       }
-      return res.status(400).json({ error: verdict.error });
+      res.status(duplicate ? 200 : 201).json({ message, masked: verdict.masked });
+    } finally {
+      try { reports.retry(ctx.key); } catch { /* the retry timer tries again */ }
     }
-    const clientId = typeof req.body?.clientId === 'string' && /^[a-f0-9]{16,32}$/.test(req.body.clientId) ? req.body.clientId : null;
-    const { message, duplicate } = store.append(ctx.key, ctx.pair, ctx.pid, { text: verdict.text, flags: verdict.flags, clientId });
-    if (!duplicate) {
-      if (verdict.alert) ctx.autoReport('alert', 'safety concern phrase', true);
-      else if (verdict.flags.length) ctx.softSignal(`flagged ${verdict.flags.join(' and ')}`);
-    }
-    res.status(duplicate ? 200 : 201).json({ message, masked: verdict.masked });
   }));
 
   app.post('/api/messages/:code/read', json, route((req, res) => {
@@ -507,6 +648,7 @@ export function registerMessages(app, { store, friends, configured, enabled, han
     canWrite(ctx);
     if (!rateOk(`msg-invite:${ctx.pid}:${ctx.key}`, 6, 3_600_000)) return res.status(429).json({ error: 'slow_down', roomCode: ctx.friend.roomCode });
     const { message } = store.append(ctx.key, ctx.pair, ctx.pid, { kind: 'invite' });
+    try { reports.retry(ctx.key); } catch { /* the retry timer tries again */ }
     res.status(201).json({ message, roomCode: ctx.friend.roomCode });
   }));
 
@@ -554,8 +696,11 @@ export function registerMessages(app, { store, friends, configured, enabled, han
       sweep();
       setInterval(sweep, DAY).unref?.();
     }, 60_000).unref?.();
+    // Held automatic reports, for threads that go quiet after one was held back.
+    setInterval(() => { try { reports.retry(); } catch { /* next time */ } }, HELD_REPORT_RETRY_MS).unref?.();
   }
-  return { sweep };
+  // `retryHeldReports` runs the retry now (tests), `heldReports` counts them, `forget` is part of account deletion.
+  return { sweep, retryHeldReports: () => reports.retry(), heldReports: () => reports.held(), forget: (profileId) => reports.forget(profileId) };
 }
 
 // Account deletion: take the account's name and key out of friend-message

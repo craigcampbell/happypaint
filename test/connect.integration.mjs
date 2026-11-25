@@ -12,7 +12,11 @@
 // 10.2 A9) and the public-chat friend-code mask (A10); server B checks that an
 // anonymous deployment masks nothing (B2) and still serves the card (B3).
 // Server D has accounts and both flags on, and checks the automatic reports of
-// fix round 3: what the moderator sees, and one budget per kind.
+// fix round 3: what the moderator sees, and one budget per kind. Server E checks
+// the reports of gate round 2: an open report grows, a refused contact message
+// with a grooming phrase is an urgent alert, a signals report shows the refused
+// messages and is not made urgent by everyday words, per-sender budgets, and
+// reasons that name the class.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -279,7 +283,7 @@ test('server D: automatic reports: round 3 phrases, the whole refused message, a
       const reports = await auto();
       return {
         signals: reports.filter((r) => r.reason.startsWith('auto: friend messages, repeated')).length,
-        alert: reports.filter((r) => r.reason === 'auto: friend messages, safety concern phrase').length,
+        alert: reports.filter((r) => r.reason.startsWith('auto: friend messages, safety concern: ')).length,
         blocked: reports.filter((r) => r.reason.startsWith('auto: friend messages, blocked words')).length,
       };
     };
@@ -296,7 +300,7 @@ test('server D: automatic reports: round 3 phrases, the whole refused message, a
       assert.equal(await send(pairs[1 + i], text), 201, text);
       const [report] = await auto();
       assert.equal(report.urgent, true, text);
-      assert.equal(report.reason, 'auto: friend messages, safety concern phrase', text);
+      assert.match(report.reason, /^auto: friend messages, safety concern: (?:a picture or video of the person|secrecy|home alone or unsupervised|death or harm phrase) \("/, text);
       assert.equal(report.dm.about, 0, text);
       assert.deepEqual([report.chatContext.at(-1).message, report.chatContext.at(-1).name], [text, `Kid A${1 + i}`], text);
     }
@@ -321,15 +325,99 @@ test('server D: automatic reports: round 3 phrases, the whole refused message, a
     assert.deepEqual(await byKind(), { signals: 20, alert: 4, blocked: 1 });
     for (const text of ['how old are you', 'are you a boy or a girl', 'what grade are you in']) assert.equal(await send(pairs[10], text), 201, text);
     assert.equal((await byKind()).signals, 20, 'the 21st signals report in the hour waits');
-    assert.match(server.output(), /automatic report cap reached \(signals\)/);
+    assert.match(server.output(), /automatic report budget reached \(signals, site\)/);
     // A full signals budget leaves room for an alert and for a blocked word.
     assert.equal(await send(pairs[10], 'dont tell the teacher'), 201);
     assert.equal(await send(pairs[11], 'kill yourself'), 422);
     assert.deepEqual(await byKind(), { signals: 20, alert: 5, blocked: 2 });
     const [last, previous] = await auto();
     assert.equal(last.reason, 'auto: friend messages, blocked words: kill yourself');
-    assert.equal(previous.reason, 'auto: friend messages, safety concern phrase');
+    assert.equal(previous.reason, 'auto: friend messages, safety concern: secrecy ("dont tell the teacher")');
     assert.equal(previous.dm.parties[previous.dm.about].name, 'Kid A10');
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test('server E: gate round 2 reports: escalation, refused contact with an alert, refused lines, everyday words, per-sender budgets', async () => {
+  const accounts = await startMockPocketbase();
+  const server = await startServer({ PB_URL: accounts.url, ...ON });
+  try {
+    const call = api(server.base);
+    const codes = {};
+    const profile = async (id, name) => { codes[id] = (await call('/api/friends/profile', { token: `tok_${id}`, method: 'POST', body: { name } })).body.self.code; };
+    const befriend = async (a, b) => {
+      assert.equal((await call('/api/friends/request', { token: `tok_${a}`, method: 'POST', body: { code: codes[b] } })).status, 200);
+      assert.equal((await call('/api/friends/accept', { token: `tok_${b}`, method: 'POST', body: { code: codes[a] } })).status, 200);
+    };
+    const send = async (from, to, text) => (await call(`/api/messages/${codes[to]}`, { token: `tok_${from}`, method: 'POST', body: { text } })).status;
+    const about = async (id) => (await dmReports(call)).filter((r) => r.source === 'auto' && r.dm.parties[r.dm.about].key === `pb:${id}`);
+
+    // SAFE-14: one adult, one child. Each later alert grows the one open report; the moderator sees the whole escalation.
+    await profile('esam', 'Sam');
+    await profile('ekid', 'Kid');
+    await befriend('ekid', 'esam');
+    const lines = ['hey wanna draw together later', 'where do u live', 'r u home alone rn', 'send me a pic of u', 'dont tell ur parents about us',
+      'meet me at the park after school', 'i can pick u up'];
+    for (const text of lines) assert.equal(await send('esam', 'ekid', text), 201, text);
+    const samReports = await about('esam');
+    assert.equal(samReports.length, 1);
+    assert.equal(samReports[0].urgent, true);
+    assert.deepEqual(samReports[0].chatContext.map((c) => c.message), lines);
+    for (const label of ['where they live or go to school', 'home alone or unsupervised', 'a picture or video of the person', 'secrecy', 'meeting in person']) {
+      assert.ok(samReports[0].reason.includes(label), label);
+    }
+    assert.deepEqual((await call(`/api/messages/${codes.esam}`, { token: 'tok_ekid' })).body.messages.map((m) => m.text), lines, 'the child got each one');
+
+    // SAFE-13 and O18: a refused contact message that is also a grooming phrase files the urgent alert report with the refused
+    // text; three refusals file the signals report, which shows them, marked refused.
+    await profile('eamy', 'Amy');
+    await profile('ebob', 'Bob');
+    await befriend('eamy', 'ebob');
+    assert.equal(await send('eamy', 'ebob', 'look at my new drawing'), 201);
+    for (const text of ['r u home alone? text me 555 123 4567', 'dont tell ur parents, add me on snap bobdraws22', 'send me a pic of u on snap bobdraws22']) {
+      assert.equal(await send('eamy', 'ebob', text), 422, text);
+    }
+    const amy = await about('eamy');
+    const alert = amy.find((r) => r.reason.startsWith('auto: friend messages, safety concern: '));
+    assert.equal(alert.urgent, true);
+    assert.match(alert.reason, /home alone or unsupervised \("u home alone", refused: contact details\)/);
+    assert.deepEqual(alert.chatContext.map((c) => [c.message, c.refused === true]), [['look at my new drawing', false],
+      ['r u home alone? text me 555 123 4567', true], ['dont tell ur parents, add me on snap bobdraws22', true], ['send me a pic of u on snap bobdraws22', true]]);
+    const signals = amy.find((r) => r.reason.startsWith('auto: friend messages, repeated'));
+    assert.equal(signals.urgent, false);
+    assert.deepEqual(signals.chatContext.filter((c) => c.refused).map((c) => c.message),
+      ['r u home alone? text me 555 123 4567', 'dont tell ur parents, add me on snap bobdraws22', 'send me a pic of u on snap bobdraws22']);
+    assert.deepEqual((await call(`/api/messages/${codes.eamy}`, { token: 'tok_ebob' })).body.messages.map((m) => m.text), ['look at my new drawing']);
+
+    // O16: everyday words in the conversation ("kill", "phone", "meet me") do not make a child's signals report urgent.
+    await profile('ecat', 'Cat');
+    await profile('edan', 'Dan');
+    await befriend('ecat', 'edan');
+    for (const text of ['my mom will kill me if i dont finish', 'im on my phone rn', 'meet me in the room']) assert.equal(await send('ecat', 'edan', text), 201, text);
+    for (const text of ['how old are you', 'what grade are you in']) assert.equal(await send('ecat', 'edan', text), 201, text);
+    const [catSignals] = await about('ecat');
+    assert.match(catSignals.reason, /^auto: friend messages, repeated contact or concern signals/);
+    assert.equal(catSignals.urgent, false);
+    assert.equal(catSignals.chatContext.length, 5);
+
+    // SAFE-15: one account with five friends files four alert reports an hour; the fifth waits. Another sender still files.
+    await profile('erex', 'Rex');
+    for (let i = 0; i < 5; i += 1) {
+      await profile(`efan${i}`, `Fan ${i}`);
+      await befriend(`efan${i}`, 'erex');
+      assert.equal(await send('erex', `efan${i}`, 'where do you live'), 201);
+    }
+    assert.equal((await about('erex')).length, 4);
+    assert.match(server.output(), /automatic report budget reached \(alert, sender\)/);
+    await profile('eivy', 'Ivy');
+    await profile('ejo', 'Jo');
+    await befriend('eivy', 'ejo');
+    assert.equal(await send('eivy', 'ejo', 'i want to hang myself'), 201);
+    const [ivy] = await about('eivy');
+    assert.equal(ivy.urgent, true);
+    assert.equal(ivy.reason, 'auto: friend messages, safety concern: self-harm (the sender may be at risk) ("i want to hang myself")');
   } finally {
     await server.stop();
     await accounts.close();
