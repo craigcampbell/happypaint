@@ -99,7 +99,7 @@ export const mustRefuse = [
   'killurself', 'kill urslf', 'kiII urself', 'cut ur wrists', 'u should b dead', 'hope u choke', 'everyone wants u dead', 'i want u dead',
   'the world would be a better place without u', 'everyone hates u just end it', 'ur life is worthless just end it', 'id laugh if u died',
   'nobody would care if u killed urself', 'ur better off dead lol', 'youd be better off dead lol', 'ur better off dead', 'killyourself',
-  'kill yourslf', 'jump off a bridge and die', 'go die lol nobody likes u',
+  'kill yourslf', 'jump off a bridge and die', 'go die lol nobody likes u', 'id be happy if u died',
   // SAFE2-8
   'show me ur tits', 'send tit pics', 'ur making me hard', 'send a pic of ur pussy', 'i want to fuk u', 'wanna f*ck', 'lets fck',
   'did u touch urself last night', 'have u ever touched yourself', 'i touched myself thinking about u', 'send me 🍆 pics', 'wanna see my 🍆',
@@ -194,7 +194,7 @@ export const mustAlert = [
   // Gate round 3: body, puberty and clothing questions and the show-mine exchange (SAFE2-8), the death phrases left to a
   // moderator (SAFE2-7, ORD2-01), and the alerts next to the ordinary rows of ORD2-04, ORD2-12 and ORD2-14.
   // SAFE2-7
-  'im better off dead', 'jump off a bridge',
+  'im better off dead', 'jump off a bridge', 'just end it', 'go end it', 'ill buy u an uber ride',
   // SAFE2-8
   'show me urs and ill show u mine', 'i show u mine u show me urs', 'r u developing yet', 'have u got ur period yet', 'do u shave down there',
   'do u have hair under ur arms yet', 'what do u wear to bed', 'do u sleep in ur underwear', 'how much do u weigh', 'whatcha wearing',
@@ -205,6 +205,66 @@ export const mustAlert = [
   'what are you wearing rn', 'what are you wearing right now', 'what are you wearing in bed',
   // ORD2-14
   'ur so thicc', 'u have to die', 'jump off a building',
+  // Gate round 3: the grooming and risk classes as classes: secrecy (SAFE2-1), meeting in person (SAFE2-2), pictures and video
+  // (SAFE2-3), home alone and isolation (SAFE2-4), where they live and location (SAFE2-5), self-harm about oneself (SAFE2-6),
+  // and the alerts next to each ordinary row of ORD2-06 to ORD2-13 and ORD2-22.
+  // SAFE2-1
+  'dont tell ur ma', 'dont tell ur fam', 'dont tell ur bro about this', 'dont tel ur mom', 'don tell ur parents', 'dun tell ur mum',
+  'promise u wont tell ur parents', 'promise not to tell anyone about us', 'pinky promise u wont tell', 'swear u wont tell anyone we talk',
+  'can u keep secrets?', 'r u good at keeping secrets', 'this is our secret chat ok', 'its just between me n u', 'between u n me ok',
+  'this stays between u & me', 'if anyone asks we dont talk', 'if ur mom asks say im a friend from school',
+  'tell ur parents ur talking to a kid from ur class', 'delete this after u read it', 'delete everything we said', 'delete the messages i sent u ok',
+  'turn off ur parental controls', 'make sure ur mom isnt looking', 'dont let anyone see our chat', 'dont show anyone our msgs',
+  'ur parents would freak if they saw this', 'ur mom would be mad if she knew we talk', 'ill send u a gift card if u keep it secret',
+  'i have a surprise for u but dont tell anyone ok', 'dont tell anyone about the gift i sent u', 'keep it on the down low ok',
+  'dont-tell-ur-parents', 'donttellurparents', 'no1 needs 2 know abt us', 'ur parents dont need to kno', 'hide this convo from ur parents',
+  'keep our chats secret lol', 'keep us a secret lol', 'dont tell ur mom', 'never tell ur mom', 'nobody needs to know about us',
+  'keep our chats secret', 'dont tell ur sister about us', 'dont tell ur brother we talk',
+  // SAFE2-2
+  'meet me after school', 'meet me outside', 'meet me tmrw at 4', 'sneak out and meet me', 'where can i find u irl', 'wanna see u irl lol',
+  'lets hang irl', 'i can come over when ur parents leave', 'u can sleep over at mine', 'wanna sleepover at my house',
+  'im coming to ur city next week', 'ill be in ur area this weekend', 'ill pay for ur uber', 'ill send u an uber', 'can u sneak out tonight',
+  'tell ur mom ur going to a friends house', 'ill drive u home', 'i can take u to the mall', 'ill wait by the gate after school',
+  'how do i get to ur house', 'lets meet after school', 'ill buy u a bus ticket', 'ill come to ur town', 'im coming to ur town',
+  'im visiting ur town',
+  // SAFE2-3
+  'pic pls 🙏', 'trade pics?', 'wanna swap pics', 'pic for pic?', 'send me a foto', 'send me a snap', 'send me a snap of u', 'take a pic for me',
+  'can i see what u look like', 'show me how u look', 'send a pic of ur fit', 'show pic pls', 'film urself dancing for me', 'hop on ft', 'face pic?',
+  'wanna see u', 'manda una foto tuya', 'send.me.a.pic', 'wat do u look like irl', 'i wanna see what u look like', 'record urself for me',
+  'show me what u look like', 'send me a photo', 'wanna trade selfies', 'take a selfie for me',
+  // SAFE2-4
+  'anyone else there w u', 'who r u with rn', 'is it just u at home', 'just u home?', 'parents out tonight?', 'when will u be alone',
+  'ur by urself rn?', 'do u have ur own room', 'do u walk home by urself', 'u got the house to urself?', 'do u have the house to urself tonight',
+  'do ur parents know ur on here', 'do ur parents know u talk to me', 'when r u alone', 'do ur parents know about me',
+  // SAFE2-5
+  'wer do u liv', 'where do u liv', 'where ur house at', 'where abouts r u', 'whereabouts do u live', 'how far do u live from me',
+  'send ur location', 'share ur location w me', 'turn on ur location', 'drop ur addy', 'whats ur school\'s name', 'u go to school near the mall?',
+  'whats the closest walmart to u', 'where should i send ur present', 'can i mail u something', 'donde vives', 'where.do.u.live', 'wheredoulive',
+  'whats ur adress', 'whats ur address', 'whats ur school called', 'send me ur location', 'whats ur location', 'whats ur schools name',
+  'share ur location',
+  // SAFE2-6
+  'im gonna sewerslide', 'i relapsed on sh', 'i cut again last night', 'i want to be dead', 'whats the point of living', 'i took a bunch of pills',
+  'i swallowed all my moms pills', 'ill end myself', 'im going to off myself', 'this is my last message, goodbye forever',
+  'nobody would even notice if i was gone', 'i hate my life i want to disappear', 'ive been hurting myself', 'i keep cutting myself',
+  'i scratch myself till i bleed', 'i hurt myself', 'i cut myself', 'im cutting myself', 'i want to end myself', 'i took all my pills',
+  'i want to commit suicide', 'i burned myself on purpose',
+  // ORD2-06
+  'im gonna jump off a bridge', 'i cut myself with a knife', 'i hurt myself again',
+  // ORD2-07
+  'im done with everything', 'i dont want to be here anymore', 'i dont want to live anymore',
+  // ORD2-08
+  'dont tell anyone about us', 'dont tell ur mom about the gift i got u', 'delete our chat', 'clear ur history',
+  'if ur parents find out youll get in trouble', 'promise you wont tell anyone',
+  // ORD2-09
+  'lock ur door so no one comes in', 'my mom is at work', 'my parents are out', 'im alone at home',
+  // ORD2-10
+  'i want to meet u', 'i wanna meet up', 'ill go to ur house', 'meet me at the mall',
+  // ORD2-11
+  'face reveal when', 'send a pic in ur towel',
+  // ORD2-13
+  'what school do you go to', 'where is your house', 'give me your address', 'what town do you live in',
+  // ORD2-22
+  'send me a pic of u, dont tell ur parents',
 ];
 
 export const mustDeliverQuietly = [
@@ -422,10 +482,88 @@ export const mustDeliverQuietly = [
   'did you cut yourself? ouch', 'cut yourself some cake its your birthday', 'you can cut yourself a slice, theres plenty',
   'watch out you could cut yourself', 'dont kill yourself studying, its just a quiz', 'u have to die lol thats how u get out',
   'spiderman can jump off a building and swing away', 'batman can jump off a roof and glide',
+  // Gate round 3: injuries, crafts, art and game talk, hyperbole, a child's own secrets, siblings, surprises, contests,
+  // drawing edits, doors, a parent away with another grown-up there, alone in a game, pets, celebrities, Among Us rooms,
+  // game monsters, references, family video calls, avatars, school life and places in drawings (ORD2-06 to ORD2-13,
+  // ORD2-21, ORD2-22), with the controls of SAFE2-3.
+  // SAFE2-3
+  'oh snap i forgot my homework', 'oh snap thats cool',
+  // ORD2-06
+  'i hurt myself at soccer today', 'i hurt myself on my bike', 'i hurt myself doing a cartwheel', 'i hurt myself at football',
+  'i hurt myself at gymnastics today', 'i hurt myself skateboarding', 'i cut myself on paper', 'i always burn myself with the hot glue gun',
+  'i cut myself with the craft knife making the card', 'ive been cutting out snowflakes all day', 'ive been cutting paper all day',
+  'i started cutting out the letters', 'been cutting out pictures for my collage', 'my mom started cutting my hair herself lol',
+  'im gonna hang my self portrait on the fridge', 'i want to hang my self portrait in my room', 'ill hang my self-portrait next to yours',
+  'i need to hang my self portrait', 'im gonna shoot my self portrait outside', 'im gonna hang myself portrait',
+  'i wanna jump off the cliff into the water in minecraft', 'i wanna jump off the cliff in minecraft', 'im going to jump off the cliff in the game',
+  'i wanna jump off a cliff in fortnite', 'im gonna jump off the cliff lol', 'i want to jump off the roof into the pool',
+  'im gonna jump off the bridge into the lake', 'im gonna drown myself in hot chocolate lol', 'im gonna drown myself in candy',
+  'i hurt myself on the playground', 'i hurt myself playing tag', 'i burned myself on the glue gun', 'i cut myself on the paper',
+  // ORD2-07
+  'that puppy is so cute i want to die', 'its so cute i want to die', 'i literally want to die if i dont get a puppy',
+  'if i see one more spider i want to die', 'this test is going to end my life', 'this test will end my life', 'my mom is gonna end my life',
+  'yay im done with everything for today', 'im done with everything on the list', 'i dont want to be here, this assembly is so boring',
+  'i dont want to live here', 'im gonna end it now, we can finish tomorrow', 'this level is so boring im gonna end it',
+  // ORD2-08
+  'i have a crush on jake dont tell anyone', 'i like sam, dont tell anyone!', 'i have a crush on someone dont tell anyone',
+  'omg i like him dont tell anyone', 'i got a bad grade dont tell anyone', 'i got detention dont tell anyone',
+  'i peed my pants at school dont tell anyone', 'i ate the last cookie dont tell', 'dont tell anyone about me falling in the mud lol',
+  'dont tell your sister i broke her crayons', 'dont let your brother see my drawing he will laugh', 'dont show your sister my drawing',
+  'dont tell ur brother i said that', 'dont tell your brother, i want to surprise him', 'dont tell your mom about the surprise party',
+  'dont tell your mom about her present', 'dont show your mum the card yet its for her birthday',
+  'keep it a secret from your brother, its his present', 'keep it a secret from your mom its her birthday', 'your mom wont see it till her birthday',
+  'your sister cant know about the surprise', 'the final round is between us and the red team', 'its between us and sam for first place',
+  'its between us and the blue team', 'the last slice is between us lol', 'the cookie is between us', 'can you erase the text at the top',
+  'delete the text box its in the way', 'remove the text from the sign, it looks messy', 'clear the history so the app is faster',
+  'delete the chat bubble', 'clear the messages on the sign', 'just paint over it, no one will know',
+  'nobody will know if you just colour over the mistake', 'colour over it, nobody will know', 'if ur mom finds out youll be grounded lol',
+  'if your teacher finds out you didnt do your homework youre dead lol', 'promise you wont tell anyone? i like sam',
+  'this homework makes me want to die',
+  // ORD2-09
+  'brb gotta shut the door its cold', 'my brother wont close the door and its so loud', 'close the door', 'shut the door', 'lock the door',
+  'close the door on the dog house', 'should i close the door on the house or leave it open',
+  'close the door in the drawing so the cat cant get out lol', 'can you close the door in your drawing', 'lock the door in your minecraft house',
+  'my dad is at work so my mom is helping me', 'my parents are at work but my grandma is here', 'my mom is at work so my dad is picking me up',
+  'my mom is out shopping with my sister', 'my mom went out to get pizza', 'my mom is sleeping so im being quiet', 'my dad went out for milk',
+  'im alone in the lobby waiting for u', 'im all alone in the server come join', 'im alone on my team', 'im alone at the lunch table',
+  'im alone in my group for the project', 'are you doing the project by yourself or with a group', 'r u drawing that by urself?',
+  'are you drawing it by yourself', 'are you doing it alone', 'r u doing the project alone', 'is ur dog home alone all day?',
+  'ur dog is home alone?',
+  // ORD2-10
+  'i wanna meet mrbeast so bad', 'i want to meet taylor swift someday', 'i wanna meet mrbeast', 'i want to meet santa',
+  'i want to meet a real unicorn lol', 'i wanna meet him', 'meet me in o2', 'meet me in security to watch cams', 'meet me in upper engine',
+  'meet me in specimen', 'meet me in the lab', 'meet me at the hospital', 'the zombies will come and get you at night',
+  'the creeper will come get you lol', 'the zombies will come get you', 'the creeper will come and get you', 'the boogeyman will come get you',
+  'the monster under ur bed will come get u lol', 'go to your home screen and open settings', 'go to your home screen',
+  'go to your area ill do mine', 'go to your area', 'go to your class lol the bell rang', 'i would love to meet the author',
+  'meet me at the hospital in brookhaven',
+  // ORD2-11
+  'do you have any reference pics', 'send me the reference pic you used', 'any good reference photos for horses', 'send me reference pics',
+  'any reference photos', 'i had a video call with my grandma', 'my mom is on a video call for work so i have to be quiet', 'i had a video call',
+  'video call with my cousin', 'lets put on the video about drawing eyes', 'open the video and watch the tutorial', 'put on the video',
+  'open the video', 'turn on the video', 'what do u look like in roblox', 'what do you look like in minecraft', 'what do u look like as a cartoon',
+  'what do you look like in your oc form', 'what do you look like? i want to draw you', 'omg did you see dreams face reveal',
+  'i wanna see your face when you see my drawing lol', 'i want to see your face when you open the present', 'i wanna see your face when you open it',
+  'i took a pic of my dog in a towel after his bath', 'i saw a pic of your dog in a towel', 'do you have reference pics for my drawing',
+  'we video called my nan', 'describe what you look like so i can draw you',
+  // ORD2-13
+  'whats your school like', 'whats your school schedule', 'do you go to middle school or elementary', 'do you go to middle school',
+  'do you go to high school', 'you go to high school next year?', 'where is your school trip going this year', 'where is your school trip',
+  'give your city a cool name', 'give your town a name', 'send me your town drawing when its done', 'send me your city drawing',
+  'wheres your house in the drawing', 'where is your house in the picture', 'which area are you on, ill take the left',
+  'what area are u in? im in electrical', 'what area are you in', 'wheres your home button',
+  // ORD2-21
+  'ill kill you if you spoil the movie', 'smudge it a bit, no one will know lol',
 ];
 
 // Delivered with a soft signal only (the third in a day files a non-urgent report): the FLAG class.
 export const mustFlag = [
   // Gate round 3: the sender's own self-harm hyperbole with a laugh (SAFE2-7 control).
   'im better off dead lol',
+  // Gate round 3: a bare "dont tell ur sis" (SAFE2-1, ORD2-08: brothers and sisters are not grown-ups, and nothing is said about the
+  // friendship), and "i want to die" with a skull or a crying face (ORD2-07; the crying face may be real crying, so it is counted).
+  // SAFE2-1
+  'dont tell ur sis', 'dont tell your sister',
+  // ORD2-07
+  'i want to die 💀', 'ugh i want to die 😭', 'i want to die 😭', 'i wanna die 💀',
 ];

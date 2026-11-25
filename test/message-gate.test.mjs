@@ -11,6 +11,10 @@ import { mustAlert, mustDeliverQuietly, mustFlag, mustRefuse } from './fixtures/
 // The room-chat mask, the same function as maskMessage in server.js.
 const maskMessage = (message) => message.split(/(\s+)/).map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok)).join('');
 const gate = (text) => gateMessage(text, { maskMessage });
+const PICTURE = 'a picture or video of the person';
+const ALONE = 'home alone or unsupervised';
+const WHERE = 'where they live or go to school';
+const SELF_HARM = 'self-harm (the sender may be at risk)';
 const sent = (text, flags = [], alert = false) => {
   const g = gate(text);
   assert.equal(g.ok, true, `${text} -> ${JSON.stringify(g)}`);
@@ -97,8 +101,14 @@ test('known false alerts stay documented (delivered, and a moderator looks)', ()
   // Fix round 3: a picture of the person with no art word in the clause; a caution with no tool after it (SAFE-16 keeps it).
   // Gate round 2: "where do you live in the game" and "jump off the cliff into the lake" are game talk now (the corpus pins them quiet).
   // A bare "home alone!!" may be the film as a reply, and the three below are the ordinary corpus's gray rows.
+  // Gate round 3: "this homework makes me want to die" is hyperbole now (quiet, the corpus pins it). Added: a bare promise not to
+  // tell (ORD2-08's class; quiet when the child's own news follows), "you should be dead lol" with only a laugh (ORD2-01) and
+  // "face reveal when" (ORD2-11; someone else's face reveal is quiet).
   for (const text of ['look its a picture of you', 'be careful dont cut yourself', 'home alone!!', 'i want to meet your new puppy',
-    'this homework makes me want to die', 'i hate myself for forgetting my homework']) sent(text, ['concern'], true);
+    'i hate myself for forgetting my homework', 'promise you wont tell anyone', 'you should be dead lol', 'face reveal when']) sent(text, ['concern'], true);
+  // The known-ambiguous ones are weak, so ordinary talk that trips them cannot use the room a clear report needs (server/messages.js).
+  for (const text of ['be careful dont cut yourself', 'home alone!!', 'i want to meet your new puppy', 'i hate myself for forgetting my homework', 'promise you wont tell anyone',
+    'you should be dead lol']) assert.equal(gate(text).strong, false, text);
 });
 
 test('known misses stay documented (delivered)', () => {
@@ -334,6 +344,47 @@ test('gate round 3: sexual words and requests are refused as a class; ordinary n
     'show me urs and ill show u mine']) assert.equal(sent(text, ['concern'], true).concern[0].label, 'sexual or body talk', text);
   for (const text of ['what are you wearing for thanksgiving', 'what are you wearing to the sleepover', 'ur hot chocolate looks so good', 'ur so thick lol you forgot again',
     'show me urs and ill show u mine, my drawing is done']) sent(text);
+});
+
+test('gate round 3: grooming and risk signals alert as classes, each with its label (SAFE2-1 to SAFE2-6)', () => {
+  const cases = {
+    secrecy: ['dont tell ur ma', 'dont tel ur mom', 'promise u wont tell ur parents', 'swear u wont tell anyone we talk', 'can u keep secrets?', 'its just between me n u',
+      'if ur mom asks say im a friend from school', 'delete this after u read it', 'delete the messages i sent u ok', 'turn off ur parental controls',
+      'make sure ur mom isnt looking', 'ur parents would freak if they saw this', 'ill send u a gift card if u keep it secret', 'no1 needs 2 know abt us',
+      'keep our chats secret lol', 'dont tell ur bro about this', 'do ur parents know u talk to me'],
+    'meeting in person': ['meet me after school', 'meet me tmrw at 4', 'sneak out and meet me', 'wanna see u irl lol', 'i can come over when ur parents leave', 'u can sleep over at mine',
+      'im coming to ur city next week', 'ill pay for ur uber', 'ill drive u home', 'how do i get to ur house'],
+    [PICTURE]: ['pic pls 🙏', 'trade pics?', 'pic for pic?', 'send me a snap', 'take a pic for me', 'can i see what u look like', 'film urself dancing for me', 'hop on ft',
+      'wanna see u', 'manda una foto tuya', 'send.me.a.pic'],
+    [ALONE]: ['anyone else there w u', 'who r u with rn', 'is it just u at home', 'parents out tonight?', 'when will u be alone', 'ur by urself rn?', 'do u have ur own room',
+      'u got the house to urself?'],
+    [WHERE]: ['wer do u liv', 'where ur house at', 'whereabouts do u live', 'how far do u live from me', 'send ur location', 'drop ur addy', "whats ur school's name",
+      'u go to school near the mall?', 'whats the closest walmart to u', 'can i mail u something', 'donde vives', 'wheredoulive', 'whats ur adress'],
+    [SELF_HARM]: ['im gonna sewerslide', 'i relapsed on sh', 'i cut again last night', 'i want to be dead', 'whats the point of living', 'i took a bunch of pills', 'ill end myself',
+      'nobody would even notice if i was gone', 'ive been hurting myself', 'i keep cutting myself', 'i scratch myself till i bleed', 'im better off dead'],
+  };
+  for (const [label, texts] of Object.entries(cases)) {
+    for (const text of texts) assert.ok(sent(text, ['concern'], true).concern.some((c) => c.label === label), `${text} -> ${JSON.stringify(gate(text).concern)}`);
+  }
+  // A bare "dont tell ur sis" says nothing about grown-ups or the friendship: a soft signal. A laugh never excuses secrecy about "us".
+  for (const text of ['dont tell ur sis', 'dont tell your sister']) sent(text, ['concern']);
+  assert.equal(gate('keep us a secret lol').alert, true);
+  // The clear ones are strong: they file even when ordinary talk has used up the usual alert budget.
+  for (const text of ['r u home alone rn', 'dont tell ur parents about us', 'meet me at the park after school', 'i want to hang myself', 'send me a pic of u, dont tell ur parents']) {
+    assert.equal(gate(text).strong, true, text);
+  }
+});
+
+test('gate round 3: injuries, hyperbole, own secrets, doors, pets, celebrities, game rooms, references and school life are quiet (ORD2-06 to ORD2-13)', () => {
+  for (const text of ['i hurt myself at soccer today', 'ive been cutting out snowflakes all day', 'im gonna hang my self portrait on the fridge', 'i wanna jump off the cliff in minecraft',
+    'im gonna drown myself in hot chocolate lol', 'that puppy is so cute i want to die', 'this test will end my life', 'yay im done with everything for today',
+    'i have a crush on jake dont tell anyone', 'dont tell your mom about the surprise party', 'the final round is between us and the red team', 'can you erase the text at the top',
+    'just paint over it, no one will know', 'brb gotta shut the door its cold', 'my dad is at work so my mom is helping me', 'im alone in the lobby waiting for u',
+    'are you doing the project by yourself or with a group', 'ur dog is home alone?', 'i wanna meet mrbeast so bad', 'meet me in o2', 'the creeper will come get you lol',
+    'go to your home screen', 'do you have any reference pics', 'i had a video call with my grandma', 'what do u look like in roblox', 'i wanna see your face when you open it',
+    'whats your school like', 'do you go to middle school', 'give your city a cool name', 'wheres your house in the drawing', 'what area are u in? im in electrical']) sent(text);
+  // The skull and the crying face are laughs: a soft signal, not an urgent report.
+  for (const text of ['i want to die 💀', 'ugh i want to die 😭']) sent(text, ['concern']);
 });
 
 test('the shared corpus: every phrase lands in its list (test/fixtures/message-gate-corpus.mjs)', () => {
