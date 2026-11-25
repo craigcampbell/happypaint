@@ -34,7 +34,7 @@ import {
   snapshotActiveLayer,
 } from "./utils/layers";
 import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, createFillBudget, floodFill, normalizeFillOp } from "./utils/fill";
-import { drawShapeSymmetric, drawText } from "./utils/shapes";
+import { drawShapeSymmetric, drawText, isZeroLengthShape } from "./utils/shapes";
 import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
 import { drawSymmetryGuide } from "./utils/viewGuides";
 import { placeImport } from "./utils/importPlacement";
@@ -2245,6 +2245,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     const k = v.scale * dpr;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, width, height);
+    // A tap (no real drag yet) commits nothing, so nothing is shown.
+    if (isZeroLengthShape(start, end, v.scale, activePointerTypeRef.current)) {
+      return;
+    }
     ctx.setTransform(k * cos, k * sin, -k * sin, k * cos, v.tx * dpr, v.ty * dpr);
     // Only the part on the page will be committed, so only that part is shown.
     // In a symmetry room every copy shows, as pen-up will commit them.
@@ -4784,12 +4788,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         /* pointer already inactive (interrupted pen sequence), never strand the stroke */
       }
 
+      // A plain tap with Line, Rectangle or Ellipse: no pixels, no undo step,
+      // no op, and nothing for the replay, Drops or the streak to count.
+      let paintedNothing = false;
       if (shapeStartRef.current) {
         const tool = shapeToolRef.current;
         const start = shapeStartRef.current;
         const active = getActiveLayer();
-        if (start && active) {
-          const end = getPoint(event.nativeEvent);
+        const end = start && active ? getPoint(event.nativeEvent) : null;
+        if (end && isZeroLengthShape(start, end, viewRef.current.scale, activePointerTypeRef.current)) {
+          paintedNothing = true;
+        } else if (start && active) {
           pushHistory();
           // The room's symmetry travels in the op's opts (like a draw op's
           // settings), so peers, late joiners and every replay draw the copies.
@@ -4845,6 +4854,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       updateHistoryCounts();
       refreshActiveThumbnail();
       restorePenEraserOverride();
+      if (paintedNothing) {
+        return;
+      }
       // Stroke-batch end: mark the recorder dirty so a timed keyframe is taken.
       recordReplay(false);
       // Play-money reward: a finished stroke earns a Drop (throttled internally).

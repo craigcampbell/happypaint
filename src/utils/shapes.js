@@ -47,6 +47,23 @@ export function drawShape(context, tool, start, end, settings) {
   context.restore();
 }
 
+// A Line, Rectangle or Ellipse drag shorter than this many CSS px on screen
+// (a plain tap, a finger's wobble) is not a shape: it paints nothing, adds no
+// undo step and sends no op. A pen or mouse tap lands exactly where it went
+// down; a finger tap moves a pixel or three.
+export const SHAPE_TAP_SLOP_PX = 2;
+export const SHAPE_TAP_SLOP_TOUCH_PX = 6;
+
+// Is the drag from `start` to `end` (document px) a tap rather than a shape,
+// at view `scale` (CSS px per document px)?
+export function isZeroLengthShape(start, end, scale, pointerType) {
+  if (!start || !end) return true;
+  const dist = Math.hypot(end.x - start.x, end.y - start.y);
+  if (!Number.isFinite(dist)) return true;
+  const slop = pointerType === "touch" ? SHAPE_TAP_SLOP_TOUCH_PX : SHAPE_TAP_SLOP_PX;
+  return dist * (scale > 0 ? scale : 1) < slop;
+}
+
 // The affine map of one symmetry copy as canvas transform numbers
 // [a, b, c, d, e, f] (x' = a x + c y + e, y' = b x + d y + f), the same map
 // transformSymmetryPoint applies to a point: mirror across the page's vertical

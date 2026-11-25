@@ -1,12 +1,18 @@
-// Line, Rectangle and Ellipse in a symmetry room (bugfix spec step 13).
-// Pixels in a real browser:
+// Line, Rectangle and Ellipse in a symmetry room (bugfix spec step 13) and the
+// zero-length shape rule (step 14). Pixels in a real browser:
 // scripts/view-and-shapes-verify.mjs.
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createGrid, markOp, opBounds, PAINT, FREE, CELL, GRID_W } from "../server/botCanvas.js";
 import { contentOf } from "../src/utils/liveCrop.js";
-import { drawShapeSymmetric, symmetryCopyMatrix } from "../src/utils/shapes.js";
+import {
+  SHAPE_TAP_SLOP_PX,
+  SHAPE_TAP_SLOP_TOUCH_PX,
+  drawShapeSymmetric,
+  isZeroLengthShape,
+  symmetryCopyMatrix,
+} from "../src/utils/shapes.js";
 import { normalizeSymmetry, transformSymmetryPoint } from "../src/utils/symmetry.js";
 
 const W = 4000;
@@ -131,4 +137,19 @@ test("the live view frames every copy of a symmetric shape, turned corners inclu
   // A line is framed by its two ends.
   assert.deepEqual(contentOf([{ kind: "shape", tool: "line", start: { x: 100, y: 200 }, end: { x: 300, y: 400 }, opts: { size: 10, symmetry: "mirror" } }]),
     { x0: 95, y0: 195, x1: 3905, y1: 405 });
+});
+
+test("a tap is not a shape: under the slop on screen, mouse and pen tighter than a finger", () => {
+  const p = { x: 1000, y: 1000 };
+  assert.equal(isZeroLengthShape(p, p, 1.9, "mouse"), true);
+  assert.equal(isZeroLengthShape(p, { x: 1000.5, y: 1000 }, 1.9, "mouse"), true); // 0.95 CSS px
+  assert.equal(isZeroLengthShape(p, { x: 1000, y: 1002 }, 1.9, "mouse"), false); // 3.8 CSS px
+  assert.equal(isZeroLengthShape(p, { x: 1000, y: 1002 }, 1.9, "touch"), true);
+  assert.equal(isZeroLengthShape(p, { x: 1000, y: 1004 }, 1.9, "touch"), false); // 7.6 CSS px
+  // Zoomed far out a short screen drag spans many document px: still a tap.
+  assert.equal(isZeroLengthShape(p, { x: 1010, y: 1000 }, 0.1, "pen"), true);
+  assert.equal(isZeroLengthShape(p, { x: 1000, y: 1000 + 1 }, 8, "pen"), false);
+  assert.equal(isZeroLengthShape(null, p, 1, "mouse"), true);
+  assert.equal(isZeroLengthShape(p, { x: NaN, y: 0 }, 1, "mouse"), true);
+  assert.ok(SHAPE_TAP_SLOP_PX < SHAPE_TAP_SLOP_TOUCH_PX);
 });
