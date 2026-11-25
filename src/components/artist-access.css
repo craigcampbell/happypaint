@@ -220,4 +220,18 @@
   .aap-banner-actions {
     justify-content: center;
   }
+
+  /* Four handles stay one row at 375 px: the "Find the artist:" label is kept for screen readers only. */
+  .aap-banner-text .social-handles { gap: 0 8px; flex-wrap: nowrap; }
+  .aap-banner-text .social-handles .social-handles-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
 }
