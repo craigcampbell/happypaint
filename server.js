@@ -69,7 +69,7 @@ import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js'
 import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps, soloGuestDoor } from './server/roomBots.js';
 import { createSiteSettings } from './server/siteSettings.js';
 import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
-import { FILL_PAGES_PER_FRAME, FILL_RATE_SERVER, createFillBudget, fillPageWeight, fillReplayPlan, normalizeFillOp } from './src/utils/fill.js';
+import { FILL_RATE_SERVER, createFillBudget, fillBudgetVerdict, fillFrameCost, fillReplayPlan, normalizeFillOp } from './src/utils/fill.js';
 import { fillDependents, scanFills } from './server/fillDeps.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2265,6 +2265,28 @@ function collapseFrameLayers(room, frame, intoId) {
   return dropped;
 }
 
+// Whether collapsing `frame`'s layers onto its base layer would change a
+// fill: a fill floods whatever its own layer held at that moment, so a fill on
+// an upper layer would then meet the base layer's ink, and a base-layer fill
+// would meet the ink an upper layer had before it (layer_merge refuses the
+// same two cases for one pair of layers).
+function collapseMovesFill(room, frame) {
+  if (!Array.isArray(frame.layers) || frame.layers.length <= 1) return false;
+  const base = frame.layers[0].id;
+  let upperInkSeen = false;
+  for (const op of room.history) {
+    if (opFrameId(room, op) !== frame.id) continue;
+    const onLayer = op.layerId || base;
+    if (onLayer !== base) {
+      if (op.kind === 'fill') return true;
+      upperInkSeen = true;
+    } else if (op.kind === 'fill' && upperInkSeen) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sanitizeFrames(list, layerCap = MAX_ROOM_LAYERS, roomId = null) {
   if (!Array.isArray(list)) return null;
   const frames = list
@@ -2554,28 +2576,38 @@ function trimHistoryFront(room) {
   }
 }
 
-// Whether a new fill fits its frame's fill budget (FILL_PAGES_PER_FRAME pages
-// of fill boxes, recolours free) and whether it really is a recolour of the
-// fill before it on its layer, read exactly as every replay reads it
-// (fillReplayPlan over the frame's visible ops).
-function fillFitsFrame(room, fill, frameId) {
+// What a frame's fills cost a replay (src/utils/fill.js fillFrameCost), read
+// exactly as every replay reads them (fillReplayPlan over the frame's visible
+// ops: a recolour costs nothing). `extra` ops are added at the end first; the
+// answer says which of them a replay would skip as recolours.
+function frameFillCost(room, frameId, extra = []) {
   const ops = [];
   for (const op of room.history) {
     if (opFrameId(room, op) !== frameId) continue;
     if (room.hiddenOpIds.size && room.hiddenOpIds.has(op.opId)) continue;
     ops.push(op);
   }
-  ops.push(fill);
+  const before = ops.length;
+  ops.push(...extra);
   const plan = fillReplayPlan(ops, opLayerKeyFn(room));
-  const chain = plan.skip.has(fill);
-  if (chain) return { ok: true, chain };
-  let pages = 0;
-  for (const op of ops) {
-    if (op.kind !== 'fill' || plan.skip.has(op)) continue;
+  const fills = [];
+  const added = [];
+  ops.forEach((op, index) => {
+    if (op.kind !== 'fill' || plan.skip.has(op)) return;
     const canonical = normalizeFillOp(op);
-    if (canonical) pages += fillPageWeight(canonical);
-  }
-  return { ok: pages <= FILL_PAGES_PER_FRAME + 1e-9, chain };
+    if (canonical) (index < before ? fills : added).push(canonical);
+  });
+  return { cost: fillFrameCost(fills), added, skip: plan.skip };
+}
+
+// Whether a new fill fits its frame's fill budget (big fills and small fills,
+// src/utils/fill.js fillBudgetVerdict; recolours free), and whether it really
+// is a recolour of the fill before it on its layer.
+function fillFitsFrame(room, fill, frameId) {
+  const { cost, added, skip } = frameFillCost(room, frameId, [fill]);
+  const chain = skip.has(fill);
+  if (chain) return { ok: true, chain, reason: null };
+  return { ...fillBudgetVerdict(cost, added), chain };
 }
 
 // A fill poured into an outline the history cap just cut off would flood its
@@ -5694,7 +5726,11 @@ wss.on('connection', async (ws, req) => {
         // each client's own raster of the op's layer. Stored as its canonical
         // form only, so nothing but the drawing fields (and the layerId /
         // frameId checked below) is kept or relayed.
+        // The painter's own number for a fill, echoed in a fill_denied so the
+        // studio takes back exactly the refused fill. Never stored or relayed.
+        let fillRef = null;
         if (data.op.kind === 'fill') {
+          if (Number.isInteger(data.op.ref) && data.op.ref >= 0 && data.op.ref <= 0x7fffffff) fillRef = data.op.ref;
           // Public rooms are brush-only (the studio hides Fill there), and every
           // fill costs each joiner a read of the whole layer.
           if (room.audience === 'kid_safe') break;
@@ -5821,14 +5857,14 @@ wss.on('connection', async (ws, req) => {
           }
           break;
         }
-        // A frame holds at most FILL_PAGES_PER_FRAME pages' worth of fill boxes
-        // (every join replays them all; src/utils/fill.js). A recolour of the
+        // A frame holds a bounded amount of fill boxes, with room kept for
+        // small fills (every join replays them all; src/utils/fill.js). A recolour of the
         // fill just before it on its layer is free; a `chain` claim that is
         // not one is dropped, so the stored op says only what is true.
         if (data.op.kind === 'fill') {
           const fit = fillFitsFrame(room, data.op, countKey);
           if (!fit.ok) {
-            ws.send(JSON.stringify({ type: 'fill_denied', reason: 'fill_cap' }));
+            ws.send(JSON.stringify({ type: 'fill_denied', reason: fit.reason, ref: fillRef }));
             break;
           }
           if (data.op.chain && !fit.chain) {
@@ -6396,6 +6432,12 @@ wss.on('connection', async (ws, req) => {
         // in private. A pure palette + wetness affordance, the mode is NOT in
         // any op, so toggling it never repaints history.
         if (room.audience === 'kid_safe' && !isHost(room, user)) break;
+        // Fun mode puts every layer onto the base layer (below); a fill would
+        // flood a different shape there, so the room stays as it is.
+        if (data.brushMode === 'fun' && room.brushMode !== 'fun' && room.frames.some((frame) => collapseMovesFill(room, frame))) {
+          ws.send(JSON.stringify({ type: 'layer_denied', reason: 'Fun mode puts all layers on one, and that would change the fills here, so it stays off' }));
+          break;
+        }
         room.brushMode = data.brushMode === 'fun' ? 'fun' : 'realistic';
         // Fun mode's renderers (goo / smudge) read and displace LAYER 0, so the
         // room has to BE single-layer: collapse every frame's stack onto its base
@@ -7144,6 +7186,15 @@ wss.on('connection', async (ws, req) => {
           ws.send(JSON.stringify({ type: 'layer_denied', reason: 'This canvas is out of room to duplicate a layer' }));
           break;
         }
+        // Copied fills count against the frame's fill budget like new ones
+        // (every join replays them all; src/utils/fill.js).
+        if (copies.some((op) => op.kind === 'fill')) {
+          const { cost, added } = frameFillCost(room, target.id, copies);
+          if (!fillBudgetVerdict(cost, added).ok) {
+            ws.send(JSON.stringify({ type: 'layer_denied', reason: 'That layer has too many big fills to copy' }));
+            break;
+          }
+        }
         target.layers.splice(srcIndex + 1, 0, copy);
         if (copies.length) {
           room.history = room.history.concat(copies);
@@ -7222,6 +7273,10 @@ wss.on('connection', async (ws, req) => {
         const target = layerTargetFrame(room, data.frameId);
         if (!target) break;
         if (target.layers.length <= 1) break;
+        if (collapseMovesFill(room, target)) {
+          ws.send(JSON.stringify({ type: 'layer_denied', reason: 'This picture has fills on its layers, flattening would change them' }));
+          break;
+        }
         collapseFrameLayers(room, target, target.layers[0].id);
         target.layers[0].visible = true;
         target.layers[0].opacity = 1;

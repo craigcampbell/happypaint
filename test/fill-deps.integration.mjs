@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { FILL_PAGES_PER_FRAME } from "../src/utils/fill.js";
+import { FILL_BIG_PAGES_PER_FRAME, FILL_PAGES_PER_FRAME } from "../src/utils/fill.js";
 import { freshCode, joinRoom, readRoomHistory, sleep, startServer } from "./harness/botsServer.mjs";
 
 // An outline (a Rectangle 100..300) and a fill poured inside it; a fill far away.
@@ -238,7 +238,7 @@ test("a background fill stays when the doodles it flowed around go: hidden, remo
   }
 });
 
-test(`a frame holds ${FILL_PAGES_PER_FRAME} pages of fills; a recolour is free; a false recolour claim is dropped`, async () => {
+test(`a frame holds ${FILL_BIG_PAGES_PER_FRAME} pages of big fills, ${FILL_PAGES_PER_FRAME} in all; a recolour is free; a false recolour claim is dropped`, async () => {
   const server = await startServer();
   const clients = [];
   try {
@@ -248,9 +248,9 @@ test(`a frame holds ${FILL_PAGES_PER_FRAME} pages of fills; a recolour is free; 
     // A false chain claim (the fill before it covers other pixels): stored without it.
     await sendAndSettle(painter, friend, [FAR, { ...INSIDE, chain: 1 }]);
     assert.equal("chain" in opsOf(friend, "fill")[1], false, "the claim is dropped");
-    // Whole-page fills up to the budget (a stroke between each, so none is a
-    // recolour): with the two small fills already in, one page fewer fits.
-    const pages = FILL_PAGES_PER_FRAME - 1;
+    // Whole-page fills up to the big-fill budget (a stroke between each, so
+    // none is a recolour); the two small fills already in do not count there.
+    const pages = FILL_BIG_PAGES_PER_FRAME;
     for (let i = 0; i < pages; i += 1) {
       painter.sendOp({ ...PAGE_FILL, color: i % 2 ? "#2a9d8f" : "#264653" });
       painter.sendOp(line(`between-${i}`));
@@ -265,8 +265,9 @@ test(`a frame holds ${FILL_PAGES_PER_FRAME} pages of fills; a recolour is free; 
     assert.equal(denied.reason, "fill_cap");
     await sendAndSettle(painter, friend, []);
     assert.equal(opsOf(friend, "fill").length, 2 + pages, "the fill over the budget is not relayed");
-    // A small fill still fits, and a recolour of it right after (same box and
-    // count, nothing between on its layer) is free and keeps its claim.
+    // A small fill still fits (the room keeps space for them), and a recolour
+    // of it right after (same box and count, nothing between on its layer) is
+    // free and keeps its claim.
     await sleep(1100);
     await sendAndSettle(painter, friend, [{ ...FAR, x: 3010, color: "#000000" }, { ...FAR, x: 3020, color: "#ffffff", chain: 1 }]);
     assert.equal(opsOf(friend, "fill").length, 4 + pages, "a small fill and its recolour land");

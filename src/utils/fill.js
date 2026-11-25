@@ -113,16 +113,48 @@ function normalizeFillBox(box, px, py) {
 // what it costs is its box: a fill inside a petal is nearly free, one around
 // the whole picture reads and walks the whole 4000 x 2500 layer (~0.25 s on a
 // desktop, over a second on a slow phone). So a frame may hold at most
-// FILL_PAGES_PER_FRAME whole pages' worth of fill boxes; past that the room
-// refuses big fills (small ones still fit) until the frame is cleared. A
-// recolour (a chained fill, see fillReplayPlan) is free: a replay fills its
+// FILL_PAGES_PER_FRAME whole pages' worth of fill boxes, and big fills (a box
+// over SMALL_FILL_PAGES of the page, such as any fill of the background) may
+// use only FILL_BIG_PAGES_PER_FRAME of them: the rest is kept for small fills,
+// so colouring in shapes keeps working after a run of background recolours.
+// A recolour (a chained fill, see fillReplayPlan) is free: a replay fills its
 // pixels once, in the last colour.
 export const FILL_PAGES_PER_FRAME = 8;
+export const FILL_BIG_PAGES_PER_FRAME = 6;
+export const SMALL_FILL_PAGES = 0.05; // a box of about 700 x 700 world px
 const PAGE_AREA = CANVAS_WIDTH * CANVAS_HEIGHT;
+const EPSILON = 1e-9;
 
 /** A fill's replay weight in whole pages (its box over the page). */
 export function fillPageWeight(fill) {
   return (fill.box[2] * fill.box[3]) / PAGE_AREA;
+}
+
+/** What `fills` (canonical fill ops a replay floods) cost: { total, big } pages. */
+export function fillFrameCost(fills) {
+  let total = 0;
+  let big = 0;
+  for (const fill of fills) {
+    const pages = fillPageWeight(fill);
+    total += pages;
+    if (pages > SMALL_FILL_PAGES) big += pages;
+  }
+  return { total, big };
+}
+
+/**
+ * Whether a frame whose fills cost `cost` ({ total, big }, fillFrameCost) can
+ * take `more` fills too. When it cannot, `reason` says what still works:
+ * "fill_cap" (big fills are used up; a small fill still fits) or "fill_full"
+ * (not even a small fill fits until the page is cleared or fills go).
+ */
+export function fillBudgetVerdict(cost, more) {
+  const add = fillFrameCost(more);
+  const total = cost.total + add.total;
+  const big = cost.big + add.big;
+  if (total <= FILL_PAGES_PER_FRAME + EPSILON && big <= FILL_BIG_PAGES_PER_FRAME + EPSILON) return { ok: true, reason: null };
+  const smallStillFits = cost.total + SMALL_FILL_PAGES / 5 <= FILL_PAGES_PER_FRAME + EPSILON;
+  return { ok: false, reason: smallStillFits ? "fill_cap" : "fill_full" };
 }
 
 /**

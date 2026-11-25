@@ -15,6 +15,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  FILL_BIG_PAGES_PER_FRAME,
   FILL_OP_VERSION,
   FILL_PAGES_PER_FRAME,
   FILL_RATE_SERVER,
@@ -22,7 +23,10 @@ import {
   FILL_REPLAY_POINT_WEIGHT,
   FILL_TOLERANCE,
   applyFillOp,
+  SMALL_FILL_PAGES,
   createFillBudget,
+  fillBudgetVerdict,
+  fillFrameCost,
   fillMaskCovers,
   fillPageWeight,
   fillReplayPlan,
@@ -364,6 +368,28 @@ test("a run of recolours replays as one fill with the same pixels as the whole r
   // A frame holds FILL_PAGES_PER_FRAME pages' worth of boxes.
   assert.equal(fillPageWeight({ box: [0, 0, PAGE_W, PAGE_H] }), 1);
   assert.ok(FILL_PAGES_PER_FRAME >= 4 && FILL_PAGES_PER_FRAME <= 16);
+});
+
+test("big fills use part of a frame's fill budget; small fills keep working after them (fix round 2, D3)", () => {
+  const page = { box: [0, 0, PAGE_W, PAGE_H] };
+  const petal = { box: [100, 100, 200, 200] }; // 0.004 pages
+  const pages = (count, fill) => Array.from({ length: count }, () => fill);
+  assert.ok(FILL_BIG_PAGES_PER_FRAME < FILL_PAGES_PER_FRAME, "room is kept for small fills");
+  assert.ok(fillPageWeight({ box: [0, 0, 700, 700] }) <= SMALL_FILL_PAGES, "a 700 x 700 box is small");
+  assert.deepEqual(fillFrameCost([page, petal]), { total: 1.004, big: 1 });
+  // Big fills: up to FILL_BIG_PAGES_PER_FRAME.
+  const bigFull = fillFrameCost(pages(FILL_BIG_PAGES_PER_FRAME, page));
+  assert.equal(fillBudgetVerdict(fillFrameCost(pages(FILL_BIG_PAGES_PER_FRAME - 1, page)), [page]).ok, true);
+  assert.deepEqual(fillBudgetVerdict(bigFull, [page]), { ok: false, reason: "fill_cap" }, "the next big fill is refused, saying small fills still work");
+  // ...and small fills still fit then, up to FILL_PAGES_PER_FRAME in all.
+  assert.equal(fillBudgetVerdict(bigFull, [petal]).ok, true);
+  const smallRoom = (FILL_PAGES_PER_FRAME - FILL_BIG_PAGES_PER_FRAME) / fillPageWeight(petal);
+  const full = fillFrameCost([...pages(FILL_BIG_PAGES_PER_FRAME, page), ...pages(Math.floor(smallRoom), petal)]);
+  assert.deepEqual(fillBudgetVerdict(full, [petal]), { ok: false, reason: "fill_full" }, "when nothing fits, the reply says so");
+  // Small fills alone may use the whole budget.
+  assert.equal(fillBudgetVerdict(fillFrameCost([]), pages(FILL_PAGES_PER_FRAME * 200, { box: [0, 0, 100, 100] })).ok, true);
+  // Copies (a duplicated layer) are counted together.
+  assert.equal(fillBudgetVerdict(fillFrameCost(pages(4, page)), pages(4, page)).ok, false);
 });
 
 test("the fills leaning on a gone op: same layer, after it, its box inside the op's box", () => {
