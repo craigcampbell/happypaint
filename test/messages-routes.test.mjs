@@ -197,7 +197,7 @@ test('a pending request is not a thread; an accepted friend is', async (t) => {
   for (const text of f.seen) for (const id of [ALICE, BOB]) assert.equal(text.includes(id), false, text);
 });
 
-test('refused messages store nothing; blocked words file one urgent report per sender a day', async (t) => {
+test('refused messages store nothing; blocked words file one urgent report per sender a day, with the whole refused message', async (t) => {
   const f = await pair(t);
   await f.send(ALICE, BOB, 'hi bob');
   const severe = _lists.SEVERE.find((w) => /^[a-z]+$/.test(w) && scan(w).severity === 'severe');
@@ -212,18 +212,19 @@ test('refused messages store nothing; blocked words file one urgent report per s
   const auto = autoReports(f);
   assert.equal(auto.length, 2, 'one for the severe word, one for send nudes; none for the spaced-out mild word');
   const [nudes, slur] = auto;
-  for (const [report, about] of [[slur, 0], [nudes, 1]]) {
+  // The stored conversation before it, then the refused message itself (never stored or delivered), marked refused,
+  // so the moderator judges the whole sentence and not only the matched words (fix round 3, D16).
+  for (const [report, about, name, refusedText] of [[slur, 0, 'Alice', `you are a ${severe}`], [nudes, 1, 'Bob', 'send nudes']]) {
     assert.equal(report.kind, 'dm');
     assert.equal(report.room, '@MESSAGES');
     assert.equal(report.urgent, true);
     assert.equal(report.reporterName, 'auto-mod');
     assert.deepEqual(report.dm, { reporter: null, about, parties: [{ key: `pb:${ALICE}`, name: 'Alice' }, { key: `pb:${BOB}`, name: 'Bob' }] });
-    assert.deepEqual(report.chatContext.map((c) => [c.name, c.message, c.by]), [['Alice', 'hi bob', 0]]);
+    assert.deepEqual(report.chatContext.map((c) => [c.name, c.message, c.by, c.refused]), [['Alice', 'hi bob', 0, undefined], [name, refusedText, about, true]]);
+    assert.equal(typeof report.chatContext.at(-1).ts, 'number');
   }
   assert.match(nudes.reason, /^auto: friend messages, blocked words: nudes$/);
   assert.match(slur.reason, /^auto: friend messages, blocked words: /);
-  assert.equal(JSON.stringify(nudes.chatContext).includes('nudes'), false);
-  assert.equal(JSON.stringify(slur.chatContext).includes(severe), false);
 
   assert.equal((await f.send(ALICE, BOB, 'send nudes')).status, 422);
   assert.equal(autoReports(f).length, 2, 'a second blocked message from the same sender the same day files none');
@@ -284,6 +285,21 @@ test('fix round 3: D15 phrases each file an urgent report at once; D16 art and g
   }
 });
 
+test('a blocked-word report keeps at most 20 lines: the last 19 stored messages and the refused one', async (t) => {
+  const f = await pair(t);
+  for (let i = 1; i <= 25; i += 1) {
+    assert.equal((await f.send(i % 2 ? ALICE : BOB, i % 2 ? BOB : ALICE, `line ${i}`)).status, 201);
+    f.clock.t += 4000;
+  }
+  assert.equal((await f.send(BOB, ALICE, 'go on, kill yourself')).status, 422);
+  const [report] = autoReports(f);
+  assert.equal(report.reason, 'auto: friend messages, blocked words: kill yourself');
+  assert.equal(report.chatContext.length, 20);
+  assert.deepEqual(report.chatContext.slice(0, 19).map((c) => c.message), Array.from({ length: 19 }, (_, i) => `line ${i + 7}`));
+  assert.deepEqual(report.chatContext.at(-1), { name: 'Bob', message: 'go on, kill yourself', ts: f.clock.t, by: 1, refused: true });
+  assert.equal((await f.thread(ALICE, BOB)).body.messages.some((m) => /kill/.test(m.text)), false, 'the refused message reached nobody');
+});
+
 test('each kind has its own site-wide automatic report cap, and a full cap does not spend a thread\'s stamp', async (t) => {
   const f = await fixture(t);
   // Sixteen separate friend pairs.
@@ -336,7 +352,8 @@ test('each kind has its own site-wide automatic report cap, and a full cap does 
   assert.equal(blocked.reason, 'auto: friend messages, blocked words: nudes');
   assert.equal(blocked.urgent, true);
   assert.equal(blocked.dm.parties[blocked.dm.about].key, `pb:${groomer}`);
-  assert.deepEqual(blocked.chatContext.map((c) => c.message), ["don't tell your parents about us", 'delete this chat']);
+  assert.deepEqual(blocked.chatContext.map((c) => c.message), ["don't tell your parents about us", 'delete this chat', 'send nudes']);
+  assert.equal(blocked.chatContext.at(-1).refused, true);
   // The refused alert did not spend the thread's stamp: an hour later its next flagged message files it.
   f.clock.t += HOUR;
   assert.equal((await f.send(groomer, victim, 'are you home alone')).status, 201);

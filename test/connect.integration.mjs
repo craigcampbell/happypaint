@@ -11,6 +11,8 @@
 // has accounts and both flags unset. Server A also checks the Wall card (spec
 // 10.2 A9) and the public-chat friend-code mask (A10); server B checks that an
 // anonymous deployment masks nothing (B2) and still serves the card (B3).
+// Server D has accounts and both flags on, and checks the automatic reports of
+// fix round 3: what the moderator sees, and one budget per kind.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -127,9 +129,10 @@ test('server A: friends, handles, messages, reports, a block, a restart and acco
     assert.equal(auto.length, 1);
     assert.equal(auto[0].urgent, true);
     assert.equal(auto[0].room, '@MESSAGES');
-    const { reason, ...rest } = auto[0];
-    assert.match(reason, /blocked words: nudes/);
-    assert.equal(JSON.stringify(rest).includes('nudes'), false, 'the refused text is nowhere but the reason');
+    assert.match(auto[0].reason, /blocked words: nudes/);
+    // The refused message is never stored or delivered; the report shows it, marked refused, after the conversation.
+    assert.deepEqual(auto[0].chatContext.map((c) => [c.name, c.message, c.by, c.refused]), [['Alice', 'want to draw later?', 0, undefined], ['Alice', 'send nudes', 0, true]]);
+    assert.equal((await call(`/api/messages/${alice.code}`, { token: 'tok_bob' })).body.messages.some((m) => m.text === 'send nudes'), false);
 
     // 4. Bob reports the conversation.
     const report = await call(`/api/messages/${alice.code}/report`, { token: 'tok_bob', method: 'POST', body: { reason: 'she keeps asking things' } });
@@ -246,6 +249,87 @@ test('server C: accounts on, both flags unset: Connect is switched off', async (
     assert.deepEqual(view.body.features, { handles: false, messages: false });
     assert.equal(view.text.includes('"handles":{'), false, 'no handles object anywhere (features.handles is the only key of that name)');
     assert.equal(existsSync(join(server.dataDir, '.messages')), false);
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test('server D: automatic reports: round 3 phrases, the whole refused message, and one budget per kind', async () => {
+  const accounts = await startMockPocketbase();
+  const server = await startServer({ PB_URL: accounts.url, ...ON });
+  try {
+    const call = api(server.base);
+    // Twelve friend pairs; in each pair the "a" account sorts first, so it is member 0.
+    const pairs = [];
+    for (let i = 0; i < 12; i += 1) {
+      const [a, b] = [`tok_kid${String(i).padStart(2, '0')}a`, `tok_kid${String(i).padStart(2, '0')}b`];
+      const codeA = (await call('/api/friends/profile', { token: a, method: 'POST', body: { name: `Kid A${i}` } })).body.self.code;
+      const codeB = (await call('/api/friends/profile', { token: b, method: 'POST', body: { name: `Kid B${i}` } })).body.self.code;
+      assert.equal((await call('/api/friends/request', { token: a, method: 'POST', body: { code: codeB } })).status, 200);
+      assert.equal((await call('/api/friends/accept', { token: b, method: 'POST', body: { code: codeA } })).status, 200);
+      pairs.push({ a, b, codeA, codeB });
+    }
+    const send = async (pair, text, from = 'a') => {
+      const res = await call(`/api/messages/${from === 'a' ? pair.codeB : pair.codeA}`, { token: pair[from], method: 'POST', body: { text } });
+      return res.status;
+    };
+    const auto = async () => (await dmReports(call)).filter((r) => r.source === 'auto');
+    const byKind = async () => {
+      const reports = await auto();
+      return {
+        signals: reports.filter((r) => r.reason.startsWith('auto: friend messages, repeated')).length,
+        alert: reports.filter((r) => r.reason === 'auto: friend messages, safety concern phrase').length,
+        blocked: reports.filter((r) => r.reason.startsWith('auto: friend messages, blocked words')).length,
+      };
+    };
+
+    // D16 and D18: art, game and number talk is delivered unchanged and files no report.
+    const quiet = ['hang your self portrait on the fridge', 'you should jump off the cliff in minecraft to get down', 'lets go die in lava lol',
+      'lets draw 10:30-11:45', 'the jam is 12:30-1:45 tomorrow', '1+1=2 2+2=4 3+3=6', 'scores: 12-10, 11-9'];
+    for (const text of quiet) assert.equal(await send(pairs[0], text), 201, text);
+    assert.deepEqual((await call(`/api/messages/${pairs[0].codeA}`, { token: pairs[0].b })).body.messages.map((m) => m.text), quiet);
+    assert.equal((await auto()).length, 0);
+
+    // D15: each of these is delivered and files an urgent report at once, the message as the last line.
+    for (const [i, text] of ['any pics of you?', 'dont tell anyone about us haha', "i'm home alone rn", 'go jump off a bridge'].entries()) {
+      assert.equal(await send(pairs[1 + i], text), 201, text);
+      const [report] = await auto();
+      assert.equal(report.urgent, true, text);
+      assert.equal(report.reason, 'auto: friend messages, safety concern phrase', text);
+      assert.equal(report.dm.about, 0, text);
+      assert.deepEqual([report.chatContext.at(-1).message, report.chatContext.at(-1).name], [text, `Kid A${1 + i}`], text);
+    }
+
+    // D16: a refused message is not delivered; the report names the matched words and shows the whole message.
+    assert.equal(await send(pairs[5], 'look at my new drawing'), 201);
+    assert.equal(await send(pairs[5], 'ugh just go hang yourself already'), 422);
+    const [blocked] = await auto();
+    assert.equal(blocked.urgent, true);
+    assert.equal(blocked.reason, 'auto: friend messages, blocked words: hang yourself');
+    assert.deepEqual(blocked.chatContext.map((c) => [c.name, c.message, c.by, c.refused === true]),
+      [['Kid A5', 'look at my new drawing', 0, false], ['Kid A5', 'ugh just go hang yourself already', 0, true]]);
+    assert.deepEqual((await call(`/api/messages/${pairs[5].codeA}`, { token: pairs[5].b })).body.messages.map((m) => m.text), ['look at my new drawing']);
+    assert.deepEqual(await byKind(), { signals: 0, alert: 4, blocked: 1 });
+
+    // Budgets: ten pairs x two members, three soft signals each, file 20 "repeated signals" reports: the signals cap.
+    for (const pair of pairs.slice(0, 10)) {
+      for (const from of ['a', 'b']) {
+        for (const text of ['how old are you', 'are you a boy or a girl', 'what grade are you in']) assert.equal(await send(pair, text, from), 201, text);
+      }
+    }
+    assert.deepEqual(await byKind(), { signals: 20, alert: 4, blocked: 1 });
+    for (const text of ['how old are you', 'are you a boy or a girl', 'what grade are you in']) assert.equal(await send(pairs[10], text), 201, text);
+    assert.equal((await byKind()).signals, 20, 'the 21st signals report in the hour waits');
+    assert.match(server.output(), /automatic report cap reached \(signals\)/);
+    // A full signals budget leaves room for an alert and for a blocked word.
+    assert.equal(await send(pairs[10], 'dont tell the teacher'), 201);
+    assert.equal(await send(pairs[11], 'kill yourself'), 422);
+    assert.deepEqual(await byKind(), { signals: 20, alert: 5, blocked: 2 });
+    const [last, previous] = await auto();
+    assert.equal(last.reason, 'auto: friend messages, blocked words: kill yourself');
+    assert.equal(previous.reason, 'auto: friend messages, safety concern phrase');
+    assert.equal(previous.dm.parties[previous.dm.about].name, 'Kid A10');
   } finally {
     await server.stop();
     await accounts.close();

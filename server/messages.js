@@ -8,7 +8,7 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
-import { gateMessage, MESSAGE_MAX } from './messageGate.js';
+import { cleanMessage, gateMessage, MESSAGE_MAX } from './messageGate.js';
 
 const LIMITS = Object.freeze({ maxThreads: 2000, perThread: 100, retentionMs: 90 * 86_400_000 });
 const KEY = /^[A-HJ-NP-Z2-9]{8}$/;
@@ -401,7 +401,9 @@ export function registerMessages(app, { store, friends, configured, enabled, han
       name: names[m.from], message: m.kind === 'invite' ? '(invited to draw)' : m.text, ts: m.ts, by: m.from, ...(m.flags.length ? { flags: m.flags } : {}),
     }));
     // kind: 'blocked' | 'alert' | 'signals'. One per sender, thread and kind a day; AUTO_REPORT_CAPS[kind] an hour site-wide.
-    function autoReport(kind, why, urgent) {
+    // `refused` is the cleaned text of a message the filter refused: it is never stored or delivered, so it rides
+    // in the report as the last line (marked refused, after up to 19 stored ones) for the moderator to judge.
+    function autoReport(kind, why, urgent, refused = '') {
       const id = `${kind}:${key}:${pid}`;
       const last = lastAuto.get(id);
       if (last !== undefined && now() - last < DAY) return;
@@ -411,8 +413,9 @@ export function registerMessages(app, { store, friends, configured, enabled, han
       }
       if (lastAuto.size >= 5000) lastAuto.clear();
       try {
+        const chatContext = refused ? [...contextLines(19), { name: names[mine], message: refused, ts: now(), by: mine, refused: true }] : contextLines(20);
         fileReport({ kind: 'dm', source: 'auto', urgent, reporterName: 'auto-mod', reason: `auto: friend messages, ${why}`,
-          chatContext: contextLines(20), dm: { reporter: null, about: mine, parties } });
+          chatContext, dm: { reporter: null, about: mine, parties } });
         lastAuto.set(id, now());
       } catch { console.error('[messages] an automatic report could not be filed'); }
     }
@@ -470,8 +473,9 @@ export function registerMessages(app, { store, friends, configured, enabled, han
     const verdict = gateMessage(req.body?.text, { maskMessage });
     if (!verdict.ok) {
       if (verdict.error === 'language') {
-        // Not stored, so the report shows the conversation before it, and the reason names the word only.
-        if (verdict.report) ctx.autoReport('blocked', `blocked words: ${verdict.terms.join(', ')}`, true);
+        // Not stored or delivered. The report shows the conversation before it and the whole refused message,
+        // so the moderator judges the sentence and not only the matched words; the reason names the words.
+        if (verdict.report) ctx.autoReport('blocked', `blocked words: ${verdict.terms.join(', ')}`, true, cleanMessage(req.body?.text));
         return res.status(422).json({ error: 'language' });
       }
       if (verdict.error === 'contact_details') {
