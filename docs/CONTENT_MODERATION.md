@@ -352,3 +352,60 @@ Two suites cover the glass room (§7):
   canvas, and the painter's screen showing only "a moderator". Screenshots land in
   `output/modwatch/`.
 
+
+## 11. Friend messages (`server/messageGate.js`, `server/messages.js`)
+
+Text messages between two accounts that accepted each other as friends. They are
+off unless `FRIEND_MESSAGES_ENABLED=true` and accounts are configured. Every
+message goes through one gate, `gateMessage`, which sorts it into the owner's
+three classes. The classes, not word lists, are the contract; every phrase the
+review rounds named is pinned in `test/fixtures/message-gate-corpus.mjs`.
+
+- **Refused** (not delivered, the sender keeps the text and is told why): contact
+  details and account swaps (phone numbers in any separator style or as number
+  words, emails, addresses, links, an account name on another app or game, moving
+  to another app), sexual requests and words, telling the other person to hurt or
+  kill themselves, and wishing them dead. A refused blocked word files an urgent
+  automatic report, so no refuse rule may fire on art, game or school talk.
+- **Alert** (delivered, and an urgent automatic report): pictures or video of the
+  person, secrecy about grown-ups or the friendship, home alone and unsupervised,
+  self-harm about oneself, crisis talk ("please dont kill yourself"), where they
+  live or go to school, meeting in person, body and puberty questions, and death
+  phrases games use too unless the same clause is about the game. A laugh turns
+  the everyday-exaggeration ones into a soft signal.
+- **Flag** (delivered and counted): milder signals. The third in a day from one
+  sender in one thread files a non-urgent "repeated signals" report.
+
+Each phrase rule sees several readings of the message: lower case, `normalize()`
+(leetspeak, spaced letters) and a deep reading (look-alike letters from other
+scripts, text-speak, symbols inside words, a `*` read as a vowel, stretched
+letters, a spaced-out run re-read as words).
+
+**Automatic reports** (`kind: "dm"`, `source: "auto"`) carry up to 20 lines of
+the conversation. Their reason names the matched words (blocked) or each alert
+class and its words (alert), so a child's own self-harm disclosure reads
+differently from grooming. Their urgency is set here, not by the room-chat
+keyword triage. A later alert or blocked word from the same sender in the same
+thread the same day grows the report that is still open (up to 100 lines); a
+closed report is not reopened. New reports have an hourly budget per kind, per
+sender account and site-wide; a report the budget holds back is filed by the
+thread's next message or by the retry every five minutes. Stamps, held reports
+and refused lines live in memory only, and account deletion forgets them.
+
+**What is kept.** A refused message is never stored with the conversation or
+delivered. Its text is kept in the moderators' copy of the automatic report it
+causes (a blocked word, a contact detail that is also an alert phrase, or the
+sender's last three refused messages in a repeated-signals report), and that
+copy is removed 90 days after the report like every other report snapshot. The
+public copy must say so: "Messages the filter rejects are not stored" is not
+true as written. Suggested wording for the docs pass: "Messages the filter
+rejects are not delivered or kept in the conversation. If one causes a report
+to the moderators, its text is kept in their copy of that report, which is
+removed 90 days after the report."
+
+**Known gaps** (the public copy says the filter "can miss things"): digits
+disguised as letters (`555 l23 4567`), an app the lists do not name with an
+all-letter account name, other languages beyond common Spanish asks and number
+words, anything split across several messages, and phrasings no rule names yet.
+Accepted false positives (a seven-digit number, a story address, `fun.gg`) are
+pinned in `test/message-gate.test.mjs`.
