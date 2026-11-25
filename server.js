@@ -169,6 +169,10 @@ const KICK_BAN_MS = Number(process.env.KICK_BAN_MS || 15 * 60 * 1000); // how lo
 // browser's VITE_PB_URL, if the server can't verify a token, requiring an
 // account would lock a room nobody could open.
 const ACCOUNTS_CONFIGURED = pocketbaseConfigured();
+// Connect: friend messages and social handles. Both need accounts and both stay
+// off unless the deployment sets them to exactly "true" (.env.example).
+const FRIEND_MESSAGES_ENABLED = ACCOUNTS_CONFIGURED && process.env.FRIEND_MESSAGES_ENABLED === 'true';
+const SOCIAL_HANDLES_ENABLED = ACCOUNTS_CONFIGURED && process.env.SOCIAL_HANDLES_ENABLED === 'true';
 const MAX_WATCHERS = Number(process.env.MAX_WATCHERS || 2); // elected in-browser NSFW watchers per public room
 const WATCH_INTERVAL_MS = Number(process.env.WATCH_INTERVAL_MS || 8000); // min ms between watcher samples
 const WATCH_MAX_DIM = Number(process.env.WATCH_MAX_DIM || 256); // longest snapshot edge the watcher downscales to
@@ -10282,12 +10286,17 @@ function genRoomCode(length = 6) {
   return code;
 }
 
+// An account (or the address it calls from) on the site block list.
+function accountBlocked(id, address) {
+  return Boolean(blockFor([`pb:${sanitizeKey(id)}`, address && `ip:${address}`]));
+}
 registerFriends(app, {
   store: friendDirectory, configured: ACCOUNTS_CONFIGURED, ip: clientIp, rateOk,
   identity: (req) => verifyAccessToken(bearerToken(req)),
-  isBlocked: (id, address) => Boolean(blockFor([`pb:${sanitizeKey(id)}`, address && `ip:${address}`])),
+  isBlocked: accountBlocked,
   // Like an ordinary invite, the unlisted room materializes on its first join.
   mintRoom: () => genRoomCode(8),
+  features: { handles: SOCIAL_HANDLES_ENABLED, messages: FRIEND_MESSAGES_ENABLED },
 });
 
 // Tiny in-memory rate limiter (per profile/IP) so room creation can't be spammed.
