@@ -13236,8 +13236,14 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               🧲 Wall
             </button>
             {paintBuddy.visible ? (
-              <button type="button" onClick={paintBuddy.open}>
-                {paintBuddy.drawing ? "\u{1F58D} Buddy is drawing" : "\u{1F58D} Ask Buddy"}
+              <button
+                type="button"
+                className="buddy-action"
+                onClick={paintBuddy.open}
+                title={paintBuddy.drawing ? "Buddy is drawing. Open Buddy to watch." : "Ask Buddy to draw something"}
+                aria-label={paintBuddy.drawing ? "Buddy is drawing. Open Buddy to watch." : "Ask Buddy"}
+              >
+                {paintBuddy.drawing ? "\u{1F58D} Drawing\u2026" : "\u{1F58D} Ask Buddy"}
               </button>
             ) : null}
             <button type="button" onClick={shareRoomLink} title="Share a link to this room">

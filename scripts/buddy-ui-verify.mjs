@@ -308,7 +308,7 @@ const buddyRequests = (handle) => handle.requests.filter((line) => /\/ai-buddy\b
 const statusRequests = (handle) => handle.requests.filter((line) => /^GET .*\/api\/rooms\/[^/]+\/ai-buddy$/.test(line));
 const toasts = (handle) => handle.page.evaluate(() => window.__toasts.slice());
 const toolsButton = (page) => page.locator('.mobile-quickbar button', { has: page.locator('.qb-label', { hasText: /^Tools$/ }) });
-const askButton = (page) => page.locator('.mobile-actions-grid button', { hasText: /Ask Buddy|Buddy is drawing/ });
+const askButton = (page) => page.locator('.mobile-actions-grid button', { hasText: /Ask Buddy|Drawing\u2026/ });
 const panel = (page) => page.locator('section.paint-buddy');
 
 // Which words of the AI notice in the ambient chat overlay are hidden behind another element.
@@ -704,7 +704,8 @@ try {
         `${botStrokes.length} strokes so far; watcher closed ${watch.closed} ${JSON.stringify(watch.closeInfo)}; heard ${types}; owner answers ${owner.answers.slice(-2).join(' | ')}`);
       check(8, `${tag}: the people count does not change`, (await page.locator('.mp-count').innerText()) === countBefore, `${countBefore}`);
       await showActions(owner);
-      check(10, `${tag}: while drawing the button reads Buddy is drawing`, /Buddy is drawing/.test(await askButton(page).innerText()));
+      check(10, `${tag}: while drawing the button reads Drawing… and says Buddy is drawing to assistive tech`, /Drawing\u2026/.test(await askButton(page).innerText()) && /Buddy is drawing/.test((await askButton(page).getAttribute('aria-label')) || ''));
+      check(10, `${tag}: the button's label is not clipped`, await askButton(page).evaluate((el) => el.scrollWidth <= el.clientWidth));
 
       // 11. Done.
       await watch.waitFor((message) => message.type === 'buddy_state' && message.phase === 'idle', { timeoutMs: 60_000, label: 'the drawing to end' });
@@ -798,7 +799,7 @@ try {
       await pageB.mouse.up();
       router.review = { content: 'ALLOW', holdMs: 0 };
       const toastsB = await toasts(ownerB);
-      check(9, `${tag}: closing while thinking: the toast says Open Ask Buddy`, toastsB.includes('Buddy is drawing. Open Ask Buddy to see it.'), toastsB.join(' | '));
+      check(9, `${tag}: closing while thinking: the toast says where to watch`, toastsB.includes('Buddy is drawing. Tap the crayon button to watch.'), toastsB.join(' | '));
       check(9, `${tag}: and the view did not move (no found toast)`, !toastsB.some((text) => text.includes('Found Buddy')));
       await sleep(800);
       const selfStrokes = watch2.all('op').filter((m) => m.op?.kind === 'draw' && !String(m.op.userId).startsWith('bot:') && m.op.userId && !String(m.op.userId).includes('watch'));

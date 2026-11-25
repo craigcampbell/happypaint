@@ -118,6 +118,12 @@
   display: none;
 }
 
+/* The Buddy button's labels ("Ask Buddy", "Drawing…") are the longest in the
+   three-column grid; a little less padding keeps them from being cut off. */
+.studio-shell[data-layout="desktop"] .mobile-actions-grid .buddy-action {
+  padding: 0 2px;
+}
+
 /* Slim, in-flow room bar (not floated over the art, you don't want to draw
    under it). The floating "Studio" menu button sits in its left gutter. */
 .studio-shell[data-layout="desktop"] .mp-bar {

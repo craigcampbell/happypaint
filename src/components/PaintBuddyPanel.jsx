@@ -55,7 +55,7 @@ function allowanceLine(left) {
   const n = Math.max(0, Math.floor(Number(left) || 0));
   if (n >= 100) return "Buddy has plenty of drawings left this month.";
   if (n >= 20) return `About ${n - (n % 5)} drawings left this month.`;
-  return `About ${n} drawings left this month.`;
+  return n === 1 ? "About 1 drawing left this month." : `About ${n} drawings left this month.`;
 }
 
 function problemText(code) {

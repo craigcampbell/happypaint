@@ -205,7 +205,7 @@ export function usePaintBuddy({ roomId, token, wanted, connected, apiRef }) {
       } else {
         // They closed the panel while Buddy was thinking: they may be in the
         // middle of a stroke, so the view stays where it is.
-        api().showToast?.("Buddy is drawing. Open Ask Buddy to see it.");
+        api().showToast?.("Buddy is drawing. Tap the crayon button to watch.");
       }
       refresh();
       return;
