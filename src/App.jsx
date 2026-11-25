@@ -941,6 +941,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [showAvatarMenu, setShowAvatarMenu] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const profileRef = useRef(null); // persisted { name, color }, applied on connect
+  // The profile saved before the latest name change, until the server answers:
+  // a rename_rejected puts it back so the refused name is not re-sent on join.
+  const pendingRenameRef = useRef(null);
 
   // Saved-to-server artwork ("My Art"). Signed out → keyed by an anonymous
   // per-device id (`u_…`, kept in deviceKeyRef). Signed in → keyed by the
@@ -8777,7 +8780,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // We're IN. A sign-in gate raised by an earlier (guest) attempt is
           // stale now, it used to stay up over a room we'd already joined.
           setSigninGate(null);
-          // A fresh connection supersedes work from the previous socket.
+          // A fresh connection supersedes work from the previous socket
+          // (including an unanswered name change: its reply died with it).
+          pendingRenameRef.current = null;
           historyReplayEpochRef.current += 1;
           historyReplayActiveRef.current = false;
           deferredMpMessagesRef.current = [];
@@ -10124,7 +10129,36 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           if (data.room && data.name && data.key) {
             recordRecentRoom(data.room, null, Date.now(), { name: data.name, key: data.key });
           }
+          // The server only sends this for an accepted name.
+          if (pendingRenameRef.current && typeof data.name === "string") {
+            if (data.name === pendingRenameRef.current.proposed) pendingRenameRef.current = null;
+            else pendingRenameRef.current.previous = { ...(pendingRenameRef.current.previous || {}), name: data.name };
+          }
           break;
+        case "rename_rejected": {
+          // The server refused the new name (unkind, sounds like a grown-up, a
+          // paint bot's, or already used here) and kept the old one, which the
+          // hook has put back on our badge. Say why, and stop saving the refused
+          // name so it is not re-sent on every join.
+          const pending = pendingRenameRef.current;
+          pendingRenameRef.current = null;
+          if (pending && profileRef.current?.name === pending.proposed) {
+            const color = profileRef.current.color;
+            profileRef.current = pending.previous?.name ? { ...pending.previous, color: color || pending.previous.color } : null;
+            try {
+              if (profileRef.current) window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profileRef.current));
+              else window.localStorage.removeItem(PROFILE_STORAGE_KEY);
+            } catch {
+              // Non-fatal: the in-memory profile is already restored.
+            }
+          }
+          const reason = typeof data.reason === "string" ? data.reason.trim().slice(0, 120) : "";
+          const kept = typeof data.name === "string" && data.name ? data.name : "your old name";
+          setNameDraft(typeof data.name === "string" ? data.name : "");
+          showToast(reason ? `🏷️ Name not changed: ${reason}. You're still ${kept}.` : `🏷️ Name not changed. You're still ${kept}.`, 5200);
+          setStatus("Name not changed");
+          break;
+        }
         case "mod_alert":
           // Host-only, the server only sends these to a room's hosts.
           setModAlerts((list) => [{ ...data, id: `ma_${Date.now()}_${list.length}`, ts: Date.now() }, ...list].slice(0, 50));
@@ -10729,6 +10763,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     (name, color) => {
       const clean = (name || "").trim().slice(0, 20) || mp.self?.name || "Artist";
       const nextColor = color || mp.self?.color;
+      // Remember the profile from before this change (or before an earlier change
+      // the server has not answered yet) so a refusal can put it back.
+      pendingRenameRef.current = {
+        previous: pendingRenameRef.current ? pendingRenameRef.current.previous : profileRef.current,
+        proposed: clean,
+      };
       mp.sendRename(clean, nextColor);
       profileRef.current = { name: clean, color: nextColor };
       try {
