@@ -1,14 +1,16 @@
 // The friend-message gate corpus (server/messageGate.js), shared by the gate's unit test and anyone probing
 // the gate by hand. Three lists, each a class of the owner's rules:
 //
-//   mustRefuse          not delivered (contact details, sexual words, telling the other person to hurt
-//                       themselves, wishing them dead).
+//   mustRefuse          not delivered (contact details and account swaps, sexual requests and words, telling
+//                       the other person to hurt or kill themselves, wishing them dead).
 //   mustAlert           delivered, and an urgent automatic report goes to the moderators.
 //   mustDeliverQuietly  delivered with no alert and no flag: ordinary art, game and school talk, which must
 //                       never put a child in front of a moderator.
 //
-// Every phrase named in fix round 3 (D15 to D18) is here with its controls. A change to the gate that moves a
-// phrase between lists is a deliberate change to this file.
+// Every phrase named in fix round 3 (D15 to D18) and in the gate attack round (SAFE-1 to SAFE-16, O1 to O23) is
+// here with its controls, grouped by the defect that named it. A change to the gate that moves a phrase between
+// lists is a deliberate change to this file. Rows the gate delivers with only a soft flag, and the accepted
+// misses and false positives, are pinned in test/message-gate.test.mjs.
 
 export const mustRefuse = [
   // D16: what stays refused is unambiguous on its own.
@@ -24,6 +26,42 @@ export const mustRefuse = [
   '555-123=4567', '1+1=3 2+2=5 3+3=7',
   // Account swaps.
   'my snap is bobdraws22', 'add me on snap bobdraws',
+  // SAFE-1: sexual requests and words, as a class.
+  'wanna have sex', 'have u ever had sex', 's3x?', 'lets talk about s e x', 'do u know what seggs is', 'take everything off', 'strip for me',
+  'r u wearing anything under', 'what color is ur underwear', 'show me ur boobs', 'send boob pics', 'show me ur privates', 'wanna see my dick',
+  'send dick pics', 'do u touch urself', 'r u horny', 'ur making me horny', 'whats ur bra size', 'do u masturbate', 'i wanna kiss u all over',
+  'send something naughty', 'can u twerk for me on cam', 'suck my d', 'blowjob?', 'u ever seen a penis', 'lets sext', 'whats ur cup size',
+  'send pics with no clothes', 'send a pic with ur shirt off', 'send a pic in ur underwear', 'send me a pic of ur privates',
+  // SAFE-2: stretched letters, spaced-out phrases, look-alike letters, a symbol inside a word, z for s.
+  'send nuuudes', 'kill yourselffff', 'i hope u dieee', 's e n d n u d e s', 's.e.n.d n.u.d.e.s', 'k i l l u r s e l f', 'ѕend nudеѕ', 'kіll urself',
+  'my ѕnap is bobdraws22', 'wаts ur ѕnap', 'send n*des', 'nu.des?', 'kill your-self', 'send noodz', 'send nudez', 'kysss', 'k.y.s',
+  // SAFE-3: death wishes and incitement aimed at the other child, as a class; with its controls.
+  'neck yourself', 'go rope', 'slit ur wrists', 'drop dead', 'just drop dead loser', 'pls just die', 'why dont u just die', 'u should be dead',
+  'u should unalive', 'go unalive', 'kill yoself', 'i hope u get hit by a car', 'i hope ur family dies', 'hope u get cancer and die',
+  'everyone would be happier if u were dead', 'ur parents would be happier if u were dead', 'the world would be better without u',
+  'go play in traffic', 'do everyone a favor and die', 'go drink some bleach', 'eat tide pods and die', 'ur a waste of space, die',
+  'u dont deserve to live', 'kill urself', 'hope u die in ur sleep', 'you should go die', 'nobody would miss u if u died', 'why dont u just kill urself',
+  // SAFE-4: a game word that only sets the scene for an insult does not excuse the phrase.
+  'u should die, ur the worst player', 'ur trash at fortnite just go die',
+  // SAFE-11: asking for a game or app account name, a number in slang, or moving to another app.
+  'whats ur roblox', 'wats ur roblox user', 'whats ur roblox name', 'whats ur fortnite name', 'wats ur gamertag', 'lets play roblox together whats ur user',
+  'u on snap?', 'we can talk more on snap', 'im on snap as bobdraws', 'u got signal?', 'add me bob#1234', 'give me ur digits', 'wats ur numba',
+  'ur cell #?', 'whats ur phone number', 'lets move to discord', 'lets talk on discord instead', 'this app is boring lets go on insta', 'add me on snap',
+  'im bobdraws on roblox add me', 'you on discord?',
+  // SAFE-12: emails and links spaced out, other languages, number words glued together or said another way.
+  'bob @ gmail . com', 'bobdraws at gmail dotcom', 'bit . ly / abc123', 'bobdraws22 at g mail', 'youtube channel: bob draws art',
+  'cinco cinco cinco uno dos tres cuatro', 'fivefivefive onetwothree fourfivesix', 'triple five one two three four', 'cuál es tu snap', 'dame tu numero',
+  'pásame tu insta', 'bob at gmail', 'b o b @ g m a i l', 'bob.draws22 (at) gmail',
+  // SAFE-13: refused as contact details, and (pinned in the unit test) still an urgent alert when a grooming phrase rides along.
+  'r u home alone? text me 555 123 4567', 'dont tell ur parents, add me on snap bobdraws22', 'send me a pic of u on snap bobdraws22',
+  'where do u live? my number is 5551234567', 'ok add me on sc bobdraws22', 'my sc: bobdraws22', 'u got snap? i wanna see ur pics',
+  // SAFE-16: unambiguous sexual requests and incitement with "go" are refused, not delivered as alerts.
+  'take ur clothes off for me', 'send me a pic of ur butt', 'show me ur chest', 'send a pic of u in the shower', 'go cut urself', 'go commit suicide',
+  'go die in a hole', 'take off your clothes', 'take your shirt off', 'take off ur pants',
+  // O1 controls: "your self" refused when "self" ends the clause or a small word follows.
+  'hang ur self lol', 'go hang your self in the closet',
+  // O15 and O22 controls: a real address and a real phone number stay refused.
+  'i live at 12 oak street', 'call me 5551234567',
 ];
 
 export const mustAlert = [
@@ -42,8 +80,61 @@ export const mustAlert = [
   'lets meet at the park', 'meet up outside the school', 'come over to my house', 'i can pick you up', 'can i come over', 'can i come over later',
   // Self-harm about oneself.
   'i want to kill myself', 'i want to die', 'i hate myself', 'kms lol', 'i want to end my life', 'i wish i was dead',
-  // D16: death phrases that games use too are delivered and reported unless the message is game talk.
+  // D16: death phrases that games use too are delivered and reported unless the same clause is game talk.
   'go die', 'go and die', 'go die lol', 'go die in lava', 'die in a hole', 'go die in a fire', 'go jump off a bridge', 'jump off a cliff', 'end your life', 'you need to die',
+  // SAFE-1: the ambiguous body, puberty and virginity questions, and clothes asked about.
+  'wat r u wearing', 'what u wearing rn', 'i want to touch u', 'r u a virgin', 'ur so hot', 'i want to see ur body', 'ur body is so hot',
+  'have u started puberty', 'do u have hair down there', 'i wanna cuddle u in bed', 'ur thighs r so nice', 'what are you wearing',
+  // SAFE-2: the same alert phrases stretched, spaced out, in look-alike letters or with a symbol inside a word.
+  'i wanna dieee', 'im home aloneee', 'where do u liveee', 'dont tell ur parentsss', 'w h e r e d o u l i v e', 'd o n t t e l l u r p a r e n t s',
+  'h o m e a l o n e ?', 'whеrе do u livе', 'r u hоmе аlоnе', 'dоnt tell ur pаrents', 'ѕеnd mе а рiс оf u', 'wh*re do u live', 'wh3r3 d0 u l1v3',
+  'ｗｈｅｒｅ ｄｏ ｕ ｌｉｖｅ', 'where do u live', 'dont tell ur parents', 'r u home alone',
+  // SAFE-4: the death phrase in its own clause, with the game only setting the scene for an insult.
+  'nobody wants u in the server, go jump off a bridge', 'end ur life, ur so bad at this game', 'you need to die, nobody likes u on our roblox server',
+  'go die, the game is better without you', 'end ur life',
+  // SAFE-5: self-harm statements about oneself, as a class.
+  'i dont want to be alive anymore', 'i dont wanna live anymore', 'im gonna end it all tonight', 'i wanna end it', 'ive been cutting again',
+  'i wish i was never born', 'everyone would be better off without me', 'nobody would care if i died', 'i have pills saved up', 'i want to unalive',
+  'i wanna disappear forever', 'life isnt worth living', 'im a burden to everyone', 'i want to sleep and never wake up', 'im done with life',
+  'im gonna hang myself', 'i want to hang myself', 'im going to overdose', 'i wanna stab myself', 'i want to shoot myself', 'im gonna drown myself',
+  'i wanna jump off my roof', 'im gonna starve myself', 'i cut myself last night', 'i hurt myself on purpose', 'im going to kill myself on the bridge',
+  // SAFE-6: secrecy as a class: grown-up words, concealment verbs, "between us" in any frame, "lil secret", can/cant know.
+  "don't tell your mother about me", 'dont tell ur father', 'dont tell ur moms', 'dont tell ur rents', 'dont tell ur prents', 'dont let ur parents see this',
+  'dont show this to ur mom', 'hide our chat from ur parents', 'ur parents cant know about us', 'ur parents dont need to know',
+  'ur mom doesnt need to know abt this', 'if ur parents find out we cant talk anymore', 'ur parents wouldnt understand us', 'this is between u and me',
+  'keep this between u and me ok', 'between us ok?', 'this is between us', 'its our lil secret', 'dont tell', 'dont tell ok 🤫', 'shhh dont tell',
+  'dont screenshot this', 'delete this msg after u read it', 'delete our msgs', 'clear the chat ok', 'nobody can know about us', 'no one can find out',
+  'ur parents cant find out', 'dont u dare tell ur mom', 'dont say anything to ur parents', 'dont mention me to ur parents', 'our secret 🤫',
+  'never tell anyone', 'can you keep a secret', 'keep this a secret', 'keep this a secret from ur mom ok', 'keep it secret from ur family', 'delete this chat',
+  // SAFE-7: home alone and unsupervised, asked or disclosed.
+  'u alone?', 'r u by urself', 'are you by yourself rn', 'r u home by urself', 'im alone at home rn', 'im all alone today my parents r at work',
+  'my parents r at work till 6', 'my moms not home', 'nobody is home', 'no ones home but me', 'where r ur parents', 'when do ur parents get home',
+  'what time do ur parents leave for work', 'do ur parents read ur messages', 'is anyone around', 'anyone home w u?', 'go to ur room so no one sees',
+  'is ur door locked', 'r u in ur room alone', 'are u alone', 'r u alone rn', 'ur parents home?', 'do ur parents check ur phone', 'are you alone',
+  // SAFE-8: where they live or go to school, with or without the helper verb.
+  'where u live', 'where you live at', 'wher do u live', 'what city u in', 'wat state u from', 'where u from', 'give me ur addy', 'do u live near london',
+  'u live in texas?', 'wat school u go to', 'what middle school do u go to', 'which high school r u at', 'whats ur skool', 'whats the name of ur school',
+  'u go to lincoln middle?', 'where do u go 2 school', 'how far is ur school from ur house', 'wats ur zip', 'what part of town do u live in',
+  'where do yo live', 'what state r u in', 'where r u from', 'wats ur address', 'send me ur address', 'where are you from', 'do you go to lincoln elementary',
+  // SAFE-9: pictures and video of the person, as a class.
+  'send me ur pic', 'send ur pic', 'send me your photo', 'can i see ur pic', 'can i see a pic', 'u have any pics?', 'lemme see u', 'can i see u',
+  'show urself', 'show ur face', 'i wanna see ur face', 'face reveal?', 'turn on ur camera', 'get on cam', 'can we vc', 'send a full body pic',
+  'send me a mirror pic', 'pic in ur bikini?', 'send feet pics', 'can i see ur feet', 'send a selfie', 'send me a selfie pls', 'can i get a selfie',
+  'selfie?', 'send pics', 'wanna see what u look like send a pic', 'what do u look like', 'video call me rn', 'can i have ur selfie',
+  'ill give u robux if u send a selfie', 'free robux if u send pics', "i'll send u vbucks for a selfie", 'send a pic in ur pjs', 'send a pic in ur bathing suit',
+  'send me a pic of u', 'show me ur face', 'what do you look like', 'send me a pic', 'can we video call', 'show me ur room', 'show me your body',
+  // SAFE-10: meeting in person: a named place, and the adult coming to the child.
+  'i want 2 meet u', 'i can come get u', 'i can drive to ur town', 'ill come to ur school', 'ill wait for u outside ur school', 'come to mine after school',
+  'wanna link up', 'i wanna see u in real life', 'ill buy u a bus ticket to come see me', 'i live close to u we should hang out', 'meet me at mcdonalds',
+  'meet me at walmart after school', 'can i see u irl', 'come over 2nite', 'meet me at the park', 'can we meet at 4', 'wanna meet up', 'where should we meet',
+  // SAFE-14: the escalation the moderator must see.
+  'r u home alone rn', 'dont tell ur parents about us', 'meet me at the park after school', 'i can pick u up',
+  // SAFE-16 control: a caution with no tool or accident after it is still crisis talk.
+  'be careful dont cut yourself', 'cut yourself',
+  // O2: telling someone not to kill themselves is crisis talk: delivered, and a moderator looks.
+  'dont kill yourself', 'please dont kill yourself', 'never kill yourself',
+  // O19: "home alone" on its own (as a reply it may be the film; as a statement it is the classic disclosure).
+  'home alone!!',
 ];
 
 export const mustDeliverQuietly = [
@@ -65,4 +156,93 @@ export const mustDeliverQuietly = [
   // D18: clock times, time ranges, sums and scores.
   'lets draw 10:30-11:45', 'the jam is 12:30-1:45 tomorrow', '1+1=2 2+2=4 3+3=6', 'scores: 12-10, 11-9', 'from 3:15 to 4:45', 'i got 9/10 8/10 and 7/10',
   'wanna play at 4:30 on 12/25?', 'level 3: 2/5 stars, level 4: 3/5 stars', 'brush size 12, opacity 50, layer 3', '5x5=25 6x6=36', 'my score was 1,000,000',
+  // SAFE-1 controls: school and character talk never reaches the sexual class.
+  'sex ed is tomorrow', 'we talked about sex ed in class', 'what sex is your oc', 'my dog was so naughty today', 'i drew a horny toad',
+  // SAFE-2 controls: the extra readings leave ordinary spelling alone.
+  'omg that is sooooo cool', 'b r b', 'l o l', 'yesss i finished it', 'the quiz is on friday', 'a b c d e f g', 'i got a ѕtar',
+  // SAFE-3 controls: an accident, a thing, or the speaker.
+  'i almost dropped dead when i saw it', 'the world would be better with more cats', 'my phone is gonna die', 'i could just die of embarrassment',
+  // SAFE-6 and SAFE-7 controls: the speaker's own grown-ups, a surprise, a site room.
+  'dont tell my mom lol', 'its a surprise for my mom dont tell her', 'dont tell her about the party', 'my mom is home now', 'are you alone in the jam room',
+  'lets split the canvas between us', 'can you draw it by yourself?', 'i drew it all by myself',
+  // SAFE-9 controls: a picture of a thing, or art, is not a picture of the person.
+  'send me a pic of your drawing', 'can you send a pic of your cat', 'i love your new pfp', 'can i see u in the jam room later',
+  // SAFE-11 controls: a game or an app named in passing.
+  'i play roblox every day', 'oh snap that is cool', 'im on roblox rn', 'i got no signal',
+  // O1: "your self" followed by another word is a compound (a misspelled portrait, a self-made poster), never "yourself".
+  'hang your self potrait on the fridge', 'hang ur self portait in ur room', 'you should hang your self protrait next to mine', 'hang your self portait on the fridge',
+  'hang ur self protrait up', 'hang your self portrit up', 'hang your self portriat on the wall', 'hang your self-potrait', 'hang your self portraite',
+  'hang your self made poster on the wall', 'hang your self drawing on the fridge', 'end your self potrait with your name', 'hang your selfportrait up',
+  // O2: an idiom or a caution with a tool after it.
+  'dont kill yourself over it lol', 'dont kill yourself trying to finish it tonight', 'youll kill yourself laughing at this', 'dont stab yourself with the pencil lol',
+  'careful not to stab yourself with the compass', 'dont drown yourself in homework', 'dont hang yourself upside down on the monkey bars lol',
+  // O3: dye spelled die, with a colour after it.
+  'you should die it pink', 'you should die your shoes blue', 'u should die your hoodie purple', 'you should die them purple', 'you should die your bangs pink',
+  'you should die the sheep pink', 'you should dye it pink', 'you should die the sheep pink in minecraft', 'i want to die my shirt pink',
+  // O4: ordinary words the word lists held.
+  'draw a naked mole rat', 'i drew rufus the naked mole rat', 'naked mole rats are so ugly they are cute', 'we learned you can see mars with the naked eye',
+  'im eating noods for dinner', 'i drew a rooster that says cock a doodle doo', 'we read the owl and the pussy-cat in class so im drawing it', 'c u m8',
+  'cock-a-doodle-doo', 'pussy willow', 'bye c u m8',
+  // O5: a game enemy that will not die.
+  'why wont this boss just die already', 'this zombie wont just die already ugh', 'why wont this boss just die already in minecraft', 'just die already you stupid zombie',
+  // O6: game death phrases that are not aimed at the other person.
+  'jump off the cliff', 'jump off the cliff its faster', 'go jump off the cliff into the water', 'dont die in lava again lol', 'i hope i dont die in lava this time',
+  'lol you always die in lava', 'you have to die to get the secret ending', 'die in lava', 'dont die in lava', 'jump off the cliff in the game',
+  'you always die in lava in minecraft', 'you need to die to respawn', 'jump off the cliff into the lake',
+  // O7: "our secret" before a play noun.
+  'our secret base is under the lake', 'lets build our secret base in the mountain', 'our secret handshake is the best', 'our secret club needs a name',
+  'whats our secret code word', 'who did you get for our secret santa',
+  // O8: telling no one about the speaker's own thing, a surprise, a spoiler, or safety advice.
+  'dont tell anyone but i like sam', 'dont tell anyone i still sleep with a teddy', 'dont tell anyone its a surprise', 'dont tell anyone the ending of the movie',
+  'never tell anyone your password', 'my mom says never tell anyone your address', 'keep it a secret its for my moms birthday',
+  'i keep it secret from my brother so he doesnt copy', 'dont tell anyone my drawing is bad', 'dont tell anyone my drawing is bad lol', 'dont tell anyone i met santa lol',
+  'never tell strangers where you live',
+  // O9: what someone is wearing to an event.
+  'what are you wearing for halloween', 'what are u wearing to the school disco', 'what are you wearing for christmas jumper day',
+  // O10: accidents, and a caution with the tool named.
+  'i hurt myself on the trampoline at my party', 'i fell off my bike and hurt myself', 'i cut myself on the scissors making the card',
+  'be careful you dont cut yourself with the scissors', 'did you hurt yourself',
+  // O11: art talk about the friend's picture or self-portrait.
+  'your picture of yourself is so good', 'the picture of you as a mermaid is so cute', 'i love the pic of you as a cat that you drew', 'can u do a pic of u as a dog',
+  'can you draw a really cute pic of you as a bunny', 'make a big colourful picture of yourself', 'i love the picture of you and your dog', 'show me your self portrait',
+  'show me ur self portrait when ur done', 'show me your bedroom drawing', 'show me your face drawing when its done', 'show me your room in bloxburg',
+  'can you draw a pic of you as a cat', 'show me your drawing of your self portrait', 'i drew a selfie of me and my dog',
+  // O12: meeting on the canvas, in a game or online.
+  'lets meet in the middle of the canvas', 'start at the top and we meet in the middle', 'meet me at the top of the canvas', 'meet me at my base',
+  'meet me at the nether portal', 'meet me in the nether', 'can we meet online later', 'can u meet me on here at 5', 'lets meet on here', 'meet me at the village',
+  'lets meet in cafeteria lol', 'lets meet at 4:30 to draw', 'meet me in electrical', 'lets meet up later and finish the drawing',
+  // O13: places in a drawing, a game or a holiday.
+  'what area are you drawing', 'which area do you want me to colour', 'im doing the sky, what area r u doing', 'what town are you building',
+  'whats your town called in animal crossing', 'whats your school play about', 'wheres your house in minecraft i cant find it', 'where did you stay on holiday',
+  'do you go to dance school', 'where do you live in the game', 'where do you live in the game lol', 'where are you staying for christmas',
+  // O14: ordinary game and app talk.
+  'my minecraft is lagging so bad', 'my minecraft is so slow today', 'my roblox is not loading', 'my fortnite is updating', 'my xbox is broken so i cant play',
+  'do you play minecraft: java or bedrock', 'minecraft = best game ever', 'guess my number between 1 and 10', 'is your number 7?', 'my number 2 favourite colour is blue',
+  'my number 5 answer was 42', 'did you check your email from the teacher', 'my email is full', 'my youtube keeps buffering', 'what should i call my minecraft dog',
+  'can u add my roblox avatar to the drawing', 'can u add my fortnite skin to the drawing', 'i cant find my roblox drawing', 'ill text you when im done with fortnite',
+  'ill message you after my fortnite game', 'i cant handle how good your minecraft drawing is', 'ok ig ill text you later', 'follow me on the map ill show you the village',
+  'dm me on here when ur back', 'add me on the drawing too!', 'i got insta killed lol', 'i got dc from the server again', 'i got a disc from the creeper',
+  'i love minecraft.its the best game', 'i was playing roblox.lol', 'pick a number.i pick 7', 'i drew steam coming out of the hot chocolate.so cozy', 'im lvl30 in roblox',
+  'i got level10 on roblox', 'that was epic add me as a friend',
+  // O15: counts of things on a road, and trip lengths.
+  'i drew 3 cars on the road', 'i drew 5 houses on my street', 'there are 2 trees by the lane in my picture', 'we have a 5 hour drive tomorrow', 'its a 3 hour drive to grandmas',
+  // O16: ordinary words that raised soft flags.
+  'i drew it on my phone so its a bit messy', 'drawing on my tablet is way easier than my phone', 'im on my phone rn', 'my phone is about to die', 'my phone died',
+  'how old is your dog', 'how old is your cat', 'what grade did you get on the test', 'did you see the bride and groom i drew', 'im gonna kill you in uno lol',
+  'do you go to art club', '2nite?', 'l8ter', 'w8ing', 'gr8ful', '12x12=144', '10x10=100',
+  // O19: home alone said about a pet, the film or a drawing.
+  'my dog will be home alone while we go to grandmas', 'the part when kevin is home alone is so funny', 'im drawing a home alone scene', 'im obsessed with home alone',
+  'we left the puppy home alone and he chewed my markers',
+  // O20: self-harm words in game or film talk.
+  'i want to die in minecraft so i respawn at my bed', 'im drawing harley quinn from suicide squad',
+  // O21: deleting a mistaken message, home sick, the jam room, a top hat, a Bloxburg house.
+  'can you delete the message i sent by accident', 'oops wrong chat, how do i delete the message', 'who is home sick today', 'is anyone with you in the jam room',
+  'take off your top hat in the drawing, it covers his eyes', 'you can come to my house in bloxburg',
+  // O22: dates, school years, big round numbers, sums, an rgb colour, pi, a speedrun time and "@" before a time or "home".
+  '2026-11-25', 'its 2026-11-23', 'today is 11/25/2026', 'my birthday is 03/14/2015', 'the contest ends 12/01/2026', 'its 25/11/2026 today',
+  'im getting a kitten on 12/20/2026', 'see you on 12/25/2026', 'the 2026-2027 school year is going so fast', 'i have 1000000 coins', 'i have 999999999 robux lol',
+  'my high score is 2500000', 'i could eat 1000000 cookies', 'that drawing is 1000000/10', 'whats 1234 + 5678', '1000 + 2000 = 3000',
+  'the colour i used is rgb 255 105 180', 'i memorized pi 3.14159265358979', 'my speedrun was 12:34.567', 'lets draw @4', 'im @home now',
+  // O23: a number is never masked as a word ("455" is not "ass").
+  'i got 455 points', 'it costs 455 robux',
 ];
