@@ -44,8 +44,12 @@ export default function FaqPage({ onNavigate }) {
           <p>Anyone can join a public room. Its artwork, chat, and display names can also appear in public room previews. Use a nickname and do not share personal details in drawings or chat. Private rooms do not allow the public spectator connection.</p>
         </QA>
 
-        <QA q="Who are Pip and Fern?">
-          <p>They’re drawing bots in the recorded homepage demo. To paint with other visitors, choose <strong>Join an Art Jam</strong>. Open Rooms inside the studio to try another public canvas.</p>
+        <QA q="Who are Pip, Fern, Momo and Zed?">
+          <p>They are Drawesome’s paint bots: computer helpers, not people. On the homepage they run a scripted demo: they color the poster, paint a marker Mona Lisa and color two of our coloring pages. A host can invite them to doodle in a private room, and they play the Messy Bots game. Their names always end in “the bot”. They never chat, and they are never counted as painters. To paint with other people, choose <strong>Join an Art Jam</strong>.</p>
+        </QA>
+
+        <QA q="What is Messy Bots?">
+          <p>A one-minute clean-up game. Two paint bots scribble on the empty space in your room and you rub the mess out with the eraser before time runs out. A helper bot cleans up too. When the round ends, the mess is gone and anything you rubbed out comes back. You can play on your own without an account from the Play Messy Bots page.</p>
         </QA>
 
         <QA q="Can I email a drawing?">
@@ -54,7 +58,7 @@ export default function FaqPage({ onNavigate }) {
 
         <QA q="Do you need an account?">
           <p>
-            You can draw solo or join a public canvas as a guest. On a site with accounts enabled, sign in to use friend lists and invite-only rooms or sync your gallery across devices.
+            You can draw solo or join a public canvas as a guest. On a site with accounts enabled, sign in to use friend lists and invite-only rooms or sync your gallery across devices. A Messy Bots practice room opened without an account is single-player: only the device that opened it can enter it.
           </p>
         </QA>
 

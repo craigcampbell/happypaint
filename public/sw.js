@@ -1,4 +1,4 @@
-const CACHE_NAME = "happypaint-static-v9";
+const CACHE_NAME = "happypaint-static-v10";
 const STATIC_ASSETS = [
   "/linen.png",
   "/canvas.png",

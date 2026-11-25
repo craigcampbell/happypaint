@@ -31,6 +31,11 @@ const PILLARS = [
     body: "Kids can draw as guests. Signed-in artists can exchange an exact friend code and accept a request to draw together. Younger artists should use a guardian-managed account and share their code with people they know.",
   },
   {
+    icon: "🤖",
+    title: "Bots are labelled",
+    body: "Drawesome's four paint bots are computer programs. Each is labelled as a bot wherever it appears (its name ends in \"the bot\"), cannot chat or contact anyone, and is never counted as a person in a room. A room host can send them home at any time, and in a private room so can anyone in the room. Anything you draw on the homepage poster stays on your device and disappears when you leave the page.",
+  },
+  {
     icon: "🚫",
     title: "Free Art Jams, optional Jam Pass",
     body: "Public rooms are free to join as a guest. Drops are play money, with no paid coins or cash tips. Free spaces may display contextual ads. An adult can buy a Jam Pass to host ad-free Art Jams, make coloring pages and turn shared drawings into art postcards.",
@@ -44,7 +49,7 @@ const PILLARS = [
 
 const CLASSROOM = [
   ["1", "Create a fresh room below. Try one brush stroke and check that the drawing tools work on the devices you plan to use."],
-  ["2", "Choose Invite friends inside the studio and share the link or code with your group. On a site with accounts, participants sign in to enter an invite-only room. Check access on a student device first."],
+  ["2", "Choose Invite friends inside the studio and share the link or code with your group. On a site with accounts, participants sign in to enter an invite-only room. The one exception is a Messy Bots practice room, which is single-player and opens only on the device that created it. Check access on a student device first."],
   ["3", "Check the Host controls before inviting your group: you can lock the canvas, mute or remove a painter, and clear the canvas. On sites without accounts, guest hosting can pass to another painter when the host leaves."],
   ["4", "Set a short timer, choose one activity below, and agree to add to one another's art kindly. At the end, use the studio's download/export tools to keep a copy. Posting to the public Wall is optional."],
 ];

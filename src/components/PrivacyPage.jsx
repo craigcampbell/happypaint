@@ -45,6 +45,16 @@ export default function PrivacyPage({ onNavigate }) {
           Filters can miss harmful content. Private rooms do not have the same automated drawing
           moderation as public rooms.
         </p>
+        <p>
+          Paint bots are part of Drawesome&apos;s own server. They use no AI service and send nothing to
+          third parties. Their doodles are stored with the room like any other drawing. A Messy Bots
+          practice room opened without an account stores a one-way code derived from your
+          device&apos;s random Drawesome id, only to recognise the same device again; it is deleted
+          with the room. What you draw or type in that room is stored with the room like in any
+          other room, can be seen by Drawesome&apos;s moderators, and is deleted when the room
+          expires after it has gone unused (twelve hours at the shortest). Drawing on the homepage
+          poster is not uploaded or saved.
+        </p>
 
         <h2>How records are kept</h2>
         <p>

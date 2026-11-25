@@ -21,12 +21,17 @@ const SAFETY = [
   {
     icon: "⭐",
     title: "Hosts have moderation tools",
-    body: "Room hosts can lock or clear the canvas, mute or remove a painter, and review flags. In rooms that allow guest hosting, the temporary host role can pass to another painter when the guest host leaves. A host role does not verify someone's age or identity.",
+    body: "Room hosts can lock or clear the canvas, mute or remove a painter, and review flags. In rooms that allow guest hosting, the temporary host role can pass to another painter when the guest host leaves. A host role does not verify someone's age or identity. Hosts can also call the paint bots into a private room and send them home again. Anyone in a private room can send them home.",
   },
   {
     icon: "🔒",
     title: "Keep room invitations with people you know",
-    body: "Private rooms are unlisted, but anyone with a room link or code can join, including a forwarded invitation. Public-room art, chat, and display names may appear in room previews. The homepage replay uses two drawing bots. Use nicknames and keep personal details out of shared art and chat.",
+    body: "Private rooms are unlisted, but anyone with a room link or code can join, including a forwarded invitation. A Messy Bots practice room opened without an account is the exception: only the device that opened it can enter. Public-room art, chat, and display names may appear in room previews. Pip, Fern, Momo and Zed are Drawesome's paint bots. They are computer programs, not people. Their names always end in \"the bot\". They never chat, and they are never counted as painters. Use nicknames and keep personal details out of shared art and chat.",
+  },
+  {
+    icon: "🤖",
+    title: "Paint bots and Messy Bots",
+    body: "Paint bots draw small doodles on empty parts of a page and never paint over anyone's art. They are scripted, with no AI. In the Messy Bots game they scribble a mess for you to rub out; when the round ends the mess is removed and anything rubbed out during the round comes back. Paint bots may also doodle in public rooms when Drawesome turns that on; their doodles can then appear in pictures of that room too.",
   },
   {
     icon: "⚠️",
