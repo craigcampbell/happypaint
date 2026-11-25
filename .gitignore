@@ -36,6 +36,8 @@ server.err.log
 .analytics.json
 .billing.json
 .ai-coloring/
+.ai-buddy.json
+.ai-buddy.json.tmp
 .blocked.json
 .friends.json
 .friends.json.tmp

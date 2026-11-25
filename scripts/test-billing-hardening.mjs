@@ -259,6 +259,7 @@ try {
   const config = await fetch(`${appOrigin}/api/billing/config`).then((res) => res.json());
   assert.equal(config.configured, true);
   assert.equal(config.termsVersion, 'test-terms-v1');
+  assert.equal(config.aiBuddyEnabled, false, 'the paint buddy is off unless the server switches it on');
 
   const missingTerms = await postJson(appOrigin, '/api/billing/checkout', 'parent_profile', {
     interval: 'monthly', adultConfirmed: true, termsVersion: 'stale',
@@ -377,6 +378,18 @@ try {
   subscriptions.set(trial.id, trial);
   await sendEvent(appOrigin, event('evt_trial', 'customer.subscription.updated', trial, 215));
   assert.equal(billing.isProfilePaidForAiColoring('trial'), false);
+  // The paint buddy's cap follows the paid plan's interval; unpaid records have none.
+  assert.equal(billing.paidPlanInterval('parent_profile'), 'monthly', 'a paid monthly record');
+  assert.equal(billing.paidPlanInterval('trial'), null, 'an unpaid record has no paid plan');
+  assert.equal(billing.paidPlanInterval('nobody'), null, 'no record has no paid plan');
+  const yearlyPrice = { id: 'price_yearly', product: { id: 'prod_family', active: true } };
+  const yearlySub = familySubscription('sub_yearly', 'yearly_profile', 'cus_yearly', {
+    items: { data: [{ quantity: 1, current_period_end: Math.floor(currentTime / 1000) + 3600, price: yearlyPrice }] },
+  });
+  subscriptions.set(yearlySub.id, yearlySub);
+  await sendEvent(appOrigin, event('evt_yearly', 'customer.subscription.updated', yearlySub, 215));
+  assert.equal(billing.isProfilePaidForAiColoring('yearly_profile'), true);
+  assert.equal(billing.paidPlanInterval('yearly_profile'), 'yearly', 'a paid yearly record');
   const mode = familySubscription('sub_mode', 'mode', 'cus_mode');
   subscriptions.set(mode.id, mode);
   for (const [index, live] of [true, false, undefined].entries()) {

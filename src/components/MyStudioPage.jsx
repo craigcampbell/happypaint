@@ -79,7 +79,7 @@ function Plan({ session, onNavigate }) {
         <p className="studio-label">Your plan</p>
         <h2 id="studio-plan-title">{hasPass ? "Jam Pass" : "Free"}</h2>
         {hasPass
-          ? <p>No ads for you, or for anyone you invite to a room you host.{billing.renewsAt ? ` ${billing.cancelAtPeriodEnd ? "Ends" : "Renews"} ${new Date(billing.renewsAt).toLocaleDateString()}.` : ""}</p>
+          ? <p>No ads for you, or for anyone you invite to a room you host.{config?.aiBuddyEnabled ? " Ask Buddy the bot to draw with you in a room you host." : ""}{billing.renewsAt ? ` ${billing.cancelAtPeriodEnd ? "Ends" : "Renews"} ${new Date(billing.renewsAt).toLocaleDateString()}.` : ""}</p>
           : billing?.manageable
             ? <p>Your Jam Pass billing needs attention. Update your payment method to keep painting ad-free.</p>
             : <p>Draw in any room for free. Free rooms show one small ad.{config?.display?.monthly ? ` Jam Pass removes ads for you and your guests for ${config.display.monthly}.` : ""}</p>}

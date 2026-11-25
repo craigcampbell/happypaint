@@ -146,6 +146,7 @@ export default function HomePage({ onNavigate }) {
               <li>No ads for everyone you invite to your room</li>
               <li>Turn a shared drawing into an art postcard</li>
               {plans?.aiColoringEnabled && <li>Make your own coloring pages from a description</li>}
+              {plans?.aiBuddyEnabled && <li>Ask Buddy the bot to sketch a picture for you to colour in</li>}
             </ul>
             <DiscoveryLink href="/jam-pass" onNavigate={onNavigate} className="plan-cta">{plans?.display?.monthly ? 'Get Jam Pass' : 'See Jam Pass'} <span aria-hidden="true">↗</span></DiscoveryLink>
             <p className="plan-small">A grown-up buys it. Cancel any time.</p>

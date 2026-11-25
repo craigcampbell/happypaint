@@ -147,6 +147,10 @@ export default function FamilyPage({ onNavigate }) {
                 <dt>Make your own coloring pages</dt>
                 <dd>Make up to five AI outlines per calendar month with your paid pass. Describe a scene, like a red panda running a bakery on the moon, then print the page or invite friends to color it together.</dd>
               </>}
+              {isCloudConfigured && config?.aiBuddyEnabled && <>
+                <dt>Buddy the bot</dt>
+                <dd>Ask Buddy, an AI drawing helper, for something simple like a cat in a hat. Buddy sketches the outlines on an empty part of the page in a private room you host, and everyone colours them in. Included with your paid pass up to a monthly allowance. A grown-up turns Buddy on.</dd>
+              </>}
               {isCloudConfigured && <>
                 <dt>My Coloring Book</dt>
                 <dd>Your generated outlines go into a private book. Choose <strong>Keep this version</strong> after an Art Jam to keep everyone’s brushstrokes beside the original. Print a favorite or color the same outline another day.</dd>
@@ -170,10 +174,14 @@ export default function FamilyPage({ onNavigate }) {
                   : "Update your payment method or review the subscription securely in Stripe."}</p>
                 {billing.renewsAt ? <p className="family-renewal">{billing.cancelAtPeriodEnd ? "Ends" : "Renews"} {new Date(billing.renewsAt).toLocaleDateString()}</p> : null}
                 {billing.active && <button type="button" className="primary-action" onClick={openRoom}>Start an Art Jam</button>}
-                {isCloudConfigured && config?.aiColoringEnabled && (
+                {isCloudConfigured && (config?.aiColoringEnabled || config?.aiBuddyEnabled) && (
                   billing.aiColoringPaid === true
-                    ? <button type="button" className="family-manage" onClick={() => onNavigate(`/join/${createInviteCode()}?color=1`)}>Open a room for coloring</button>
-                    : <p>AI coloring pages unlock when Stripe confirms payment for your current billing period.</p>
+                    ? (config?.aiColoringEnabled ? <button type="button" className="family-manage" onClick={() => onNavigate(`/join/${createInviteCode()}?color=1`)}>Open a room for coloring</button> : null)
+                    : <p>{!config?.aiBuddyEnabled
+                      ? "AI coloring pages unlock when Stripe confirms payment for your current billing period."
+                      : config?.aiColoringEnabled
+                        ? "AI coloring pages and Buddy the bot unlock when Stripe confirms payment for your current billing period."
+                        : "Buddy the bot unlocks when Stripe confirms payment for your current billing period."}</p>
                 )}
                 {isCloudConfigured && billing.aiColoringPaid === true && <button type="button" className="family-manage" onClick={() => onNavigate("/coloring-book")}>My Coloring Book</button>}
                 <button type="button" className="family-manage" disabled={busy} onClick={() => callBilling("/api/billing/portal")}>Manage billing</button>

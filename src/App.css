@@ -9411,7 +9411,14 @@ select {
   /* The quickbar's 💬 button is the mobile entry, the pill would sit in the
      same bottom band as the reaction picker's emoji row and cover its tail. */
   .cc-pill { display: none; }
-  .cc-ambient { bottom: calc(96px + env(safe-area-inset-bottom)); max-width: 76vw; }
+  /* The ambient stack starts right of the reaction picker's 😀 button
+     (left 12px + 44px, z 30), which otherwise covered the start of its
+     lowest line: 12px + 44px + an 8px gap. */
+  .cc-ambient {
+    left: 64px;
+    bottom: calc(96px + env(safe-area-inset-bottom));
+    max-width: min(76vw, calc(100vw - 76px));
+  }
   .cc-vote-floating { right: 8px; bottom: calc(84px + env(safe-area-inset-bottom)); }
   .hype-emoji { font-size: 56px; }
 }
