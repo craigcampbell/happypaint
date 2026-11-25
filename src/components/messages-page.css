@@ -55,22 +55,31 @@
   border-top: 1px solid var(--friend-line);
 }
 .friends-page.messages-page .messages-rows > li { border-bottom: 1px solid var(--friend-line); }
+/* The global theme makes every button a centred grey pill; a row is a plain full-width line. */
 .friends-page.messages-page .messages-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: center;
+  justify-content: stretch;
+  justify-items: stretch;
   gap: 2px;
   width: 100%;
   min-height: 64px;
   padding: 8px 10px;
   border: 0;
+  border-radius: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--friend-ink);
   font: inherit;
   text-align: start;
   cursor: pointer;
+  transition: none;
 }
-.friends-page.messages-page .messages-row:hover { background: #fffdf7; }
-.friends-page.messages-page .messages-row.is-current { background: #eaf07b; box-shadow: inset 4px 0 0 var(--friend-ink); }
+.friends-page.messages-page .messages-row:hover:not(:disabled),
+.friends-page.messages-page .messages-row:active:not(:disabled) { background: #fffdf7; transform: none; }
+.friends-page.messages-page .messages-row.is-current,
+.friends-page.messages-page .messages-row.is-current:hover:not(:disabled) { background: #eaf07b; box-shadow: inset 4px 0 0 var(--friend-ink); }
 .friends-page.messages-page :is(.messages-row-top, .messages-row-bottom) {
   display: flex;
   align-items: center;
