@@ -340,9 +340,9 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
         <button type="button" className="friends-quiet messages-back" aria-label="Back to all messages" onClick={onBack}><span aria-hidden="true">←</span> Messages</button>
         <div className="messages-thread-name">
           <h2 ref={headingRef} tabIndex={-1}>{name}</h2>
-          {friend?.handles ? <SocialHandles handles={friend.handles} /> : null}
         </div>
       </div>
+      {friend?.handles ? <SocialHandles handles={friend.handles} /> : null}
       <div className="friends-actions messages-thread-actions">
         <button type="button" className="friends-secondary" disabled={!canMessage || sending || !loaded} onClick={invite}>Invite to draw</button>
         <button type="button" className="friends-quiet" aria-expanded={panel === "report"} onClick={() => { setPanel(panel === "report" ? null : "report"); setReportState(""); }}>Report</button>
@@ -417,7 +417,7 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
   </section>;
 }
 
-function Inbox({ token, onNavigate, onThreadView }) {
+function Inbox({ token, onNavigate, onThreadView, listNonce }) {
   const [list, setList] = useState(null);
   const [fatal, setFatal] = useState("");
   const [connectError, setConnectError] = useState(false);
@@ -477,6 +477,16 @@ function Inbox({ token, onNavigate, onThreadView }) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  // The site navigation's own Messages link on this page pushes a plain /messages entry without a popstate:
+  // show the list, as a fresh visit would.
+  const seenNonce = useRef(listNonce);
+  useEffect(() => {
+    if (seenNonce.current === listNonce) return;
+    seenNonce.current = listNonce;
+    pushed.current = false;
+    setOpenCode(threadCodeFromHistory());
+  }, [listNonce]);
+
   const open = useCallback((code) => {
     setNotice("");
     if (threadCodeFromHistory()) {
@@ -491,7 +501,10 @@ function Inbox({ token, onNavigate, onThreadView }) {
 
   // "← Messages": back to the list, never off this page.
   const back = useCallback(() => {
-    if (pushed.current) {
+    const state = window.history.state || {};
+    // Go Back only from the very thread entry this page pushed; anything else (a thread opened by a
+    // reload, or a later entry the site navigation pushed) is replaced by the list instead.
+    if (pushed.current && state.by === instance.current && FRIEND_CODE.test(state.thread || "")) {
       pushed.current = false;
       window.history.back();
       return;
@@ -600,6 +613,11 @@ export default function MessagesPage({ onNavigate }) {
   const [reloading] = useState(reloadIfAdScriptLoaded);
   const [session, setSession] = useState(undefined);
   const [threadOpen, setThreadOpen] = useState(false);
+  const [listNonce, setListNonce] = useState(0);
+  const navigate = useCallback((nextPath, state) => {
+    onNavigate(nextPath, state);
+    if (nextPath === "/messages") setListNonce((n) => n + 1);
+  }, [onNavigate]);
 
   useEffect(() => {
     if (!isCloudConfigured || reloading) return undefined;
@@ -614,7 +632,7 @@ export default function MessagesPage({ onNavigate }) {
 
   const token = session?.access_token || "";
   return <div className="site-page discovery-page friends-page messages-page" data-thread={threadOpen && token ? "open" : undefined}>
-    <SiteNav onNavigate={onNavigate} current="/messages" />
+    <SiteNav onNavigate={navigate} current="/messages" />
     <main className="friends-main messages-main" id="main-content">
       <header className="friends-heading messages-heading"><h1>Messages</h1></header>
       {!isCloudConfigured ? <section className="friends-account-invite messages-state">
@@ -622,12 +640,12 @@ export default function MessagesPage({ onNavigate }) {
         <PageLink className="friends-primary" href="/" onNavigate={onNavigate}>Back to Drawesome</PageLink>
       </section>
         : session === undefined ? <p className="messages-state" role="status">Checking your account…</p>
-          : token ? <Inbox key={token} token={token} onNavigate={onNavigate} onThreadView={setThreadOpen} />
+          : token ? <Inbox key={token} token={token} onNavigate={navigate} onThreadView={setThreadOpen} listNonce={listNonce} />
             : <section className="friends-account-invite messages-state">
               <p>Sign in to read messages from friends you have accepted.</p>
               <PageLink className="friends-primary" href={SIGN_IN} onNavigate={onNavigate}>Sign in</PageLink>
             </section>}
     </main>
-    {threadOpen && token ? null : <SiteFooter onNavigate={onNavigate} />}
+    {threadOpen && token ? null : <SiteFooter onNavigate={navigate} />}
   </div>;
 }

@@ -37,6 +37,31 @@
     gap: 28px;
     align-items: start;
   }
+  /* A thread on screen: the page is one viewport tall and the thread takes the space left under the
+     navigation and the heading, so the composer is never below the fold (the footer is left out then). */
+  .site-page.friends-page.messages-page[data-thread="open"] {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .friends-page.messages-page[data-thread="open"] .messages-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    padding-bottom: 16px;
+  }
+  .friends-page.messages-page[data-thread="open"] .messages-main > * { flex: 0 0 auto; }
+  .friends-page.messages-page[data-thread="open"] .messages-main > .messages-layout {
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    min-height: 360px;
+  }
+  .friends-page.messages-page[data-thread="open"] .messages-list-pane { min-height: 0; overflow-y: auto; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread-pane { display: flex; flex-direction: column; min-height: 0; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread { flex: 1 1 auto; min-height: 0; max-height: none; }
 }
 
 /* List */
@@ -145,7 +170,17 @@
   line-height: 44px;
 }
 .friends-page.messages-page .messages-thread-name h2:focus { outline: none; }
-.friends-page.messages-page .messages-thread-name .social-handles { margin: 0; }
+/* The handles are their own full-width line under the title row. On phones only the platform names show
+   (the account name stays in each link's accessible name and title), so four handles stay one line. */
+.friends-page.messages-page .messages-thread-head > .social-handles { margin: 0; }
+@media (max-width: 899.98px) {
+  .friends-page.messages-page .messages-thread-head > .social-handles { gap: 0 14px; }
+  .friends-page.messages-page .messages-thread-head > .social-handles :is(.social-handle-name, .social-handles-sep) { display: none; }
+}
+/* A short phone viewport while typing (Android shrinks the page for the keyboard): the conversation gets that line. */
+@media (max-width: 899.98px) and (max-height: 520px) {
+  .friends-page.messages-page .messages-thread:has(.messages-compose :focus) .messages-thread-head > .social-handles { display: none; }
+}
 .friends-page.messages-page .messages-thread-actions { gap: 4px 12px; }
 .friends-page.messages-page .messages-note { margin: 0; font-size: .92rem; }
 .friends-page.messages-page .messages-note .friends-text-link { margin-top: 0; min-height: 44px; }
