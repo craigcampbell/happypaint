@@ -2220,6 +2220,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     ctx.restore();
   }, []);
 
+  // Put the brush-size ring back under a resting pointer after the view or
+  // the canvas box changed. Only a ring that is already showing: a
+  // button-pan or a pinch hides it, and a repaint must not bring it back at
+  // a stale position.
+  const refreshRestingRing = () => {
+    const hover = brushHoverPointRef.current;
+    if (hover && brushCursorRef.current?.classList.contains("is-visible")) {
+      brushRingRefreshRef.current?.(hover.x, hover.y);
+    }
+  };
+
   const applyView = () => {
     clampView(viewRef.current);
     syncZoomLabel();
@@ -2227,12 +2238,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // A shape being dragged follows the page when the view moves under it,
     // and the brush-size ring under a resting pointer follows the zoom.
     paintShapePreview();
-    // Only a ring that is already showing: a button-pan or a pinch hides it,
-    // and a view change must not bring it back at a stale position.
-    const hover = brushHoverPointRef.current;
-    if (hover && brushCursorRef.current?.classList.contains("is-visible")) {
-      brushRingRefreshRef.current?.(hover.x, hover.y);
-    }
+    refreshRestingRing();
   };
 
   // Coalesce gesture-driven repaints (mirrors scheduleStrokeFrame): two moving
@@ -2618,7 +2624,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       syncZoomLabel();
     }
     blitToDisplay();
+    // A shape drag in progress is redrawn through the view onto the resized
+    // overlay (an orientation flip, the rail toggling), and the size ring
+    // under a resting pointer moves back under it with the canvas box.
     paintShapePreview();
+    refreshRestingRing();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blitToDisplay, paintShapePreview]);
 
