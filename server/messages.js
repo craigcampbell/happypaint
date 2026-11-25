@@ -337,6 +337,11 @@ const DELETED = '[deleted account]';
 // report in that thread. A plain map, not a limiter, so a report the site-wide
 // cap refused is filed on the thread's next flagged message instead of being lost.
 const lastAuto = new Map();
+// Site-wide automatic reports an hour, one budget per kind, so ordinary flagged talk can never use up
+// the room for a blocked word or an alert phrase. A blocked message is never stored, so its report is
+// the only record and its budget is the largest; an alert message is stored, so a refused alert report
+// is filed on the thread's next flagged message.
+export const AUTO_REPORT_CAPS = Object.freeze({ blocked: 60, alert: 30, signals: 20 });
 
 // Registered before the global 16 MB body parser, so non-GET routes mount their
 // own 4 KB one. Nothing here may call rateOk while registering: the limiter's
@@ -395,13 +400,13 @@ export function registerMessages(app, { store, friends, configured, enabled, han
     const contextLines = (limit) => store.context(key, pair, limit).map((m) => ({
       name: names[m.from], message: m.kind === 'invite' ? '(invited to draw)' : m.text, ts: m.ts, by: m.from, ...(m.flags.length ? { flags: m.flags } : {}),
     }));
-    // kind: 'blocked' | 'alert' | 'signals'. One per sender, thread and kind a day; 20 an hour site-wide.
+    // kind: 'blocked' | 'alert' | 'signals'. One per sender, thread and kind a day; AUTO_REPORT_CAPS[kind] an hour site-wide.
     function autoReport(kind, why, urgent) {
       const id = `${kind}:${key}:${pid}`;
       const last = lastAuto.get(id);
       if (last !== undefined && now() - last < DAY) return;
-      if (!rateOk('msg-auto-all', 20, 3_600_000)) { // the site-wide cap; the thread's daily stamp is NOT spent
-        if (rateOk('msg-auto-warn', 1, 3_600_000)) console.warn('[messages] automatic report cap reached; flagged conversations are waiting');
+      if (!rateOk(`msg-auto:${kind}`, AUTO_REPORT_CAPS[kind], 3_600_000)) { // this kind's site-wide cap; the thread's daily stamp is NOT spent
+        if (rateOk(`msg-auto-warn:${kind}`, 1, 3_600_000)) console.warn(`[messages] automatic report cap reached (${kind}); flagged conversations are waiting`);
         return;
       }
       if (lastAuto.size >= 5000) lastAuto.clear();

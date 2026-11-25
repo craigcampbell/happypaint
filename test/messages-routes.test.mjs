@@ -261,34 +261,89 @@ test('the third signal files one report; an alert always files its own', async (
   assert.equal(autoReports(f)[0].dm.about, 1);
 });
 
-test('the site-wide automatic report cap does not spend a thread\'s stamp', async (t) => {
+test('each kind has its own site-wide automatic report cap, and a full cap does not spend a thread\'s stamp', async (t) => {
   const f = await fixture(t);
-  await f.profile(ALICE, 'Hub');
-  const others = [];
-  for (let i = 1; i <= 6; i += 1) {
-    const id = `qz-friend-${i}`;
-    await f.profile(id, `Friend ${String.fromCharCode(64 + i)}`);
-    await f.befriend(ALICE, id);
-    others.push(id);
+  // Sixteen separate friend pairs.
+  const pairs = [];
+  for (let i = 0; i < 16; i += 1) {
+    const a = `qz-cap-a-${String(i).padStart(2, '0')}`;
+    const b = `qz-cap-b-${String(i).padStart(2, '0')}`;
+    await f.profile(a, `Kid A${i}`);
+    await f.profile(b, `Kid B${i}`);
+    await f.befriend(a, b);
+    pairs.push([a, b]);
+    f.clock.t += 2000;
   }
-  // Five threads x two members x two kinds = 20 reports inside the hour.
-  for (const id of others.slice(0, 5)) {
-    for (const [from, to] of [[ALICE, id], [id, ALICE]]) {
-      assert.equal((await f.send(from, to, 'send nudes')).status, 422);
-      assert.equal((await f.send(from, to, 'i want to die')).status, 201);
+  const count = (reason) => autoReports(f).filter((r) => r.reason.startsWith(reason)).length;
+  // Ordinary drawing talk files nothing (fix round 2, D10): these used to be urgent alerts.
+  for (const [a, b] of pairs.slice(0, 10)) {
+    for (const text of ['show me your drawing', 'i drew a picture of you', 'take off your hat in the drawing', 'my cat is home alone', 'lets keep it a secret until its done']) {
+      assert.equal((await f.send(a, b, text)).status, 201, text);
     }
     f.clock.t += 1000;
   }
-  assert.equal(autoReports(f).length, 20);
-  const warnings = t.mock.method(console, 'warn', () => {});
-  assert.equal((await f.send(ALICE, others[5], 'i want to die')).status, 201);
-  assert.equal(autoReports(f).length, 20, 'the cap refused the 21st');
-  assert.equal((await f.send(ALICE, others[5], 'i want to die')).status, 201);
-  assert.equal(warnings.mock.callCount(), 1, 'one warning an hour');
+  assert.equal(autoReports(f).length, 0, 'drawing talk files no automatic report');
   f.clock.t += HOUR;
-  assert.equal((await f.send(ALICE, others[5], 'are you home alone')).status, 201);
-  assert.equal(autoReports(f).length, 21, 'the next flagged message in that thread files it');
+  // Ten pairs x two members: 20 "repeated signals" reports fill the signals budget.
+  for (const [a, b] of pairs.slice(0, 10)) {
+    for (const [from, to] of [[a, b], [b, a]]) {
+      for (const text of ['how old are you', 'where do you live', 'what grade are you in']) assert.equal((await f.send(from, to, text)).status, 201, text);
+    }
+    f.clock.t += 1000;
+  }
+  assert.equal(count('auto: friend messages, repeated'), 20);
+  // A full signals budget does not stop an alert: fifteen pairs x two members fill the alert budget (30).
+  for (const [a, b] of pairs.slice(0, 15)) {
+    for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'this is our secret')).status, 201);
+    f.clock.t += 1000;
+  }
+  assert.equal(count('auto: friend messages, safety concern phrase'), 30);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const [groomer, victim] = pairs[15];
+  assert.equal((await f.send(groomer, victim, "don't tell your parents about us")).status, 201);
+  assert.equal(count('auto: friend messages, safety concern phrase'), 30, 'the alert cap refused the 31st');
+  assert.equal((await f.send(groomer, victim, 'delete this chat')).status, 201);
+  assert.equal(warnings.mock.callCount(), 1, 'one warning an hour per kind');
+  // Full signals and alert budgets do not stop a blocked-word report: the message is never stored,
+  // so this report is the only record of it.
+  assert.equal((await f.send(groomer, victim, 'send nudes')).status, 422);
+  const [blocked] = autoReports(f);
+  assert.equal(blocked.reason, 'auto: friend messages, blocked words: nudes');
+  assert.equal(blocked.urgent, true);
+  assert.equal(blocked.dm.parties[blocked.dm.about].key, `pb:${groomer}`);
+  assert.deepEqual(blocked.chatContext.map((c) => c.message), ["don't tell your parents about us", 'delete this chat']);
+  // The refused alert did not spend the thread's stamp: an hour later its next flagged message files it.
+  f.clock.t += HOUR;
+  assert.equal((await f.send(groomer, victim, 'are you home alone')).status, 201);
   assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern phrase');
+  assert.equal(autoReports(f)[0].dm.parties[autoReports(f)[0].dm.about].key, `pb:${groomer}`);
+});
+
+test('the blocked-word budget is 60 an hour, separate from the others', async (t) => {
+  const { AUTO_REPORT_CAPS } = await import('../server/messages.js');
+  assert.deepEqual({ ...AUTO_REPORT_CAPS }, { blocked: 60, alert: 30, signals: 20 });
+  const f = await fixture(t);
+  const pairs = [];
+  for (let i = 0; i < 31; i += 1) {
+    const a = `qz-blk-a-${String(i).padStart(2, '0')}`;
+    const b = `qz-blk-b-${String(i).padStart(2, '0')}`;
+    await f.profile(a, `Blk A${i}`);
+    await f.profile(b, `Blk B${i}`);
+    await f.befriend(a, b);
+    pairs.push([a, b]);
+    f.clock.t += 2000;
+  }
+  for (const [a, b] of pairs.slice(0, 30)) {
+    for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'send nudes')).status, 422);
+    f.clock.t += 1000;
+  }
+  assert.equal(autoReports(f).length, 60);
+  t.mock.method(console, 'warn', () => {});
+  const [a, b] = pairs[30];
+  assert.equal((await f.send(a, b, 'kill yourself')).status, 422);
+  assert.equal(autoReports(f).length, 60, 'the 61st blocked report in the hour is refused');
+  assert.equal((await f.send(a, b, 'this is our secret')).status, 201);
+  assert.equal(autoReports(f).length, 61, 'an alert still files');
 });
 
 test('a person\'s report carries the conversation, both names and indexes', async (t) => {
