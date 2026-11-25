@@ -34,6 +34,18 @@ export default function AccountPanel({ onClose, onDeleted }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletion, setDeletion] = useState(() => getDeletionRequest());
   const [syncLabel, setSyncLabel] = useState(() => getSyncStatus().label);
+  // Buddy the bot is named in the Jam Pass card only while the server offers it.
+  const [buddyEnabled, setBuddyEnabled] = useState(false);
+
+  useEffect(() => {
+    if (!isCloudConfigured) return undefined;
+    let active = true;
+    fetch("/api/billing/config", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((config) => { if (active) setBuddyEnabled(config?.aiBuddyEnabled === true); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -206,6 +218,7 @@ export default function AccountPanel({ onClose, onDeleted }) {
           <p className="account-note">
             Host ad-free Art Jams, make coloring pages, and turn a shared painting into an art postcard.
           </p>
+          {buddyEnabled ? <p className="account-note">A Jam Pass also brings Buddy the bot, an AI helper that sketches pictures for you to colour in.</p> : null}
           <button type="button" className="primary-action" onClick={() => { window.location.href = "/jam-pass"; }}>
             View Jam Pass
           </button>
