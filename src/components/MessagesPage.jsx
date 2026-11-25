@@ -92,7 +92,7 @@ function FatalState({ kind, onRetry, onNavigate }) {
 function rowPreview(thread) {
   if (!thread.canMessage) return "Not taking messages";
   if (thread.lastKind === "invite") return thread.lastMine ? "You sent a draw invite" : "Invited you to draw";
-  if (thread.lastKind === "text") return (thread.lastMine ? "You: " : "") + thread.preview;
+  if (thread.lastKind === "text") return thread.preview;
   return "";
 }
 
