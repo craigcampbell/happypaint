@@ -4,7 +4,7 @@
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/claude-1000/bugs-tmp node scripts/fill-share-verify.mjs [sections]
 //
-// sections (comma list, default all): share, replay, checkpoint, oldbundle, vanish
+// sections (comma list, default all): share, replay, checkpoint, oldbundle, vanish, round2
 //
 // share: a painter on a desktop studio fills inside an outline that a third
 //   party drew; a friend on a phone, a late joiner and the painter after a
@@ -19,6 +19,12 @@
 //   (sent by a socket) fills only its box everywhere; a host hiding the
 //   Rectangle takes its fill with it on every screen (not a page of colour),
 //   and Restore brings back B's exact pixels.
+// round2 (fix round 2, D3/D4/D6): the room already holds its big fills. A
+//   desktop painter makes a background fill (refused) and a fill inside a
+//   square (accepted) within one round trip: the painter takes back exactly
+//   the refused fill and matches a phone friend and a late joiner. Then a
+//   socket sends a run of recolours of that square at once: the phone friend
+//   (which floods the run once) matches the painter and a late joiner.
 // oldbundle: a studio built from 06b3cfe (before the fill op existed) joins a
 //   room whose history holds fills and receives a live one: no page error, and
 //   it keeps painting what it knows.
@@ -50,7 +56,7 @@ import react from '@vitejs/plugin-react';
 import { chromium } from 'playwright';
 import { build, createServer as createViteServer } from 'vite';
 
-import { FILL_REPLAY_POINT_WEIGHT } from '../src/utils/fill.js';
+import { FILL_BIG_PAGES_PER_FRAME, FILL_REPLAY_POINT_WEIGHT } from '../src/utils/fill.js';
 import { SimClient } from '../test/harness/client.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -98,7 +104,14 @@ function runtimeDir(name) {
   symlinkSync(realpathSync(join(ROOT, 'node_modules')), join(runtime, 'node_modules'));
   return runtime;
 }
-async function buildRuntime() {
+// Built once and shared by every section that runs (a second build into the
+// same folder would trip over the links runtimeDir made the first time).
+let runtimeBuild = null;
+function buildRuntime() {
+  if (!runtimeBuild) runtimeBuild = buildRuntimeOnce();
+  return runtimeBuild;
+}
+async function buildRuntimeOnce() {
   const runtime = runtimeDir('rt');
   const envDir = join(TMP, 'env');
   mkdirSync(envDir, { recursive: true });
@@ -599,6 +612,81 @@ async function main() {
       }
       await host.close();
       for (const studio of [a, b, late]) await studio.context.close();
+    }
+
+    if (want('round2')) {
+      const runtime = await buildRuntime();
+      const server = await startServer(runtime);
+      stops.push(() => server.stop());
+      const room = roomCode('FR');
+      const host = new SimClient(server.wsBase, { room, name: 'host' });
+      await host.connect();
+      await host.waitFor((message) => message.type === 'history', { timeoutMs: 8000, label: 'history' });
+      const watch = new SimClient(server.wsBase, { room, name: 'watch' }); // sees the host's ops too
+      await watch.connect();
+      // The room's big fills, used up (a stroke between each: none is a recolour).
+      for (let i = 0; i < FILL_BIG_PAGES_PER_FRAME; i += 1) {
+        host.sendOp({ kind: 'fill', v: 1, x: 100, y: 100, color: i % 2 ? '#ffcc80' : '#a5d6a7', opacity: 1, tolerance: 0.16, box: [0, 0, 4000, 2500], n: 10_000_000 });
+        host.sendOp({ kind: 'draw', strokeId: `dot-${i}`, end: true, points: [{ x: 3800, y: 200 + i * 40, pressure: 1 }], settings: { brush: 'marker', color: '#223344', size: 12, opacity: 1, variation: 0, seed: 5 + i, v: 3, dab: MARKER_DAB } });
+      }
+      host.sendOp(squareOutline('r2-square', 1700, 1000, 2300, 1500));
+      await host.waitFor((message) => message.type === 'op' && message.op.strokeId === 'r2-square', { timeoutMs: 4000, label: 'the square' }).catch(() => null);
+      const p = await openStudio(browser, server.base, room, { width: 1280, height: 800 });
+      const q = await openStudio(browser, server.base, room, { width: 390, height: 844, touch: true });
+      await p.page.locator('.tool-section .brush-chip', { hasText: 'Fill' }).first().click();
+      await p.page.evaluate(() => document.activeElement?.blur?.());
+      await sleep(200);
+      check('round2: P has the Fill tool', (await p.page.evaluate(() => window.__T.settings()?.tool)) === 'fill');
+      const ready = await settle(async () => {
+        const [hp, hq] = await Promise.all([layerHash(p), layerHash(q)]);
+        return hp.hash === hq.hash ? hp : null;
+      });
+      check('round2: P and Q start from the same page', ready);
+      const fillsBefore = host.all('op').filter((message) => message.op.kind === 'fill').length;
+      // Two taps inside one round trip: the background (big: refused), then inside the square (small: fits).
+      await p.page.evaluate(() => {
+        const T = window.__T;
+        const fire = (pt) => {
+          const el = document.elementFromPoint(pt.x, pt.y);
+          const init = { pointerId: 1, pointerType: 'mouse', clientX: pt.x, clientY: pt.y, button: 0, buttons: 1, isPrimary: true, bubbles: true, cancelable: true, composed: true };
+          el.dispatchEvent(new PointerEvent('pointerdown', init));
+          el.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
+        };
+        fire(T.toClient(1200, 700));
+        fire(T.toClient(2000, 1250));
+      });
+      const insideFill = await host.waitFor((message) => message.type === 'op' && message.op.kind === 'fill' && message.op.box[2] < 1000, { timeoutMs: 4000, label: 'the small fill' }).catch(() => null);
+      await sleep(800);
+      const fillsAfter = host.all('op').filter((message) => message.op.kind === 'fill').length;
+      check('round2: the room took the small fill only', insideFill && fillsAfter === fillsBefore + 1, `${fillsAfter - fillsBefore} fill(s) relayed`);
+      const late = await openStudio(browser, server.base, room, { width: 1280, height: 800 });
+      const same = await settle(async () => {
+        const all = await Promise.all([p, q, late].map(layerHash));
+        return all.every((h) => h.hash === all[0].hash) ? all[0] : null;
+      });
+      check('round2: P took back exactly the refused fill: P, the phone friend and a late joiner match', same, (await Promise.all([p, q, late].map(layerHash))).map((h) => `${h.hash}/${h.ink}`).join(' '));
+      const undoable = await p.page.evaluate(() => [...document.querySelectorAll('button[aria-label^="Undo"]')].some((button) => !button.disabled && button.offsetParent));
+      check('round2: P can still undo its small fill', undoable);
+      // A run of recolours of the square at once (true claims: same box and
+      // pixel count as the fill before it on the layer, nothing between).
+      await sleep(3000); // the socket's fill rate
+      const colours = ['#e63946', '#f1faee', '#a8dadc', '#457b9d', '#1d3557', '#e9c46a'];
+      for (const color of colours) host.sendOp({ ...insideFill.op, color, chain: 1, userId: undefined, opId: undefined });
+      await sleep(300);
+      const chained = watch.all('op').slice(-colours.length).filter((message) => message.op.kind === 'fill' && message.op.chain === 1).length;
+      check('round2: the recolours reach the room as chained fills', chained === colours.length, `${chained}/${colours.length}`);
+      const late2 = await openStudio(browser, server.base, room, { width: 1280, height: 800 });
+      const recoloured = await settle(async () => {
+        const all = await Promise.all([p, q, late2].map(layerHash));
+        return all.every((h) => h.hash === all[0].hash) && all[0].hash !== same?.hash ? all[0] : null;
+      });
+      check('round2: the phone friend (one flood for the run), P and a late joiner match after the recolours', recoloured, (await Promise.all([p, q, late2].map(layerHash))).map((h) => `${h.hash}/${h.ink}`).join(' '));
+      for (const [name, studio] of [['P', p], ['Q', q], ['late', late], ['late2', late2]]) {
+        check(`round2: no page errors (${name})`, studio.errors.length === 0, studio.errors.join(' | '));
+      }
+      await host.close();
+      await watch.close();
+      for (const studio of [p, q, late, late2]) await studio.context.close();
     }
 
     if (want('oldbundle')) {
