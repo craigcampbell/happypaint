@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
 import { createServer } from 'node:net';
@@ -907,7 +907,12 @@ try {
   openrouter.close();
   const failed = results.filter((result) => !result.ok);
   console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Screenshots: ${SHOTS}`);
-  if (!args.keep) rmSync(join(TMP, 'rt-anon'), { recursive: true, force: true });
-  if (!args.keep) rmSync(join(TMP, 'rt-cloud'), { recursive: true, force: true });
+  // Leave nothing behind but the screenshots (and only when they were not sent elsewhere with --shots).
+  if (!args.keep) {
+    for (const name of readdirSync(TMP)) {
+      if (args.shots || name !== 'shots') rmSync(join(TMP, name), { recursive: true, force: true });
+    }
+    if (args.shots) rmSync(TMP, { recursive: true, force: true });
+  }
   process.exitCode = failed.length ? 1 : 0;
 }
