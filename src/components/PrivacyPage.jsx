@@ -38,7 +38,10 @@ export default function PrivacyPage({ onNavigate }) {
           Public-room previews can show artwork, nicknames and chat. Art you post on the Fridge Wall
           is public. Private rooms are excluded from public previews, but people with the room link
           or code can attempt to join. Share invitations only with people you intend to invite, and
-          avoid putting personal information in drawings, nicknames or chat.
+          avoid putting personal information in drawings, nicknames or chat. Sharing a picture to X
+          or Instagram happens in your browser: Drawesome hands the picture or link to the app you
+          pick, does not post for you and never receives your social account. Other sites make their
+          own preview of a shared Wall link and may keep it after you unpublish.
         </p>
         <p>
           Public rooms use automated moderation, and moderators can review reports and chat logs.

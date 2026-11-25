@@ -116,6 +116,35 @@ whole bot engine off (no doodles, no Messy Bots rounds, and the Play Messy Bots
 page says the bots are resting). `/admin` has two live switches: "Doodle bots in
 public rooms" (off by default) and "Pause all paint bots".
 
+Connect (`FRIEND_MESSAGES_ENABLED`, `SOCIAL_HANDLES_ENABLED`, both `false` by
+default, both need accounts): with them off the release still ships the art share
+sheet, the Wall card (`/wall-card/<id>.jpg`, named in `og:image`), the
+reserved-nickname rule and the friend-code mask in public room chat. Read-only
+checks: `GET /api/messages/unread` answers `503 messages_disabled`, and a Wall
+post's card is a 1200 x 630 JPEG. Before switching messages on: someone must read
+the report queue daily, the public Parents, Safety, FAQ and Privacy copy for
+messages must ship with it, look at `DATA_DIR/.friends.json` for nicknames the
+reserved-name rule would refuse, and confirm AdSense Auto ads is off or excludes
+`/messages`. Then set the flags in this folder's `.env` and recreate the app
+container. If the server log says friend-message files could not be removed,
+account deletion fails for everyone until those files are deleted from
+`DATA_DIR/.messages`.
+
+AI paint buddy (`AI_BUDDY_ENABLED`, `false` by default; needs accounts, Stripe,
+`OPENROUTER_API_KEY` and the room bots): first run the owner's real-key check,
+`node scripts/buddy-try.mjs "a cat in a hat"` from a checkout with the key in the
+environment (it costs about a tenth of a cent per run; try ten ideas, as the
+buddy spec's section 10.4 describes), then set `AI_BUDDY_ENABLED=true` and
+recreate the app container. Caps: `AI_BUDDY_CAP_MONTHLY_PLAN_USD` (1.00),
+`AI_BUDDY_CAP_YEARLY_PLAN_USD` (0.50), `AI_BUDDY_MAX_REQUEST_USD` (0.02),
+`AI_BUDDY_GLOBAL_MONTHLY_USD` (25), `AI_BUDDY_DAILY_REQUESTS` (40). `/admin`
+"Pause all paint bots" stops Buddy at once; `AI_BUDDY_ENABLED=false` and a
+recreate switch it off. If account deletion answers `buddy_erasure_failed`,
+`DATA_DIR/.ai-buddy.json` is damaged: move it aside (it holds only one-way codes
+and counters). If `/admin` shows `resting: cost_guard`, a request cost more than
+`AI_BUDDY_MAX_REQUEST_USD`: fix the model or raise the setting and recreate; that
+breaker does not reopen by itself.
+
 Homepage poster pictures: `POSTER_PICTURES` empty or `on` shows every picture;
 `off` shows headlines only; a comma list (`mona-lisa,snail,whale`) allows only
 those. Recreate the app container after changing it. It takes effect on the next
