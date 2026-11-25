@@ -1,5 +1,5 @@
 /* eslint-env node */
-/* global window, document, localStorage, getComputedStyle, MutationObserver */
+/* global window, document, localStorage, getComputedStyle, MutationObserver, NodeFilter */
 // The paint buddy ("Buddy the bot") in a real browser: the Playwright checklist
 // of specs/buddy.md section 10.5, items 1 to 20.
 //
@@ -39,7 +39,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE = join(ROOT, 'test', 'fixtures', 'openrouter-redirect.mjs');
 const ADMIN_KEY = 'buddy-ui-admin-key-not-a-secret';
 const API_KEY = 'buddy-ui-dummy-key';
-const SYSTEM_LINE = 'Buddy the bot is drawing a picture the host asked for. Buddy is an AI helper, not a person.';
+const SYSTEM_LINE = 'Buddy the bot is an AI helper, not a person. The host asked it to draw a picture.';
 const GUEST_TOAST = '\u{1F58D} The host asked Buddy the bot, an AI helper, to draw a picture.';
 const ALL_SIZES = [
   { name: '375', viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true, tier: 'phone' },
@@ -310,6 +310,39 @@ const toasts = (handle) => handle.page.evaluate(() => window.__toasts.slice());
 const toolsButton = (page) => page.locator('.mobile-quickbar button', { has: page.locator('.qb-label', { hasText: /^Tools$/ }) });
 const askButton = (page) => page.locator('.mobile-actions-grid button', { hasText: /Ask Buddy|Buddy is drawing/ });
 const panel = (page) => page.locator('section.paint-buddy');
+
+// Which words of the AI notice in the ambient chat overlay are hidden behind another element.
+// The overlay is inert (pointer-events: none), so it is made hit-testable only while measuring.
+function hiddenNoticeWords(page) {
+  return page.evaluate(() => {
+    const line = [...document.querySelectorAll('.cc-ambient-line')].find((n) => n.textContent.includes('not a person'));
+    if (!line) return null;
+    const touched = [line.closest('.cc-ambient'), line, ...line.querySelectorAll('*')];
+    const saved = touched.map((n) => n.style.pointerEvents);
+    touched.forEach((n) => { n.style.pointerEvents = 'auto'; });
+    const hidden = [];
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const match of node.textContent.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        for (const rect of range.getClientRects()) {
+          const covered = [0.2, 0.5, 0.8].filter((f) => {
+            const top = document.elementFromPoint(rect.left + rect.width * f, rect.top + rect.height / 2);
+            return !(top && line.contains(top));
+          });
+          if (covered.length >= 2) {
+            const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            hidden.push(`${match[0]} (under ${top ? top.tagName + '.' + String(top.className).split(' ')[0] : 'the edge'})`);
+          }
+        }
+      }
+    }
+    touched.forEach((n, i) => { n.style.pointerEvents = saved[i]; });
+    return hidden;
+  });
+}
 
 async function showActions(handle) {
   const { page, size } = handle;
@@ -782,6 +815,8 @@ try {
       await until(async () => (await guest.page.locator('.remote-cursor-name', { hasText: 'Buddy the bot' }).count()) > 0, 'the guest\'s view of the cursor', 6000).catch(() => {});
       check(13, `${tag}: the guest sees the labelled cursor`, (await guest.page.locator('.remote-cursor-name', { hasText: 'Buddy the bot' }).count()) > 0);
       check(13, `${tag}: the system chat line reaches the guest`, (await guest.page.evaluate(() => document.body.textContent)).includes(SYSTEM_LINE));
+      const hiddenWords = await hiddenNoticeWords(guest.page);
+      check(13, `${tag}: no word of the AI notice in the chat overlay is hidden`, Array.isArray(hiddenWords) && hiddenWords.length === 0, JSON.stringify(hiddenWords));
       await showActions(guest);
       check(13, `${tag}: the guest has no Ask Buddy button and made no /ai-buddy request`, !/Buddy/.test(await guest.page.locator('.mobile-actions-grid').innerText()) && buddyRequests(guest).length === 0);
       // 10. Show me / Stop drawing.

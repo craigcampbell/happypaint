@@ -40,7 +40,7 @@ const REVIEW_COST = 61; // the mock's usage.cost for a review, in micro-dollars
 const PLAN_COST = 570; // ... and for a plan
 const CHARACTERS = ['momo', 'zed', 'fern', 'pip'];
 const HEXES = new Set(Object.values(PALETTE).map((hex) => hex.toLowerCase()));
-const SYSTEM_LINE = 'Buddy the bot is drawing a picture the host asked for. Buddy is an AI helper, not a person.';
+const SYSTEM_LINE = 'Buddy the bot is an AI helper, not a person. The host asked it to draw a picture.';
 const PAGE = { w: 4000, h: 2500 };
 const MAX_REPLY = 64 * 1024; // the provider's plan reply cap
 

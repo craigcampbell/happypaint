@@ -64,7 +64,8 @@ const DEFAULT_ESTIMATE = 1000; // micro-dollars per drawing before there is any 
 const CHARACTERS = ['momo', 'zed', 'fern', 'pip'];
 const PAGE_CENTRE = { x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2 };
 
-export const BUDDY_SYSTEM_LINE = 'Buddy the bot is drawing a picture the host asked for. Buddy is an AI helper, not a person.';
+// The label comes first: on a phone the end of the chat bubble's last line can sit under other controls.
+export const BUDDY_SYSTEM_LINE = 'Buddy the bot is an AI helper, not a person. The host asked it to draw a picture.';
 
 // Circuit breaker durations (spec 5.7).
 const MINUTE = 60_000;
