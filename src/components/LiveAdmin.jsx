@@ -4,6 +4,7 @@ import AdminLogin from "./AdminLogin";
 import AdminColoringModeration from "./AdminColoringModeration";
 import AdminContactInbox from "./AdminContactInbox";
 import AdminPaintBots from "./AdminPaintBots";
+import AdminPaintBuddy from "./AdminPaintBuddy";
 import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "../utils/adminAuth";
 
 function currentTab() {
@@ -886,6 +887,8 @@ export default function LiveAdmin({ onNavigate }) {
           </div>
         </section>
       ) : null}
+
+      <AdminPaintBuddy adminKey={adminKey} onUnauthorized={endSession} />
 
         </>
       ) : null}
