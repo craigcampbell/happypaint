@@ -242,6 +242,19 @@
 }
 .friends-main .friends-handles-form .friends-actions span { font-size: .9rem; }
 .friends-main .friends-rows .social-handles { margin: 2px 0 0; }
+
+/* Connect: the second copy control on the code card, the Messages link in the
+   friends heading row, and the "Share a picture" note in the side column. */
+.friends-main .friends-code-copies {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.friends-main .friends-code-copies .friends-copy { min-width: 0; }
+.friends-page .friends-main .friends-section-row .friends-messages-link { margin-top: 0; }
+.friends-main .friends-share-note p { margin-bottom: .25rem; }
 @media (min-width: 600px) {
   .friends-main .friends-handles-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
