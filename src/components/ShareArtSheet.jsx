@@ -61,6 +61,8 @@ export default function ShareArtSheet({ getImage, title = "", publicUrl = "", fi
   // "loading" | "ready" | "failed" | "none" (no image for this viewer)
   const [phase, setPhase] = useState(getImage ? "loading" : "none");
   const [prepared, setPrepared] = useState(null); // { blob, file, url, width, height }
+  // Whether this viewer gets a picture at all: "pending" until getImage() answers, then "image" or "none".
+  const [imageKind, setImageKind] = useState(getImage ? "pending" : "none");
   const [status, setStatus] = useState("");
   const preparedRef = useRef(null);
   const sourceRef = useRef(null); // the promise of getImage(), called once
@@ -95,9 +97,11 @@ export default function ShareArtSheet({ getImage, title = "", publicUrl = "", fi
         const source = await sourceRef.current;
         if (cancelled) return;
         if (!source) {
+          setImageKind("none");
           setPhase("none");
           return;
         }
+        setImageKind("image");
         const out = await renderShareImage(source, { footer, fileBase });
         const url = URL.createObjectURL(out.blob);
         if (cancelled) {
@@ -109,7 +113,10 @@ export default function ShareArtSheet({ getImage, title = "", publicUrl = "", fi
         setPhase("ready");
       } catch {
         sourceRef.current = null; // the next attempt asks again
-        if (!cancelled) setPhase("failed");
+        if (!cancelled) {
+          setImageKind((known) => (known === "pending" ? "image" : known)); // show why there is no picture
+          setPhase("failed");
+        }
       }
     })();
     return () => {
@@ -137,7 +144,9 @@ export default function ShareArtSheet({ getImage, title = "", publicUrl = "", fi
     };
   }, []);
 
-  const hasImage = hasGetter && phase !== "none";
+  // A sheet that can share the link anyway (the Wall) shows no picture controls until it knows this viewer
+  // gets the picture, so a non-owner never sees buttons appear and vanish.
+  const hasImage = hasGetter && phase !== "none" && !(imageKind === "pending" && Boolean(publicUrl));
   const ready = phase === "ready" && Boolean(prepared);
   const fileShareAll = hasImage && canFiles;
   const showNative = canNativeShare && (fileShareAll || Boolean(publicUrl));
