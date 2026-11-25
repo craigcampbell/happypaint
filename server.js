@@ -12986,7 +12986,7 @@ function seoOverridesFor(reqPath) {
       url: `${SITE_ORIGIN}${path}`,
     };
   }
-  if (path === '/coloring-book') return { ...getPageSeo(path), url: `${SITE_ORIGIN}${path}` };
+  if (path === '/coloring-book' || path === '/messages') return { ...getPageSeo(path), url: `${SITE_ORIGIN}${path}` };
   if (PAGE_META[path]) {
     const over = { ...PAGE_META[path], url: `${SITE_ORIGIN}${path}` };
     if (path === '/faq') over.jsonLd = FAQ_JSON_LD;
@@ -13083,7 +13083,7 @@ app.get('/sitemap.xml', (_req, res) => {
 app.use((req, res, next) => {
   const path = req.path.replace(/\/+$/, '') || '/';
   const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path);
-  if (invalidEvent || path === '/coloring-book' || path === '/me' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
+  if (invalidEvent || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
     res.set('X-Robots-Tag', 'noindex, nofollow');
     if (invalidEvent) res.status(404);
   }

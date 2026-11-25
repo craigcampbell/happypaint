@@ -16,6 +16,7 @@ const PrivacyPage = lazy(() => import("./components/PrivacyPage"));
 const ContactPage = lazy(() => import("./components/ContactPage"));
 const SignupPage = lazy(() => import("./components/SignupPage"));
 const MyStudioPage = lazy(() => import("./components/MyStudioPage"));
+const MessagesPage = lazy(() => import("./components/MessagesPage"));
 const FriendsPage = lazy(() => import("./components/FriendsPage"));
 const RoomFinderPage = lazy(() => import("./components/RoomFinderPage"));
 const SafetyPage = lazy(() => import("./components/SafetyPage"));
@@ -106,7 +107,7 @@ export default function Router() {
 
   let page;
   const drawing = path === "/draw" || (path.startsWith("/studio") && !path.startsWith("/studios")) || path.startsWith("/join");
-  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/contact", "/me"].some(prefix => path.startsWith(prefix));
+  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/contact", "/me", "/messages"].some(prefix => path.startsWith(prefix));
   if (path === "/draw") {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
@@ -172,6 +173,8 @@ export default function Router() {
     page = <SignupPage onNavigate={navigate} />;
   } else if (path === "/me") {
     page = <MyStudioPage onNavigate={navigate} />;
+  } else if (path === "/messages") {
+    page = <MessagesPage onNavigate={navigate} />;
   } else if (path === "/friends") {
     page = <FriendsPage onNavigate={navigate} />;
   } else if (path.startsWith("/rooms")) {

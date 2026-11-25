@@ -35,3 +35,8 @@ test('friends signup returns to the friends page', () => {
   assert.equal(safeSignInReturn('/join/AB23?color=1'), '/join/AB23?color=1');
   assert.equal(safeSignInReturn('/join/AB23?color=1&extra=1'), '');
 });
+
+test('messages sign-in returns to the messages page and nowhere under it', () => {
+  assert.equal(safeSignInReturn('/messages'), '/messages');
+  for (const value of ['/messages?x=1', '/messages/ABC', '/messages#x', '/messages/', '/messagesx']) assert.equal(safeSignInReturn(value), '', value);
+});
