@@ -145,13 +145,16 @@ export function canPaintIn(room, user) {
 
 // The roomProfile block riding the WS handshake + role_changed: gallery text
 // and the SERVER-DERIVED event state (never a client-supplied day/prompt).
-export function roomProfileFor(room, eventState = null) {
+// `handles` (Connect) is the owner's opted-in social handles or null; the
+// caller decides whether they may be shown (server.js studioHandles).
+export function roomProfileFor(room, eventState = null, handles = null) {
   if (!isArtistRoom(room)) return null;
   const gallery = room.gallery || defaultGallery();
   return {
     description: gallery.description || '',
     tags: Array.isArray(gallery.tags) ? gallery.tags : [],
     event: room.inktober ? eventState : getCommunityEvent(gallery.event),
+    ...(handles && Object.keys(handles).length ? { handles } : {}),
   };
 }
 

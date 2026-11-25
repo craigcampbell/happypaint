@@ -15,6 +15,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import BrandMark from "./BrandMark";
 import { NavInkMark } from "./NavDoodles";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
+import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import "../seasonal.css";
 
 // Always-visible destinations (top level at desktop, first rows in the sheet).
@@ -112,6 +113,12 @@ export default function SiteNav({ onNavigate, current }) {
     };
   }, []);
 
+  // Friend messages: a Messages tile and an unread badge, only when the server
+  // says messages are on for this signed-in account (never in builds without accounts).
+  const inbox = useUnreadMessages(session);
+  const unread = inbox.enabled && !inbox.off ? inbox.count : 0;
+  const badge = unread > 0 ? <span className="sn-badge" aria-hidden="true">{unread > 9 ? "9+" : unread}</span> : null;
+
   const follow = (event, href) => {
     // Let the browser handle new-tab/download clicks; SPA-route the rest.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
@@ -151,7 +158,23 @@ export default function SiteNav({ onNavigate, current }) {
         </a>
 
         <nav id={menuId} className={`sn-menu${menuOpen ? " is-open" : ""}`} aria-label="Site navigation">
-          <div className="sn-primary">{PRIMARY.map((link) => renderLink(link, "oval"))}</div>
+          <div className={`sn-primary${inbox.enabled ? " has-messages" : ""}`}>
+            {PRIMARY.map((link) => renderLink(link, "oval"))}
+            {inbox.enabled ? (
+              <a
+                href="/messages"
+                data-nav-ink
+                className={`sn-link sn-messages${current === "/messages" ? " is-current" : ""}`}
+                aria-current={current === "/messages" ? "page" : undefined}
+                aria-label={unread > 0 ? `Messages, ${unread} unread` : undefined}
+                onClick={(e) => follow(e, "/messages")}
+              >
+                Messages
+                {badge}
+                <NavInkMark kind="oval" />
+              </a>
+            ) : null}
+          </div>
 
           {GROUPS.map((group) => {
             const isOpen = openGroup === group.id;
@@ -195,8 +218,10 @@ export default function SiteNav({ onNavigate, current }) {
               "Sign in" (never both, and hidden entirely when cloud accounts
               aren't configured, the app stays anonymous-first). */}
           {session ? (
-            <a href="/me" data-nav-ink aria-current={current === "/me" ? "page" : undefined} className="site-nav-account-cta" onClick={(event) => follow(event, "/me")}>
+            <a href="/me" data-nav-ink aria-current={current === "/me" ? "page" : undefined} className="site-nav-account-cta" onClick={(event) => follow(event, "/me")}
+              aria-label={unread > 0 ? `My studio, ${unread} unread messages` : undefined}>
               My studio
+              {badge}
               <NavInkMark kind="oval" />
             </a>
           ) : isCloudConfigured ? (

@@ -39,10 +39,11 @@ export default function SignupPage({ onNavigate }) {
   const friendsReturn = returnPath.startsWith("/friends");
   const passReturn = returnPath === "/jam-pass" || returnPath === "/family";
   const bookReturn = returnPath === "/coloring-book";
+  const messagesReturn = returnPath === "/messages";
   const promptReturn = returnPath.startsWith("/draw?");
   // A rejected token may still look valid to the local PocketBase store.
   // The prompt's explicit reauthentication link opens the form in that case.
-  const reauthenticate = (promptReturn || friendsReturn || passReturn || bookReturn) && new URLSearchParams(window.location.search).get("reauth") === "1";
+  const reauthenticate = (promptReturn || friendsReturn || passReturn || bookReturn || messagesReturn) && new URLSearchParams(window.location.search).get("reauth") === "1";
   const showSignedIn = session && !reauthenticate;
   const newRoomPath = () => {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -151,7 +152,7 @@ export default function SignupPage({ onNavigate }) {
             <>
               <p className="signup-signedin">✅ Signed in as <strong>{sessionLabel(session)}</strong>.</p>
               <button type="button" className="primary-action" onClick={() => onNavigate(returnPath || "/me")}>
-                {bookReturn ? "Open My Coloring Book →" : passReturn ? "Continue to Jam Pass →" : friendsReturn ? "Open Friends →" : promptReturn ? "Open my drawing prompt →" : returnPath.startsWith("/join/") ? "🎨 Back to your room →" : returnPath === "/rooms" ? "🎨 Continue to my rooms →" : "🎨 Continue to my studio →"}
+                {bookReturn ? "Open My Coloring Book →" : messagesReturn ? "Open Messages →" : passReturn ? "Continue to Jam Pass →" : friendsReturn ? "Open Friends →" : promptReturn ? "Open my drawing prompt →" : returnPath.startsWith("/join/") ? "🎨 Back to your room →" : returnPath === "/rooms" ? "🎨 Continue to my rooms →" : "🎨 Continue to my studio →"}
               </button>
               <button type="button" className="signup-guest" onClick={() => onNavigate(newRoomPath())}>
                 ✨ Start a private Art Jam

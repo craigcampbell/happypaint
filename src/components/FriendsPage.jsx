@@ -5,6 +5,9 @@ import { DiscoveryLink } from "./DiscoveryPage";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { createInviteCode, createInviteLink, normalizeInviteCode } from "../utils/social";
 import { friendsApi } from "../utils/friendsApi";
+import { useUnreadMessages } from "../hooks/useUnreadMessages";
+import SocialHandles from "./SocialHandles";
+import SocialHandlesEditor from "./SocialHandlesEditor";
 import "./friends-page.css";
 
 // An invite link (/friends?add=CODE) carries the inviter's friend code through
@@ -85,14 +88,26 @@ function AccountInvitation({ onNavigate, expired = false }) {
   </section>;
 }
 
-function Contact({ person }) {
+function Contact({ person, children = null }) {
   return <div className="friends-identity">
     <strong>{person.name}</strong>
     <span>{person.code}</span>
+    {children}
   </div>;
 }
 
-function FriendList({ token, onNavigate }) {
+// Opens the conversation with one friend. The friend code travels in
+// history.state, never in the URL (the site records page URLs); a modified or
+// middle click still opens /messages itself.
+function MessageLink({ person, onNavigate, className }) {
+  return <a href="/messages" className={className} aria-label={'Message ' + person.name} onClick={event => {
+    if (!onNavigate || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onNavigate("/messages", { thread: person.code });
+  }}>Message</a>;
+}
+
+function FriendList({ token, onNavigate, unread = 0 }) {
   const [state, setState] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -166,7 +181,16 @@ function FriendList({ token, onNavigate }) {
     }
   }
 
+  // The handles editor saved: show its answer, and drop a list read that was
+  // already on its way so an older snapshot cannot land after this one.
+  const handlesSaved = useCallback((snapshot) => {
+    currentRead.current?.abort();
+    currentRead.current = null;
+    if (mounted.current) setState(snapshot);
+  }, []);
+
   if (expired) return <AccountInvitation onNavigate={onNavigate} expired />;
+  const features = state?.features || {};
   const remove = (person, message) => change('/contact/' + encodeURIComponent(person.code), 'DELETE', null, message);
   return <div className="friends-list-panel" aria-busy={busy}>
     {error && <div className="friends-error" role="alert"><p>{error}</p><button type="button" className="friends-secondary" onClick={refresh} disabled={busy}>Refresh list</button></div>}
@@ -191,9 +215,13 @@ function FriendList({ token, onNavigate }) {
         </div>
         <div className="friends-code-strip">
           <strong className="friends-code">{state.self.code}</strong>
-          <CopyValue value={state.self.code} label="Copy friend code" description="Friend code copied." />
+          <div className="friends-code-copies">
+            <CopyValue value={state.self.code} label="Copy friend code" description="Friend code copied." />
+            <CopyValue value={window.location.origin + "/friends?add=" + state.self.code} label="Copy invite link" description="Invite link copied." />
+          </div>
         </div>
       </section>
+      {features.handles && <SocialHandlesEditor token={token} self={state.self} onSaved={handlesSaved} />}
       <section className="friends-paper-section" aria-labelledby="friends-request-title">
         <h2 id="friends-request-title">Add a friend</h2>
         <form onSubmit={event => { event.preventDefault(); if (code.trim().length === 12) change('/request', 'POST', { code: code.trim().toUpperCase() }, "Friend request sent."); }}>
@@ -213,14 +241,16 @@ function FriendList({ token, onNavigate }) {
         {state.outgoing.length > 0 && <><h3>Sent</h3><ul className="friends-rows">{state.outgoing.map(person => <li key={person.code}><Contact person={person} /><button type="button" className="friends-quiet" disabled={busy} onClick={() => remove(person, 'Request canceled.')}>Cancel request</button></li>)}</ul></>}
       </section>
       <section className="friends-paper-section" aria-labelledby="friends-saved-title">
-        <h2 id="friends-saved-title">Your friends</h2>
+        <div className="friends-section-row"><h2 id="friends-saved-title">Your friends</h2>
+          {features.messages && <DiscoveryLink href="/messages" onNavigate={onNavigate} className="friends-text-link friends-messages-link">Messages{unread > 0 ? ` (${unread > 99 ? "99+" : unread} new)` : ""}</DiscoveryLink>}</div>
         {!state.friends.length && <p>When a request is accepted, your shared drawing room will appear here.</p>}
         {state.friends.length > 0 && <ul className="friends-rows">{state.friends.map(person => <li key={person.code}>
-          <Contact person={person} />
+          <Contact person={person}>{features.handles && <SocialHandles handles={person.handles} />}</Contact>
           {removeCode === person.code ? <div className="friends-confirm">
-            <span>Remove {person.name} from your friends?</span>
+            <span>{features.messages ? `Remove ${person.name} from your friends? Your messages with them are deleted for both of you.` : `Remove ${person.name} from your friends?`}</span>
             <div className="friends-actions"><button className="friends-secondary" type="button" disabled={busy} onClick={() => setRemoveCode("")}>Keep friend</button><button className="friends-quiet" type="button" disabled={busy} onClick={() => remove(person, "Friend removed.")}>Confirm removal</button></div>
           </div> : <div className="friends-actions">
+            {features.messages && <MessageLink person={person} onNavigate={onNavigate} className="friends-secondary" />}
             <DiscoveryLink href={'/join/' + encodeURIComponent(person.roomCode)} onNavigate={onNavigate} className="friends-primary" aria-label={'Start an Art Jam with ' + person.name}>Start an Art Jam <span aria-hidden="true">↗</span></DiscoveryLink>
             <DiscoveryLink href={'/join/' + encodeURIComponent(person.roomCode) + '?color=1'} onNavigate={onNavigate} className="friends-secondary" aria-label={'Color together with ' + person.name}>Color together <span aria-hidden="true">↗</span></DiscoveryLink>
             <button type="button" className="friends-quiet" disabled={busy} onClick={() => setRemoveCode(person.code)}>Remove</button>
@@ -233,6 +263,7 @@ function FriendList({ token, onNavigate }) {
 
 export default function FriendsPage({ onNavigate }) {
   const [session, setSession] = useState(undefined);
+  const inbox = useUnreadMessages(session);
   useEffect(() => {
     if (!isCloudConfigured) return undefined;
     let active = true;
@@ -251,12 +282,15 @@ export default function FriendsPage({ onNavigate }) {
       <div className="friends-layout">
         <div className="friends-main-column">
           {isCloudConfigured ? session === undefined ? <p role="status">Checking your account…</p>
-            : session?.access_token ? <FriendList key={session.access_token} token={session.access_token} onNavigate={onNavigate} />
+            : session?.access_token ? <FriendList key={session.access_token} token={session.access_token} onNavigate={onNavigate} unread={inbox.enabled && !inbox.off ? inbox.count : 0} />
             : <AccountInvitation onNavigate={onNavigate} /> : <RoomTools onNavigate={onNavigate} local />}
         </div>
         <div className="friends-side-column">
           {isCloudConfigured && <RoomTools onNavigate={onNavigate} />}
           <section className="friends-color-note"><h2>Color together</h2><p>Open the same drawing room, then choose <strong>Coloring sheets</strong> in the studio. Pick a sheet and you can both color it.</p></section>
+          {isCloudConfigured && session?.access_token ? <section className="friends-color-note friends-share-note"><h2>Share a picture</h2>
+            <p>Saved a drawing? Open My studio, find it under Saved artwork and choose Share.</p>
+            <DiscoveryLink href="/me" onNavigate={onNavigate} className="friends-text-link">Open My studio <span aria-hidden="true">↗</span></DiscoveryLink></section> : null}
         </div>
       </div>
     </main>

@@ -9,6 +9,11 @@ const messages = {
   contact_limit: 'Your contact list is full.',
   rate_limited: 'Please wait a moment before trying again.',
   blocked: 'Friends is unavailable for this account.',
+  invalid_handle: 'Use the account name only: letters, numbers, dots, dashes or underscores. No links.',
+  reserved_name: 'That nickname is reserved. Please choose another.',
+  handles_disabled: 'Social handles are not available right now.',
+  messages_disabled: 'Friend messages are not available right now.',
+  invalid_prefs: 'That setting could not be saved. Please try again.',
 };
 
 export async function friendsApi(token, path = '', { method = 'GET', body, signal } = {}) {
@@ -21,6 +26,8 @@ export async function friendsApi(token, path = '', { method = 'GET', body, signa
   if (!response.ok) {
     const error = new Error(messages[data?.error] || 'Friends couldn’t connect. Try again in a moment.');
     error.status = response.status;
+    error.code = data?.error;
+    error.data = data;
     throw error;
   }
   if (!data || !Object.hasOwn(data, 'self') || !['incoming', 'outgoing', 'friends'].every(key => Array.isArray(data[key]))) {

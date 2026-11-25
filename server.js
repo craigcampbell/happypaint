@@ -46,6 +46,9 @@ import { drawingPrompts } from './server/drawingPrompts.js';
 import { createCurator } from './server/curator.js';
 import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
+import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
+import { maskFriendCodes } from './server/messageGate.js';
+import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
   ARTIST_AUDIENCE, ARTIST_VIEWER_ALLOWLIST, ARTIST_MANAGE_HOST_ONLY,
@@ -172,6 +175,10 @@ const KICK_BAN_MS = Number(process.env.KICK_BAN_MS || 15 * 60 * 1000); // how lo
 // browser's VITE_PB_URL, if the server can't verify a token, requiring an
 // account would lock a room nobody could open.
 const ACCOUNTS_CONFIGURED = pocketbaseConfigured();
+// Connect: friend messages and social handles. Both need accounts and both stay
+// off unless the deployment sets them to exactly "true" (.env.example).
+const FRIEND_MESSAGES_ENABLED = ACCOUNTS_CONFIGURED && process.env.FRIEND_MESSAGES_ENABLED === 'true';
+const SOCIAL_HANDLES_ENABLED = ACCOUNTS_CONFIGURED && process.env.SOCIAL_HANDLES_ENABLED === 'true';
 const MAX_WATCHERS = Number(process.env.MAX_WATCHERS || 2); // elected in-browser NSFW watchers per public room
 const WATCH_INTERVAL_MS = Number(process.env.WATCH_INTERVAL_MS || 8000); // min ms between watcher samples
 const WATCH_MAX_DIM = Number(process.env.WATCH_MAX_DIM || 256); // longest snapshot edge the watcher downscales to
@@ -5249,7 +5256,7 @@ wss.on('connection', async (ws, req) => {
     // description/tags + the server-derived event state). roomProfile is null
     // in every other audience; canPaint is true there (existing guards rule).
     canPaint: user.canPaint !== false,
-    roomProfile: roomProfileFor(room, isArtistRoom(room) && room.inktober ? inktoberState() : null),
+    roomProfile: roomProfileFor(room, isArtistRoom(room) && room.inktober ? inktoberState() : null, studioHandles(room)),
     // A sketchbook page keeps its OWN pinned prompt (the shared Ink & Pencil
     // room and artist studios carry the live event prompt).
     prompt: room.sketchbook ? room.sketchbook.prompt : (isArtistRoom(room) && room.inktober ? inktoberState().prompt : roomPrompt),
@@ -6038,6 +6045,10 @@ wss.on('connection', async (ws, req) => {
             break;
           }
           if (verdict.hit && (room.audience === 'kid_safe' || room.audience === ARTIST_AUDIENCE)) message = maskMessage(message);
+          // Connect: a 12-character friend code typed into public chat is masked. A speed
+          // bump only (spaces, drawing or a display name get around it): no public page may
+          // promise it. Without accounts there are no friend codes, so nothing is masked.
+          if (ACCOUNTS_CONFIGURED && (room.audience === 'kid_safe' || room.audience === ARTIST_AUDIENCE)) message = maskFriendCodes(message);
         }
         // Draw & Guess: a message that is (or contains) the secret word is a
         // guess, score it and SUPPRESS the raw text so the word never leaks to
@@ -7582,6 +7593,16 @@ featuredRooms = createFeaturedRooms({ dataDir: DATA_DIR, getRoomEligibility: fea
 featuredRooms.registerRoutes(app, adminGuard);
 const contactInbox = createContactInbox(DATA_DIR);
 contactInbox.registerRoutes(app, { adminGuard, clientIp, rateOk, contactEmail: process.env.CONTACT_EMAIL });
+// Friend messages: their own store and routes, small JSON bodies, above the 16 MB parser.
+const messageStore = createMessages(DATA_DIR); // 100 messages a thread, 90 days, 2,000 threads: constants in the module
+registerMessages(app, {
+  store: messageStore, friends: friendDirectory,
+  configured: ACCOUNTS_CONFIGURED, enabled: FRIEND_MESSAGES_ENABLED, handles: SOCIAL_HANDLES_ENABLED,
+  identity: (req) => verifyAccessToken(bearerToken(req)), ip: clientIp, isBlocked: accountBlocked,
+  rateOk, fileReport, maskMessage,
+  // Called by the daily sweep, first 60 s after start, so `reports` (declared further down) is ready.
+  expireReports: (cutoff) => { if (expireMessageReports(reports, cutoff) > 0) persistReports(); },
+});
 app.use(express.json({ limit: '16mb' }));
 billing.registerRoutes(app);
 economy.registerRoutes(app);
@@ -7762,7 +7783,10 @@ function persistReports() {
   try {
     writeFileSync(`${REPORTS_FILE}.tmp`, JSON.stringify(reports.slice(0, REPORTS_MAX)));
     renameSync(`${REPORTS_FILE}.tmp`, REPORTS_FILE);
-  } catch { /* ignore */ }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Watcher identity for unsigned-in (guest) watchers is an HMAC of the client
@@ -7956,15 +7980,22 @@ function attachEvidence(report, decoded, ev, { score, sinceOpId, toOpId, watcher
 
 // Single entry point for the reports store so both human reports (/api/report)
 // and auto-moderation share one shape. `source` distinguishes them in /admin.
-function fileReport({ room, reason, reporterName, source }) {
-  const roomCode = String(room || '').toUpperCase().slice(0, 16);
+// A friend-message report (`kind: 'dm'`, server/messages.js) brings its own
+// snapshot built on the server from the stored thread, the two parties in
+// `dm`, and `urgent` forced for blocked words and alert phrases. Its room is the
+// fixed label @MESSAGES, which can never match a real room code.
+function fileReport({ room, reason, reporterName, source, kind, chatContext: givenContext, dm, urgent: forceUrgent }) {
+  const isDm = kind === 'dm';
+  const roomCode = isDm ? '@MESSAGES' : String(room || '').toUpperCase().slice(0, 16);
   // Snapshot the room's recent chat so a moderator sees the conversation around
   // the report (last 20 lines; names + text, no profile ids on the wire).
-  const liveRoom = rooms.get(roomCode);
+  const liveRoom = isDm ? null : rooms.get(roomCode);
   // Doodle-bearing lines carry BOTH the id (admin takedown handle) and an
   // image snapshot, the report must stay reviewable even after the in-memory
   // doodle store evicts or the server restarts.
-  const chatContext = liveRoom
+  const chatContext = isDm
+    ? (Array.isArray(givenContext) ? givenContext.slice(-100) : [])
+    : liveRoom
     ? (liveRoom.chat || []).slice(-20).map((c) => ({
       name: c.user.name,
       message: c.message,
@@ -7981,11 +8012,12 @@ function fileReport({ room, reason, reporterName, source }) {
     chatContext,
     ts: Date.now(),
     status: 'open',
+    ...(isDm ? { kind: 'dm', dm: dm || null } : {}),
   };
   // Urgency triage: keywords that suggest grooming/CSAM/self-harm/contact-sharing
   // float the report to the very front of the admin queue and get flagged.
   const haystack = `${report.reason} ${chatContext.map((c) => c.message).join(' ')}`.toLowerCase();
-  report.urgent = /\b(sexual|nude|naked|nsfw|porn|meet\s?up|meet me|address|phone|snap(chat)?|kik|discord|instagram|insta|tiktok|kill|suicide|self.?harm|groom)\b/.test(haystack)
+  report.urgent = forceUrgent === true || /\b(sexual|nude|naked|nsfw|porn|meet\s?up|meet me|address|phone|snap(chat)?|kik|discord|instagram|insta|tiktok|kill|suicide|self.?harm|groom)\b/.test(haystack)
     // A report whose context contains image content (doodles) is triaged as
     // urgent, text keywords can't see inside a picture.
     || chatContext.some((c) => c.doodle);
@@ -8386,8 +8418,19 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   }
   try { contactInbox.scrubEmail(identity.verifiedEmail); }
   catch { return res.status(503).json({ error: 'contact_erasure_failed' }); }
+  // Friend messages: every thread this account is in, and its name and account
+  // key in any reported-conversation snapshot. Before the friends row goes, so a
+  // failure leaves the friendship exactly as it was.
+  try {
+    messageStore.scrub(pid);
+    scrubMessageReports(reports, pid);
+    // Written every time, not only when something changed: after a failed write the
+    // change is already in memory, and a retry must still put it on disk.
+    if (!persistReports()) throw new Error('reports');
+  } catch { return res.status(503).json({ error: 'messages_erasure_failed' }); }
   try { friendDirectory.scrub(pid); }
   catch { return res.status(503).json({ error: 'friends_erasure_failed' }); }
+  refreshStudioProfiles(pid); // the handles left the directory; live studio profiles drop them now
   // Resolve related sources BEFORE analytics/ACL erasure. Frozen metadata
   // also retains capture-time provenance, independent of later log retention.
   let featuredScrubbed;
@@ -9160,7 +9203,7 @@ app.post('/api/admin/users/:key/block', (req, res) => {
   persistBlocked();
   // Verified tokens are cached for a minute; drop this account's so nothing
   // (REST included) keeps treating it as signed-in on the strength of the cache.
-  if (key.startsWith('pb:')) forgetProfileTokens(key.slice(3));
+  if (key.startsWith('pb:')) { forgetProfileTokens(key.slice(3)); refreshStudioProfiles(key.slice(3)); }
   // Close any live sockets this block applies to, so the block is effective now
   // and not only on the next join. An anonymous socket matches on its device
   // key (when it sent one) or its IP.
@@ -9951,6 +9994,18 @@ app.get('/api/wall/:id/frame/:n', (req, res) => {
   res.send(decoded.buffer);
 });
 
+// Connect: the Wall link-preview card (/wall-card/<id>.jpg, 1200 x 630), the
+// image the /wall/<id> page's og:image names. Publication is re-checked on every
+// request; readFrame only ever sees an exact key of wallPosts.
+registerWallCard(app, {
+  rateOk, clientIp,
+  isPublished: (id) => wallPublished(wallPosts.get(id)),
+  readFrame: (id) => {
+    try { return decodeWallFrame(JSON.parse(readFileSync(wallFramesFile(id), 'utf8'))[0]) || null; } // { mime, buffer }
+    catch { return null; }
+  },
+});
+
 // One post, by id, powers the /wall/:id deep link (share a drawing with a
 // friend and it opens on exactly that card, with its own OG preview).
 app.get('/api/wall/:id', async (req, res) => {
@@ -10309,12 +10364,19 @@ function genRoomCode(length = 6) {
   return code;
 }
 
+// An account (or the address it calls from) on the site block list.
+function accountBlocked(id, address) {
+  return Boolean(blockFor([`pb:${sanitizeKey(id)}`, address && `ip:${address}`]));
+}
 registerFriends(app, {
   store: friendDirectory, configured: ACCOUNTS_CONFIGURED, ip: clientIp, rateOk,
   identity: (req) => verifyAccessToken(bearerToken(req)),
-  isBlocked: (id, address) => Boolean(blockFor([`pb:${sanitizeKey(id)}`, address && `ip:${address}`])),
+  isBlocked: accountBlocked,
   // Like an ordinary invite, the unlisted room materializes on its first join.
   mintRoom: () => genRoomCode(8),
+  features: { handles: SOCIAL_HANDLES_ENABLED, messages: FRIEND_MESSAGES_ENABLED },
+  onUnfriend: (roomCode) => messageStore.close(roomCode),
+  onHandlesChanged: refreshStudioProfiles,
 });
 
 // Tiny in-memory rate limiter (per profile/IP) so room creation can't be spammed.
@@ -10607,6 +10669,22 @@ function artistRoomForApi(code) {
 // responses (what ArtistRoomSettings' loadPublishInfo/publish/unpublish
 // callbacks consume). `painters` holds opaque account ids, exposed ONLY to
 // the owner through these owner-only endpoints, never anywhere else.
+// Connect: the owner's handles for a studio's in-room profile, or null.
+function studioHandles(room) {
+  if (!SOCIAL_HANDLES_ENABLED || !isArtistRoom(room) || !room.ownerProfileId || room.sketchbook) return null;
+  if (normalizeGallery(room.gallery).moderationHidden || accountBlocked(room.ownerProfileId)) return null;
+  return friendDirectory.studioHandlesFor(room.ownerProfileId);
+}
+// Re-send the profile to people inside this owner's live studios after their handles changed.
+// Sketchbook pages never show handles, so they are left alone.
+function refreshStudioProfiles(profileId) {
+  if (!SOCIAL_HANDLES_ENABLED || !profileId) return;
+  for (const [code, room] of rooms) {
+    if (!isArtistRoom(room) || room.ownerProfileId !== profileId || room.sketchbook) continue;
+    broadcast(code, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null, studioHandles(room)) });
+  }
+}
+
 function publishInfo(room, code) {
   const gallery = normalizeGallery(room.gallery);
   return {
@@ -10739,7 +10817,7 @@ app.post('/api/rooms/:code/publish', async (req, res) => {
   }
   room.inktober = event === INKTOBER_EVENT;
   if (converted) {
-    broadcast(id, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null) });
+    broadcast(id, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null, studioHandles(room)) });
   }
   room.gallery = {
     ...gallery,
@@ -10901,6 +10979,7 @@ app.post('/api/admin/rooms/:code/unpublish', (req, res) => {
   if (!isArtistRoom(room)) return res.status(400).json({ error: 'not_artist_room' });
   room.gallery = { ...normalizeGallery(room.gallery), moderationHidden: true };
   persistRoom(id);
+  if (room.ownerProfileId) refreshStudioProfiles(room.ownerProfileId); // hidden studios show no handles
   res.json({ ok: true, moderationHidden: true });
 });
 app.post('/api/admin/rooms/:code/restore', (req, res) => {
@@ -10910,6 +10989,7 @@ app.post('/api/admin/rooms/:code/restore', (req, res) => {
   if (!isArtistRoom(room)) return res.status(400).json({ error: 'not_artist_room' });
   room.gallery = { ...normalizeGallery(room.gallery), moderationHidden: false };
   persistRoom(id);
+  if (room.ownerProfileId) refreshStudioProfiles(room.ownerProfileId);
   res.json({ ok: true, moderationHidden: false });
 });
 
@@ -12951,7 +13031,7 @@ function seoOverridesFor(reqPath) {
       url: `${SITE_ORIGIN}${path}`,
     };
   }
-  if (path === '/coloring-book') return { ...getPageSeo(path), url: `${SITE_ORIGIN}${path}` };
+  if (path === '/coloring-book' || path === '/messages') return { ...getPageSeo(path), url: `${SITE_ORIGIN}${path}` };
   if (PAGE_META[path]) {
     const over = { ...PAGE_META[path], url: `${SITE_ORIGIN}${path}` };
     if (path === '/faq') over.jsonLd = FAQ_JSON_LD;
@@ -12966,7 +13046,7 @@ function seoOverridesFor(reqPath) {
         title: `“${post.title}” by ${post.artist}, the Fridge Wall`,
         description: wallSensitive(post) ? 'A freely shared community tribute on Drawesome. View this drawing and the invitation to participate.' : `A drawing on Drawesome's Fridge Wall${hearts ? ` with ${hearts} ❤️` : ''}${post.frameCount > 1 ? ', it moves!' : ''}. See it, heart it, or remix it live.`,
         url: `${SITE_ORIGIN}/wall/${post.id}`,
-        image: `${SITE_ORIGIN}/api/wall/${post.id}/frame/0`,
+        image: `${SITE_ORIGIN}/wall-card/${post.id}.jpg`,
         type: 'article',
       };
     }
@@ -13048,7 +13128,7 @@ app.get('/sitemap.xml', (_req, res) => {
 app.use((req, res, next) => {
   const path = req.path.replace(/\/+$/, '') || '/';
   const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path);
-  if (invalidEvent || path === '/coloring-book' || path === '/me' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
+  if (invalidEvent || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
     res.set('X-Robots-Tag', 'noindex, nofollow');
     if (invalidEvent) res.status(404);
   }

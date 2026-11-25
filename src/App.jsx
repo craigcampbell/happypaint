@@ -70,7 +70,7 @@ import { replayInSlices } from "./utils/replayQueue";
 import { isCanceled } from "./utils/cancellation";
 import { createSharedOpLog } from "./utils/sharedOpLog";
 import { idbDelete, idbGet, idbSet, isIdbAvailable } from "./utils/idb";
-import { getSession, hasStoredSession, onAuthStateChange, signOut } from "./utils/auth";
+import { getSession, hasStoredSession, isCloudConfigured, onAuthStateChange, signOut } from "./utils/auth";
 import { getRecentRooms, recordRecentRoom } from "./utils/recentRooms";
 import { isInlineRaster, remoteOpImage } from "./utils/safeImage";
 import {
@@ -174,6 +174,7 @@ import { SOUNDTRACK_MAX_BYTES, decodeSoundtrack, fileToDataUrl, playSoundtrack, 
 import { VIDEO_TRACE_MAX_BYTES, createVideoTrace, disposeVideoTrace, drawVideoTrace, framesToCoverClip, seekVideoTrace } from "./utils/videoTrace";
 import ArtPostcard from "./components/ArtPostcard";
 import ShareInviteSheet from "./components/ShareInviteSheet";
+import ShareArtSheet from "./components/ShareArtSheet";
 import SketchbookRoomBanner from "./components/SketchbookRoomBanner";
 import { openSketchbookPrompt } from "./utils/sketchbookApi";
 import { saveGuestSketchbook } from "./utils/guestSketchbook";
@@ -1308,6 +1309,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [wallPostDraft, setWallPostDraft] = useState(null);
   const [showPostcard, setShowPostcard] = useState(false);
   const [showShareInvite, setShowShareInvite] = useState(false); // "Invite friends" sheet (copy / share / Instagram / X)
+  const [showShareArt, setShowShareArt] = useState(false); // "Share this picture" sheet (the painting only, no room link)
   // Inktober sketchbook page rooms (docs/SKETCHBOOKS-CONTRACT.md): the banner
   // under the room bar resolves the pinned page metadata ONCE per room/auth
   // and hands it up, so the invite sheet pins its card to THIS page's
@@ -3701,10 +3703,24 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     [getActiveLayer, markChanged, markMixDirty, paintGate, pushHistory, refreshActiveThumbnail, renderDisplay],
   );
 
+  // "Share this picture": the painting itself to X / Instagram / a file. A file
+  // leaves the device, so it runs the export gate first (a guest gets the
+  // sign-in panel). The image never carries a room code or join link.
+  const getShareArt = useCallback(() => composeCanvas({ width: 1600, height: 1000 }), [composeCanvas]);
+  const openShareArt = useCallback(async () => {
+    if (!(await gateExport())) return;
+    setShowShareArt(true);
+  }, [gateExport]);
+
   // Every "Share" / "Invite" button opens the invite sheet (copy link, OS share,
   // Instagram, X). The sheet renders an invite card from the current art so
   // Instagram, which has no share URL and drops text, still gets the invite.
+  // On a local /draw page with accounts, Share opens "Share this picture".
   const shareRoomLink = useCallback(() => {
+    if (initialLocal && isCloudConfigured) {
+      openShareArt();
+      return;
+    }
     if (initialLocal) {
       showToast("This drawing is just for you. Use the Wall preview to share a finished picture, not a room.");
       return;
@@ -3716,7 +3732,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       return;
     }
     setShowShareInvite(true);
-  }, [initialLocal, showToast]);
+  }, [initialLocal, openShareArt, showToast]);
 
   const getInviteArt = useCallback(() => composeCanvas({ width: 1280, height: 800 }), [composeCanvas]);
 
@@ -14257,8 +14273,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           inktoberPage={sketchbookPageMeta?.year
             ? { year: sketchbookPageMeta.year, day: sketchbookPageMeta.day, prompt: sketchbookPageMeta.prompt }
             : null}
+          onSharePicture={isCloudConfigured ? () => { setShowShareInvite(false); openShareArt(); } : null}
         />
       ) : null}
+      {showShareArt ? <ShareArtSheet getImage={getShareArt} onClose={() => setShowShareArt(false)} /> : null}
 
       {wallPostDraft ? (
         <WallPostModal

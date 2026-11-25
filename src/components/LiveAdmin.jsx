@@ -5,6 +5,7 @@ import AdminColoringModeration from "./AdminColoringModeration";
 import AdminContactInbox from "./AdminContactInbox";
 import AdminPaintBots from "./AdminPaintBots";
 import AdminPaintBuddy from "./AdminPaintBuddy";
+import { DmReportActions, DmReportHeader, DmSnapshotNote } from "./AdminDmReport";
 import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "../utils/adminAuth";
 
 function currentTab() {
@@ -718,8 +719,9 @@ export default function LiveAdmin({ onNavigate }) {
             {openReports.map((r) => (
               <div key={r.id} className="admin-report">
                 <div className="admin-report-main">
-                  <strong>Room {r.room}</strong>
-                  <span className="admin-muted">· by {r.reporterName} · {timeAgo(r.ts)}</span>
+                  <strong>{r.kind === "dm" ? "Friend messages" : `Room ${r.room}`}</strong>
+                  {r.kind === "dm" ? <DmReportHeader report={r} />
+                    : <span className="admin-muted">· by {r.reporterName} · {timeAgo(r.ts)}</span>}
                   <p className="admin-reason">{r.reason || "(no reason given)"}</p>
                   {r.opIds?.length ? (
                     <span className="admin-muted" style={{ fontSize: 12 }}>
@@ -741,10 +743,12 @@ export default function LiveAdmin({ onNavigate }) {
                     </span>
                   ) : null}
                   {r.chatContext?.length ? (
-                    <div className="admin-report-chat" aria-label="Recent chat around this report">
-                      {r.chatContext.slice(-8).map((c, i) => (
+                    <div className="admin-report-chat" aria-label={r.kind === "dm" ? "Friend messages snapshot" : "Recent chat around this report"}
+                      {...(r.kind === "dm" ? { tabIndex: 0, style: { maxHeight: 320, overflowY: "auto" } } : {})}>
+                      {r.chatContext.slice(r.kind === "dm" ? -100 : -8).map((c, i) => (
                         <p key={i}>
                           <strong>{c.name}:</strong> {c.message}
+                          {r.kind === "dm" && Array.isArray(c.flags) && c.flags.length ? <em className="admin-muted"> (flagged: {c.flags.join(", ")})</em> : null}
                           {c.doodle ? (
                             <span className="admin-doodle">
                               {/* Snapshot rides IN the report so it's reviewable even
@@ -763,10 +767,13 @@ export default function LiveAdmin({ onNavigate }) {
                       ))}
                     </div>
                   ) : null}
+                  {r.kind === "dm" ? <DmSnapshotNote report={r} /> : null}
                 </div>
                 <div className="admin-actions">
-                  <button type="button" onClick={() => watchRoom(r.room)}>🕵️ Watch (invisible)</button>
-                  <button type="button" className="admin-danger" onClick={() => clearRoom(r.room)}>Clear room</button>
+                  {r.kind === "dm" ? <DmReportActions report={r} adminKey={adminKey} onUnauthorized={endSession} onDone={refresh} /> : <>
+                    <button type="button" onClick={() => watchRoom(r.room)}>🕵️ Watch (invisible)</button>
+                    <button type="button" className="admin-danger" onClick={() => clearRoom(r.room)}>Clear room</button>
+                  </>}
                   <button type="button" className="primary-action" onClick={() => resolveReport(r.id)}>Resolve</button>
                 </div>
               </div>

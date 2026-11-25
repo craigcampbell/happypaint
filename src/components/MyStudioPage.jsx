@@ -7,7 +7,7 @@
 // account's copies. Everything here reads existing stores, so there is no new
 // durable client data to add to the account-deletion wipe lists.
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import MyRooms from "./MyRooms";
@@ -15,8 +15,12 @@ import { SiteSponsorSlot } from "../utils/ads";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { getDeviceKey } from "../utils/deviceIdentity";
 import { friendsApi } from "../utils/friendsApi";
+import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import { createInviteCode } from "../utils/social";
 import "./my-studio.css";
+
+// The share sheet is only fetched when someone taps Share on a saved picture.
+const ShareArtSheet = lazy(() => import("./ShareArtSheet"));
 
 function useCopy() {
   const [copied, setCopied] = useState("");
@@ -103,6 +107,7 @@ function SavedArt({ session }) {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState("");
   const [note, setNote] = useState("");
+  const [shareItem, setShareItem] = useState(null);
 
   const headers = useCallback(() => (token ? { Authorization: `Bearer ${token}` } : { "X-Drawesome-Device-Key": getDeviceKey() }), [token]);
   const load = useCallback(async () => {
@@ -116,6 +121,14 @@ function SavedArt({ session }) {
     }
   }, [headers]);
   useEffect(() => { setState({ status: "loading", items: [], max: 0 }); load(); }, [load]);
+  // The stored 1600 x 1000 picture, for the share sheet (signed in only).
+  const shareImage = useCallback(() => {
+    if (!shareItem) return Promise.resolve(null);
+    return fetch(`/api/artworks/${encodeURIComponent(shareItem.id)}`, { cache: "no-store", headers: headers() })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => (data?.image?.startsWith("data:image/") ? data.image : null));
+  }, [headers, shareItem]);
+  const closeShare = useCallback(() => setShareItem(null), []);
 
   const download = async (item) => {
     setBusy(item.id);
@@ -156,7 +169,7 @@ function SavedArt({ session }) {
 
   return <section className="studio-section" aria-labelledby="studio-art-title">
     <div className="studio-heading">
-      <h2 id="studio-art-title">Saved artwork</h2>
+      <h2 id="studio-art-title" tabIndex={-1}>Saved artwork</h2>
       {state.status === "ready" && state.max > 0 && <p>{state.items.length} of {state.max} saved</p>}
     </div>
     {note && <p className="studio-note" role="status">{note}</p>}
@@ -173,10 +186,14 @@ function SavedArt({ session }) {
               <button type="button" className="studio-link" disabled={busy === item.id} onClick={() => remove(item)}>Yes, delete</button>
               <button type="button" className="studio-link" onClick={() => setConfirm("")}>Keep</button></div>
             : <div className="studio-art-actions">
+              {token ? <button type="button" className="studio-link" onClick={() => setShareItem(item)} aria-label={`Share ${item.name || "My drawing"}`}>Share</button> : null}
               <button type="button" className="studio-link" disabled={busy === item.id} onClick={() => download(item)}>Download</button>
               <button type="button" className="studio-link is-quiet" onClick={() => setConfirm(item.id)}>Delete</button></div>}
         </li>)}
       </ul>}
+    {token && shareItem ? <Suspense fallback={null}>
+      <ShareArtSheet key={shareItem.id} getImage={shareImage} onClose={closeShare} />
+    </Suspense> : null}
   </section>;
 }
 
@@ -198,12 +215,13 @@ function Invites({ session, onNavigate }) {
     try { setState(await friendsApi(token, path, { method, body })); setError(""); } catch (problem) { setError(problem.message); }
     setBusy(false);
   };
-  const go = href => event => {
+  const go = (href, state) => event => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
-    onNavigate(href);
+    onNavigate(href, state);
   };
-  const heading = <div className="studio-heading"><h2 id="studio-invites-title">Friends &amp; invites</h2>
+  const messages = Boolean(state?.features?.messages);
+  const heading = <div className="studio-heading"><h2 id="studio-invites-title" tabIndex={-1}>Friends &amp; invites</h2>
     {token && <a className="studio-link" href="/friends" onClick={go("/friends")}>Manage friends <span aria-hidden="true">↗</span></a>}</div>;
 
   if (!isCloudConfigured) return <section className="studio-section" aria-labelledby="studio-invites-title">
@@ -243,7 +261,7 @@ function Invites({ session, onNavigate }) {
         <div>
           <h3>Waiting for you <span>{state.incoming.length}</span></h3>
           {!state.incoming.length ? <p>No new requests.</p> : <ul>{state.incoming.map(person => <li key={person.code}>
-            <b>{person.name}</b>
+            <span className="studio-person"><b>{person.name}</b><span className="studio-person-code">{person.code}</span></span>
             <span className="studio-row-actions">
               <button type="button" className="studio-link" disabled={busy} onClick={() => act("/accept", "POST", { code: person.code })}>Accept</button>
               <button type="button" className="studio-link is-quiet" disabled={busy} onClick={() => act("/contact/" + encodeURIComponent(person.code), "DELETE")}>Decline</button>
@@ -261,12 +279,38 @@ function Invites({ session, onNavigate }) {
           <h3>Friends <span>{state.friends.length}</span></h3>
           {!state.friends.length ? <p>When someone accepts, your shared room shows up here.</p> : <ul>{state.friends.map(person => <li key={person.code}>
             <b>{person.name}</b>
-            <a className="studio-link" href={"/join/" + encodeURIComponent(person.roomCode)} onClick={go("/join/" + encodeURIComponent(person.roomCode))}>Draw together <span aria-hidden="true">↗</span></a>
+            <span className="studio-row-actions">
+              {/* The friend code rides in history.state, never in the URL. */}
+              {messages && <a className="studio-link" href="/messages" aria-label={"Message " + person.name} onClick={go("/messages", { thread: person.code })}>Message</a>}
+              <a className="studio-link" href={"/join/" + encodeURIComponent(person.roomCode)} onClick={go("/join/" + encodeURIComponent(person.roomCode))}>Draw together <span aria-hidden="true">↗</span></a>
+            </span>
           </li>)}</ul>}
         </div>
       </div>
     </>}
   </section>;
+}
+
+// Signed in only: one calm row of text links under the page header.
+function QuickLinks({ inbox, onNavigate }) {
+  const unread = inbox.enabled && !inbox.off ? inbox.count : 0;
+  const plain = event => !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0);
+  // Scroll to a section on this page without touching the URL; the heading
+  // takes focus so a keyboard or screen-reader user lands there too.
+  const jump = id => event => {
+    if (!plain(event)) return;
+    event.preventDefault();
+    const target = document.getElementById(id);
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    target.focus({ preventScroll: true });
+  };
+  return <nav className="studio-quick" aria-label="Quick links">
+    {inbox.enabled && <a className="studio-link" href="/messages" onClick={event => { if (plain(event)) { event.preventDefault(); onNavigate("/messages"); } }}>
+      Messages{unread > 0 ? ` (${unread > 99 ? "99+" : unread} new)` : ""}</a>}
+    <a className="studio-link" href="#studio-invites-title" onClick={jump("studio-invites-title")}>Invite a friend</a>
+    <a className="studio-link" href="#studio-art-title" onClick={jump("studio-art-title")}>Share a picture</a>
+  </nav>;
 }
 
 export default function MyStudioPage({ onNavigate }) {
@@ -280,6 +324,7 @@ export default function MyStudioPage({ onNavigate }) {
     return () => { active = false; unsubscribe(); };
   }, []);
   const ready = session !== undefined;
+  const inbox = useUnreadMessages(session);
   const name = session?.user?.name || session?.user?.user_metadata?.name || "";
 
   return <div className="site-page my-studio">
@@ -292,6 +337,7 @@ export default function MyStudioPage({ onNavigate }) {
           : "Boards and artwork from this device."}</p>
         {ready && !session && isCloudConfigured && <a className="studio-button is-loud" href="/signup?mode=login&return=%2Fme"
           onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onNavigate("/signup?mode=login&return=%2Fme"); } }}>Sign in or create an account</a>}
+        {session && <QuickLinks inbox={inbox} onNavigate={onNavigate} />}
       </header>
       {!ready ? <p role="status">Checking your account…</p> : <>
         <Plan session={session} onNavigate={onNavigate} />

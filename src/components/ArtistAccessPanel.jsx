@@ -26,7 +26,8 @@
 //   isOwner: boolean (required), owner face vs viewer/painter face
 //   canPaint: boolean (required), server-authoritative (handshake/role_changed)
 //   session: null | { access_token }, null = guest (sign-in CTA)
-//   roomProfile?: null | { description, tags, event }, public studio profile
+//   roomProfile?: null | { description, tags, event, handles? }, public studio
+//            profile; `handles` only when the owner opted in (Connect)
 //   paintRequests?: [{ userId, name, ts }], owner-only live queue
 //   paintStatus?: null | "pending" | "approved" | "revoked" | "already"
 //   // Owner callbacks:
@@ -38,6 +39,7 @@
 //   onSignIn(), navigate to the existing sign-in UX preserving this room
 import { useCallback, useEffect, useRef, useState } from "react";
 import ArtistRoomSettings from "./ArtistRoomSettings";
+import SocialHandles from "./SocialHandles";
 import "./artist-access.css";
 
 // Short, non-identifying label for an opaque painter id (owner's own ACL
@@ -200,6 +202,7 @@ export default function ArtistAccessPanel({
       <div className="aap-banner-text">
         <strong>👀 Watching {roomTitle ? `“${roomTitle}”` : "an artist studio"}</strong>
         <span className="aap-banner-sub">{profileLine}</span>
+        <SocialHandles handles={roomProfile?.handles} label="Find the artist:" compact />
       </div>
       <div className="aap-banner-actions">
         {!session ? (

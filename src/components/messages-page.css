@@ -1,0 +1,329 @@
+/* /messages (Connect). Buttons, inputs and focus rings come from friends-page.css;
+   this file adds the layout only. Every rule is prefixed with
+   .friends-page.messages-page so it outranks the /friends rules whatever the
+   chunk order.
+   < 900px : one pane at a time ([data-view] on .messages-layout).
+   >= 900px: list (260-340px) and thread side by side.
+   The composer stays in normal flow at the bottom of the thread's flex column
+   (never position: fixed, which iOS Safari leaves under the keyboard). */
+
+.friends-page.messages-page .friends-main h1 {
+  font-size: clamp(2.4rem, 7vw, 4rem);
+}
+.friends-page.messages-page .messages-heading { margin-bottom: 18px; padding-bottom: 14px; }
+.friends-page.messages-page .messages-state { display: grid; justify-items: start; gap: 10px; }
+.friends-page.messages-page .messages-state p { margin: 0; }
+.friends-page.messages-page .messages-main > .friends-notice,
+.friends-page.messages-page .messages-main > .messages-alert { margin-bottom: 14px; }
+
+.friends-page.messages-page .messages-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  min-width: 0;
+}
+.friends-page.messages-page .messages-list-pane,
+.friends-page.messages-page .messages-thread-pane { min-width: 0; }
+
+@media (max-width: 899.98px) {
+  .friends-page.messages-page .messages-layout[data-view="list"] .messages-thread-pane,
+  .friends-page.messages-page .messages-layout[data-view="thread"] .messages-list-pane { display: none; }
+  .friends-page.messages-page[data-thread="open"] .messages-heading { display: none; }
+  .friends-page.messages-page[data-thread="open"] .messages-main { padding-top: 10px; padding-bottom: 10px; }
+}
+@media (min-width: 900px) {
+  .friends-page.messages-page .messages-layout {
+    grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+  }
+  /* A thread on screen: the page is one viewport tall and the thread takes the space left under the
+     navigation and the heading, so the composer is never below the fold (the footer is left out then). */
+  .site-page.friends-page.messages-page[data-thread="open"] {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .friends-page.messages-page[data-thread="open"] .messages-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    padding-bottom: 16px;
+  }
+  .friends-page.messages-page[data-thread="open"] .messages-main > * { flex: 0 0 auto; }
+  .friends-page.messages-page[data-thread="open"] .messages-main > .messages-layout {
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    min-height: 360px;
+  }
+  .friends-page.messages-page[data-thread="open"] .messages-list-pane { min-height: 0; overflow-y: auto; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread-pane { display: flex; flex-direction: column; min-height: 0; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread { flex: 1 1 auto; min-height: 0; max-height: none; }
+}
+
+/* List */
+.friends-page.messages-page .messages-safety {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-inline-start: 4px solid #2f5059;
+  background: #cee2e9;
+  font-size: .95rem;
+}
+.friends-page.messages-page .messages-rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--friend-line);
+}
+.friends-page.messages-page .messages-rows > li { border-bottom: 1px solid var(--friend-line); }
+/* The global theme makes every button a centred grey pill; a row is a plain full-width line. */
+.friends-page.messages-page .messages-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-content: stretch;
+  justify-items: stretch;
+  gap: 2px;
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--friend-ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: none;
+}
+.friends-page.messages-page .messages-row:hover:not(:disabled),
+.friends-page.messages-page .messages-row:active:not(:disabled) { background: #fffdf7; transform: none; }
+.friends-page.messages-page .messages-row.is-current,
+.friends-page.messages-page .messages-row.is-current:hover:not(:disabled) { background: #eaf07b; box-shadow: inset 4px 0 0 var(--friend-ink); }
+.friends-page.messages-page :is(.messages-row-top, .messages-row-bottom) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.friends-page.messages-page .messages-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.05rem; }
+.friends-page.messages-page .messages-row-time { flex: 0 0 auto; color: #55574a; font-size: .82rem; }
+.friends-page.messages-page .messages-row-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #4a4c40;
+  font-size: .92rem;
+}
+.friends-page.messages-page .messages-pill {
+  flex: 0 0 auto;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #e7472d;
+  color: #fffdf0;
+  font-size: .78rem;
+  font-weight: 800;
+  line-height: 22px;
+  text-align: center;
+}
+.friends-page.messages-page .messages-switch { margin-top: 18px; }
+.friends-page.messages-page .messages-switch p { margin: 0 0 8px; }
+.friends-page.messages-page .messages-moderation { margin: 14px 0 0; color: #4a4c40; font-size: .9rem; }
+.friends-page.messages-page .messages-pick {
+  margin: 0;
+  padding: 28px 20px;
+  border: 1px dashed var(--friend-line);
+  color: #4a4c40;
+  text-align: center;
+}
+
+/* Thread */
+.friends-page.messages-page .messages-thread {
+  display: flex;
+  flex-direction: column;
+  min-height: 60dvh;
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto; /* only when the conversation is at its floor: then the thread scrolls as one box, never spilling out */
+  border: 1px solid var(--friend-ink);
+  background: var(--friend-paper);
+}
+.friends-page.messages-page .messages-thread-head {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--friend-ink);
+}
+.friends-page.messages-page .messages-thread-title { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.friends-page.messages-page .messages-thread-name { display: grid; gap: 2px; min-width: 0; flex: 1 1 96px; }
+.friends-page.messages-page .messages-thread-name h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 1.5rem;
+  line-height: 44px;
+}
+.friends-page.messages-page .messages-thread-name h2:focus { outline: none; }
+/* The handles are their own full-width line under the title row. On phones only the platform names show
+   (the account name stays in each link's accessible name and title), so four handles stay one line. */
+.friends-page.messages-page .messages-thread-head > .social-handles { margin: 0; }
+@media (max-width: 899.98px) {
+  .friends-page.messages-page .messages-thread-head > .social-handles { gap: 0 14px; }
+  .friends-page.messages-page .messages-thread-head > .social-handles :is(.social-handle-name, .social-handles-sep) { display: none; }
+}
+/* A short viewport while typing (Android shrinks the page for the keyboard; a landscape tablet too): the
+   conversation gets that line. */
+@media (max-height: 520px) {
+  .friends-page.messages-page .messages-thread:has(.messages-compose :focus) .messages-thread-head > .social-handles { display: none; }
+}
+.friends-page.messages-page .messages-thread-actions { gap: 4px 12px; }
+.friends-page.messages-page .messages-note { margin: 0; font-size: .92rem; }
+.friends-page.messages-page .messages-note .friends-text-link { margin-top: 0; min-height: 44px; }
+
+.friends-page.messages-page .messages-log {
+  flex: 1 1 72px;
+  min-height: 72px; /* about two messages: the conversation is never squeezed away */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: #fffdf7;
+}
+.friends-page.messages-page .messages-empty { margin: auto 0; color: #4a4c40; text-align: center; }
+.friends-page.messages-page .messages-day {
+  display: flex;
+  justify-content: center;
+  margin: 8px 0 2px;
+  color: #55574a;
+  font-size: .8rem;
+  font-weight: 700;
+}
+.friends-page.messages-page .messages-day span { padding: 2px 10px; border-radius: 999px; background: #efe9d4; }
+.friends-page.messages-page .messages-bubble-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.friends-page.messages-page .messages-bubble-row.is-mine { align-items: flex-end; }
+.friends-page.messages-page .messages-bubble {
+  max-width: 80%;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--friend-line);
+  border-radius: 14px 14px 14px 4px;
+  background: #fff;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.friends-page.messages-page .is-mine .messages-bubble {
+  border-color: var(--friend-ink);
+  border-radius: 14px 14px 4px 14px;
+  background: #eaf07b;
+}
+.friends-page.messages-page .messages-time { color: #66685a; font-size: .74rem; }
+.friends-page.messages-page .messages-invite {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  max-width: 80%;
+  padding: 10px 12px;
+  border: 1px solid var(--friend-ink);
+  background: #cee2e9;
+}
+.friends-page.messages-page .messages-invite p { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.friends-page.messages-page .messages-invite .friends-text-link { margin-top: 0; }
+
+.friends-page.messages-page .messages-thread[data-panel] .messages-log { flex: 1 0 120px; min-height: 120px; }
+.friends-page.messages-page .messages-panel {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-top: 1px solid var(--friend-ink);
+  background: #fbf2d9;
+}
+.friends-page.messages-page .messages-panel h3 { font-size: 1.2rem; }
+.friends-page.messages-page .messages-panel p { margin: 0; }
+.friends-page.messages-page .messages-panel label { font-weight: 600; }
+.friends-page.messages-page .messages-panel textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--friend-ink);
+  border-radius: 0;
+  background: #fffdf7;
+  color: var(--friend-ink);
+  font: inherit;
+  resize: vertical;
+}
+.friends-page.messages-page .messages-panel form { display: grid; gap: 8px; }
+.friends-page.messages-page .messages-alert,
+.friends-page.messages-page .messages-status {
+  margin: 0;
+  padding: 8px 12px;
+  border-inline-start: 4px solid #a33d2c;
+  background: #ffdfc6;
+  font-size: .95rem;
+}
+.friends-page.messages-page .messages-status { border-color: #46604b; background: #dce9cf; }
+
+.friends-page.messages-page .messages-compose {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--friend-ink);
+  background: var(--friend-paper);
+}
+.friends-page.messages-page .messages-compose .friends-input-action { flex-wrap: nowrap; }
+.friends-page.messages-page .messages-compose input { flex: 1 1 auto; }
+.friends-page.messages-page .messages-compose button { flex: 0 0 auto; min-height: 46px; }
+.friends-page.messages-page .messages-hint { margin: 6px 0 0; color: #4a4c40; font-size: .84rem; }
+.friends-page.messages-page .messages-left { font-weight: 800; }
+.friends-page.messages-page .messages-closed { color: #4a4c40; font-weight: 700; }
+
+@media (max-width: 899.98px) {
+  /* The thread fills the screen under the navigation (the footer is left out while it is open). */
+  .friends-page.messages-page .messages-thread { min-height: min(60dvh, calc(100dvh - 90px)); max-height: calc(100dvh - 90px); }
+  .friends-page.messages-page[data-thread="open"] .messages-thread { min-height: calc(100dvh - 90px); }
+}
+/* Narrow phones (320-360px): Invite, Report and Remove stay on one line. */
+@media (max-width: 360px) {
+  .friends-page.messages-page[data-thread="open"] .friends-main { width: calc(100% - 20px); }
+  .friends-page.messages-page .messages-thread-head { padding-inline: 8px; }
+  .friends-page.messages-page .messages-thread-actions { flex-wrap: nowrap; gap: 4px 8px; }
+  .friends-page.messages-page .messages-thread-actions button { white-space: nowrap; }
+  .friends-page.messages-page .messages-thread-actions .friends-secondary { padding-inline: 8px; }
+}
+/* Short desktop-tier screens (a 7-inch tablet in landscape, a 1280 x 600 window): with a thread open the big
+   heading is kept for screen readers only, the handles use the compact phone style, and the actions share the
+   title's line, so the conversation keeps the height. */
+@media (min-width: 900px) and (max-height: 800px) {
+  .friends-page.messages-page[data-thread="open"] .messages-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .friends-page.messages-page[data-thread="open"] .messages-main { padding-top: 12px; }
+  .friends-page.messages-page[data-thread="open"] .messages-main > .messages-layout { min-height: 240px; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread-title { flex: 1 1 auto; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread-head > :is(.social-handles, .messages-note) { order: 3; flex: 1 1 100%; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread-head > .social-handles { gap: 0 14px; }
+  .friends-page.messages-page[data-thread="open"] .messages-thread-head > .social-handles :is(.social-handle-name, .social-handles-sep) { display: none; }
+}

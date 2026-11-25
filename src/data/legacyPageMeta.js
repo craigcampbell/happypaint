@@ -36,6 +36,10 @@ export const LEGACY_PAGE_META = {
     "title": "My Coloring Book | Drawesome",
     "description": "Your private collection of coloring outlines and the paintings you made with them."
   },
+  "/messages": {
+    "title": "Messages | Drawesome",
+    "description": "Private messages between you and friends you have accepted."
+  },
   "/faq": {
     "title": "Safety & FAQ: Drawesome",
     "description": "How moderation works, what data we store, how to report, and house rules, written to match how the app actually works."
