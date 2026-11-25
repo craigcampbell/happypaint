@@ -183,8 +183,35 @@ export default function PaintBuddyPanel({ buddy }) {
   const { status, live, busy } = buddy;
   const message = problemText(buddy.problem);
   let body;
+  let view;
+
+  // Consent can be withdrawn from every view where it is on, not only the ask view: a used-up
+  // allowance, a rest or a drawing in progress must not hide the way to turn Buddy off.
+  const turnOff = confirmOff ? (
+    <div className="paint-buddy-confirm">
+      <p>Turn off Buddy for this account? You can turn it on again any time.</p>
+      <div className="paint-buddy-actions paint-buddy-actions-row">
+        <button
+          type="button"
+          disabled={Boolean(busy)}
+          onClick={async () => {
+            await buddy.revokeConsent();
+            setConfirmOff(false);
+          }}
+        >
+          Turn off
+        </button>
+        <button type="button" onClick={() => setConfirmOff(false)}>Keep on</button>
+      </div>
+    </div>
+  ) : (
+    <button type="button" className="paint-buddy-link" onClick={() => setConfirmOff(true)}>
+      Turn off Buddy
+    </button>
+  );
 
   if (!status) {
+    view = buddy.checkFailed ? "check-failed" : "checking";
     body = buddy.checkFailed ? (
       <div className="paint-buddy-view">
         <p role="alert">Could not check on Buddy.</p>
@@ -194,6 +221,7 @@ export default function PaintBuddyPanel({ buddy }) {
       <p className="paint-buddy-status" role="status">Checking on Buddy...</p>
     );
   } else if (busy === "thinking" || live.phase === "thinking") {
+    view = "thinking";
     body = (
       <div className="paint-buddy-view paint-buddy-thinking" role="status">
         <span className="paint-buddy-glyph" aria-hidden="true">{CRAYON}</span>
@@ -202,6 +230,7 @@ export default function PaintBuddyPanel({ buddy }) {
       </div>
     );
   } else if (live.phase === "drawing") {
+    view = "drawing";
     body = (
       <div className="paint-buddy-view">
         <p className="paint-buddy-strong" role="status">Buddy is drawing...</p>
@@ -214,16 +243,31 @@ export default function PaintBuddyPanel({ buddy }) {
             Stop drawing
           </button>
         </div>
+        {status.consented ? turnOff : null}
       </div>
     );
   } else if (!status.available) {
-    body = <p className="paint-buddy-strong">{NOT_HERE[status.reason] || RESTING}</p>;
+    view = "not-here";
+    body = (
+      <div className="paint-buddy-view">
+        <p className="paint-buddy-strong">{NOT_HERE[status.reason] || RESTING}</p>
+        {status.consented ? turnOff : null}
+      </div>
+    );
   } else if (!status.consented) {
+    view = "consent";
     const stale = Boolean(status.consentVersion) && status.consentVersion !== AI_BUDDY_CONSENT_VERSION;
     body = <Consent buddy={buddy} changed={sawConsentRefusal} stale={stale} />;
   } else if (status.limit || Number(status.left) <= 0) {
-    body = <p className="paint-buddy-strong">{OUT[status.limit] || OUT.monthly}</p>;
+    view = "out";
+    body = (
+      <div className="paint-buddy-view">
+        <p className="paint-buddy-strong">{OUT[status.limit] || OUT.monthly}</p>
+        {turnOff}
+      </div>
+    );
   } else {
+    view = "ask";
     const ready = idea.trim().length > 0;
     body = (
       <div className="paint-buddy-view">
@@ -263,31 +307,18 @@ export default function PaintBuddyPanel({ buddy }) {
           Your idea is sent to OpenRouter to plan the drawing. Leave out names and personal details.
         </p>
         <p className="paint-buddy-strong">{allowanceLine(status.left)}</p>
-        {confirmOff ? (
-          <div className="paint-buddy-confirm">
-            <p>Turn off Buddy for this account? You can turn it on again any time.</p>
-            <div className="paint-buddy-actions paint-buddy-actions-row">
-              <button
-                type="button"
-                disabled={Boolean(busy)}
-                onClick={async () => {
-                  await buddy.revokeConsent();
-                  setConfirmOff(false);
-                }}
-              >
-                Turn off
-              </button>
-              <button type="button" onClick={() => setConfirmOff(false)}>Keep on</button>
-            </div>
-          </div>
-        ) : (
-          <button type="button" className="paint-buddy-link" onClick={() => setConfirmOff(true)}>
-            Turn off Buddy
-          </button>
-        )}
+        {turnOff}
       </div>
     );
   }
+
+  // Each view starts at its top: the panel scrolls on a phone, and a new view opened at the old
+  // offset hid the title row and Close (or started the consent text half way down).
+  const viewRef = useRef(null);
+  useEffect(() => {
+    if (viewRef.current !== null && viewRef.current !== view && dialogRef.current) dialogRef.current.scrollTop = 0;
+    viewRef.current = view;
+  });
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={buddy.close}>

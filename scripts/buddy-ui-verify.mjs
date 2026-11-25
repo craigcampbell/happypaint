@@ -644,9 +644,11 @@ try {
       check(6, `${tag}: Turn on Buddy is disabled until the box is ticked`, await turnOn.isDisabled());
       await page.locator('.paint-buddy-check input').check();
       check(6, `${tag}: and enabled after`, await turnOn.isEnabled());
+      const consentScroll = await panel(page).evaluate((node) => node.scrollTop);
       await turnOn.click();
       await until(async () => /What should Buddy draw/.test(await panelText(page)), 'the ask view', 8000);
       check(6, `${tag}: then the ask view shows`, true);
+      check(6, `${tag}: the ask view opens at its top (title row and Close in view)`, (await panel(page).evaluate((node) => node.scrollTop)) === 0, `consent view was at ${consentScroll}`);
       check(6, `${tag}: the allowance line is in words, not money`, /drawings left this month/.test(await panelText(page)) && !/\$/.test(await panelText(page)));
 
       // 7. The input.
@@ -824,6 +826,7 @@ try {
       await until(async () => /Buddy is drawing\.\.\./.test(await panelText(pageB)), 'the drawing view', 6000).catch(() => {});
       const drawingView = await panelText(pageB);
       check(10, `${tag}: the panel offers Show me and Stop drawing`, /Show me/.test(drawingView) && /Stop drawing/.test(drawingView), drawingView.replace(/\s+/g, ' ').slice(0, 120));
+      check(10, `${tag}: and Turn off Buddy while drawing`, /Turn off Buddy/.test(drawingView));
       await pageB.locator('section.paint-buddy button', { hasText: 'Stop drawing' }).click();
       await watch2.waitFor((message) => message.type === 'buddy_state' && message.phase === 'idle', { timeoutMs: 10_000, label: 'the stop' });
       await until(async () => (await toasts(ownerB)).includes('Buddy stopped drawing.'), 'the stopped toast', 5000).catch(() => {});
@@ -861,6 +864,7 @@ try {
       await pageB.locator('section.paint-buddy button', { hasText: /^Turn off$/ }).click();
       await until(async () => /Turn on Buddy/.test(await panelText(pageB)), 'the consent view', 8000).catch(() => {});
       check(16, `${tag}: the consent view returns`, /Turn on Buddy/.test(await panelText(pageB)));
+      check(16, `${tag}: and opens at its top`, (await panel(pageB).evaluate((node) => node.scrollTop)) === 0);
       await watch2.close();
       check(8, `${tag}: no page errors`, [owner, ownerB, guest].every((h) => h.errors.length === 0), [owner, ownerB, guest].flatMap((h) => h.errors).join(' | '));
       await closeAll();
@@ -876,6 +880,10 @@ try {
         const text = await panelText(handle.page);
         check(15, `${size.name}: the used-all text shows`, text.includes("Buddy has used all of this month's drawings. More arrive at the start of next month."));
         check(15, `${size.name}: no $ anywhere in the panel`, !text.includes('$'));
+        check(15, `${size.name}: Buddy can be turned off from the used-all view`, /Turn off Buddy/.test(text));
+        await handle.page.locator('section.paint-buddy button', { hasText: 'Turn off Buddy' }).click();
+        check(15, `${size.name}: it asks first there too`, /Turn off Buddy for this account\?/.test(await panelText(handle.page)));
+        await handle.page.locator('section.paint-buddy button', { hasText: 'Keep on' }).click();
         if (size.name === '375' || size.name === '1440') await shot(handle, 'item15-out');
       }
       await closeAll();
