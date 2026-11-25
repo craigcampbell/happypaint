@@ -7,9 +7,12 @@
 // deploy setting must never be able to make that false. Tests pass small values.
 import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import express from 'express';
+import { gateMessage, MESSAGE_MAX } from './messageGate.js';
 
 const LIMITS = Object.freeze({ maxThreads: 2000, perThread: 100, retentionMs: 90 * 86_400_000 });
 const KEY = /^[A-HJ-NP-Z2-9]{8}$/;
+const FRIEND_CODE = /^[A-HJ-NP-Z2-9]{12}$/;
 const THREAD_FILE = /^([A-HJ-NP-Z2-9]{8})\.json$/;
 const CLIENT_ID = /^[a-f0-9]{16,32}$/;
 const FLAGS = ['contact', 'concern'];
@@ -324,4 +327,255 @@ export function createMessages(dataDir, { now = Date.now, maxThreads = LIMITS.ma
     meta, read, append, markRead, context, close, scrub, sweep,
     stats: () => ({ threads: index.size, available: ok, degraded: stuck.size > 0, retentionMs }),
   };
+}
+
+// ---- Routes ------------------------------------------------------------------
+
+const DAY = 86_400_000;
+const DELETED = '[deleted account]';
+// `${kind}:${key}:${pid}` -> when that sender last caused that kind of automatic
+// report in that thread. A plain map, not a limiter, so a report the site-wide
+// cap refused is filed on the thread's next flagged message instead of being lost.
+const lastAuto = new Map();
+
+// Registered before the global 16 MB body parser, so non-GET routes mount their
+// own 4 KB one. Nothing here may call rateOk while registering: the limiter's
+// state is declared further down server.js. Every call below runs in a request
+// or a timer.
+export function registerMessages(app, { store, friends, configured, enabled, handles, identity, ip, isBlocked, rateOk, fileReport, maskMessage, expireReports, now = Date.now }) {
+  const handlesOn = Boolean(handles);
+  const json = express.json({ limit: '4kb' });
+  const limits = { text: MESSAGE_MAX };
+  const blocked = (id) => isBlocked(id);
+
+  app.use('/api/messages', async (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store').vary('Authorization');
+    if (!configured) return res.status(503).json({ error: 'accounts_unconfigured' });
+    if (!enabled) return res.status(503).json({ error: 'messages_disabled' });
+    const address = ip(req);
+    if (!rateOk(`msg-ip:${address}`, 600, 60_000)) return res.status(429).json({ error: 'rate_limited' });
+    let who = null;
+    try { who = await identity(req); } catch { who = null; }
+    if (!who?.profileId) return res.status(401).json({ error: 'signin_required' });
+    const pid = String(who.profileId);
+    if (isBlocked(pid, address)) return res.status(403).json({ error: 'blocked' });
+    const allowed = req.method === 'GET' ? rateOk(`msg-read:${pid}`, 120, 60_000) : rateOk(`msg-write:${pid}`, 60, 60_000);
+    if (!allowed) return res.status(429).json({ error: 'rate_limited' });
+    res.locals.messages = { pid, address };
+    next();
+  });
+  const route = (fn) => (req, res, next) => { try { fn(req, res); } catch (err) { next(err); } };
+
+  // The caller's accepted, unblocked friends with their thread summaries.
+  function threadsOf(pid) {
+    return friends.friendsOf(pid, blocked).map((friend) => ({
+      friend,
+      meta: KEY.test(String(friend.roomCode || '')) ? store.meta(friend.roomCode, pid, [pid, friend.id]) : null,
+    }));
+  }
+  const friendWire = (friend) => ({
+    code: friend.code, name: friend.name, roomCode: friend.roomCode, canMessage: !friend.messagesOff,
+    ...(handlesOn && friend.handles ? { handles: friend.handles } : {}),
+  });
+
+  // The one way every route finds the caller, the friend and their thread.
+  function resolve(req, res) {
+    const { pid, address } = res.locals.messages;
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (!FRIEND_CODE.test(code)) throw new MessageError(400, 'invalid_code');
+    const me = friends.profileOf(pid);
+    const friend = me ? friends.friend(pid, code, blocked) : null;
+    if (!me || !friend || !KEY.test(String(friend.roomCode || ''))) throw new MessageError(404, 'thread_unavailable');
+    const key = friend.roomCode;
+    const pair = [pid, String(friend.id)];
+    const order = [...pair].sort(); // thread member order
+    const mine = order.indexOf(pid);
+    const names = order.map((id) => (id === pid ? me.name : friend.name));
+    const parties = order.map((id, i) => ({ key: `pb:${id}`, name: names[i] }));
+    const contextLines = (limit) => store.context(key, pair, limit).map((m) => ({
+      name: names[m.from], message: m.kind === 'invite' ? '(invited to draw)' : m.text, ts: m.ts, by: m.from, ...(m.flags.length ? { flags: m.flags } : {}),
+    }));
+    // kind: 'blocked' | 'alert' | 'signals'. One per sender, thread and kind a day; 20 an hour site-wide.
+    function autoReport(kind, why, urgent) {
+      const id = `${kind}:${key}:${pid}`;
+      const last = lastAuto.get(id);
+      if (last !== undefined && now() - last < DAY) return;
+      if (!rateOk('msg-auto-all', 20, 3_600_000)) { // the site-wide cap; the thread's daily stamp is NOT spent
+        if (rateOk('msg-auto-warn', 1, 3_600_000)) console.warn('[messages] automatic report cap reached; flagged conversations are waiting');
+        return;
+      }
+      if (lastAuto.size >= 5000) lastAuto.clear();
+      try {
+        fileReport({ kind: 'dm', source: 'auto', urgent, reporterName: 'auto-mod', reason: `auto: friend messages, ${why}`,
+          chatContext: contextLines(20), dm: { reporter: null, about: mine, parties } });
+        lastAuto.set(id, now());
+      } catch { console.error('[messages] an automatic report could not be filed'); }
+    }
+    // The third signal from one sender in one thread within a day files a report.
+    const softSignal = (what) => { if (!rateOk(`msg-soft:${pid}:${key}`, 2, DAY)) autoReport('signals', `repeated contact or concern signals (latest: ${what})`, false); };
+    return { pid, address, me, friend, key, pair, mine, parties, contextLines, autoReport, softSignal };
+  }
+  function canWrite(ctx) {
+    if (ctx.me.messagesOff) throw new MessageError(403, 'messages_off');
+    if (ctx.friend.messagesOff) throw new MessageError(403, 'friend_messages_off');
+  }
+  function total(pid) {
+    return threadsOf(pid).reduce((n, { meta }) => n + (meta?.unread || 0), 0);
+  }
+
+  app.get('/api/messages/unread', route((req, res) => {
+    const { pid } = res.locals.messages;
+    const me = friends.profileOf(pid);
+    if (me?.messagesOff) return res.json({ enabled: true, off: true, unread: 0 });
+    res.json({ enabled: true, off: false, unread: me ? total(pid) : 0 });
+  }));
+
+  app.get('/api/messages', route((req, res) => {
+    const { pid } = res.locals.messages;
+    const me = friends.profileOf(pid);
+    if (!me) return res.json({ enabled: true, off: false, self: null, unread: 0, limits, threads: [] });
+    const self = { code: me.code, name: me.name };
+    if (me.messagesOff) return res.json({ enabled: true, off: true, self, unread: 0, limits, threads: [] });
+    const threads = threadsOf(pid).map(({ friend, meta }) => ({
+      ...friendWire(friend),
+      unread: meta?.unread || 0,
+      lastTs: meta?.lastTs ?? null,
+      lastMine: meta?.lastMine ?? null,
+      lastKind: meta?.lastKind ?? null,
+      preview: meta?.preview || '',
+    }));
+    threads.sort((a, b) => (b.lastTs ?? -Infinity) - (a.lastTs ?? -Infinity) || a.name.localeCompare(b.name));
+    res.json({ enabled: true, off: false, self, unread: threads.reduce((n, t) => n + t.unread, 0), limits, threads });
+  }));
+
+  app.get('/api/messages/:code', route((req, res) => {
+    const ctx = resolve(req, res);
+    if (ctx.me.messagesOff) throw new MessageError(403, 'messages_off');
+    const after = typeof req.query.after === 'string' && /^\d{1,15}$/.test(req.query.after) ? Number(req.query.after) : 0;
+    const { messages, last } = store.read(ctx.key, ctx.pair, ctx.pid, after);
+    res.json({ friend: friendWire(ctx.friend), messages, last });
+  }));
+
+  app.post('/api/messages/:code', json, route((req, res) => {
+    const ctx = resolve(req, res);
+    canWrite(ctx);
+    if (!rateOk(`msg-send:${ctx.pid}`, 20, 60_000) || !rateOk(`msg-send-h:${ctx.pid}`, 300, 3_600_000)) {
+      return res.status(429).json({ error: 'slow_down' });
+    }
+    const verdict = gateMessage(req.body?.text, { maskMessage });
+    if (!verdict.ok) {
+      if (verdict.error === 'language') {
+        // Not stored, so the report shows the conversation before it, and the reason names the word only.
+        if (verdict.report) ctx.autoReport('blocked', `blocked words: ${verdict.terms.join(', ')}`, true);
+        return res.status(422).json({ error: 'language' });
+      }
+      if (verdict.error === 'contact_details') {
+        ctx.softSignal(`rejected ${verdict.rule}`);
+        return res.status(422).json({ error: 'contact_details' });
+      }
+      return res.status(400).json({ error: verdict.error });
+    }
+    const clientId = typeof req.body?.clientId === 'string' && /^[a-f0-9]{16,32}$/.test(req.body.clientId) ? req.body.clientId : null;
+    const { message, duplicate } = store.append(ctx.key, ctx.pair, ctx.pid, { text: verdict.text, flags: verdict.flags, clientId });
+    if (!duplicate) {
+      if (verdict.alert) ctx.autoReport('alert', 'safety concern phrase', true);
+      else if (verdict.flags.length) ctx.softSignal(`flagged ${verdict.flags.join(' and ')}`);
+    }
+    res.status(duplicate ? 200 : 201).json({ message, masked: verdict.masked });
+  }));
+
+  app.post('/api/messages/:code/read', json, route((req, res) => {
+    const ctx = resolve(req, res);
+    if (ctx.me.messagesOff) throw new MessageError(403, 'messages_off');
+    const upTo = req.body?.upTo;
+    if (!Number.isSafeInteger(upTo) || upTo < 0) return res.status(400).json({ error: 'invalid_request' });
+    store.markRead(ctx.key, ctx.pair, ctx.pid, upTo);
+    res.json({ ok: true, unread: total(ctx.pid) });
+  }));
+
+  app.post('/api/messages/:code/invite', json, route((req, res) => {
+    const ctx = resolve(req, res);
+    canWrite(ctx);
+    if (!rateOk(`msg-invite:${ctx.pid}:${ctx.key}`, 6, 3_600_000)) return res.status(429).json({ error: 'slow_down', roomCode: ctx.friend.roomCode });
+    const { message } = store.append(ctx.key, ctx.pair, ctx.pid, { kind: 'invite' });
+    res.status(201).json({ message, roomCode: ctx.friend.roomCode });
+  }));
+
+  // A caller with messages off may still report.
+  app.post('/api/messages/:code/report', json, route((req, res) => {
+    const ctx = resolve(req, res);
+    if (!rateOk(`msg-report:${ctx.pid}:${ctx.key}`, 1, 600_000) || !rateOk(`msg-report:${ctx.pid}`, 5, 600_000)
+        || !rateOk(`msg-report-ip:${ctx.address}`, 12, 600_000)) return res.status(429).json({ error: 'slow_down' });
+    const given = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    // The whole stored conversation (up to 100 messages), so filler sent after an abusive message cannot push it out.
+    const report = fileReport({ kind: 'dm', source: 'user', reporterName: ctx.me.name,
+      reason: `[friend messages] ${(given || 'reported from messages').slice(0, 280)}`,
+      chatContext: ctx.contextLines(100), dm: { reporter: ctx.mine, about: 1 - ctx.mine, parties: ctx.parties } });
+    res.json({ ok: true, received: true, urgent: Boolean(report?.urgent) });
+  }));
+
+  app.use('/api/messages', (err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err instanceof MessageError) return res.status(err.status).json({ ...err.detail, error: err.code });
+    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'too_large' });
+    if (err?.status >= 400 && err.status < 500) return res.status(400).json({ error: 'invalid_request' });
+    return res.status(503).json({ error: 'messages_unavailable' });
+  });
+
+  // Daily: threads whose friendship ended, messages past retention, and report
+  // snapshots older than the retention. Runs whenever accounts are configured,
+  // even with messages switched off, so old threads still age out.
+  const sweep = () => {
+    let isLivePair = null; // null = retention only, delete no conversation
+    try {
+      // Removing threads whose friendship is gone needs a friends directory that
+      // loaded AND is not empty. A missing .friends.json loads as an empty
+      // directory; without this check every conversation would be deleted.
+      if (friends.profileCount() > 0) {
+        isLivePair = (key, members) => { const pair = friends.roomPair(key); return Boolean(pair) && [...pair].map(String).sort().join('|') === members.join('|'); };
+      } else if (store.stats().threads > 0) {
+        console.warn('[messages] the friends directory is empty: conversations kept, only retention applied');
+      }
+    } catch { /* friends directory unavailable: retention only */ }
+    try { store.sweep(isLivePair); } catch { /* store unavailable */ }
+    try { expireReports?.(now() - store.stats().retentionMs); } catch { /* next sweep */ }
+  };
+  if (configured) {
+    setTimeout(() => {
+      sweep();
+      setInterval(sweep, DAY).unref?.();
+    }, 60_000).unref?.();
+  }
+  return { sweep };
+}
+
+// Account deletion: take the account's name and key out of friend-message
+// reports. The reported text stays until the snapshot expires (90 days after
+// the report), so a reported person cannot erase the evidence by deleting the
+// account. Returns how many reports changed.
+export function scrubMessageReports(reports, profileId) {
+  const key = `pb:${profileId}`;
+  let changed = 0;
+  for (const report of Array.isArray(reports) ? reports : []) {
+    if (report?.kind !== 'dm' || !Array.isArray(report.dm?.parties)) continue;
+    const i = report.dm.parties.findIndex((p) => p?.key === key);
+    if (i < 0) continue;
+    report.dm.parties[i] = { key: null, name: DELETED };
+    for (const line of Array.isArray(report.chatContext) ? report.chatContext : []) if (line?.by === i) line.name = DELETED;
+    if (report.dm.reporter === i) report.reporterName = DELETED;
+    changed += 1;
+  }
+  return changed;
+}
+
+// Empty the message snapshot of friend-message reports filed before `cutoff`.
+export function expireMessageReports(reports, cutoff) {
+  let changed = 0;
+  for (const report of Array.isArray(reports) ? reports : []) {
+    if (report?.kind !== 'dm' || !(report.ts < cutoff) || !Array.isArray(report.chatContext) || !report.chatContext.length) continue;
+    report.chatContext = [];
+    report.snapshotExpired = true;
+    changed += 1;
+  }
+  return changed;
 }

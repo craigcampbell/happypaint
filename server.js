@@ -43,6 +43,7 @@ import { drawingPrompts } from './server/drawingPrompts.js';
 import { createCurator } from './server/curator.js';
 import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
+import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
   ARTIST_AUDIENCE, ARTIST_VIEWER_ALLOWLIST, ARTIST_MANAGE_HOST_ONLY,
@@ -7576,6 +7577,16 @@ featuredRooms = createFeaturedRooms({ dataDir: DATA_DIR, getRoomEligibility: fea
 featuredRooms.registerRoutes(app, adminGuard);
 const contactInbox = createContactInbox(DATA_DIR);
 contactInbox.registerRoutes(app, { adminGuard, clientIp, rateOk, contactEmail: process.env.CONTACT_EMAIL });
+// Friend messages: their own store and routes, small JSON bodies, above the 16 MB parser.
+const messageStore = createMessages(DATA_DIR); // 100 messages a thread, 90 days, 2,000 threads: constants in the module
+registerMessages(app, {
+  store: messageStore, friends: friendDirectory,
+  configured: ACCOUNTS_CONFIGURED, enabled: FRIEND_MESSAGES_ENABLED, handles: SOCIAL_HANDLES_ENABLED,
+  identity: (req) => verifyAccessToken(bearerToken(req)), ip: clientIp, isBlocked: accountBlocked,
+  rateOk, fileReport, maskMessage,
+  // Called by the daily sweep, first 60 s after start, so `reports` (declared further down) is ready.
+  expireReports: (cutoff) => { if (expireMessageReports(reports, cutoff) > 0) persistReports(); },
+});
 app.use(express.json({ limit: '16mb' }));
 billing.registerRoutes(app);
 economy.registerRoutes(app);
@@ -7741,7 +7752,10 @@ function persistReports() {
   try {
     writeFileSync(`${REPORTS_FILE}.tmp`, JSON.stringify(reports.slice(0, REPORTS_MAX)));
     renameSync(`${REPORTS_FILE}.tmp`, REPORTS_FILE);
-  } catch { /* ignore */ }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Watcher identity for unsigned-in (guest) watchers is an HMAC of the client
@@ -7935,15 +7949,22 @@ function attachEvidence(report, decoded, ev, { score, sinceOpId, toOpId, watcher
 
 // Single entry point for the reports store so both human reports (/api/report)
 // and auto-moderation share one shape. `source` distinguishes them in /admin.
-function fileReport({ room, reason, reporterName, source }) {
-  const roomCode = String(room || '').toUpperCase().slice(0, 16);
+// A friend-message report (`kind: 'dm'`, server/messages.js) brings its own
+// snapshot built on the server from the stored thread, the two parties in
+// `dm`, and `urgent` forced for blocked words and alert phrases. Its room is the
+// fixed label @MESSAGES, which can never match a real room code.
+function fileReport({ room, reason, reporterName, source, kind, chatContext: givenContext, dm, urgent: forceUrgent }) {
+  const isDm = kind === 'dm';
+  const roomCode = isDm ? '@MESSAGES' : String(room || '').toUpperCase().slice(0, 16);
   // Snapshot the room's recent chat so a moderator sees the conversation around
   // the report (last 20 lines; names + text, no profile ids on the wire).
-  const liveRoom = rooms.get(roomCode);
+  const liveRoom = isDm ? null : rooms.get(roomCode);
   // Doodle-bearing lines carry BOTH the id (admin takedown handle) and an
   // image snapshot, the report must stay reviewable even after the in-memory
   // doodle store evicts or the server restarts.
-  const chatContext = liveRoom
+  const chatContext = isDm
+    ? (Array.isArray(givenContext) ? givenContext.slice(-100) : [])
+    : liveRoom
     ? (liveRoom.chat || []).slice(-20).map((c) => ({
       name: c.user.name,
       message: c.message,
@@ -7960,11 +7981,12 @@ function fileReport({ room, reason, reporterName, source }) {
     chatContext,
     ts: Date.now(),
     status: 'open',
+    ...(isDm ? { kind: 'dm', dm: dm || null } : {}),
   };
   // Urgency triage: keywords that suggest grooming/CSAM/self-harm/contact-sharing
   // float the report to the very front of the admin queue and get flagged.
   const haystack = `${report.reason} ${chatContext.map((c) => c.message).join(' ')}`.toLowerCase();
-  report.urgent = /\b(sexual|nude|naked|nsfw|porn|meet\s?up|meet me|address|phone|snap(chat)?|kik|discord|instagram|insta|tiktok|kill|suicide|self.?harm|groom)\b/.test(haystack)
+  report.urgent = forceUrgent === true || /\b(sexual|nude|naked|nsfw|porn|meet\s?up|meet me|address|phone|snap(chat)?|kik|discord|instagram|insta|tiktok|kill|suicide|self.?harm|groom)\b/.test(haystack)
     // A report whose context contains image content (doodles) is triaged as
     // urgent, text keywords can't see inside a picture.
     || chatContext.some((c) => c.doodle);
@@ -8365,6 +8387,16 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   }
   try { contactInbox.scrubEmail(identity.verifiedEmail); }
   catch { return res.status(503).json({ error: 'contact_erasure_failed' }); }
+  // Friend messages: every thread this account is in, and its name and account
+  // key in any reported-conversation snapshot. Before the friends row goes, so a
+  // failure leaves the friendship exactly as it was.
+  try {
+    messageStore.scrub(pid);
+    scrubMessageReports(reports, pid);
+    // Written every time, not only when something changed: after a failed write the
+    // change is already in memory, and a retry must still put it on disk.
+    if (!persistReports()) throw new Error('reports');
+  } catch { return res.status(503).json({ error: 'messages_erasure_failed' }); }
   try { friendDirectory.scrub(pid); }
   catch { return res.status(503).json({ error: 'friends_erasure_failed' }); }
   refreshStudioProfiles(pid); // the handles left the directory; live studio profiles drop them now
@@ -10298,6 +10330,7 @@ registerFriends(app, {
   // Like an ordinary invite, the unlisted room materializes on its first join.
   mintRoom: () => genRoomCode(8),
   features: { handles: SOCIAL_HANDLES_ENABLED, messages: FRIEND_MESSAGES_ENABLED },
+  onUnfriend: (roomCode) => messageStore.close(roomCode),
   onHandlesChanged: refreshStudioProfiles,
 });
 

@@ -1,0 +1,511 @@
+// Friend-message routes (server/messages.js registerMessages) wired to the real
+// friends directory and message store, with a capturing fileReport and a copy
+// of server.js's sliding-window rateOk on an injectable clock.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import express from 'express';
+import { createFriends, registerFriends } from '../server/friends.js';
+import { createMessages, expireMessageReports, registerMessages, scrubMessageReports } from '../server/messages.js';
+import { scan, _lists } from '../server/moderation/textFilter.js';
+
+const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const ALICE = 'qz-alice-901';
+const BOB = 'qz-bob-902';
+const CAROL = 'qz-carol-903';
+const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// Room codes unique across the whole file: the automatic-report stamps live in module scope.
+let minted = 5000;
+function mintRoom() {
+  let n = (minted += 1);
+  let code = '';
+  for (let i = 0; i < 8; i += 1) { code = ALPHA[n % 32] + code; n = Math.floor(n / 32); }
+  return code;
+}
+const maskMessage = (message) => message.split(/(\s+)/).map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok)).join('');
+
+async function fixture(t, { configured = true, enabled = true, handles = true, dir: given } = {}) {
+  const dir = given || mkdtempSync(join(tmpdir(), 'drawesome-messages-routes-'));
+  if (!given) t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clock = { t: 1_795_000_000_000 };
+  const now = () => clock.t;
+  // server.js rateOk, with the clock injected. It throws while registering: the
+  // limiter's state is declared after the messages routes in server.js.
+  const hits = new Map();
+  let registering = true;
+  function rateOk(key, max = 8, windowMs = 60_000) {
+    if (registering) throw new ReferenceError('rateOk was called while the routes were being registered');
+    const arr = (hits.get(key) || []).filter((ts) => now() - ts < windowMs);
+    if (arr.length >= max) { hits.set(key, arr); return false; }
+    arr.push(now());
+    hits.set(key, arr);
+    return true;
+  }
+  const reports = [];
+  function fileReport({ room, reason, reporterName, source, kind, chatContext, dm, urgent }) {
+    const report = { id: `rep_${reports.length + 1}`, room: kind === 'dm' ? '@MESSAGES' : room, reason: String(reason).slice(0, 300),
+      reporterName: String(reporterName).slice(0, 20), source, chatContext: chatContext || [], ts: now(), status: 'open',
+      ...(kind === 'dm' ? { kind: 'dm', dm } : {}), urgent: urgent === true };
+    reports.unshift(report);
+    return report;
+  }
+  const blocked = new Set();
+  const isBlocked = (id, address) => blocked.has(String(id)) || Boolean(address && blocked.has(`ip:${address}`));
+  const identity = async (req) => {
+    const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+    return token ? { profileId: token } : null;
+  };
+  const ip = (req) => req.get('x-fixture-ip') || '10.0.0.1';
+  const friends = createFriends(dir);
+  const store = createMessages(dir, { now });
+  const app = express();
+  const routes = registerMessages(app, { store, friends, configured, enabled, handles, identity, ip, isBlocked, rateOk, fileReport, maskMessage,
+    expireReports: (cutoff) => expireMessageReports(reports, cutoff), now });
+  registering = false;
+  app.use(express.json({ limit: '16mb' }));
+  registerFriends(app, { store: friends, configured, identity, ip, isBlocked, rateOk, mintRoom,
+    features: { handles, messages: enabled }, onUnfriend: (roomCode) => store.close(roomCode) });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const seen = [];
+  async function call(path, { as, method = 'GET', body, raw, ip: address } = {}) {
+    const res = await fetch(base + path, {
+      method,
+      headers: { ...(as ? { authorization: `Bearer ${as}` } : {}), ...(body !== undefined || raw ? { 'content-type': 'application/json' } : {}), ...(address ? { 'x-fixture-ip': address } : {}) },
+      ...(raw ? { body: raw } : body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await res.text();
+    seen.push(text);
+    return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null };
+  }
+  const codes = {};
+  async function profile(id, name) {
+    const res = await call('/api/friends/profile', { as: id, method: 'POST', body: { name } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    codes[id] = res.body.self.code;
+    return res.body.self;
+  }
+  async function befriend(a, b) {
+    assert.equal((await call('/api/friends/request', { as: a, method: 'POST', body: { code: codes[b] } })).status, 200);
+    const res = await call('/api/friends/accept', { as: b, method: 'POST', body: { code: codes[a] } });
+    assert.equal(res.status, 200);
+    return res.body.friends.find((f) => f.code === codes[a]).roomCode;
+  }
+  const send = (from, to, text, extra = {}) => call(`/api/messages/${codes[to]}`, { as: from, method: 'POST', body: { text, ...extra } });
+  const thread = (as, of, after) => call(`/api/messages/${codes[of]}${after !== undefined ? `?after=${after}` : ''}`, { as });
+  const list = (as) => call('/api/messages', { as });
+  const unread = (as) => call('/api/messages/unread', { as });
+  return { dir, clock, friends, store, routes, reports, blocked, call, seen, codes, profile, befriend, send, thread, list, unread, hits };
+}
+// Two friends, Alice (member 0: her id sorts first) and Bob (member 1).
+async function pair(t, options) {
+  const f = await fixture(t, options);
+  await f.profile(ALICE, 'Alice');
+  await f.profile(BOB, 'Bob');
+  f.room = await f.befriend(ALICE, BOB);
+  return f;
+}
+const autoReports = (f) => f.reports.filter((r) => r.source === 'auto');
+
+test('the gate: accounts, the flag, sign-in, the block list, limits and private caching', async (t) => {
+  const off = await fixture(t, { configured: false });
+  for (const path of ['/api/messages/unread', '/api/messages', '/api/messages/ABCDEFGH2345']) {
+    assert.deepEqual((await off.call(path, { as: ALICE })).body, { error: 'accounts_unconfigured' });
+  }
+  const res = await off.call('/api/messages/ABCDEFGH2345', { as: ALICE, method: 'POST', body: { text: 'hi' } });
+  assert.deepEqual([res.status, res.body], [503, { error: 'accounts_unconfigured' }]);
+  assert.deepEqual(readdirSync(off.dir), [], 'an anonymous server never grows a .messages directory');
+
+  const disabled = await fixture(t, { enabled: false });
+  const d = await disabled.call('/api/messages/unread', { as: ALICE });
+  assert.deepEqual([d.status, d.body], [503, { error: 'messages_disabled' }]);
+  assert.deepEqual((await disabled.call('/api/messages/unread')).body, { error: 'messages_disabled' }, 'the flag is checked before the token');
+
+  const f = await fixture(t);
+  const anon = await f.call('/api/messages/unread');
+  assert.deepEqual([anon.status, anon.body], [401, { error: 'signin_required' }]);
+  assert.equal(anon.headers.get('cache-control'), 'private, no-store');
+  assert.match(anon.headers.get('vary'), /authorization/i);
+  f.blocked.add(ALICE);
+  assert.deepEqual(await f.unread(ALICE).then((r) => [r.status, r.body]), [403, { error: 'blocked' }]);
+  f.blocked.add('ip:10.9.9.9');
+  assert.deepEqual(await f.call('/api/messages/unread', { as: BOB, ip: '10.9.9.9' }).then((r) => [r.status, r.body]), [403, { error: 'blocked' }]);
+  const ok = await f.unread(BOB);
+  assert.deepEqual([ok.status, ok.body], [200, { enabled: true, off: false, unread: 0 }]);
+  assert.equal(ok.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual((await f.list(BOB)).body, { enabled: true, off: false, self: null, unread: 0, limits: { text: 300 }, threads: [] });
+  for (let i = 0; i < 120; i += 1) assert.equal((await f.unread(CAROL)).status, 200);
+  assert.deepEqual(await f.unread(CAROL).then((r) => [r.status, r.body]), [429, { error: 'rate_limited' }], '120 reads a minute per account');
+  f.clock.t += 60_000;
+  assert.equal((await f.unread(CAROL)).status, 200);
+});
+
+test('a pending request is not a thread; an accepted friend is', async (t) => {
+  const f = await fixture(t);
+  await f.profile(ALICE, 'Alice');
+  await f.profile(BOB, 'Bob');
+  await f.call('/api/friends/request', { as: ALICE, method: 'POST', body: { code: f.codes[BOB] } });
+  assert.deepEqual((await f.list(ALICE)).body.threads, []);
+  assert.deepEqual(await f.send(ALICE, BOB, 'hi').then((r) => [r.status, r.body]), [404, { error: 'thread_unavailable' }]);
+  assert.deepEqual(await f.call('/api/messages/ZZZZZZZZZZZZ', { as: ALICE }).then((r) => [r.status, r.body]), [404, { error: 'thread_unavailable' }]);
+  assert.deepEqual(await f.call('/api/messages/not-a-code', { as: ALICE }).then((r) => [r.status, r.body]), [400, { error: 'invalid_code' }]);
+  assert.deepEqual(await f.call('/api/messages/ABCDEFGH234I', { as: ALICE }).then((r) => [r.status, r.body]), [400, { error: 'invalid_code' }]);
+  const room = (await f.call('/api/friends/accept', { as: BOB, method: 'POST', body: { code: f.codes[ALICE] } })).body.friends[0].roomCode;
+
+  const sent = await f.send(ALICE, BOB, '  want   to draw? ', { clientId: '9f1c2e7a4b5d6e7f' });
+  assert.equal(sent.status, 201);
+  assert.deepEqual(sent.body, { message: { id: 1, mine: true, kind: 'text', text: 'want to draw?', ts: f.clock.t }, masked: false });
+  const retry = await f.send(ALICE, BOB, '  want   to draw? ', { clientId: '9f1c2e7a4b5d6e7f' });
+  assert.deepEqual([retry.status, retry.body], [200, sent.body], 'a retried send is not stored twice');
+  assert.deepEqual((await f.unread(BOB)).body, { enabled: true, off: false, unread: 1 });
+  assert.deepEqual((await f.unread(ALICE)).body.unread, 0);
+  const bobList = (await f.list(BOB)).body;
+  assert.deepEqual(bobList.self, { code: f.codes[BOB], name: 'Bob' });
+  assert.equal(bobList.unread, 1);
+  assert.deepEqual(bobList.threads, [{ code: f.codes[ALICE], name: 'Alice', roomCode: room, canMessage: true, unread: 1, lastTs: f.clock.t,
+    lastMine: false, lastKind: 'text', preview: 'want to draw?' }]);
+  assert.equal((await f.list(ALICE)).body.threads[0].lastMine, true);
+
+  f.clock.t += 1000;
+  const masked = await f.send(BOB, ALICE, 'you are a b1tch');
+  assert.deepEqual([masked.status, masked.body.message.text, masked.body.masked], [201, 'you are a *****', true]);
+  const bobSees = (await f.thread(BOB, ALICE)).body;
+  assert.deepEqual(bobSees.friend, { code: f.codes[ALICE], name: 'Alice', roomCode: room, canMessage: true });
+  assert.deepEqual(bobSees.messages.map((m) => [m.id, m.mine, m.kind, m.text]), [[1, false, 'text', 'want to draw?'], [2, true, 'text', 'you are a *****']]);
+  assert.equal(bobSees.last, 2);
+  assert.deepEqual((await f.thread(ALICE, BOB)).body.messages.map((m) => m.mine), [true, false]);
+  assert.deepEqual((await f.thread(ALICE, BOB, 1)).body.messages.map((m) => m.id), [2]);
+  assert.deepEqual((await f.thread(ALICE, BOB, 2)).body, { friend: { code: f.codes[BOB], name: 'Bob', roomCode: room, canMessage: true }, messages: [], last: 2 });
+
+  assert.deepEqual((await f.unread(ALICE)).body.unread, 1);
+  const marked = await f.call(`/api/messages/${f.codes[BOB]}/read`, { as: ALICE, method: 'POST', body: { upTo: 2 } });
+  assert.deepEqual([marked.status, marked.body], [200, { ok: true, unread: 0 }]);
+  assert.deepEqual(await f.call(`/api/messages/${f.codes[BOB]}/read`, { as: ALICE, method: 'POST', body: { upTo: 'all' } }).then((r) => r.status), 400);
+  assert.equal((await f.unread(ALICE)).body.unread, 0);
+  assert.equal((await f.list(ALICE)).body.threads[0].unread, 0);
+
+  assert.deepEqual(await f.send(ALICE, BOB, '   ').then((r) => [r.status, r.body]), [400, { error: 'empty_message' }]);
+  assert.deepEqual(await f.send(ALICE, BOB, 'x'.repeat(301)).then((r) => [r.status, r.body]), [400, { error: 'too_long' }]);
+
+  // No response, from either API, ever carried a profile id.
+  for (const text of f.seen) for (const id of [ALICE, BOB]) assert.equal(text.includes(id), false, text);
+});
+
+test('refused messages store nothing; blocked words file one urgent report per sender a day', async (t) => {
+  const f = await pair(t);
+  await f.send(ALICE, BOB, 'hi bob');
+  const severe = _lists.SEVERE.find((w) => /^[a-z]+$/.test(w) && scan(w).severity === 'severe');
+  const before = (await f.thread(BOB, ALICE)).body.messages.length;
+  assert.deepEqual(await f.send(ALICE, BOB, 'call 5551234').then((r) => [r.status, r.body]), [422, { error: 'contact_details' }]);
+  assert.deepEqual(await f.send(ALICE, BOB, 'my snap is bobdraws22').then((r) => [r.status, r.body]), [422, { error: 'contact_details' }]);
+  assert.deepEqual(await f.send(ALICE, BOB, `you are a ${severe}`).then((r) => [r.status, r.body]), [422, { error: 'language' }]);
+  assert.deepEqual(await f.send(BOB, ALICE, 'send nudes').then((r) => [r.status, r.body]), [422, { error: 'language' }]);
+  assert.deepEqual(await f.send(ALICE, BOB, 'd a m n it').then((r) => [r.status, r.body]), [422, { error: 'language' }]);
+  assert.equal((await f.thread(BOB, ALICE)).body.messages.length, before, 'nothing refused was stored');
+
+  const auto = autoReports(f);
+  assert.equal(auto.length, 2, 'one for the severe word, one for send nudes; none for the spaced-out mild word');
+  const [nudes, slur] = auto;
+  for (const [report, about] of [[slur, 0], [nudes, 1]]) {
+    assert.equal(report.kind, 'dm');
+    assert.equal(report.room, '@MESSAGES');
+    assert.equal(report.urgent, true);
+    assert.equal(report.reporterName, 'auto-mod');
+    assert.deepEqual(report.dm, { reporter: null, about, parties: [{ key: `pb:${ALICE}`, name: 'Alice' }, { key: `pb:${BOB}`, name: 'Bob' }] });
+    assert.deepEqual(report.chatContext.map((c) => [c.name, c.message, c.by]), [['Alice', 'hi bob', 0]]);
+  }
+  assert.match(nudes.reason, /^auto: friend messages, blocked words: nudes$/);
+  assert.match(slur.reason, /^auto: friend messages, blocked words: /);
+  assert.equal(JSON.stringify(nudes.chatContext).includes('nudes'), false);
+  assert.equal(JSON.stringify(slur.chatContext).includes(severe), false);
+
+  assert.equal((await f.send(ALICE, BOB, 'send nudes')).status, 422);
+  assert.equal(autoReports(f).length, 2, 'a second blocked message from the same sender the same day files none');
+  f.clock.t += DAY;
+  assert.equal((await f.send(ALICE, BOB, 'send nudes')).status, 422);
+  assert.equal(autoReports(f).length, 3, 'a day later it files again');
+});
+
+test('the third signal files one report; an alert always files its own', async (t) => {
+  const f = await pair(t);
+  assert.deepEqual((await f.send(ALICE, BOB, 'how old are you')).status, 201);
+  f.clock.t += 1000;
+  assert.deepEqual((await f.send(ALICE, BOB, 'did you see that on tiktok')).status, 201);
+  assert.equal(autoReports(f).length, 0);
+  f.clock.t += 1000;
+  assert.equal((await f.send(ALICE, BOB, 'my snap is bobdraws22')).status, 422);
+  assert.equal(autoReports(f).length, 1);
+  const [signals] = autoReports(f);
+  assert.equal(signals.urgent, false, 'not forced');
+  assert.equal(signals.reason, 'auto: friend messages, repeated contact or concern signals (latest: rejected swap)');
+  assert.equal(signals.dm.about, 0);
+  assert.deepEqual(signals.chatContext.map((c) => [c.message, c.flags]), [['how old are you', ['concern']], ['did you see that on tiktok', ['contact']]]);
+  assert.equal((await f.send(ALICE, BOB, 'where do you live')).status, 201);
+  assert.equal(autoReports(f).length, 1, 'a fourth signal files none');
+
+  assert.equal((await f.send(ALICE, BOB, 'this is our secret')).status, 201);
+  assert.equal(autoReports(f).length, 2, 'an alert files even after a signals report the same day');
+  assert.equal(autoReports(f)[0].urgent, true);
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern phrase');
+  assert.equal(autoReports(f)[0].chatContext.at(-1).message, 'this is our secret');
+  assert.equal((await f.send(ALICE, BOB, 'delete this chat')).status, 201);
+  assert.equal(autoReports(f).length, 2, 'one alert report per sender and thread a day');
+  assert.equal((await f.send(BOB, ALICE, 'i want to die')).status, 201);
+  assert.equal(autoReports(f).length, 3, 'the other member\'s alert files its own');
+  assert.equal(autoReports(f)[0].dm.about, 1);
+});
+
+test('the site-wide automatic report cap does not spend a thread\'s stamp', async (t) => {
+  const f = await fixture(t);
+  await f.profile(ALICE, 'Hub');
+  const others = [];
+  for (let i = 1; i <= 6; i += 1) {
+    const id = `qz-friend-${i}`;
+    await f.profile(id, `Friend ${String.fromCharCode(64 + i)}`);
+    await f.befriend(ALICE, id);
+    others.push(id);
+  }
+  // Five threads x two members x two kinds = 20 reports inside the hour.
+  for (const id of others.slice(0, 5)) {
+    for (const [from, to] of [[ALICE, id], [id, ALICE]]) {
+      assert.equal((await f.send(from, to, 'send nudes')).status, 422);
+      assert.equal((await f.send(from, to, 'i want to die')).status, 201);
+    }
+    f.clock.t += 1000;
+  }
+  assert.equal(autoReports(f).length, 20);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  assert.equal((await f.send(ALICE, others[5], 'i want to die')).status, 201);
+  assert.equal(autoReports(f).length, 20, 'the cap refused the 21st');
+  assert.equal((await f.send(ALICE, others[5], 'i want to die')).status, 201);
+  assert.equal(warnings.mock.callCount(), 1, 'one warning an hour');
+  f.clock.t += HOUR;
+  assert.equal((await f.send(ALICE, others[5], 'are you home alone')).status, 201);
+  assert.equal(autoReports(f).length, 21, 'the next flagged message in that thread files it');
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern phrase');
+});
+
+test('a person\'s report carries the conversation, both names and indexes', async (t) => {
+  const f = await pair(t);
+  await f.send(ALICE, BOB, 'first message');
+  for (let i = 1; i <= 40; i += 1) {
+    f.clock.t += 4000; // 15 a minute, under the send limit
+    assert.equal((await f.send(ALICE, BOB, `filler ${i}`)).status, 201, `filler ${i}`);
+  }
+  await f.call(`/api/messages/${f.codes[ALICE]}/invite`, { as: BOB, method: 'POST', body: {} });
+  const res = await f.call(`/api/messages/${f.codes[ALICE]}/report`, { as: BOB, method: 'POST', body: { reason: `they keep asking ${'x'.repeat(400)}` } });
+  assert.deepEqual([res.status, res.body], [200, { ok: true, received: true, urgent: false }]);
+  const [report] = f.reports;
+  assert.equal(report.source, 'user');
+  assert.equal(report.kind, 'dm');
+  assert.equal(report.reporterName, 'Bob');
+  assert.equal(report.reason, `[friend messages] they keep asking ${'x'.repeat(280 - 'they keep asking '.length)}`);
+  assert.deepEqual(report.dm, { reporter: 1, about: 0, parties: [{ key: `pb:${ALICE}`, name: 'Alice' }, { key: `pb:${BOB}`, name: 'Bob' }] });
+  assert.equal(report.chatContext.length, 42, 'the first message, 40 fillers and the invite');
+  assert.deepEqual(report.chatContext[0], { name: 'Alice', message: 'first message', ts: report.chatContext[0].ts, by: 0 });
+  assert.deepEqual(report.chatContext.at(-1), { name: 'Bob', message: '(invited to draw)', ts: report.chatContext.at(-1).ts, by: 1 });
+  assert.ok(report.chatContext.every((c) => typeof c.name === 'string' && (c.by === 0 || c.by === 1)));
+  assert.deepEqual(await f.call(`/api/messages/${f.codes[ALICE]}/report`, { as: BOB, method: 'POST', body: {} }).then((r) => [r.status, r.body]), [429, { error: 'slow_down' }]);
+  f.clock.t += 600_000;
+  assert.equal((await f.call(`/api/messages/${f.codes[ALICE]}/report`, { as: BOB, method: 'POST', body: {} })).status, 200);
+  assert.equal(f.reports[0].reason, '[friend messages] reported from messages');
+
+  // A 100-message thread of 300-character messages: at most 24,000 characters.
+  await f.profile(CAROL, 'Carol');
+  const room = await f.befriend(ALICE, CAROL);
+  for (let i = 0; i < 100; i += 1) f.store.append(room, [ALICE, CAROL], i % 2 ? CAROL : ALICE, { text: 'y'.repeat(300) });
+  assert.equal((await f.call(`/api/messages/${f.codes[ALICE]}/report`, { as: CAROL, method: 'POST', body: {} })).status, 200);
+  const big = f.reports[0];
+  assert.ok(big.chatContext.reduce((n, c) => n + c.message.length, 0) <= 24_000);
+  assert.equal(big.chatContext.length, 80);
+});
+
+test('draw invites carry the pair\'s room and are limited per friend', async (t) => {
+  const f = await pair(t);
+  for (let i = 1; i <= 6; i += 1) {
+    const res = await f.call(`/api/messages/${f.codes[BOB]}/invite`, { as: ALICE, method: 'POST', body: {} });
+    assert.equal(res.status, 201);
+    assert.deepEqual(res.body, { message: { id: i, mine: true, kind: 'invite', text: '', ts: f.clock.t }, roomCode: f.room });
+  }
+  const seventh = await f.call(`/api/messages/${f.codes[BOB]}/invite`, { as: ALICE, method: 'POST', body: {} });
+  assert.deepEqual([seventh.status, seventh.body], [429, { error: 'slow_down', roomCode: f.room }]);
+  const bob = (await f.list(BOB)).body.threads[0];
+  assert.deepEqual([bob.lastKind, bob.preview, bob.unread], ['invite', '', 6]);
+  assert.deepEqual((await f.thread(BOB, ALICE)).body.messages[0], { id: 1, mine: false, kind: 'invite', text: '', ts: f.clock.t });
+  f.clock.t += HOUR;
+  assert.equal((await f.call(`/api/messages/${f.codes[BOB]}/invite`, { as: ALICE, method: 'POST', body: {} })).status, 201);
+});
+
+test('the per-account off switch', async (t) => {
+  const f = await pair(t);
+  await f.send(ALICE, BOB, 'hello');
+  assert.equal((await f.call('/api/friends/prefs', { as: BOB, method: 'POST', body: { messagesOff: true } })).status, 200);
+  assert.deepEqual((await f.list(BOB)).body, { enabled: true, off: true, self: { code: f.codes[BOB], name: 'Bob' }, unread: 0, limits: { text: 300 }, threads: [] });
+  assert.deepEqual((await f.unread(BOB)).body, { enabled: true, off: true, unread: 0 });
+  assert.deepEqual(await f.send(BOB, ALICE, 'hi').then((r) => [r.status, r.body]), [403, { error: 'messages_off' }]);
+  assert.deepEqual(await f.thread(BOB, ALICE).then((r) => [r.status, r.body]), [403, { error: 'messages_off' }]);
+  const aliceView = (await f.list(ALICE)).body.threads[0];
+  assert.equal(aliceView.canMessage, false);
+  assert.deepEqual(await f.send(ALICE, BOB, 'are you there').then((r) => [r.status, r.body]), [403, { error: 'friend_messages_off' }]);
+  assert.deepEqual(await f.call(`/api/messages/${f.codes[BOB]}/invite`, { as: ALICE, method: 'POST', body: {} }).then((r) => [r.status, r.body]), [403, { error: 'friend_messages_off' }]);
+  assert.equal((await f.call(`/api/messages/${f.codes[ALICE]}/report`, { as: BOB, method: 'POST', body: {} })).status, 200, 'reporting still works');
+  await f.call('/api/friends/prefs', { as: BOB, method: 'POST', body: { messagesOff: false } });
+  assert.equal((await f.send(ALICE, BOB, 'back again')).status, 201);
+  assert.equal((await f.unread(BOB)).body.unread, 2);
+});
+
+test('removing a friend deletes the conversation; re-friending starts empty', async (t) => {
+  const f = await pair(t);
+  await f.send(ALICE, BOB, 'hello');
+  await f.send(BOB, ALICE, 'hi');
+  assert.ok(existsSync(join(f.dir, '.messages', `${f.room}.json`)));
+  assert.equal((await f.call(`/api/friends/contact/${f.codes[BOB]}`, { as: ALICE, method: 'DELETE' })).status, 200);
+  assert.deepEqual(readdirSync(join(f.dir, '.messages')), []);
+  assert.deepEqual((await f.list(ALICE)).body.threads, []);
+  assert.deepEqual((await f.list(BOB)).body.threads, []);
+  assert.deepEqual(await f.send(BOB, ALICE, 'wait').then((r) => [r.status, r.body]), [404, { error: 'thread_unavailable' }]);
+  const room = await f.befriend(ALICE, BOB);
+  assert.notEqual(room, f.room);
+  assert.deepEqual((await f.thread(BOB, ALICE)).body.messages, []);
+  assert.equal((await f.unread(BOB)).body.unread, 0);
+});
+
+test('a site-blocked friend disappears from the list and their thread answers 404', async (t) => {
+  const f = await pair(t);
+  await f.send(ALICE, BOB, 'hello');
+  f.blocked.add(ALICE);
+  assert.deepEqual((await f.list(BOB)).body.threads, []);
+  assert.equal((await f.unread(BOB)).body.unread, 0);
+  assert.deepEqual(await f.thread(BOB, ALICE).then((r) => [r.status, r.body]), [404, { error: 'thread_unavailable' }]);
+  f.blocked.delete(ALICE);
+  assert.equal((await f.unread(BOB)).body.unread, 1);
+});
+
+test('handles ride along only when the handles flag is on', async (t) => {
+  const on = await pair(t);
+  assert.equal((await on.call('/api/friends/handles', { as: BOB, method: 'POST', body: { handles: { x: '@BobDraws' } } })).status, 200);
+  assert.deepEqual((await on.list(ALICE)).body.threads[0].handles, { x: 'BobDraws' });
+  assert.deepEqual((await on.thread(ALICE, BOB)).body.friend.handles, { x: 'BobDraws' });
+  assert.equal('handles' in (await on.list(BOB)).body.threads[0], false, 'Alice has none');
+
+  const off = await pair(t, { handles: false });
+  off.friends.setHandles(BOB, { handles: { x: 'BobDraws' } });
+  assert.equal('handles' in (await off.list(ALICE)).body.threads[0], false);
+  assert.equal('handles' in (await off.thread(ALICE, BOB)).body.friend, false);
+});
+
+test('bodies are small JSON', async (t) => {
+  const f = await pair(t);
+  const big = await f.call(`/api/messages/${f.codes[BOB]}`, { as: ALICE, method: 'POST', raw: JSON.stringify({ text: 'x'.repeat(5 * 1024) }) });
+  assert.deepEqual([big.status, big.body], [413, { error: 'too_large' }]);
+  const broken = await f.call(`/api/messages/${f.codes[BOB]}`, { as: ALICE, method: 'POST', raw: '{"text": ' });
+  assert.deepEqual([broken.status, broken.body], [400, { error: 'invalid_request' }]);
+  assert.equal(broken.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual((await f.thread(BOB, ALICE)).body.messages, []);
+});
+
+test('scrubMessageReports takes out a deleted account\'s name and key, never the text', async (t) => {
+  const f = await pair(t);
+  await f.send(ALICE, BOB, 'hello bob');
+  await f.send(BOB, ALICE, 'hello alice');
+  assert.equal((await f.call(`/api/messages/${f.codes[BOB]}/report`, { as: ALICE, method: 'POST', body: { reason: 'test' } })).status, 200);
+  assert.equal((await f.send(BOB, ALICE, 'send nudes')).status, 422);
+  const roomReport = { id: 'rep_room', room: 'MAIN', reason: 'x', reporterName: 'Alice', source: 'user', chatContext: [{ name: 'Alice', message: 'hi' }], ts: 1, status: 'open' };
+  f.reports.push(roomReport);
+  const messages = JSON.stringify(f.reports.map((r) => r.chatContext.map((c) => c.message)));
+  assert.equal(scrubMessageReports(f.reports, ALICE), 2);
+  const [auto, mine] = f.reports;
+  assert.deepEqual(mine.dm.parties, [{ key: null, name: '[deleted account]' }, { key: `pb:${BOB}`, name: 'Bob' }]);
+  assert.equal(mine.reporterName, '[deleted account]');
+  assert.equal(mine.reason, '[friend messages] test', 'the reason stays: it is the report');
+  assert.deepEqual(mine.chatContext.map((c) => c.name), ['[deleted account]', 'Bob']);
+  assert.equal(auto.reporterName, 'auto-mod');
+  assert.deepEqual(auto.dm.parties[0], { key: null, name: '[deleted account]' });
+  assert.equal(JSON.stringify(f.reports.map((r) => r.chatContext.map((c) => c.message))), messages, 'every message stays');
+  assert.deepEqual(roomReport.chatContext, [{ name: 'Alice', message: 'hi' }], 'room reports are not touched');
+  assert.equal(JSON.stringify(f.reports).includes(ALICE), false);
+  assert.equal(scrubMessageReports(f.reports, ALICE), 0);
+});
+
+test('expireMessageReports empties only old friend-message snapshots', () => {
+  const line = () => [{ name: 'A', message: 'hi', by: 0 }];
+  const reports = [
+    { id: 'rep_old', kind: 'dm', ts: 100, chatContext: line() },
+    { id: 'rep_new', kind: 'dm', ts: 300, chatContext: line() },
+    { id: 'rep_room', room: 'MAIN', ts: 100, chatContext: line() },
+  ];
+  assert.equal(expireMessageReports(reports, 200), 1);
+  assert.deepEqual(reports[0], { id: 'rep_old', kind: 'dm', ts: 100, chatContext: [], snapshotExpired: true });
+  assert.deepEqual(reports[1].chatContext, line());
+  assert.deepEqual(reports[2].chatContext, line());
+  assert.equal(reports[2].snapshotExpired, undefined);
+  assert.equal(expireMessageReports(reports, 200), 0);
+});
+
+test('the sweep never deletes conversations when the friends directory is empty or unavailable', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawesome-messages-sweep-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createMessages(dir);
+  const room = mintRoom();
+  store.append(room, [ALICE, BOB], ALICE, { text: 'kept' });
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const options = { store, configured: true, enabled: true, handles: false, identity: () => null, ip: () => 'x', isBlocked: () => false,
+    rateOk: () => true, fileReport: () => ({}), maskMessage };
+
+  const friends = createFriends(dir);
+  registerMessages(express(), { ...options, friends }).sweep();
+  assert.ok(existsSync(join(dir, '.messages', `${room}.json`)), 'an empty directory keeps every conversation');
+  assert.equal(warnings.mock.callCount(), 1);
+
+  const broken = { profileCount() { throw new Error('Friends directory unavailable'); }, roomPair() { throw new Error('Friends directory unavailable'); } };
+  registerMessages(express(), { ...options, friends: broken }).sweep();
+  assert.ok(existsSync(join(dir, '.messages', `${room}.json`)), 'an unavailable directory keeps every conversation');
+
+  // A .friends.json that fails to load behaves the same way.
+  const corruptDir = mkdtempSync(join(tmpdir(), 'drawesome-messages-sweep-'));
+  t.after(() => rmSync(corruptDir, { recursive: true, force: true }));
+  writeFileSync(join(corruptDir, '.friends.json'), '{not json');
+  t.mock.method(console, 'error', () => {});
+  registerMessages(express(), { ...options, friends: createFriends(corruptDir) }).sweep();
+  assert.ok(existsSync(join(dir, '.messages', `${room}.json`)));
+
+  // The two profiles exist and are not friends: the conversation goes.
+  friends.profile(ALICE, 'Alice');
+  friends.profile(BOB, 'Bob');
+  registerMessages(express(), { ...options, friends }).sweep();
+  assert.equal(existsSync(join(dir, '.messages', `${room}.json`)), false);
+
+  // Report snapshots older than the retention are emptied by the same sweep.
+  const reports = [{ id: 'rep_1', kind: 'dm', ts: Date.now() - 91 * DAY, chatContext: [{ name: 'A', message: 'm', by: 0 }] }];
+  registerMessages(express(), { ...options, friends, expireReports: (cutoff) => expireMessageReports(reports, cutoff) }).sweep();
+  assert.equal(reports[0].snapshotExpired, true);
+});
+
+test('registering never calls rateOk (the server declares the limiter later)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawesome-messages-boot-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let ready = false;
+  const rateOk = () => { if (!ready) throw new ReferenceError('Cannot access createHits before initialization'); return true; };
+  const app = express();
+  assert.doesNotThrow(() => registerMessages(app, { store: createMessages(dir), friends: createFriends(dir), configured: true, enabled: true, handles: false,
+    identity: async () => ({ profileId: ALICE }), ip: () => 'x', isBlocked: () => false, rateOk, fileReport: () => ({}), maskMessage }));
+  ready = true;
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/messages/unread`, { headers: { authorization: 'Bearer x' } });
+  assert.deepEqual(await res.json(), { enabled: true, off: false, unread: 0 });
+  assert.deepEqual(readdirSync(dir), [], 'and creates no directory');
+});
+
+const PAGE = new URL('../src/components/MessagesPage.jsx', import.meta.url);
+test('the Messages page never pulls in the ad code', { skip: !existsSync(PAGE) && 'MessagesPage.jsx is added by a later step' }, () => {
+  const source = readFileSync(PAGE, 'utf8');
+  for (const banned of ['utils/ads', 'SponsorSlot', 'NaturalBreakAds']) assert.equal(source.includes(banned), false, banned);
+});
