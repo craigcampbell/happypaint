@@ -652,13 +652,15 @@ export function createAiBuddy({
   function registerRoutes(app) {
     // The common gate, G1 to G6 (spec 4.1).
     app.all(ROOM_ROUTE, async (req, res, next) => {
-      if (req.method !== 'GET' && req.method !== 'POST' && req.method !== 'DELETE') return next();
+      // HEAD is answered by the GET route in Express, so it passes the same gate as GET.
+      const method = req.method === 'HEAD' ? 'GET' : req.method;
+      if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') return next();
       privateHeaders(res);
       if (!accountsConfigured) return res.status(503).json({ error: 'accounts_unconfigured' });
       if (!rateOk('buddy:ip:' + clientIp(req), IP_PER_MINUTE, 60_000)) return res.status(429).json({ error: 'slow_down' });
       if (!on) {
-        if (req.method === 'GET') return res.json(offBody()); // before any token is read
-        if (req.method === 'POST') return res.status(503).json({ error: 'unavailable' });
+        if (method === 'GET') return res.json(offBody()); // before any token is read
+        if (method === 'POST') return res.status(503).json({ error: 'unavailable' });
       }
       const profileId = await profileOf(req);
       if (!profileId) return res.status(401).json({ error: 'unauthorized' });
@@ -667,7 +669,7 @@ export function createAiBuddy({
       if (!room || room.audience !== 'friends' || room.ownerProfileId !== profileId || !liveMember(room, profileId)) {
         return res.status(403).json({ error: 'not_eligible' });
       }
-      if (req.method !== 'DELETE' && !paid(profileId)) return res.status(403).json({ error: 'not_eligible' });
+      if (method !== 'DELETE' && !paid(profileId)) return res.status(403).json({ error: 'not_eligible' });
       res.locals.buddyProfile = profileId;
       res.locals.buddyRoom = room;
       return next();
@@ -676,6 +678,8 @@ export function createAiBuddy({
     app.get(ROOM_ROUTE, (_req, res) => {
       const profileId = res.locals.buddyProfile;
       const room = res.locals.buddyRoom;
+      // Only the gate sets these; a request that did not pass it gets nothing.
+      if (!profileId || !room) return res.status(401).json({ error: 'unauthorized' });
       if (!rateOk('buddy:get:' + profileId, READS_PER_MINUTE, 60_000)) return res.status(429).json({ error: 'slow_down' });
       try {
         const reason = reasonFor(room, liveMember(room, profileId), profileId);
@@ -696,6 +700,7 @@ export function createAiBuddy({
     });
 
     app.post(ROOM_ROUTE, async (req, res) => {
+      if (!res.locals.buddyProfile || !res.locals.buddyRoom) return res.status(401).json({ error: 'unauthorized' });
       try {
         await ask(req, res, res.locals.buddyProfile, res.locals.buddyRoom);
       } catch {
@@ -704,6 +709,7 @@ export function createAiBuddy({
     });
 
     app.delete(ROOM_ROUTE, (_req, res) => {
+      if (!res.locals.buddyProfile || !res.locals.buddyRoom) return res.status(401).json({ error: 'unauthorized' });
       const stoppedOne = cancelFor(res.locals.buddyProfile, res.locals.buddyRoom);
       res.json({ ok: true, stopped: stoppedOne });
     });

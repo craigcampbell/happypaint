@@ -419,6 +419,50 @@ test('G6: an unpaid owner gets 403 on GET and POST, but can always stop', async 
   assert.equal(fx.provider.calls.length, 0);
 });
 
+test('HEAD passes the same gate as GET (G1 to G6) and touches nothing when it should not', async (t) => {
+  const head = (fx, code = 'ROOM1', token) => fx.call('HEAD', `/api/rooms/${code}/ai-buddy`, token ? { token } : {});
+  // G1: accounts not configured.
+  const unconfigured = await fixture(t, { accountsConfigured: false, enabled: false });
+  unconfigured.join(unconfigured.room('ROOM1'), 'owner');
+  const calls = [];
+  const watched = await fixture(t, {
+    accountsConfigured: false, enabled: false,
+    deps: {
+      rateOk: () => { calls.push('rateOk'); return true; },
+      liveMember: () => { calls.push('liveMember'); return null; },
+      botsPaused: () => { calls.push('botsPaused'); return false; },
+      botBlockReason: () => { calls.push('botBlockReason'); return null; },
+    },
+  });
+  for (const fx of [unconfigured, watched]) {
+    const res = await head(fx, 'ANYCODE1', 'tok_owner');
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get('cache-control'), 'private, no-store');
+    assert.equal(fx.identityCalls.length, 0);
+    assert.equal(existsSync(fx.ledgerPath), false);
+  }
+  assert.deepEqual(calls, [], 'nothing injected was called');
+  // G3: switched off answers like GET's off body, before any token is read.
+  const off = await fixture(t, { enabled: false });
+  off.join(off.room('ROOM1'), 'owner');
+  assert.equal((await head(off)).status, 200);
+  assert.equal(off.identityCalls.length, 0);
+  assert.equal(existsSync(off.ledgerPath), false);
+  // G2, G4, G5, G6 with the switch on.
+  const { fx, room } = await ready(t);
+  fx.join(room, 'other');
+  assert.equal((await head(fx)).status, 401, 'no token');
+  assert.equal((await head(fx, 'ROOM1', 'nope')).status, 401, 'bad token');
+  assert.equal((await head(fx, 'ROOM1', 'tok_other')).status, 403, 'not the owner');
+  const free = fx.room('FREE1', 'free');
+  fx.join(free, 'free');
+  assert.equal((await head(fx, 'FREE1', 'tok_free')).status, 403, 'unpaid');
+  assert.equal((await head(fx, 'ROOM1', 'tok_owner')).status, 200, 'the owner');
+  fx.rate.allow = (key) => !key.startsWith('buddy:ip:');
+  assert.equal((await head(fx, 'ROOM1', 'tok_owner')).status, 429, 'per-address limit');
+  assert.equal(fx.provider.calls.length, 0);
+});
+
 // ---- Status --------------------------------------------------------------------------------------
 
 test('GET: status body, consent, reasons and the read limit', async (t) => {

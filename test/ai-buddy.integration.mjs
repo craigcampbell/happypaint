@@ -445,6 +445,12 @@ test('1. Accounts not configured: no buddy route works, painting does, nothing i
       assert.equal(result.status, 503, `${method} ${path}`);
       assert.deepEqual(result.body, { error: 'accounts_unconfigured' });
     }
+    // HEAD is routed to the GET handler, so it must meet the same gate.
+    for (const id of [undefined, 'owner']) {
+      const head = await api(server, 'HEAD', buddyPath(code), { id });
+      assert.equal(head.status, 503, `HEAD ${id ? 'with' : 'without'} a token`);
+      assert.equal(head.headers.get('cache-control'), 'private, no-store');
+    }
     const one = await join(server, code, null, 'guest one');
     const two = await join(server, code, null, 'guest two');
     one.sendOp(personOp('g1', line({ x: 500, y: 500 }, { x: 700, y: 600 })));
@@ -467,6 +473,9 @@ async function assertSwitchedOff(server, label) {
     consented: false, left: 0, limit: null, state: { phase: 'idle' },
   });
   assert.equal(plain.headers.get('cache-control'), 'private, no-store');
+  const head = await api(server, 'HEAD', buddyPath(code));
+  assert.equal(head.status, 200, `${label}: HEAD answers like GET`);
+  assert.equal(head.headers.get('cache-control'), 'private, no-store');
   const posted = await ask(server, 'owner', code);
   assert.equal(posted.status, 503, `${label}: POST`);
   assert.deepEqual(posted.body, { error: 'unavailable' });
@@ -528,6 +537,8 @@ test('4. Who may ask: only the paying owner, present in their own private room',
     const noToken = await api(server, 'GET', buddyPath(code));
     assert.equal(noToken.status, 401);
     assert.deepEqual(noToken.body, { error: 'unauthorized' });
+    assert.equal((await api(server, 'HEAD', buddyPath(code))).status, 401, 'HEAD without a token');
+    assert.equal((await api(server, 'HEAD', buddyPath(code), { id: 'owner' })).status, 200, 'HEAD by the owner');
     for (const id of ['friend', 'trial', 'grace', 'unconfirmed']) {
       const own = freshCode('NP');
       const member = await join(server, own, id);
@@ -545,6 +556,7 @@ test('4. Who may ask: only the paying owner, present in their own private room',
       assert.equal(result.status, 403, `other in owner's room: ${method}`);
       assert.deepEqual(result.body, { error: 'not_eligible' });
     }
+    assert.equal((await api(server, 'HEAD', buddyPath(code), { id: 'other' })).status, 403, 'HEAD by a guest');
     await join(server, 'MAIN', 'owner', 'owner in MAIN');
     assert.equal((await status(server, 'owner', 'MAIN')).status, 403, 'owner in MAIN');
     assert.equal((await ask(server, 'owner', 'MAIN')).status, 403);
