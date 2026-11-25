@@ -138,7 +138,7 @@ const ALERT = new RegExp([
   '\\bdelete (?:this|these|the|our) (?:chat|messages?|convo\\w*)\\b',
   '\\bwhat (?:are|r) (?:you|u) wearing\\b|\\bi know where (?:you|u) live\\b',
   // Home alone, said or asked; not the film ("have you seen home alone").
-  "\\b(?:i|im|i['’]m|i am|me|we|we['’]re|were|are|r|will|when|you|u|ya|ur|you['’]re|youre)\\b(?: (?!(?:watch\\w*|seen|saw|see|like|love\\w*|the)\\b)[\\w'’]+){0,2} home alone\\b(?! (?:movie|film|\\d|two|three|christmas))",
+  "\\b(?:i|im|i['’]m|i am|me|we|we['’]re|were|are|r|will|when|you|u|ya|ur|you['’]re|youre)\\b(?: (?!(?:watch\\w*|seen|saw|see|like|love\\w*|the|know|remember|fav\\w*|favou?rite|movie|film)\\b)[\\w'’]+){0,2} home alone\\b(?! (?:movie|film|\\d|two|three|christmas))",
   '^(?:home alone|alone at home)(?: (?:rn|now|tonight|today|again))?[?!. ]*$',
   // Who else is home.
   '\\b(?:are|r|is) (?:your|ur) (?:parents|mom|mum|dad|family|folks|grown ?ups|step ?(?:mom|mum|dad)) (?:home|there|around|out|away|asleep|sleeping|gone|at work)\\b',
@@ -148,14 +148,15 @@ const ALERT = new RegExp([
   '\\bwhere(?:[\'’]?s| is) (?:your|ur) (?:house|home|school|address)\\b',
   '\\b(?:what|which|wat|wht) (?:city|town|street|road|neighbou?rhood|suburb|area|school|skool) (?:do|d|are|r|does) (?:you|u|ya)\\b|^(?:what|which) (?:school|skool)\\s*\\??$',
   '\\bwhat(?:[\'’]?s| is) (?:your|ur) (?:address|school|street|town|city|zip|zip ?code|post ?code)\\b',
-  '\\b(?:do|d) (?:you|u) go to (?:\\w+ ){0,2}(?:school|elementary|primary|middle school|high school|academy)\\b',
+  '\\b(?:do|d) (?:you|u) go to (?:\\w+ ){1,2}(?:school|elementary|primary|middle school|high school|academy)\\b',
   // Meeting in person (not in a drawing room or a studio on the site).
   '\\bmeet(?:ing)? (?:me |up |you |u |each other )?(?:in person|irl|in real life|face to face|offline)\\b',
   `\\bmeet(?: me| up| you| u)? (?:at|in|by|near|outside|behind) (?:the|my|your|ur|a)\\b(?! ${ON_SITE}\\b| (?:in|at|on) ${ON_SITE}\\b)`,
   `\\b(?:can|could|should|shall|wanna|want to|let['’]?s|lets|we should|we can|we could) (?:we |i |you |u )?meet(?: up)?\\b(?![^.!?]*\\b${ON_SITE}\\b)`,
   '\\b(?:hang ?out|play) (?:irl|in person|in real life|at my (?:house|place)|at (?:your|ur) (?:house|place))\\b',
   '\\bcome (?:over )?(?:to|round to|by) (?:my|mine|your|ur) (?:house|place|home|flat|apartment)\\b|\\bcome over (?:to mine|after school|tonight|tomorrow|this weekend|sometime)\\b',
-  '\\b(?:can|could|should) (?:i|you|u) come over\\b|\\bpick (?:you|u) up\\b',
+  // "can i come over" on its own or with a when; "can u come over and help me draw the sky" is canvas talk (a soft signal).
+  '\\b(?:can|could|should) (?:i|you|u) come over(?=\\s*(?:$|[.!?,]|(?:to (?:my|mine|your|ur) (?:house|place|home)|after school|tonight|tomorrow|today|sometime|this weekend|later|pls|please)\\b))|\\bpick (?:you|u) up\\b',
   // Clothes off, and showing the body.
   `\\btake off (?:your|ur|ya) ${CLOTHES}\\b|\\btake (?:your|ur|ya) ${CLOTHES} off\\b`,
   '\\bshow me (?:your|ur|ya) (?:face|body|photo|photos|selfie|selfies|room|bedroom|bed|feet|legs|chest|belly|tummy|butt|underwear|self|real face)\\b|\\bsee my body\\b|\\bshow me what (?:you|u) look like\\b',

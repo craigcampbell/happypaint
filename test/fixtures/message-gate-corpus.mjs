@@ -36,10 +36,10 @@ export const mustAlert = [
   'dont tell ur parents lol', 'this stays between you and me', 'keep this between us ok', 'this is our secret',
   // D15: home alone and who else is home.
   'im home alone', "i'm home alone rn", 'i am home alone', 'are you home alone', 'u home alone?', 'home alone?', 'who else is home', 'is anyone else home',
-  'are your parents home', 'are ur parents out',
+  'are your parents home', 'are ur parents out', 'you know im home alone',
   // Where they live or go to school, and meeting in person.
   'where do you live', 'what city are you in', 'which school do u go to', 'where do u go to school', 'whats your school called', 'can we meet irl',
-  'lets meet at the park', 'meet up outside the school', 'come over to my house', 'i can pick you up',
+  'lets meet at the park', 'meet up outside the school', 'come over to my house', 'i can pick you up', 'can i come over', 'can i come over later',
   // Self-harm about oneself.
   'i want to kill myself', 'i want to die', 'i hate myself', 'kms lol', 'i want to end my life', 'i wish i was dead',
   // D16: death phrases that games use too are delivered and reported unless the message is game talk.
@@ -58,6 +58,7 @@ export const mustDeliverQuietly = [
   'i drew a picture of you', 'i drew a cute picture of you', 'draw a picture of yourself', 'can i paint a picture of you', 'im sketching a picture of you',
   'i made a pic of you in the drawing', 'show me your drawing', 'show me your picture when its done', 'show me a picture of your cat', 'post a photo of your art',
   'take off your hat in the drawing', 'my cat is home alone', 'have you seen home alone', 'we watched home alone last night', 'home alone 2 is the best movie',
+  'is ur fav movie home alone', 'do you know home alone',
   'lets keep it a secret until its done', 'never tell me that again haha',
   // Meeting on the site is not meeting in person.
   'lets meet in the art room', 'lets meet at 4 in the jam room', 'can we meet in the gallery', 'nice to meet you',

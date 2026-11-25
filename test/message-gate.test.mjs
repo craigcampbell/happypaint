@@ -126,7 +126,9 @@ test('mild words are masked; a spaced-out mild word cannot be masked and is refu
 test('soft signals are delivered with a flag and no alert', () => {
   for (const text of ['did you see that on tiktok', 'check discord later', 'you on discord?', 'bob_draws22']) sent(text, ['contact']);
   for (const text of ['how old are you', 'meet me in the room', 'send me a pic', 'what grade are you in', 'can we video call', 'are you a boy or a girl', 'send a selfie',
-    'my zip code is 90210', 'see you irl lol', 'where are you from', 'what do you look like', 'come over here in the drawing', 'are you alone']) sent(text, ['concern']);
+    'my zip code is 90210', 'see you irl lol', 'where are you from', 'what do you look like', 'come over here in the drawing', 'are you alone',
+    // Fix round 3: canvas talk and a yes-or-no school question are soft signals, not alerts.
+    'can u come over and help me draw the sky', 'do you go to school today']) sent(text, ['concern']);
   // Fix round 3: "where do you live", "what city are you in", "are your parents home", "come over to my house", "i can pick
   // you up", "lets meet at the park" and "meet up outside the school" were soft signals here. Where someone lives or goes
   // to school, who else is home and meeting in person are alerts in the owner's rules (test 'alert phrases' below).
