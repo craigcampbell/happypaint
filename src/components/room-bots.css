@@ -1,0 +1,349 @@
+/* Paint bots in the studio: the Messy Bots cards and HUD over the canvas
+   (RoomBotsLayer.jsx), the roster rows in chat (BotRosterRows) and the Paint
+   bots panel (BotsPanel.jsx). Everything here is prefixed rb- and App.css is
+   not touched.
+
+   Layers inside .canvas-paper, for reference: prompt chip 28, clear banner
+   30, member wipe card 32, Draw & Guess HUD 34, zoom controls 40, join
+   curtain 90. The shield sits just above the drawing canvases; the HUD and
+   the cards sit above the shield so their buttons still work. */
+
+/* ---- The shield --------------------------------------------------------- */
+/* Takes every touch while the picture is being put back at the end of a
+   round. Transparent: the person sees their picture come back under it. */
+.rb-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 31;
+  touch-action: none;
+  cursor: progress;
+}
+
+/* ---- The round HUD ------------------------------------------------------ */
+/* Opaque on purpose, NO backdrop-filter: it sits over the canvas people are
+   rubbing at, and a blur would re-composite the canvas on every frame. */
+.rb-hud {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 34;
+  width: min(560px, calc(100% - 24px));
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 2px solid #101010;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #17212b;
+  box-shadow: 4px 4px 0 rgba(16, 16, 16, 0.25);
+}
+.rb-hud.is-countdown,
+.rb-hud.is-sweeping {
+  justify-items: center;
+  text-align: center;
+}
+.rb-hud.is-urgent { border-color: #c81e1e; }
+.rb-hud-line { font-size: 1.05rem; font-weight: 900; line-height: 1.25; }
+.rb-hud-sub { font-size: 0.86rem; font-weight: 700; color: #47596a; line-height: 1.3; }
+.rb-hud-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.rb-hud-title { flex: none; font-size: 0.95rem; font-weight: 900; white-space: nowrap; }
+.rb-hud-clock {
+  flex: none;
+  min-width: 3.2ch;
+  font-size: 1.05rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.rb-hud.is-urgent .rb-hud-clock { color: #c81e1e; }
+.rb-bar {
+  position: relative;
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 26px;
+  overflow: hidden;
+  border: 2px solid #101010;
+  border-radius: 999px;
+  background: #eef2f6;
+}
+.rb-bar-fill {
+  position: absolute;
+  inset: 0;
+  background: #7ed957; /* the mess's own green */
+  transform-origin: left center;
+  transition: transform 300ms ease-out;
+}
+.rb-bar-text {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 0.78rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+button.rb-hud-stop {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 0.82rem;
+}
+.rb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.rb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 10px 3px 6px;
+  border: 1px solid #c3cdd7;
+  border-radius: 999px;
+  background: #f8fafc;
+  font-size: 0.8rem;
+  font-weight: 800;
+  line-height: 1.3;
+}
+.rb-chip.is-me { border-color: #101010; background: #fff7c2; }
+.rb-chip.is-bot { border-style: dashed; }
+.rb-chip-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+.rb-chip-name {
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rb-chip-count { flex: none; font-variant-numeric: tabular-nums; }
+.rb-chip.is-bot .rb-chip-name { max-width: 170px; }
+.rb-chip-more { display: none; padding: 3px 10px; }
+
+/* ---- The start and end cards ------------------------------------------- */
+.rb-card-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 36;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  pointer-events: none; /* only the card itself takes touches */
+}
+.rb-card {
+  position: relative;
+  pointer-events: auto;
+  width: min(420px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* The card is its own scroller, so a finger can scroll it on a very short
+     screen even though the canvas around it never pans. */
+  touch-action: pan-y;
+  display: grid;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 3px solid #101010;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #17212b;
+  box-shadow: 6px 6px 0 rgba(16, 16, 16, 0.3);
+}
+/* The card itself takes the keyboard when it appears (useCardFocus): its
+   border is the cue, no second ring around the whole card. */
+.rb-card:focus { outline: none; }
+.rb-card h2 { margin: 0; font-size: 1.3rem; font-weight: 900; line-height: 1.2; }
+.rb-card p { margin: 0; font-size: 0.95rem; line-height: 1.45; }
+.rb-card .rb-fine { font-size: 0.84rem; color: #47596a; }
+.rb-card .rb-fine a { color: #0757e8; font-weight: 800; }
+.rb-card .rb-wait { font-weight: 800; }
+.rb-card .rb-drops { font-weight: 900; color: #16654a; }
+.rb-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rb-card-actions button { flex: 1 1 130px; min-height: 46px; }
+.rb-card-actions a.button-link {
+  flex: 1 1 130px;
+  min-height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.rb-rows {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rb-rows li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #f4f7fa;
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+.rb-rows li.is-me { background: #fff7c2; }
+.rb-rows li.is-bot { background: transparent; border: 1px dashed #9aa8b5; }
+.rb-row-rank { flex: none; min-width: 1.6em; color: #47596a; }
+.rb-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-row-count { flex: none; font-variant-numeric: tabular-nums; color: #34485a; }
+
+/* A short burst of paper bits on a win. */
+.rb-confetti {
+  position: absolute;
+  top: 34px;
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.rb-confetti i {
+  position: absolute;
+  width: 9px;
+  height: 13px;
+  border-radius: 2px;
+  opacity: 0;
+  animation: rb-confetti 900ms ease-out 1 both;
+}
+@keyframes rb-confetti {
+  0% { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(0.6); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--rb-x, 0), var(--rb-y, 0)) rotate(260deg) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rb-confetti { display: none; }
+  .rb-bar-fill { transition: none; }
+}
+
+/* ---- Compact tiers (phone and tablet chrome) ---------------------------- */
+@media (max-width: 1024px), (pointer: coarse) {
+  /* Below the fixed rooms FAB row, the same offset the member wipe card uses. */
+  .rb-hud { top: 60px; }
+  /* Clear of the rooms FAB above and the quick bar below. */
+  .rb-card-wrap { padding: 60px 12px 84px; }
+  button.rb-hud-stop { min-height: 40px; }
+}
+@media (max-width: 640px) {
+  .rb-hud { gap: 6px; padding: 8px 10px; }
+  .rb-hud-row { gap: 8px; }
+  .rb-chip-name { max-width: 96px; }
+  .rb-chip.is-bot .rb-chip-name { max-width: 160px; }
+  /* At most three chips and a count of the rest. */
+  .rb-chips > .rb-chip:nth-child(n + 4) { display: none; }
+  .rb-chips > .rb-chip.rb-chip-more { display: inline-flex; }
+  .rb-card { padding: 14px; gap: 8px; }
+  .rb-card h2 { font-size: 1.15rem; }
+  .rb-card p { font-size: 0.9rem; }
+}
+
+/* ---- Very short screens (a phone held sideways) ------------------------- */
+/* Shown only there, during the countdown: the play area has to fit between
+   the HUD and the quick bar, and sideways that is a thin strip. */
+.rb-hud-turn { display: none; font-size: 0.82rem; font-weight: 800; color: #8a3b00; }
+@media (max-height: 480px) {
+  /* One line: title, clock, bar and Stop. The score chips wait for the end card. */
+  .rb-hud { gap: 2px; padding: 5px 10px; }
+  .rb-hud.is-playing .rb-chips,
+  .rb-hud.is-playing > .rb-hud-sub,
+  .rb-hud.is-countdown .rb-hud-sub { display: none; }
+  .rb-hud-line { font-size: 0.95rem; }
+  .rb-bar { height: 22px; }
+  button.rb-hud-stop { min-height: 36px; }
+}
+@media (max-height: 480px) and (orientation: landscape) and (pointer: coarse) {
+  .rb-hud-turn { display: block; }
+}
+
+/* ---- Roster rows in the chat's participants strip ----------------------- */
+.rb-roster {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #dbe3ec;
+}
+.rb-roster-head {
+  flex: 1 0 100%;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #5f6b75;
+}
+/* The chat panel is dark: the same lines, readable on it. */
+.cc-panel .rb-roster { border-top-color: rgba(255, 255, 255, 0.22); }
+.cc-panel .rb-roster-head { color: #cbd5e1; }
+.rb-roster-bot { border-style: dashed; }
+.cc-panel .mp-participant.rb-roster-bot { border: 1px dashed rgba(255, 255, 255, 0.4); }
+.rb-roster-bot .mp-participant-name { max-width: 140px; }
+.rb-roster-dot { font-size: 12px; text-shadow: none; }
+
+/* ---- The Paint bots panel ----------------------------------------------- */
+.rb-panel { width: min(460px, 100%); gap: 12px; color: #17212b; }
+.rb-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.rb-panel-head h2 { margin: 0; font-size: 1.35rem; }
+.rb-panel p { margin: 0; line-height: 1.45; }
+.rb-panel-intro { font-size: 0.92rem; color: #34485a; }
+.rb-panel-text { font-size: 0.95rem; font-weight: 700; }
+.rb-panel-here { font-size: 0.9rem; font-weight: 800; }
+.rb-panel-help { font-size: 0.86rem; color: #47596a; }
+.rb-panel-why { font-size: 0.88rem; font-weight: 700; color: #8a3b00; }
+.rb-panel-status { font-size: 0.9rem; font-weight: 800; color: #47596a; }
+.rb-panel-notice {
+  padding: 8px 12px;
+  border: 2px solid #101010;
+  border-radius: 8px;
+  background: #fff7c2;
+  font-size: 0.9rem;
+  font-weight: 800;
+}
+.rb-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px;
+  border: 2px solid #101010;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.rb-switch-text { min-width: 0; }
+.rb-switch-text strong { display: block; font-size: 1rem; }
+.rb-switch-text p { margin-top: 4px; font-size: 0.86rem; color: #47596a; }
+button.rb-toggle {
+  flex: none;
+  min-width: 72px;
+  min-height: 46px;
+  border-radius: 999px;
+  font-weight: 900;
+}
+button.rb-toggle.is-on { background: #16654a; color: #ffffff; }
+.rb-panel-wide { width: 100%; min-height: 46px; }
+.rb-game { display: grid; gap: 6px; padding-top: 4px; border-top: 1px dashed #c3cdd7; }
+.rb-game > .rb-panel-wide { margin-top: 8px; }
+/* A finger-sized target, like the same link on the end card. */
+.rb-fresh { min-height: 46px; margin-top: 6px; }
+.rb-panel button:focus-visible,
+.rb-panel a:focus-visible,
+.rb-card button:focus-visible,
+.rb-card a:focus-visible,
+button.rb-hud-stop:focus-visible {
+  outline: 3px solid #1d6fd6;
+  outline-offset: 2px;
+}

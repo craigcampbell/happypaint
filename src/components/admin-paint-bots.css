@@ -1,0 +1,93 @@
+/* The "Paint bots" section of /admin (AdminPaintBots.jsx). */
+.admin-paint-bots { color: #172638; }
+.paint-bots-switches {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 0 0 12px;
+  list-style: none;
+}
+.paint-bots-switches li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  background: #fff;
+  border: 1px solid #d5dfe2;
+  border-radius: 12px;
+}
+.paint-bots-switch-text { min-width: 0; }
+.paint-bots-switch-text strong { display: block; font-size: 1rem; }
+.paint-bots-switch-text p {
+  margin: 4px 0 0;
+  max-width: 62ch;
+  color: #47596a;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+.paint-bots-toggle {
+  flex: 0 0 auto;
+  min-width: 72px;
+  min-height: 44px;
+  padding: 6px 16px;
+  border: 2px solid #8a9aa6;
+  border-radius: 999px;
+  background: #fff;
+  color: #34485a;
+  font-weight: 800;
+  cursor: pointer;
+}
+.paint-bots-toggle.is-on {
+  border-color: #16654a;
+  background: #16654a;
+  color: #fff;
+}
+/* The site's own "button:hover:not(:disabled)" rule turns a hovered button
+   pale; these two keep the switch readable under the pointer. */
+.paint-bots-toggle:hover:not(:disabled) {
+  background: #eef2f4;
+  color: #34485a;
+}
+.paint-bots-toggle.is-on:hover:not(:disabled) {
+  border-color: #0f4d38;
+  background: #0f4d38;
+  color: #fff;
+}
+.paint-bots-toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+.paint-bots-toggle[aria-disabled="true"] { opacity: 0.7; cursor: progress; }
+.paint-bots-toggle:focus-visible { outline: 3px solid #1d6fd6; outline-offset: 2px; }
+.paint-bots-status { margin: 0 0 10px; font-weight: 700; }
+.paint-bots-table-wrap { overflow-x: auto; }
+.paint-bots-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+  border: 1px solid #d5dfe2;
+  border-radius: 12px;
+  font-size: 0.9rem;
+}
+.paint-bots-table th,
+.paint-bots-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e6ecee;
+  text-align: left;
+  vertical-align: top;
+}
+.paint-bots-table thead th {
+  color: #536473;
+  font-size: 0.74rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+.paint-bots-table tbody tr:last-child th,
+.paint-bots-table tbody tr:last-child td { border-bottom: 0; }
+.paint-bots-name { display: block; white-space: nowrap; }
+.paint-bots-table-wrap:focus-visible { outline: 3px solid #1d6fd6; outline-offset: 2px; }
+@media (max-width: 560px) {
+  .paint-bots-switches li { flex-direction: column; align-items: stretch; }
+  .paint-bots-toggle { align-self: flex-start; }
+  .paint-bots-table { font-size: 0.82rem; }
+  .paint-bots-table th,
+  .paint-bots-table td { padding: 8px 6px; }
+}

@@ -38,6 +38,7 @@ const PlanetPage = lazy(() => import("./components/PlanetPage"));
 const ArtistGalleryRoute = lazy(() => import("./components/ArtistGalleryRoute"));
 const DiscoveryPage = lazy(() => import("./components/DiscoveryPage"));
 const CommunityEventPage = lazy(() => import("./components/CommunityEventPage"));
+const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
 
 class RouteErrorBoundary extends Component {
   state = { failed: false };
@@ -201,6 +202,9 @@ export default function Router() {
   } else if (path.startsWith("/planet") || path.startsWith("/paintjar")) {
     // /paintjar is the old name; both land on the Painted Planet.
     page = <PlanetPage onNavigate={navigate} />;
+  } else if (path.startsWith("/play/messy-bots")) {
+    // "Play Messy Bots": one button that opens a fresh private room for a game.
+    page = <MessyBotsStartPage onNavigate={navigate} />;
   } else {
     page = <HomePage onNavigate={navigate} />;
   }

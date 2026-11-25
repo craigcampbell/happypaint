@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import LiveRoomCanvas from "./LiveRoomCanvas";
+import { isBotId } from "../utils/botIdentity";
 
 // A borrowed, throwaway name for the "watching as …" line: client-only, never
 // sent anywhere, never persisted, fresh on every visit.
@@ -70,6 +71,17 @@ export default function PublicWatch({ roomCode = "", onNavigate }) {
   // Stable: LiveRoomCanvas re-runs its whole socket effect if this identity
   // changes, so a fresh arrow here would reconnect the viewer on every render.
   const onActivity = useCallback((count) => setOps(count || 0), []);
+  // Paint bots (server/roomBots.js) may doodle in a public room. A watcher gets
+  // no cursors and no roster, so nothing on the canvas says which strokes were
+  // a bot's: once a bot's stroke has been seen, a line under the head count
+  // says so. A rebuilt picture (a batch of more than one op) with no bot
+  // stroke in it takes the line away again. Stable for the same reason.
+  const [botPaint, setBotPaint] = useState(false);
+  const onOps = useCallback((batch) => {
+    const list = Array.isArray(batch) ? batch : [];
+    if (list.some((op) => op && isBotId(op.userId))) setBotPaint(true);
+    else if (list.length > 1) setBotPaint(false);
+  }, []);
 
   // Sketchbook page? One cheap probe, a 404 means an ordinary room.
   useEffect(() => {
@@ -203,6 +215,12 @@ export default function PublicWatch({ roomCode = "", onNavigate }) {
           </span>
         </p>
 
+        {botPaint && status === "live" ? (
+          <p className="watch-bots-note" role="status" style={{ margin: "0 0 14px", color: "#44535e", fontWeight: 600 }}>
+            <span aria-hidden="true">🤖</span> Paint bots are doodling here too. They are bots, not people.
+          </p>
+        ) : null}
+
         <p style={{ margin: "0 0 14px", color: "#44535e", fontWeight: 600 }}>
           <span aria-hidden="true">👀</span> You’re watching as <strong>{alias}</strong>. This view follows the canvas as people paint. Open the room to join in, subject to its drawing permissions.
         </p>
@@ -254,7 +272,7 @@ export default function PublicWatch({ roomCode = "", onNavigate }) {
             }}
           >
             {status === "live" ? (
-              <LiveRoomCanvas roomCode={code} onActivity={onActivity} />
+              <LiveRoomCanvas roomCode={code} onActivity={onActivity} onOps={onOps} />
             ) : (
               <p style={{ color: "#44535e", fontWeight: 700, margin: 0 }}>Tuning in…</p>
             )}

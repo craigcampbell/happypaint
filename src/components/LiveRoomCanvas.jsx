@@ -428,6 +428,9 @@ export default function LiveRoomCanvas({
           onModState?.({ alert: data });
         } else if (data.type === "room_state" || data.type === "room_renamed") {
           onModState?.({ roomState: data });
+        } else if (data.type === "bots_state") {
+          // Paint bots in the room (moderator sockets only; spectators never get this).
+          onModState?.({ bots: Array.isArray(data.bots) ? data.bots : [] });
         }
       }, () => !closed && ws === socket);
       ws.onclose = () => {

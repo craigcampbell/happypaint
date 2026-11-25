@@ -66,6 +66,10 @@ services:
       - TRUSTED_PROXY_HOSTS=${TRUSTED_PROXY_HOSTS-cloudflared}
       # Server-internal PocketBase URL for token validation (not the public URL).
       - PB_URL=http://pocketbase:8090
+      # Paint bots (doodle bots and the Messy Bots game). "off" disables the
+      # whole engine. Doodle bots in public rooms are a separate admin switch
+      # in /admin and stay off until it is flipped.
+      - ROOM_BOTS=${ROOM_BOTS:-on}
       # Adult-owned Jam Pass subscriptions. Empty = pricing page stays visible,
       # but checkout is safely disabled and anonymous drawing is unchanged.
       - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-https://drawesome.art}

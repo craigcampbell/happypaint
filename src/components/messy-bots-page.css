@@ -1,0 +1,62 @@
+/* The /play/messy-bots page (MessyBotsStartPage.jsx). The page frame, heading
+   and lead come from the shared guide styles (public-pages.css); only the
+   three facts, the button and its error line are styled here. */
+
+.messy-start-page .messy-start-facts {
+  margin: 0 0 26px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  color: #43483c;
+  line-height: 1.5;
+}
+.messy-start-page .messy-start-facts li {
+  position: relative;
+  padding-left: 22px;
+}
+.messy-start-page .messy-start-facts li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0.6em;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #26362b;
+}
+
+.messy-start-page .messy-start-action {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+/* A full-size touch target on a phone: at least 48 px tall, never wider than
+   the page. */
+.messy-start-page .messy-start-button {
+  min-height: 52px;
+  max-width: 100%;
+  padding: 12px 26px;
+  font-size: 1.1rem;
+  white-space: normal;
+}
+.messy-start-page .messy-start-button:disabled {
+  cursor: progress;
+  opacity: 0.75;
+}
+.messy-start-page .messy-start-error {
+  margin: 0;
+  max-width: 46ch;
+  padding: 10px 12px;
+  border: 1px solid #b3261e;
+  border-radius: 6px;
+  background: #fff4f2;
+  color: #7a1712;
+  font-weight: 650;
+  line-height: 1.45;
+}
+
+@media (max-width: 480px) {
+  .messy-start-page .messy-start-action { justify-items: stretch; }
+  .messy-start-page .messy-start-button { width: 100%; }
+}
