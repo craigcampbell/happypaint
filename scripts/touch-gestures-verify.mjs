@@ -5,12 +5,17 @@
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/claude-1000/bugs-tmp node scripts/touch-gestures-verify.mjs [sections]
 //
-// sections (comma list, default all): pinch, keep, history, eraser, wire
+// sections (comma list, default all): pinch, keep, history, eraser, wire,
+//   fill, text, locked, layerlock, pensession, pentool
 //
 // Step 3: a pinch whose first finger landed with the Brush must leave nothing:
 // no pixels, no undo step (and the redo steps and the oldest undo entry the
 // stroke's push displaced are back), no op on the wire, nothing in the stored
 // history. A real stroke still reaches the room at once.
+// Step 4: two fingers pinch, pan and twist whatever the first finger did:
+// with Fill (which now fills on a one-finger tap's release) and Text, as a
+// guest in a locked room, on a locked layer, in a pen session (the first
+// finger is on hold), and with the pen path tool.
 //
 // Builds the anonymous studio into a scratch folder under the OS temp folder
 // (an empty env file: no account service, no paid APIs), starts server.js on an
@@ -432,6 +437,165 @@ try {
 
   check('phone: no page errors', S.errors.length === 0, S.errors.join(' | '));
   await watcher.close();
+
+  // ======== Step 4: two fingers pinch whatever the first finger did ========
+  // Each case in a fresh room on the phone layout.
+  const fresh = async (prefix, setup) => {
+    const roomId = roomCode(prefix);
+    const clients = [];
+    if (setup) await setup(roomId, clients);
+    const studio = await openStudio(browser, base, roomId, { width: 390, height: 844 });
+    return { ...studio, t: touchDriver(studio.cdp), roomId, clients };
+  };
+  const selectTool = async (pg, name) => {
+    await pg.locator('.mobile-quickbar .qb-btn', { hasText: 'Tools' }).tap(); await sleep(450);
+    const chip = pg.locator('.tool-section .brush-chip', { hasText: name }).first();
+    await chip.scrollIntoViewIfNeeded(); await sleep(150);
+    await chip.tap(); await sleep(200);
+    await pg.locator('.mobile-quickbar .qb-btn', { hasText: 'Tools' }).tap(); await sleep(450);
+    return pg.evaluate(() => {
+      const T = window.__T;
+      T._settings = T._settings || T.findRef((c) => c && typeof c === 'object' && 'tool' in c && 'brush' in c && 'size' in c);
+      return T._settings?.current?.tool;
+    });
+  };
+  // Pinch out, pan, twist with two fingers; report what moved.
+  const navigate = async (st) => {
+    const v0 = await view(st.page);
+    await st.t.down(1, A.x, A.y); await sleep(40); await st.t.down(2, B.x, B.y);
+    for (let i = 1; i <= 6; i += 1) { await st.t.move([1, A.x - 5 * i, A.y], [2, B.x + 5 * i, B.y]); await sleep(16); }
+    await st.t.upAll(); await sleep(300);
+    const v1 = await view(st.page);
+    await st.t.down(1, A.x, A.y); await sleep(40); await st.t.down(2, B.x, B.y);
+    for (let i = 1; i <= 6; i += 1) { await st.t.move([1, A.x + 6 * i, A.y - 4 * i], [2, B.x + 6 * i, B.y - 4 * i]); await sleep(16); }
+    await st.t.upAll(); await sleep(300);
+    const v2 = await view(st.page);
+    const c = { x: (A.x + B.x) / 2, y: A.y };
+    await st.t.down(1, c.x - 60, c.y); await sleep(40); await st.t.down(2, c.x + 60, c.y);
+    for (let i = 1; i <= 8; i += 1) {
+      const ang = (25 * Math.PI / 180) * (i / 8);
+      await st.t.move([1, c.x - 60 * Math.cos(ang), c.y - 60 * Math.sin(ang)], [2, c.x + 60 * Math.cos(ang), c.y + 60 * Math.sin(ang)]);
+      await sleep(16);
+    }
+    await st.t.upAll(); await sleep(300);
+    const v3 = await view(st.page);
+    return {
+      zoomed: Math.abs(v1.scale / v0.scale - 1) > 0.05,
+      panned: Math.hypot(v2.tx - v1.tx, v2.ty - v1.ty) > 10,
+      twisted: Math.abs(v3.rot - v2.rot) > 0.2,
+      detail: `scale ${v0.scale.toFixed(3)}->${v1.scale.toFixed(3)}, pan ${Math.round(v2.tx - v1.tx)},${Math.round(v2.ty - v1.ty)}, rot ${(v2.rot * 57.3).toFixed(1)}->${(v3.rot * 57.3).toFixed(1)} deg`,
+    };
+  };
+  const navOk = (n) => n.zoomed && n.panned && n.twisted;
+
+  if (want('fill')) {
+    const st = await fresh('TF');
+    const tool = await selectTool(st.page, 'Fill');
+    check('fill: the Fill tool is selected', tool === 'fill', tool);
+    const n = await navigate(st);
+    check('fill: two fingers pinch, pan and twist', navOk(n), n.detail);
+    check('fill: ... and fill nothing', (await docInk(st.page)) === 0 && (await undoEnabled(st.page)) === false, `ink ${await docInk(st.page)}`);
+    // a single tap fills on release, not on touch-down
+    await st.t.down(1, A.x, A.y); await sleep(250);
+    const whileDown = await docInk(st.page);
+    await st.t.up(1); await sleep(500);
+    const afterLift = await docInk(st.page);
+    check('fill: nothing fills while the finger is still down', whileDown === 0, `ink ${whileDown}`);
+    check('fill: a single-finger tap fills on release', afterLift > 1000 && (await undoEnabled(st.page)), `ink ${afterLift}`);
+    // a two-finger pinch on a filled page still fills nothing more (undo count unchanged)
+    await st.page.locator('.mobile-quickbar .qb-undo').tap(); await sleep(300);
+    const n2 = await navigate(st);
+    check('fill: after an undo, more pinches fill nothing', navOk(n2) && (await docInk(st.page)) === 0 && (await undoEnabled(st.page)) === false, n2.detail);
+    check('fill: no page errors', st.errors.length === 0, st.errors.join(' | '));
+    await st.context.close();
+  }
+
+  if (want('text')) {
+    const st = await fresh('TX');
+    const dialogs = [];
+    st.page.on('dialog', (dialog) => { dialogs.push(dialog.type()); dialog.dismiss().catch(() => {}); });
+    const tool = await selectTool(st.page, 'Text');
+    check('text: the Text tool is selected', tool === 'text', tool);
+    const n = await navigate(st);
+    check('text: two fingers pinch, pan and twist, with no text prompt', navOk(n) && dialogs.length === 0, `${n.detail}; prompts ${dialogs.length}`);
+    await st.t.down(1, A.x, A.y); await sleep(200);
+    const whileDown = dialogs.length;
+    await st.t.up(1); await sleep(500);
+    check('text: a single tap asks for the text on release', whileDown === 0 && dialogs.length === 1, `prompts while down ${whileDown}, after lift ${dialogs.length}`);
+    await st.context.close();
+  }
+
+  if (want('locked')) {
+    const st = await fresh('TL', async (roomId, clients) => {
+      const host = new SimClient(wsBase, { room: roomId, name: 'host' });
+      clients.push(host);
+      const hello = await host.connect();
+      await host.waitFor((m) => m.type === 'history', { timeoutMs: 8000, label: 'host history' });
+      if (!hello.isHost) throw new Error('the first client is not the host');
+      host.send({ type: 'lock' });
+      await sleep(300);
+    });
+    const ink0 = await docInk(st.page);
+    await st.t.down(1, A.x, A.y); await st.t.move([1, A.x + 40, A.y]); await st.t.up(1); await sleep(300);
+    check('locked room: a guest finger paints nothing', (await docInk(st.page)) === ink0);
+    const n = await navigate(st);
+    check('locked room: the guest can still pinch, pan and twist', navOk(n), n.detail);
+    await Promise.all(st.clients.map((c) => c.close().catch(() => {})));
+    await st.context.close();
+  }
+
+  if (want('layerlock')) {
+    const st = await fresh('TY', async (roomId, clients) => {
+      const host = new SimClient(wsBase, { room: roomId, name: 'host' });
+      clients.push(host);
+      await host.connect();
+      const history = await host.waitFor((m) => m.type === 'history', { timeoutMs: 8000, label: 'host history' });
+      const frame = history.frames?.[0];
+      const layerId = frame?.layers?.[0]?.id;
+      if (!layerId) throw new Error('no shared layer to lock');
+      host.send({ type: 'layer_patch', frameId: frame.id, layerId, patch: { locked: true } });
+      await host.waitFor((m) => m.type === 'layer_patch', { timeoutMs: 3000, label: 'the layer lock' });
+    });
+    const locked = await st.page.evaluate(() => window.__T.layers().map((l) => l.locked));
+    const n = await navigate(st);
+    check('locked layer: two fingers pinch, pan and twist', navOk(n), `${n.detail}; layers locked ${JSON.stringify(locked)}`);
+    await st.t.down(1, A.x, A.y); await sleep(60); await st.t.up(1); await sleep(400);
+    const toast = await st.page.locator('.save-toast').innerText().catch(() => '');
+    check('locked layer: a single tap still says the layer is locked', /locked/i.test(toast) && (await docInk(st.page)) === 0, toast);
+    await Promise.all(st.clients.map((c) => c.close().catch(() => {})));
+    await st.context.close();
+  }
+
+  if (want('pensession')) {
+    // A pen was used a few seconds ago: a lone finger is held briefly (palm
+    // rejection). Two fingers must still pinch.
+    const st = await fresh('TP');
+    await st.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 200, y: 300, pointerType: 'pen', button: 'none' });
+    await sleep(1800); // past the pen-priority window, inside the pen session
+    const v0 = await view(st.page);
+    await st.t.down(1, A.x, A.y); await sleep(40); await st.t.down(2, B.x, B.y);
+    for (let i = 1; i <= 6; i += 1) { await st.t.move([1, A.x - 5 * i, A.y], [2, B.x + 5 * i, B.y]); await sleep(16); }
+    await st.t.upAll(); await sleep(400);
+    const v1 = await view(st.page);
+    check('pen session: two fingers pinch (the held first finger is not dropped)', Math.abs(v1.scale / v0.scale - 1) > 0.05 && (await docInk(st.page)) === 0, `scale ${v0.scale.toFixed(3)} -> ${v1.scale.toFixed(3)}, ink ${await docInk(st.page)}`);
+    await st.context.close();
+  }
+
+  if (want('pentool')) {
+    // Regression guard (already fixed in ae114a7): the pen path tool.
+    const st = await fresh('TN');
+    await st.page.keyboard.press('p'); await sleep(300);
+    const nodes = () => st.page.evaluate(() => {
+      const T = window.__T;
+      T._pen = T._pen || T.findRef((c) => c && typeof c === 'object' && Array.isArray(c.nodes) && 'dirty' in c);
+      return T._pen?.current?.nodes.length ?? null;
+    });
+    await st.t.down(1, A.x, A.y - 100); await sleep(40); await st.t.up(1); await sleep(200);
+    const n0 = await nodes();
+    const n = await navigate(st);
+    check('pen path tool: two fingers pinch, pan and twist and add no points', navOk(n) && (await nodes()) === n0, `${n.detail}; points ${n0} -> ${await nodes()}`);
+    await st.context.close();
+  }
 } catch (error) {
   check('script ran to the end', false, error?.stack || String(error));
 } finally {

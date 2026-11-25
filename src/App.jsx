@@ -824,6 +824,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // pointerdown, the moves that arrived while it waited, and the timer that
   // releases it. Null when nothing is held.
   const heldTouchRef = useRef(null);
+  // A lone finger on the canvas that owns no stroke, pan or pen point: a Fill
+  // or Text tap waiting for its lift (`tap` = the snapshot of its pointerdown),
+  // or a touch the room or layer would not let paint (`tap` null). It is a
+  // live pinch candidate, so a second finger makes a pinch instead of being
+  // read as a fresh first touch. { pointerId, tap } or null.
+  const idleTouchRef = useRef(null);
   const dirtyRef = useRef(false);
   const autosaveTimerRef = useRef(null);
   const saveInFlightRef = useRef(false);
@@ -4938,6 +4944,14 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     };
   };
 
+  // Fill and Text act on a single click. On touch they wait for the finger to
+  // lift (idleTouchRef), so a second finger landing first makes a pinch
+  // instead of a second fill or a text prompt.
+  const tapToolSelected = () => {
+    const tool = settingsRef.current?.tool;
+    return tool === "fill" || tool === "text";
+  };
+
   const cancelHeldTouch = () => {
     const held = heldTouchRef.current;
     if (!held) {
@@ -4958,6 +4972,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
     heldTouchRef.current = null;
     window.clearTimeout(held.timer);
+    if (!up && tapToolSelected()) {
+      // A Fill or Text tap still waits for its lift, like any finger tap.
+      idleTouchRef.current = { pointerId: held.pointerId, tap: held.down };
+      return;
+    }
     updateBrushCursor(held.down.clientX, held.down.clientY);
     startStroke(held.down);
     for (const move of held.moves) {
@@ -4967,6 +4986,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (up) {
       hideBrushCursor();
       finishStroke(up);
+    } else if (activePointerRef.current !== held.pointerId) {
+      idleTouchRef.current = { pointerId: held.pointerId, tap: null }; // refused: still a pinch candidate
     }
   };
 
@@ -5257,14 +5278,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       setStatus("Loading this frame…"); // its ops are still replaying in
       return;
     }
-    // A LOCKED layer refuses local ink (the server drops it too, belt and
-    // braces for a stale/hacked client). Tell the artist why nothing happens.
-    const activeLayer = layersRef.current.find((layer) => layer.id === activeLayerIdRef.current);
-    if (activeLayer?.locked && !isRoomHostRef.current) {
-      setStatus("This layer is locked, ask the host to unlock it");
-      showToast("🔒 This layer is locked");
-      return;
-    }
     // Capture EVERY pointer, draw, pan, AND pinch fingers, so the browser
     // guarantees its pointerup/pointercancel comes back here even if the finger
     // slides off-canvas or a system gesture interrupts. Without this, a lost
@@ -5308,7 +5321,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // EXCEPT inside the pen-priority window: there, a tracked finger with no
     // stroke is a live GESTURE CANDIDATE (it deliberately doesn't paint), the
     // second finger landing next to it is exactly how a pinch starts. Pen only
-    // mode makes EVERY finger such a candidate, so it never prunes either.
+    // mode makes EVERY finger such a candidate, so it never prunes either. So
+    // is a finger that started nothing (a Fill or Text tap waiting for its
+    // lift, a guest in a locked room, a locked layer: idleTouchRef) and a
+    // finger on hold in a pen session. Either is consumed by the pinch it
+    // starts, so a lost up can mislead at most one gesture.
     if (
       activePointerRef.current == null &&
       gestureRef.current == null &&
@@ -5316,6 +5333,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       pointersRef.current.size > 0 &&
       !penOnlyTouch() &&
       !penRef.current.drag && // a finger placing a pen point is live, not stale
+      heldTouchRef.current == null &&
+      !(idleTouchRef.current && pointersRef.current.has(idleTouchRef.current.pointerId)) &&
       (event.timeStamp || performance.now()) - lastPenAtRef.current >= PEN_PRIORITY_MS
     ) {
       pointersRef.current.clear();
@@ -5328,6 +5347,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // twist + pan; three or more pan. Baselined here and on every finger change.
     if (pointersRef.current.size >= 2 && event.pointerType === "touch") {
       cancelHeldTouch(); // a held first finger becomes a pinch finger, cleanly
+      idleTouchRef.current = null; // so does a waiting tap: no fill, no text prompt
       // The first finger's stroke is still tentative: it was this pinch's
       // first finger, not paint. Wipe it (nothing of it ever left this
       // screen). A stroke already under way is kept, as before.
@@ -5383,14 +5403,46 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
     }
 
+    // From here on, a finger that starts nothing stays a pinch candidate.
+    const idleFinger = (tap = null) => {
+      if (event.pointerType === "touch") {
+        idleTouchRef.current = { pointerId: event.pointerId, tap };
+      }
+    };
+
+    // A LOCKED layer refuses local ink (the server drops it too, belt and
+    // braces for a stale/hacked client). Tell the artist why nothing happens.
+    // Checked only now, so pans and pinches still move the view.
+    const activeLayer = layersRef.current.find((layer) => layer.id === activeLayerIdRef.current);
+    if (activeLayer?.locked && !isRoomHostRef.current) {
+      setStatus("This layer is locked, ask the host to unlock it");
+      showToast("🔒 This layer is locked");
+      idleFinger();
+      return;
+    }
+
+    // Fill and Text on touch: wait for the lift (handleCanvasPointerUp).
+    if (event.pointerType === "touch" && tapToolSelected()) {
+      event.preventDefault();
+      hideBrushCursor();
+      idleFinger(snapshotPointerEvent(event));
+      return;
+    }
+
     if (penToolLive()) {
       hideBrushCursor();
       penPointerDown(event);
+      if (!penRef.current.drag) {
+        idleFinger(); // a tap that finished or closed the path
+      }
       return;
     }
 
     updateBrushCursor(event.clientX, event.clientY);
     startStroke(event);
+    if (activePointerRef.current !== event.pointerId) {
+      idleFinger(); // refused: a locked room, a watcher, a tool this room does not allow…
+    }
   };
 
   const handleCanvasPointerMove = (event) => {
@@ -5511,6 +5563,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
     pointersRef.current.delete(event.pointerId);
 
+    const idle = idleTouchRef.current;
+    if (idle && idle.pointerId === event.pointerId) {
+      // A lone finger that started nothing lifts without having become a
+      // pinch: a waiting Fill or Text tap lands now (never on a cancel).
+      idleTouchRef.current = null;
+      hideBrushCursor();
+      if (idle.tap && event.type !== "pointercancel") {
+        startStroke(idle.tap);
+      }
+      return;
+    }
+
     if (gestureRef.current) {
       if (pointersRef.current.size < 2) {
         gestureRef.current = null;
@@ -5547,6 +5611,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const handleCanvasLostPointerCapture = (event) => {
     if (heldTouchRef.current?.pointerId === event.pointerId) {
       cancelHeldTouch();
+    }
+    if (idleTouchRef.current?.pointerId === event.pointerId) {
+      idleTouchRef.current = null;
     }
     pointersRef.current.delete(event.pointerId);
     if (gestureRef.current && pointersRef.current.size < 2) {
@@ -5603,6 +5670,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         window.clearTimeout(heldTouchRef.current.timer);
         heldTouchRef.current = null;
       }
+      idleTouchRef.current = null; // a Fill / Text tap still waiting never lands
       pointersRef.current.clear();
       gestureRef.current = null;
       panPointerRef.current = null;
@@ -5631,6 +5699,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // it can never linger as a phantom finger. Idempotent with the element handler.
     const onWindowPointerEnd = (event) => {
       pointersRef.current.delete(event.pointerId);
+      if (idleTouchRef.current?.pointerId === event.pointerId) {
+        idleTouchRef.current = null;
+      }
       if (gestureRef.current && pointersRef.current.size < 2) {
         gestureRef.current = null;
       }
