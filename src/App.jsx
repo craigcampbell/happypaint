@@ -397,6 +397,13 @@ const TOUCH_HOLD_MS = 160;
 // A held touch that lifts inside the hold window is dropped as a stray palm
 // tap unless it traveled this far, a real quick flick still draws.
 const TOUCH_HOLD_FLICK_PX = 12;
+// A finger stroke paints on this screen at once but stays TENTATIVE (nothing
+// is sent to the room) until it is clearly a stroke: the finger has moved
+// TOUCH_STROKE_SLOP_PX, or TOUCH_PINCH_WINDOW_MS passed with no second finger.
+// A second finger inside that window makes it the first finger of a pinch, and
+// the stroke is wiped: no pixels, no undo step, nothing on the wire.
+const TOUCH_PINCH_WINDOW_MS = 250;
+const TOUCH_STROKE_SLOP_PX = 16;
 // A palm-sized touch contact during a pen session (penAt = lastPenAtRef; 0 =
 // no pen yet this page load).
 const isPalmContact = (event, penAt) =>
@@ -2695,14 +2702,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           : snapshotActiveLayer(layersRef.current, activeLayerIdRef.current);
       // Where the room was when these pixels were captured (see above).
       entry.sharedMark = sharedOpLogRef.current.mark();
+      const redo = redoRef.current;
       historyRef.current.push(entry);
 
-      if (historyRef.current.length > MAX_HISTORY) {
-        historyRef.current.shift();
-      }
+      const dropped = historyRef.current.length > MAX_HISTORY ? historyRef.current.shift() : null;
 
       redoRef.current = [];
       updateHistoryCounts();
+      // What this push displaced, so a finger stroke that turns out to be the
+      // start of a pinch can put it all back (see discardTouchStroke).
+      return { dropped, redo };
     },
     [updateHistoryCounts],
   );
@@ -3915,6 +3924,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       return;
     }
     if (!end) {
+      // A finger stroke that may still be the first finger of a pinch keeps
+      // its points here until it is known to be paint (see startStroke).
+      if (net.tentative) {
+        return;
+      }
       if (net.pending.length === 0) {
         return;
       }
@@ -4113,6 +4127,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 prepareStrokeCommit(copy.buf, copy.renderer, copy.fx, false); // overflow chunk: no end(), ink bbox restarts
                 copy.buf.commit(stroke.layer.canvas.getContext("2d"), stroke.opacity);
                 markMixDirty(stroke.layer, copy.buf.bounds());
+                stroke.banked = true; // the layer itself now holds part of this stroke
                 copy.buf.reset();
                 copy.buf.ensure(copyPoint.x, copyPoint.y, stroke.pad);
               }
@@ -4134,6 +4149,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               prepareStrokeCommit(stroke.buf, stroke.renderer, stroke.fx, false);
               stroke.buf.commit(stroke.layer.canvas.getContext("2d"), stroke.opacity);
               markMixDirty(stroke.layer, stroke.buf.bounds()); // overflow chunk landed on the layer
+              stroke.banked = true;
               stroke.buf.reset();
               stroke.buf.ensure(walkPoint.x, walkPoint.y, stroke.pad);
             }
@@ -4186,6 +4202,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         lastPointRef.current = point;
       }
 
+      // A tentative finger stroke that has moved like a stroke is paint, not
+      // the first finger of a pinch: from here on it streams like any other.
+      if (net?.tentative && Math.hypot(event.clientX - net.tentative.x, event.clientY - net.tentative.y) >= TOUCH_STROKE_SLOP_PX) {
+        net.tentative = null;
+      }
       // Stream the buffered points to the room (throttled), so friends see the
       // stroke grow live rather than only on pen-up.
       flushStrokeNet(false);
@@ -4447,7 +4468,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       lastPointRef.current = getPoint(event.nativeEvent);
       // Smudge + goo edit LAYER 0 even when another layer is active, snapshot
       // the full stack in that case so undo restores the right layer's pixels.
-      pushHistory((brushId === "smudge" || brushId === "goo") && activeLayerIdRef.current !== layersRef.current[0]?.id ? "full" : "active");
+      const undoDisplaced = pushHistory((brushId === "smudge" || brushId === "goo") && activeLayerIdRef.current !== layersRef.current[0]?.id ? "full" : "active");
       buildCompositeCache();
       // Per-stroke randomness seed: rides the wire so every client renders the
       // exact same jitter/scatter for this stroke (see pointRand in brushes).
@@ -4517,14 +4538,29 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
       }
       // Open an outgoing network stroke so each painted point streams to friends.
-      strokeNetRef.current = {
+      const net = {
         id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         settings: netSettings,
         pending: [],
         lastSent: 0,
         sentSettings: false,
         last: null, // last appended net point (wire-level dedupe)
+        undo: undoDisplaced,
+        // A finger may be the first of a pinch: its stroke shows here at once
+        // but reaches nobody until it moves like a stroke (drawBrushFromEvent)
+        // or the pinch window passes (below). A second finger before that
+        // wipes it (discardTouchStroke). Pen-up sends it in any case.
+        tentative: event.pointerType === "touch" ? { x: event.clientX, y: event.clientY } : null,
       };
+      strokeNetRef.current = net;
+      if (net.tentative) {
+        window.setTimeout(() => {
+          if (strokeNetRef.current === net && net.tentative) {
+            net.tentative = null;
+            flushStrokeNet(false);
+          }
+        }, TOUCH_PINCH_WINDOW_MS);
+      }
       // Stage-1 buffered stroke (#62) for everything but the eraser. A
       // buffered eraser preview would appear to punch holes through LOWER
       // layers mid-stroke, so erasing keeps the direct destination-out path.
@@ -4577,7 +4613,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // finishStroke's markChanged("Stroke saved") covers the status update.
       dirtyRef.current = true;
     },
-    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, sampleMix, shouldRejectPointer, updateHistoryCounts],
+    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, flushStrokeNet, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, sampleMix, shouldRejectPointer, updateHistoryCounts],
   );
 
   const continueStroke = useCallback(
@@ -4944,11 +4980,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     };
   };
 
-  // A pen landed while a FINGER stroke was live: that finger is the hand.
-  // Drop the stroke instead of committing it, the buffer is thrown away and
-  // the undo entry it pushed is popped, so nothing of the palm is left
-  // behind. Whatever already streamed to the room gets its end marker (peers
-  // keep the fragment, there is no retraction op), so this is local hygiene.
+  // A FINGER stroke that was not paint after all: a pen landed (the finger is
+  // the hand), or a second finger made it the start of a pinch. Drop it
+  // instead of committing it: the buffer is thrown away, and the undo entry
+  // it pushed is popped with the redo steps and oldest entry that push had
+  // displaced put back, so nothing of it is left behind. A stroke still
+  // tentative (startStroke) never reached the room. One that already streamed
+  // gets its end marker (peers keep the fragment, there is no retraction op).
   const discardTouchStroke = () => {
     if (activePointerRef.current == null || activePointerTypeRef.current !== "touch") {
       return false;
@@ -4971,12 +5009,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       return true;
     }
     flushStrokeFrame();
-    if (strokeNetRef.current?.sentSettings) {
+    const net = strokeNetRef.current;
+    if (net?.sentSettings) {
       flushStrokeNet(true);
     }
     strokeNetRef.current = null;
     const stroke = localStrokeRef.current;
     localStrokeRef.current = null;
+    // Only the eraser (no buffer) and a stroke big enough to bank an overflow
+    // chunk have put pixels on the layer itself; any other stroke lives in
+    // its buffer until pen-up, so the layer is untouched.
+    const inkedLayer = !stroke || stroke.banked;
     if (stroke?.copies) {
       for (const copy of stroke.copies) {
         copy.buf.dispose();
@@ -4990,10 +5033,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     lastPointRef.current = null;
     activeStrokeLayerIdRef.current = null;
     restorePenEraserOverride();
-    // Restoring the stroke's own undo snapshot covers the eraser too (it
-    // inks the layer directly, with no buffer to throw away).
     const previous = historyRef.current.pop();
-    if (previous) {
+    if (net?.undo) {
+      if (net.undo.dropped) {
+        historyRef.current.unshift(net.undo.dropped);
+      }
+      redoRef.current = net.undo.redo;
+    }
+    if (previous && inkedLayer) {
+      // The stroke's own undo snapshot puts the layer back as it was.
       applySnapshot(previous);
     } else {
       invalidateCompositeCache();
@@ -5280,7 +5328,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // twist + pan; three or more pan. Baselined here and on every finger change.
     if (pointersRef.current.size >= 2 && event.pointerType === "touch") {
       cancelHeldTouch(); // a held first finger becomes a pinch finger, cleanly
-      abortActiveStroke();
+      // The first finger's stroke is still tentative: it was this pinch's
+      // first finger, not paint. Wipe it (nothing of it ever left this
+      // screen). A stroke already under way is kept, as before.
+      if (!(strokeNetRef.current?.tentative && discardTouchStroke())) {
+        abortActiveStroke();
+      }
       if (penRef.current.drag) {
         // The first finger of this pinch had just placed a pen point: take it
         // back, the person is moving the page, not drawing.
