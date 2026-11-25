@@ -5,6 +5,8 @@ import { DiscoveryLink } from "./DiscoveryPage";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { createInviteCode, createInviteLink, normalizeInviteCode } from "../utils/social";
 import { friendsApi } from "../utils/friendsApi";
+import SocialHandles from "./SocialHandles";
+import SocialHandlesEditor from "./SocialHandlesEditor";
 import "./friends-page.css";
 
 // An invite link (/friends?add=CODE) carries the inviter's friend code through
@@ -85,10 +87,11 @@ function AccountInvitation({ onNavigate, expired = false }) {
   </section>;
 }
 
-function Contact({ person }) {
+function Contact({ person, children = null }) {
   return <div className="friends-identity">
     <strong>{person.name}</strong>
     <span>{person.code}</span>
+    {children}
   </div>;
 }
 
@@ -166,7 +169,16 @@ function FriendList({ token, onNavigate }) {
     }
   }
 
+  // The handles editor saved: show its answer, and drop a list read that was
+  // already on its way so an older snapshot cannot land after this one.
+  const handlesSaved = useCallback((snapshot) => {
+    currentRead.current?.abort();
+    currentRead.current = null;
+    if (mounted.current) setState(snapshot);
+  }, []);
+
   if (expired) return <AccountInvitation onNavigate={onNavigate} expired />;
+  const features = state?.features || {};
   const remove = (person, message) => change('/contact/' + encodeURIComponent(person.code), 'DELETE', null, message);
   return <div className="friends-list-panel" aria-busy={busy}>
     {error && <div className="friends-error" role="alert"><p>{error}</p><button type="button" className="friends-secondary" onClick={refresh} disabled={busy}>Refresh list</button></div>}
@@ -194,6 +206,7 @@ function FriendList({ token, onNavigate }) {
           <CopyValue value={state.self.code} label="Copy friend code" description="Friend code copied." />
         </div>
       </section>
+      {features.handles && <SocialHandlesEditor token={token} self={state.self} onSaved={handlesSaved} />}
       <section className="friends-paper-section" aria-labelledby="friends-request-title">
         <h2 id="friends-request-title">Add a friend</h2>
         <form onSubmit={event => { event.preventDefault(); if (code.trim().length === 12) change('/request', 'POST', { code: code.trim().toUpperCase() }, "Friend request sent."); }}>
@@ -216,7 +229,7 @@ function FriendList({ token, onNavigate }) {
         <h2 id="friends-saved-title">Your friends</h2>
         {!state.friends.length && <p>When a request is accepted, your shared drawing room will appear here.</p>}
         {state.friends.length > 0 && <ul className="friends-rows">{state.friends.map(person => <li key={person.code}>
-          <Contact person={person} />
+          <Contact person={person}>{features.handles && <SocialHandles handles={person.handles} />}</Contact>
           {removeCode === person.code ? <div className="friends-confirm">
             <span>Remove {person.name} from your friends?</span>
             <div className="friends-actions"><button className="friends-secondary" type="button" disabled={busy} onClick={() => setRemoveCode("")}>Keep friend</button><button className="friends-quiet" type="button" disabled={busy} onClick={() => remove(person, "Friend removed.")}>Confirm removal</button></div>

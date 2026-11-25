@@ -186,6 +186,66 @@
 .friends-main .friends-notice { border-color: #46604b; background: #dce9cf; }
 .friends-page .friends-main :focus-visible { outline: 3px solid #175d7d; outline-offset: 3px; }
 
+/* Connect: the social handles editor under the code card, and handles in friend rows. */
+.friends-main .friends-handles {
+  min-width: 0;
+  border: 1px solid var(--friend-ink);
+  background: var(--friend-paper);
+}
+.friends-main .friends-handles > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-height: 48px;
+  padding: 10px 16px;
+  cursor: pointer;
+  font-weight: 800;
+}
+.friends-main .friends-handles-count { font-weight: 600; font-size: .9rem; color: #55574a; }
+.friends-main .friends-handles-form {
+  display: grid;
+  gap: 14px;
+  padding: 0 16px 18px;
+}
+.friends-main .friends-handles-form > p { margin: 0; }
+.friends-main .friends-handles-grid { display: grid; gap: 12px 18px; }
+.friends-main .friends-handles-field { min-width: 0; }
+.friends-main .friends-handles-input { display: flex; align-items: stretch; }
+.friends-main .friends-handles-input > span {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 1px solid var(--friend-ink);
+  border-inline-end: 0;
+  background: #efe9d4;
+  font-weight: 800;
+}
+.friends-main .friends-handles-input input { flex: 1 1 auto; }
+.friends-main .friends-handles-field input[aria-invalid="true"] { border-color: #a33d2c; box-shadow: inset 0 0 0 1px #a33d2c; }
+.friends-main .friends-handles-error { margin: 6px 0 0; color: #8a2a1b; font-size: .9rem; font-weight: 700; }
+.friends-main label.friends-handles-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  font-weight: 600;
+}
+.friends-main .friends-handles-check input {
+  flex: 0 0 auto;
+  width: 22px;
+  min-height: 22px;
+  height: 22px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--friend-ink);
+}
+.friends-main .friends-handles-form .friends-actions span { font-size: .9rem; }
+.friends-main .friends-rows .social-handles { margin: 2px 0 0; }
+@media (min-width: 600px) {
+  .friends-main .friends-handles-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (min-width: 760px) {
   .friends-page .friends-main { width: min(100% - 64px, 1160px); padding-top: 38px; }
   .friends-main .friends-layout { grid-template-columns: minmax(0, 1.55fr) minmax(250px, .85fr); gap: clamp(28px, 4vw, 60px); }
