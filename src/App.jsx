@@ -649,7 +649,7 @@ async function migrateDeviceArtToAccount(deviceKey, token) {
   }
 }
 
-export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialColoring = false, initialBookOutline, initialMakePage = false }) {
+export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
   const drawingEvent = initialLocal ? getCommunityEvent(initialEvent) : null;
   const displayCanvasRef = useRef(null);
   const displayContextRef = useRef(null);
@@ -10600,6 +10600,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       showToast("Coloring sheet removed");
     }
   }, [loadSheetImage, showToast, initialLocal]);
+
+  // Homepage poster link (/draw?sheet=<id>): open that library sheet on the private canvas.
+  const openedInitialSheet = useRef(false);
+  useEffect(() => {
+    if (!initialLocal || openedInitialSheet.current || !/^[a-z0-9-]{1,120}$/.test(initialSheet)) return;
+    openedInitialSheet.current = true;
+    setSheetId(`lib:${initialSheet}`);
+    loadSheetImage(`lib:${initialSheet}`);
+  }, [initialLocal, initialSheet, loadSheetImage]);
 
   // Apply a library sheet or a private generated page from the modal. Picking a sheet starts a fresh page,
   // so if there's existing art (or a sheet) we confirm, then wipe + set.

@@ -52,6 +52,8 @@ services:
       - DATA_DIR=/data
       # Returned only after the visitor completes the contact page's human check.
       - CONTACT_EMAIL=${CONTACT_EMAIL:-}
+      # Homepage poster pictures: empty/on, off, or a comma list of ids.
+      - POSTER_PICTURES=${POSTER_PICTURES:-}
       # Bounded analytics stores. The 1000-user default silently dropped the
       # oldest users on every trim, so the split-brain recovery (1217 distinct
       # users) would be discarded on the first persist after the merge.
