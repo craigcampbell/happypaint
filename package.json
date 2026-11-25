@@ -9,6 +9,7 @@
     "lint": "eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "audit:ui": "node scripts/ui-audit.mjs",
+    "test:buddy": "node --test test/open-router.test.mjs test/ai-buddy-plan.test.mjs test/ai-buddy-store.test.mjs test/ai-buddy-provider.test.mjs test/ai-buddy-service.test.mjs test/ai-buddy.integration.mjs",
     "test:family": "node scripts/test-family-entitlement.mjs && node scripts/test-billing-hardening.mjs && node scripts/test-ai-coloring.mjs"
   },
   "dependencies": {
