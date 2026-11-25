@@ -37,6 +37,7 @@ import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, createFillBudget, fl
 import { drawShape, drawText } from "./utils/shapes";
 import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
 import { drawSymmetryGuide } from "./utils/viewGuides";
+import { placeImport } from "./utils/importPlacement";
 import {
   DEFAULT_FRAME_DURATION,
   MAX_FRAMES,
@@ -3690,7 +3691,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   );
 
   // Import a GIF / image (open to everyone) and stamp it onto the active layer,
-  // centered in the current view, then broadcast it so friends see it too.
+  // centered in the current view (kept on the page, see utils/importPlacement),
+  // then broadcast it so friends see it too.
   const importImage = useCallback(
     async (file) => {
       if (!file) {
@@ -3728,10 +3730,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       const ratio = Math.min(maxW / image.width, maxH / image.height, 1);
       const w = Math.max(1, Math.round(image.width * ratio));
       const h = Math.max(1, Math.round(image.height * ratio));
+      // The middle of the view, kept on the page: over the table it moves to
+      // the part of the page on screen, so the picture always shows up.
       const vs = getViewportSize();
-      const center = screenToWorld(viewRef.current, vs.w / 2, vs.h / 2);
-      const x = Math.round(center.x - w / 2);
-      const y = Math.round(center.y - h / 2);
+      const v = viewRef.current;
+      const { x, y } = placeImport({
+        viewCorners: [[0, 0], [vs.w, 0], [vs.w, vs.h], [0, vs.h]].map(([cx, cy]) => screenToWorld(v, cx, cy)),
+        center: screenToWorld(v, vs.w / 2, vs.h / 2),
+        w,
+        h,
+        pageW: CANVAS_WIDTH,
+        pageH: CANVAS_HEIGHT,
+      });
       pushHistory();
       active.canvas.getContext("2d").drawImage(image, x, y, w, h);
       markMixDirty(active, { x0: x, y0: y, w, h }); // wet-mix mirror (layer 0 only)
