@@ -532,9 +532,18 @@ function longestMarkRun(text) {
   return longest;
 }
 
-// The box a shape, image or text op can paint in, as [x0, y0, x1, y1]; null
-// when it paints nothing; UNREADABLE when its numbers cannot be trusted.
+// The box a shape, image, text or fill op can paint in, as [x0, y0, x1, y1];
+// null when it paints nothing; UNREADABLE when its numbers cannot be trusted.
 function boxOf(op) {
+  if (op.kind === 'fill') {
+    // A flood fill (src/utils/fill.js) spreads from its point over whatever
+    // its layer held there, as far as the page goes. The server never sees the
+    // pixels, so the whole page can hold its paint: every cell is marked. The
+    // grid then simply has no empty space (the bots rest, the paint buddy says
+    // there is no room), rather than going blind, which reads as "this kind of
+    // room" to the buddy.
+    return [0, 0, PAGE_W, PAGE_H];
+  }
   if (op.kind === 'shape') {
     const { start, end } = op;
     const opts = isObject(op.opts) ? op.opts : {};
@@ -766,6 +775,7 @@ function foldOp(grid, op, value) {
  * |                            | to the stroke's previous op                                |
  * | draw, eraser               | nothing (erasers never free cells)                         |
  * | shape, image, text         | its box (see boxOf)                                        |
+ * | fill                       | the whole page (its reach depends on pixels)               |
  * | anything else, or numbers  | grid.blind = true: no free space until the history changes |
  * | that cannot be trusted     |                                                            |
  *

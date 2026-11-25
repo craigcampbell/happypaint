@@ -7,7 +7,9 @@
 // draw ops build in bbox-capped buffers at full alpha and land ONCE at the
 // stroke's opacity on their end-op (#62); dab walks are per-stroke state so
 // wire batching can't move dabs; smudge drags the paper directly; v3 stamp
-// brushes defer until their tip pixels load.
+// brushes defer until their tip pixels load. A fill op floods the op's own
+// layer canvas from its point with utils/fill.js, the same call the studio
+// makes, so every consumer fills the same pixels at the same op-order point.
 
 import {
   drawBrushSegment,
@@ -21,6 +23,7 @@ import {
   prepareStrokeCommit,
 } from "./brushes";
 import { createMixMap } from "./mixMap";
+import { floodFill, normalizeFillOp } from "./fill";
 import { drawShape, drawText } from "./shapes";
 import { CANVAS_WIDTH, CANVAS_HEIGHT } from "./layers";
 import { normalizeSymmetry, transformPointsBySymmetry } from "./symmetry";
@@ -198,6 +201,19 @@ export function applyOp(ctx, op, lastMap, strokes, onImage, mix, deferred, docW 
     }
   } else if (op.kind === "shape") {
     drawShape(dest, op.tool, op.start, op.end, op.opts || {});
+  } else if (op.kind === "fill") {
+    // A fill this version cannot read (a newer `v`, numbers out of range) is
+    // skipped, the way an unknown kind always has been.
+    const fill = normalizeFillOp(op);
+    if (!fill || !dest.canvas) return;
+    // Every consumer replays onto world-size canvases; scale anyway, so a
+    // smaller target would still fill under the right pixel.
+    const sx = dest.canvas.width / docW;
+    const sy = dest.canvas.height / docH;
+    const box = floodFill(dest.canvas, fill.x * sx, fill.y * sy, fill.color, { tolerance: fill.tolerance, opacity: fill.opacity });
+    // A fill is a MARKED write (utils/mixMap.js): its box goes on the wet-mix
+    // dirty list like a commit's, in world px.
+    if (box) mix.markDirty({ x0: box.x0 / sx, y0: box.y0 / sy, w: box.w / sx, h: box.h / sy });
   } else if (op.kind === "text") {
     drawText(dest, op.point, op.text, op.opts || {});
   } else if (op.kind === "image" && op.dataUrl) {

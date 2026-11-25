@@ -29,6 +29,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CHECKPOINT_RENDERER_FILES, checkpointRendererVersion } from './checkpointVersion.js';
+import { FILL_REPLAY_POINT_WEIGHT } from '../src/utils/fill.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const ORIGIN = 'http://checkpoint.render';
@@ -76,6 +77,7 @@ function validateJob(job) {
   for (const op of job.ops) {
     if (!op || typeof op !== 'object' || Array.isArray(op)) return 'bad op';
     if (op.kind === 'draw' && Array.isArray(op.points)) points += op.points.length;
+    if (op.kind === 'fill') points += FILL_REPLAY_POINT_WEIGHT; // a fill reads and writes the whole layer
     if (points > maxPoints) return 'point budget exceeded';
   }
   const bytes = Buffer.byteLength(JSON.stringify(job.ops));

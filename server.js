@@ -69,6 +69,7 @@ import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js'
 import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps, soloGuestDoor } from './server/roomBots.js';
 import { createSiteSettings } from './server/siteSettings.js';
 import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
+import { FILL_RATE_SERVER, createFillBudget, normalizeFillOp } from './src/utils/fill.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -2056,6 +2057,8 @@ const MAX_OP_DATAURL_CHARS = Number(process.env.MAX_OP_DATAURL_CHARS || 8_000_00
 const JOIN_MISS_PER_MIN = Number(process.env.JOIN_MISS_PER_MIN || 40);
 const MAX_OP_STAMP_CHARS = 96_000; // = the client's MAX_INLINE_STAMP_CHARS (brushes.js)
 const MAX_DRAW_MESSAGE_CHARS = Number(process.env.MAX_DRAW_MESSAGE_CHARS || 128_000);
+// A fill op is a handful of numbers and a colour (src/utils/fill.js).
+const MAX_FILL_MESSAGE_CHARS = 1024;
 const MAX_DRAW_POINTS_PER_OP = Number(process.env.MAX_DRAW_POINTS_PER_OP || 2048);
 const FRAME_OP_CAP = Number(process.env.FRAME_OP_CAP || 1500);
 // Scenes break the per-room frame ceiling without breaking the memory budget:
@@ -5531,6 +5534,24 @@ wss.on('connection', async (ws, req) => {
         // Imported stamp tips are arbitrary user media. Keep public kid-safe
         // rooms on reviewed catalog brushes until brush assets have moderation.
         if (room.audience === 'kid_safe' && data.op.kind === 'draw' && data.op.settings?.dab?.shape === 'stamp') break;
+        // A fill (src/utils/fill.js): one point in document space, flooded on
+        // each client's own raster of the op's layer. Stored as its canonical
+        // form only, so nothing but the drawing fields (and the layerId /
+        // frameId checked below) is kept or relayed.
+        if (data.op.kind === 'fill') {
+          // Public rooms are brush-only (the studio hides Fill there), and every
+          // fill costs each joiner a read of the whole layer.
+          if (room.audience === 'kid_safe') break;
+          // A Messy Bots round takes its mess out of the history when it ends;
+          // a fill made against the mess would then flood a different shape.
+          if (roomBots?.roundActive(room)) break;
+          if (raw.length > MAX_FILL_MESSAGE_CHARS) break;
+          const fill = normalizeFillOp(data.op);
+          if (!fill) break;
+          if (data.op.layerId != null) fill.layerId = data.op.layerId;
+          if (data.op.frameId != null) fill.frameId = data.op.frameId;
+          data.op = fill;
+        }
         // Draw ops should stay tiny: brush settings plus a short point batch.
         // This protects v3 inline brush params from becoming a history/memory
         // abuse vector while still allowing large image imports via image ops.
@@ -5633,6 +5654,9 @@ wss.on('connection', async (ws, req) => {
           }
           break;
         }
+        // Fills have their own budget on top of the op rate (src/utils/fill.js
+        // says why), spent only by a fill that is otherwise accepted.
+        if (data.op.kind === 'fill' && !(user.fillBudget || (user.fillBudget = createFillBudget(FILL_RATE_SERVER))).spend()) break;
         // Tag with the author so replay/cursors can attribute it, plus a stable
         // monotonic opId so moderation can hide/restore individual ops later.
         // Animation rooms also stamp the resolved frameId so ops never re-bind
@@ -6968,6 +6992,27 @@ wss.on('connection', async (ws, req) => {
         const hasEraser = upOps.some((op) => op.kind === 'draw' && op.settings && op.settings.brush === 'eraser');
         if (hasEraser) {
           ws.send(JSON.stringify({ type: 'layer_denied', reason: 'That layer has erased strokes, merging can’t be shared safely' }));
+          break;
+        }
+        // A fill floods whatever its own layer held at that moment. Merged, a
+        // fill on the upper layer would meet the lower layer's ink, and a fill
+        // on the lower layer would meet the upper layer's earlier ink: either
+        // would flood a different shape on the next replay.
+        let upperInkSeen = false;
+        let fillMoves = false;
+        for (const op of room.history) {
+          if (opFrameId(room, op) !== target.id) continue;
+          const onLayer = op.layerId || target.layers[0].id;
+          if (onLayer === upId) {
+            if (op.kind === 'fill') { fillMoves = true; break; }
+            upperInkSeen = true;
+          } else if (onLayer === lower.id && op.kind === 'fill' && upperInkSeen) {
+            fillMoves = true;
+            break;
+          }
+        }
+        if (fillMoves) {
+          ws.send(JSON.stringify({ type: 'layer_denied', reason: 'That layer has fills, merging would change them' }));
           break;
         }
         if (upper.opacity !== 1 || lower.opacity !== 1 || !upper.visible || !lower.visible) {

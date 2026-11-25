@@ -33,7 +33,7 @@ import {
   snapshotLayers,
   snapshotActiveLayer,
 } from "./utils/layers";
-import { floodFill } from "./utils/fill";
+import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, createFillBudget, floodFill, normalizeFillOp } from "./utils/fill";
 import { drawShape, drawText } from "./utils/shapes";
 import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
 import { drawSymmetryGuide } from "./utils/viewGuides";
@@ -857,6 +857,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const mobileProfileRef = useRef(null); // scroll target for the mobile notifications/profile
   const mpRef = useRef(null); // { sendOp, sendCursor, sendClear } once the hook mounts
   const strokeNetRef = useRef(null); // outgoing in-progress brush stroke buffer
+  const fillBudgetRef = useRef(null); // the studio's fill rate budget (utils/fill.js), made on the first fill
   const remoteStrokeLastRef = useRef(new Map()); // incoming strokeId -> last point
   const remoteStampQueueRef = useRef(new Map()); // strokeId -> { ops, loading }
   const applyRemoteOpRef = useRef(null);
@@ -4367,29 +4368,73 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           setStatus(active.locked ? "Layer is locked" : "Layer is hidden");
           return;
         }
+        // Public rooms are brush-only: the Tool section is hidden there and the
+        // server refuses fills, so a tool left over from before the room's
+        // audience arrived must not fill this screen alone.
+        if (roomAudienceRef.current === "kid_safe") {
+          return;
+        }
+        // A Messy Bots round takes its mess out when it ends, which would
+        // change what a fill made now covers: the room refuses fills meanwhile.
+        if (roomBotsRef.current?.blockFill?.()) {
+          return;
+        }
         event.preventDefault();
         activeCanvasRectRef.current = event.currentTarget.getBoundingClientRect();
         const point = getPoint(event.nativeEvent);
-        pushHistory();
-        const filled = floodFill(active.canvas, point.x, point.y, settings.color, {
-          tolerance: 0.16,
+        activeCanvasRectRef.current = null;
+        // The fill is shared with the room as one op (utils/fill.js), and this
+        // screen fills with exactly the op's numbers, so every peer, late
+        // joiner and replay floods the same pixels from the same point.
+        const fillOp = normalizeFillOp({
+          kind: "fill",
+          v: FILL_OP_VERSION,
+          x: point.x,
+          y: point.y,
+          color: settings.color,
           opacity: settings.opacity,
+          tolerance: FILL_TOLERANCE,
         });
-        if (filled) {
-          // Flood fill has no cheap bbox, if it touched layer 0, re-mirror
-          // the whole wet-mix map on next sample (fills are rare).
-          if (active === layersRef.current[0]) {
-            mixMapRef.current?.markAllDirty();
+        if (!fillOp) {
+          return; // off the page, or a colour a fill cannot use
+        }
+        // The room keeps a budget of fills per painter; this one is a little
+        // stricter, so a fill shown here is never one the room then drops.
+        const budget = fillBudgetRef.current || (fillBudgetRef.current = createFillBudget(FILL_RATE_STUDIO));
+        if (!budget.ready()) {
+          showToast("🪣 That's a lot of fills at once! Wait a moment, then tap again.");
+          return;
+        }
+        const pushed = pushHistory();
+        const box = floodFill(active.canvas, fillOp.x, fillOp.y, fillOp.color, {
+          tolerance: fillOp.tolerance,
+          opacity: fillOp.opacity,
+        });
+        if (box) {
+          budget.spend();
+          // A marked write on layer 0 (utils/mixMap.js): its box goes on the
+          // wet-mix dirty list, as on every peer that applies the op.
+          markMixDirty(active, box);
+          if (roomAnimationRef.current || activeFrameIndexRef.current === 0) {
+            if (roomAnimationRef.current) {
+              fillOp.frameId = framesRef.current[activeFrameIndexRef.current]?.id;
+            }
+            mpRef.current?.sendOp(fillOp); // relayOp adds the active layer's id
           }
           renderDisplay();
           refreshActiveThumbnail();
           recordReplay(true);
           markChanged("Filled");
         } else {
+          // Nothing changed (the tapped pixel already has this colour): take
+          // the undo step back, with whatever the push displaced.
           historyRef.current.pop();
+          if (pushed.dropped) {
+            historyRef.current.unshift(pushed.dropped);
+          }
+          redoRef.current = pushed.redo;
           updateHistoryCounts();
         }
-        activeCanvasRectRef.current = null;
         return;
       }
 
@@ -4629,7 +4674,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // finishStroke's markChanged("Stroke saved") covers the status update.
       dirtyRef.current = true;
     },
-    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, flushStrokeNet, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, sampleMix, shouldRejectPointer, updateHistoryCounts],
+    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, flushStrokeNet, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, markMixDirty, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, sampleMix, shouldRejectPointer, showToast, updateHistoryCounts],
   );
 
   const continueStroke = useCallback(
@@ -8790,6 +8835,24 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         drawShape(ctx, op.tool, op.start, op.end, op.opts || {});
         invalidateMixPrefetch(targetLayer); // direct, unmarked write to that layer
         touchFrame(frame.id);
+      } else if (op.kind === "fill") {
+        // A friend's fill: flood THIS screen's raster of that layer from the
+        // same point with the same numbers (utils/fill.js). Open remote strokes
+        // are still in their buffers, exactly as in every other replay of the
+        // room, so they land on top of the fill here too. A fill this version
+        // cannot read is skipped, like an unknown kind.
+        const fill = normalizeFillOp(op);
+        if (!fill) return undefined;
+        const box = floodFill(targetLayer.canvas, fill.x, fill.y, fill.color, {
+          tolerance: fill.tolerance,
+          opacity: fill.opacity,
+        });
+        if (box) {
+          if (isActiveFrame(frame)) {
+            markMixDirty(targetLayer, box); // a marked write, like the painter's own
+          }
+          touchFrame(frame.id);
+        }
       } else if (op.kind === "text") {
         drawText(ctx, op.point, op.text, op.opts || {});
         invalidateMixPrefetch(targetLayer); // direct, unmarked write to that layer

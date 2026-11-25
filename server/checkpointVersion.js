@@ -18,6 +18,7 @@ export const CHECKPOINT_RENDERER_FILES = Object.freeze([
   'src/utils/symmetry.js',
   'src/utils/shapes.js',
   'src/utils/safeImage.js',
+  'src/utils/fill.js', // opReplay's fill op (flood fill) and its normalizer
 ]);
 
 // Deliberately throws if required renderer source is absent: callers disable

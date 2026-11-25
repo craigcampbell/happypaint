@@ -49,6 +49,8 @@ function boundsOf(ops) {
       if (op.start) ext(op.start.x, op.start.y);
       if (op.end) ext(op.end.x, op.end.y);
     } else if (op.kind === "text" && op.point) ext(op.point.x, op.point.y);
+    // A fill's reach depends on pixels; its tapped point is what is known.
+    else if (op.kind === "fill" && Number.isFinite(op.x) && Number.isFinite(op.y)) ext(op.x, op.y);
     else if (op.kind === "image") {
       ext(op.x, op.y);
       ext(op.x + op.w, op.y + op.h);

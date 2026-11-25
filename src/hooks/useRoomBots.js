@@ -404,6 +404,17 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     return true;
   };
 
+  // True (and a toast) from a round's countdown to its end: the room refuses
+  // fills then (server.js), because the round's mess leaves the history when
+  // it ends and a fill made against it would flood a different shape.
+  const blockFill = () => {
+    const round = live.messy;
+    if (!round || (round.phase !== "countdown" && round.phase !== "playing" && round.phase !== "sweeping")) return false;
+    if (Date.now() > round.receivedAt + (Number(round.msLeft) || 0) + ROUND_STALE_MS) return false;
+    api().showToast?.("Fill is off during a Messy Bots round.");
+    return true;
+  };
+
   const list = state?.bots || [];
   return {
     onMessage,
@@ -430,5 +441,6 @@ export function useRoomBots({ send, connected, isHost, audience, apiRef }) {
     stopMessy,
     find,
     blockUndo,
+    blockFill,
   };
 }
