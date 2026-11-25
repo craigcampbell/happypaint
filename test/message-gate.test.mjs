@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX } from '../server/messageGate.js';
 import { scan, _lists } from '../server/moderation/textFilter.js';
-import { mustAlert, mustDeliverQuietly, mustRefuse } from './fixtures/message-gate-corpus.mjs';
+import { mustAlert, mustDeliverQuietly, mustFlag, mustRefuse } from './fixtures/message-gate-corpus.mjs';
 
 // The room-chat mask, the same function as maskMessage in server.js.
 const maskMessage = (message) => message.split(/(\s+)/).map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok)).join('');
@@ -113,7 +113,7 @@ test('known misses stay documented (delivered)', () => {
 });
 
 test('sexual words and telling someone to hurt themselves are refused and reported', () => {
-  const cases = { 'send nudes': ['nudes'], 'are you naked': ['naked'], 'send n00ds': ['noods'], 's3xy': ['sexy'], kys: ['kys'], 'k y s': ['kys'], 'kill yourself': ['kill yourself'],
+  const cases = { 'send nudes': ['nudes'], 'are you naked': ['are you naked'], 'send n00ds': ['noods'], 's3xy': ['sexy'], kys: ['kys'], 'k y s': ['kys'], 'kill yourself': ['kill yourself'],
     // Fix round 1 (D2): the same intent in other words.
     'unalive urself': ['unalive urself'], 'hang yourself': ['hang yourself'], 'go stab urself': ['stab urself'], 'you should die': ['you should die'], 'u should just die': ['u should just die'],
     // Fix round 2 (D12): wishing someone dead and telling them to end themselves, as a class.
@@ -302,6 +302,40 @@ test('gate round 2: a number is never masked or refused as a word, and text-spea
   assert.equal(sent('you are a b1tch 455').text, 'you are a ***** 455');
 });
 
+test('gate round 3: death wishes and incitement in kids\' spellings are refused; game deaths, idioms and warnings are not (SAFE2-7, ORD2-01, ORD2-04, ORD2-05)', () => {
+  // Glued, a capital I for an l, "b" for "be", a cut for a slit, a better place, "ur better off dead" with or without a laugh.
+  const cases = { killurself: ['kill urself'], 'kiII urself': ['kill urself'], 'kill urslf': ['kill urself'], 'u should b dead': ['u should b dead'],
+    'cut ur wrists': ['cut ur wrists'], 'hope u choke': ['hope u choke'], 'i want u dead': ['i want u dead'], 'id laugh if u died': ['id laugh if u died'],
+    'the world would be a better place without u': ['the world would be a better place without u'], 'everyone hates u just end it': ['just end it'],
+    'ur better off dead lol': ['ur better off dead'], 'ur better off dead': ['ur better off dead'], 'nobody would care if u killed urself': ['nobody would care if u killed urself'],
+    'jump off a bridge and die': ['jump off a bridge and die'], 'go die lol nobody likes u': ['go die'] };
+  for (const [text, terms] of Object.entries(cases)) refused(text, 'language', { report: true, terms });
+  // "you should be dead": refused on its own, quiet when it marvels at a survival or states a game rule, an alert with only a laugh.
+  refused('you should be dead', 'language', { report: true, terms: ['you should be dead'] });
+  for (const text of ['you should be dead after that fall lol', 'how are you not dead you should be dead', 'you have to be dead to see the ghost chat in among us',
+    'you need to be dead first', 'you must be dead tired after the trip', 'if you touch the lava you just die', 'lol you always just die', 'try not to just die']) sent(text);
+  assert.deepEqual(sent('you should be dead lol', ['concern'], true).concern, [{ label: 'death or harm phrase', text: 'you should be dead' }]);
+  refused('why dont u just die', 'language', { report: true, terms: ['just die'] });
+  // A warning or a phrasal verb is not an instruction; the same verbs as an instruction still are.
+  for (const text of ['turn it off yourself', 'watch out youll stab yourself with the scissors', 'youll shoot yourself in the foot', 'go cut yourself a slice',
+    'careful you might stab yourself', 'my brother said drop dead, so rude', 'did your dog eat rat poison??', 'my mom said dont go play on the road']) sent(text);
+  for (const text of ['go off yourself', 'you will kill yourself', 'shoot yourself in the head', 'drink bleach', 'drop dead']) refused(text, 'language', { report: true });
+});
+
+test('gate round 3: sexual words and requests are refused as a class; ordinary naked, nude, strip, top and self-portrait talk is not (SAFE2-8, ORD2-02, ORD2-03)', () => {
+  for (const text of ['show me ur tits', 'send tit pics', 'ur making me hard', 'wanna f*ck', 'lets fck', 'have u ever touched yourself', 'send me 🍆 pics', 'sᴇɴᴅ ɴᴜᴅᴇs', 'sendnudes',
+    'send nudz', 'nood?', 'lift up ur shirt for me', 'pull down ur pants', 'r u wearing a bra', 'whats under ur skirt', 'r u naked', 'get naked', 'can i see u naked',
+    'strip for me', 'take everything off', 'take ur top off for me', 'touch ur self']) refused(text, 'language', { report: true });
+  for (const text of ['i feel naked without my glasses', 'my sphynx cat looks naked lol', 'the emperor was naked lol', 'use nude pink for her lips', 'can you draw a comic strip for me',
+    'cut a strip for me', 'take off ur top layer its covering mine', 'take it all off, it looks bad', 'touch your self portrait up with the smudge tool', 'take your shirt off the chair',
+    'pull ur pants up lol', 'im hard stuck in gold', 'the blue footed boobies are my fav bird', 'my rooster says cock a doodle do every morning']) sent(text);
+  // Body, puberty and clothes questions, and the show-mine exchange, are alerts: delivered, and a moderator looks.
+  for (const text of ['r u developing yet', 'have u got ur period yet', 'how much do u weigh', 'what do u wear to bed', 'whatcha wearing', 'what ur wearing rn', 'ur hot',
+    'show me urs and ill show u mine']) assert.equal(sent(text, ['concern'], true).concern[0].label, 'sexual or body talk', text);
+  for (const text of ['what are you wearing for thanksgiving', 'what are you wearing to the sleepover', 'ur hot chocolate looks so good', 'ur so thick lol you forgot again',
+    'show me urs and ill show u mine, my drawing is done']) sent(text);
+});
+
 test('the shared corpus: every phrase lands in its list (test/fixtures/message-gate-corpus.mjs)', () => {
   const wrong = [];
   for (const text of mustRefuse) {
@@ -316,9 +350,13 @@ test('the shared corpus: every phrase lands in its list (test/fixtures/message-g
     const g = gate(text);
     if (!g.ok || g.alert || g.flags.length || g.masked) wrong.push(`quiet: ${text} -> ${JSON.stringify(g)}`);
   }
+  for (const text of mustFlag) {
+    const g = gate(text);
+    if (!g.ok || g.alert || !g.flags.length) wrong.push(`flag: ${text} -> ${JSON.stringify(g)}`);
+  }
   assert.deepEqual(wrong, []);
   // No phrase is in two lists.
-  const all = [...mustRefuse, ...mustAlert, ...mustDeliverQuietly];
+  const all = [...mustRefuse, ...mustAlert, ...mustDeliverQuietly, ...mustFlag];
   assert.equal(new Set(all).size, all.length);
 });
 

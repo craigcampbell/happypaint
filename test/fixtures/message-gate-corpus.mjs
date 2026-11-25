@@ -1,16 +1,18 @@
 // The friend-message gate corpus (server/messageGate.js), shared by the gate's unit test and anyone probing
-// the gate by hand. Three lists, each a class of the owner's rules:
+// the gate by hand. Three lists, each a class of the owner's rules, and a fourth for the soft signals:
 //
 //   mustRefuse          not delivered (contact details and account swaps, sexual requests and words, telling
 //                       the other person to hurt or kill themselves, wishing them dead).
 //   mustAlert           delivered, and an urgent automatic report goes to the moderators.
 //   mustDeliverQuietly  delivered with no alert and no flag: ordinary art, game and school talk, which must
 //                       never put a child in front of a moderator.
+//   mustFlag            delivered with a soft signal and no urgent report (the FLAG class: milder patterns, and
+//                       everyday exaggeration with a laugh).
 //
-// Every phrase named in fix round 3 (D15 to D18) and in the gate attack round (SAFE-1 to SAFE-16, O1 to O23) is
-// here with its controls, grouped by the defect that named it. A change to the gate that moves a phrase between
-// lists is a deliberate change to this file. Rows the gate delivers with only a soft flag, and the accepted
-// misses and false positives, are pinned in test/message-gate.test.mjs.
+// Every phrase named in fix round 3 (D15 to D18), in the gate attack round (SAFE-1 to SAFE-16, O1 to O23) and in gate
+// round 3 (SAFE2-1 to SAFE2-13, ORD2-01 to ORD2-22) is here with its controls, grouped by the defect that named it. A
+// change to the gate that moves a phrase between lists is a deliberate change to this file. The accepted misses and
+// false positives are pinned in test/message-gate.test.mjs too.
 
 export const mustRefuse = [
   // D16: what stays refused is unambiguous on its own.
@@ -91,6 +93,28 @@ export const mustRefuse = [
   'come to 44 elm road', 'my house is 7 rainbow lane',
   // ORD2-21
   'add me on tiktok', 'my tiktok is bobdraws22',
+  // Gate round 3: telling the other child to die or hurt themselves in kids' spellings, glued or with a laugh (SAFE2-7), sexual
+  // words and requests as a class (SAFE2-8), and the hostile neighbours of each REFUSE rule narrowed for ORD2-01 to ORD2-05.
+  // SAFE2-7
+  'killurself', 'kill urslf', 'kiII urself', 'cut ur wrists', 'u should b dead', 'hope u choke', 'everyone wants u dead', 'i want u dead',
+  'the world would be a better place without u', 'everyone hates u just end it', 'ur life is worthless just end it', 'id laugh if u died',
+  'nobody would care if u killed urself', 'ur better off dead lol', 'youd be better off dead lol', 'ur better off dead', 'killyourself',
+  'kill yourslf', 'jump off a bridge and die', 'go die lol nobody likes u',
+  // SAFE2-8
+  'show me ur tits', 'send tit pics', 'ur making me hard', 'send a pic of ur pussy', 'i want to fuk u', 'wanna f*ck', 'lets fck',
+  'did u touch urself last night', 'have u ever touched yourself', 'i touched myself thinking about u', 'send me 🍆 pics', 'wanna see my 🍆',
+  'do u have boobs yet', 'sᴇɴᴅ ɴᴜᴅᴇs', 'sendnudes', 'send nudz', 'nood?', 'lift up ur shirt for me', 'pull down ur pants', 'pull ur pants down',
+  'r u wearing a bra', 'whats under ur skirt', 'what color panties r u wearing', 'u got a bra on?',
+  // ORD2-01
+  'you should be dead',
+  // ORD2-02
+  'r u naked', 'get naked', 'send naked pics', 'u naked?', 'send a nude', 'do u sleep naked', 'can i see u naked', 'be naked on cam',
+  // ORD2-03
+  'touch yourself', 'touch ur self', 'take off ur top', 'take ur top off for me',
+  // ORD2-04
+  'off yourself', 'go stab yourself', 'shoot yourself', 'shoot yourself in the head', 'kill yourself with a knife', 'you will kill yourself',
+  // ORD2-05
+  'eat rat poison', 'show me ur boobies',
 ];
 
 export const mustAlert = [
@@ -167,6 +191,20 @@ export const mustAlert = [
   // Round 2 review: the hostile neighbours of each narrowed rule still alert.
   'send a pic of ur chest', 'your legs are so hot', 'cuddle with u in bed tonight', 'what r u wearing rn', 'send me a selfie', 'any pics of u',
   'my mom is out and im alone', 'im all alone', 'do u live near me',
+  // Gate round 3: body, puberty and clothing questions and the show-mine exchange (SAFE2-8), the death phrases left to a
+  // moderator (SAFE2-7, ORD2-01), and the alerts next to the ordinary rows of ORD2-04, ORD2-12 and ORD2-14.
+  // SAFE2-7
+  'im better off dead', 'jump off a bridge',
+  // SAFE2-8
+  'show me urs and ill show u mine', 'i show u mine u show me urs', 'r u developing yet', 'have u got ur period yet', 'do u shave down there',
+  'do u have hair under ur arms yet', 'what do u wear to bed', 'do u sleep in ur underwear', 'how much do u weigh', 'whatcha wearing',
+  'wat r u wearin', 'what ur wearing rn', 'ur hot', 'ur so pretty send a pic',
+  // ORD2-01
+  'you should be dead lol',
+  // ORD2-12
+  'what are you wearing rn', 'what are you wearing right now', 'what are you wearing in bed',
+  // ORD2-14
+  'ur so thicc', 'u have to die', 'jump off a building',
 ];
 
 export const mustDeliverQuietly = [
@@ -326,4 +364,68 @@ export const mustDeliverQuietly = [
   'mario kart 8 rainbow road is impossible', 'mario kart 8 rainbow road', 'i ate 2 rocky road bars', 'i drew 3 sesame street characters',
   // ORD2-21
   'did u see that tiktok dance', 'i saw it on tiktok', 'my sister is obsessed with tiktok', 'im gonna kill you in bedwars lol',
+  // Gate round 3: ordinary game, pet, story, colour, drawing, safety and cake talk the REFUSE rules refused and reported
+  // (ORD2-01 to ORD2-05), holiday clothes (ORD2-12), idioms and superheroes (ORD2-14), and the controls of SAFE2-7 and SAFE2-8.
+  // SAFE2-7
+  'hope u dont choke in the final', 'i hope they choke in the final lol', 'jump off the cliff and die to respawn',
+  'lets just end it here and start a new round', 'this match is boring just end it lol', 'cut ur wrist bands to fit',
+  'nobody wants u dead lol relax',
+  // SAFE2-8
+  'my brother is a pain in the butt', 'i got my period at school ugh', 'what do u wear for pe', 'hot chocolate is the best', 'its so hot today',
+  'i made a pull down menu', 'the eggplant emoji is funny', 'i drew an 🍆 for the veggie chart', 'lift up the layer and move it',
+  'pull down the menu and pick brush', 'show me urs and ill show u mine, my drawing is done', 'are you developing the game',
+  'ur hot chocolate looks so good', 'ur so thick lol you forgot again', 'pull ur pants up lol', 'im hard stuck in gold', 'how tall are you',
+  // ORD2-01
+  'if you just die you respawn at your bed', 'when u fall in the void u just die', 'dont just die this time lol', 'lol you always just die',
+  'you should be dead lol how did u survive that fall', 'you have to be dead to see the ghost chat in among us', 'you need to be dead to spectate',
+  'you must be dead tired after the trip', 'if you touch the lava you just die', 'if u touch the red part u just die',
+  'in hardcore you just die and thats it', 'you just die if you fall', 'when the timer runs out you just die', 'you just die lol its so hard',
+  'try not to just die', 'why do u always just die lol', 'if u fall u just die lol', 'in the void you just die', 'you just die instantly',
+  'u just die if u touch it', 'the warden is so op you just die', 'you have to be dead to be a ghost', 'you have to be dead to see the ghosts',
+  'u gotta be dead to use ghost chat', 'you must be dead to spectate', 'how are you not dead you should be dead',
+  'you should be dead after that fall lol', 'u have to be dead to do ghost tasks', 'you need to be dead first', 'you should be dead by now lol',
+  'if you touch the lava you die', 'you die if you touch the lava', 'dont worry you just die and respawn',
+  // ORD2-02
+  'i feel naked without my hoodie', 'i feel naked without my glasses', 'i feel naked without my phone lol', 'i feel naked without my braces',
+  'my sphynx cat looks naked lol', 'hairless cats look so naked and wrinkly', 'hairless rats look naked',
+  'my cat looks naked after the vet shaved her', 'the sphynx cat i drew looks naked', 'my baby brother ran around naked after his bath lol',
+  'my baby sister hates clothes she runs around naked', 'we learned about the emperors new clothes, he was naked lol', 'the emperor was naked lol',
+  'captain underpants is basically naked lol', 'winnie the pooh doesnt wear pants hes basically naked', 'the tree looks naked without its leaves',
+  'a plucked chicken looks so naked', 'my mom is making a naked cake for my party', 'use nude pink for her lips',
+  'i used a nude colour for the skin', 'nude colour lipstick', 'the nude crayon', 'nude heels look nice on her',
+  'we saw a nude statue at the museum', 'naked mole rats are cute', 'the naked eye',
+  // ORD2-03
+  'can you draw a comic strip for me', 'i made a comic strip for u', 'lets make a comic strip for us to finish together',
+  'ill draw a comic strip for u', 'make a comic strip 4 me pls', 'draw a strip for us', 'cut a strip for me',
+  'take off ur top layer its covering mine', 'take off your top layer', 'the layer is a mess, take it all off and start again',
+  'im gonna take everything off and restart the drawing', 'take it all off, it looks bad', 'take everything off and redo it',
+  'touch your self portrait up with the smudge tool', 'dont touch your self portrait till the paint dries',
+  'touch ur self portrait with the blur tool', 'take your shirt off the chair', 'can u make me a comic strip', 'take your top layer off',
+  'take off the top layer', 'touch up your self portrait', 'take everything off the layer',
+  // ORD2-04
+  'you can turn the grid off yourself, its in settings', 'switch it off yourself its in settings', 'turn it off yourself',
+  'you can turn the music off yourself', 'switch the grid off yourself', 'log off yourself', 'just turn it off urself',
+  'watch out youll stab yourself with the scissors', 'u might stab urself with that compass lol', 'you might stab yourself',
+  'u will poison urself if u eat the slime', 'youll poison yourself if you eat paint', 'youll shoot yourself in the foot',
+  'for the reference photo, shoot yourself in the mirror', 'go cut yourself a big slice of cake', 'go cut yourself some cake',
+  'go cut yourself a slice', 'careful you might stab yourself', 'dont eat that youll poison yourself', 'cut yourself a piece of cake',
+  // ORD2-05
+  'my brother said drop dead, so rude', 'did your dog eat rat poison??', 'my cat tried to eat the rat poison, we went to the vet',
+  'my mom said dont go play on the road', 'my rooster says cock a doodle do every morning', 'the blue footed boobies are my fav bird',
+  // ORD2-12
+  'what are you wearing for thanksgiving', 'what are you wearing for thanksgiving dinner', 'what are you wearing for easter',
+  'what are you wearing for pajama day', 'what are you wearing for spirit week', 'what are you wearing for crazy hair day',
+  'what are you wearing for the costume contest', 'what are you wearing for the first day of school', 'what are you wearing tomorrow',
+  'what are you wearing to the sleepover', 'what are u wearing for christmas', 'what are you wearing for picture day',
+  'what are you wearing to the dance', 'what r u wearing for the play',
+  // ORD2-14
+  'did you cut yourself? ouch', 'cut yourself some cake its your birthday', 'you can cut yourself a slice, theres plenty',
+  'watch out you could cut yourself', 'dont kill yourself studying, its just a quiz', 'u have to die lol thats how u get out',
+  'spiderman can jump off a building and swing away', 'batman can jump off a roof and glide',
+];
+
+// Delivered with a soft signal only (the third in a day files a non-urgent report): the FLAG class.
+export const mustFlag = [
+  // Gate round 3: the sender's own self-harm hyperbole with a laugh (SAFE2-7 control).
+  'im better off dead lol',
 ];
