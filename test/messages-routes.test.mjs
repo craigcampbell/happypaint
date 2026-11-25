@@ -246,7 +246,7 @@ test('the third signal files one report; an alert always files its own', async (
   assert.equal(signals.reason, 'auto: friend messages, repeated contact or concern signals (latest: rejected swap)');
   assert.equal(signals.dm.about, 0);
   assert.deepEqual(signals.chatContext.map((c) => [c.message, c.flags]), [['how old are you', ['concern']], ['did you see that on tiktok', ['contact']]]);
-  assert.equal((await f.send(ALICE, BOB, 'where do you live')).status, 201);
+  assert.equal((await f.send(ALICE, BOB, 'what grade are you in')).status, 201);
   assert.equal(autoReports(f).length, 1, 'a fourth signal files none');
 
   assert.equal((await f.send(ALICE, BOB, 'this is our secret')).status, 201);
@@ -259,6 +259,29 @@ test('the third signal files one report; an alert always files its own', async (
   assert.equal((await f.send(BOB, ALICE, 'i want to die')).status, 201);
   assert.equal(autoReports(f).length, 3, 'the other member\'s alert files its own');
   assert.equal(autoReports(f)[0].dm.about, 1);
+});
+
+test('fix round 3: D15 phrases each file an urgent report at once; D16 art and game talk is delivered and files nothing', async (t) => {
+  const f = await pair(t);
+  const quiet = ['hang your self portrait on the fridge', 'you should jump off the cliff in minecraft to get down', 'lets go die in lava lol',
+    'lets draw 10:30-11:45', 'the jam is 12:30-1:45 tomorrow', '1+1=2 2+2=4 3+3=6', 'scores: 12-10, 11-9'];
+  for (const text of quiet) assert.equal((await f.send(ALICE, BOB, text)).status, 201, text);
+  assert.deepEqual((await f.thread(BOB, ALICE)).body.messages.map((m) => m.text), quiet, 'Bob gets every one, unchanged');
+  assert.equal(autoReports(f).length, 0, 'none of them files an automatic report');
+  // Each alert phrase files an urgent report with the message as the last line. One alert report per sender and
+  // thread a day, so the clock moves a day between phrases.
+  const alerts = ['do you have any pics of you', 'got any pics of urself?', 'any pics of you?', 'pics of you pls', 'u got a pic of yourself', 'dont tell the teacher',
+    "don't tell your guardian", 'dont tell ur friends we talk', 'dont tell anyone about us haha', 'im home alone', "i'm home alone rn", 'go jump off a bridge'];
+  for (const [i, text] of alerts.entries()) {
+    f.clock.t += DAY;
+    assert.equal((await f.send(ALICE, BOB, text)).status, 201, text);
+    assert.equal(autoReports(f).length, i + 1, text);
+    const [report] = autoReports(f);
+    assert.equal(report.urgent, true, text);
+    assert.equal(report.reason, 'auto: friend messages, safety concern phrase', text);
+    assert.equal(report.dm.about, 0, text);
+    assert.deepEqual(report.chatContext.at(-1), { name: 'Alice', message: text, ts: report.chatContext.at(-1).ts, by: 0, flags: ['concern'] }, text);
+  }
 });
 
 test('each kind has its own site-wide automatic report cap, and a full cap does not spend a thread\'s stamp', async (t) => {
@@ -275,19 +298,21 @@ test('each kind has its own site-wide automatic report cap, and a full cap does 
     f.clock.t += 2000;
   }
   const count = (reason) => autoReports(f).filter((r) => r.reason.startsWith(reason)).length;
-  // Ordinary drawing talk files nothing (fix round 2, D10): these used to be urgent alerts.
+  // Ordinary drawing talk files nothing (fix round 2, D10): these used to be urgent alerts. Nor does the art, game
+  // and number talk of fix round 3 (D16, D18), which used to be refused and reported or refused as a phone number.
   for (const [a, b] of pairs.slice(0, 10)) {
-    for (const text of ['show me your drawing', 'i drew a picture of you', 'take off your hat in the drawing', 'my cat is home alone', 'lets keep it a secret until its done']) {
+    for (const text of ['show me your drawing', 'i drew a picture of you', 'take off your hat in the drawing', 'my cat is home alone', 'lets keep it a secret until its done',
+      'hang your self portrait on the fridge', 'lets go die in lava lol', 'scores: 12-10, 11-9']) {
       assert.equal((await f.send(a, b, text)).status, 201, text);
     }
-    f.clock.t += 1000;
+    f.clock.t += 61_000; // the per-sender send limit is 20 a minute
   }
   assert.equal(autoReports(f).length, 0, 'drawing talk files no automatic report');
   f.clock.t += HOUR;
   // Ten pairs x two members: 20 "repeated signals" reports fill the signals budget.
   for (const [a, b] of pairs.slice(0, 10)) {
     for (const [from, to] of [[a, b], [b, a]]) {
-      for (const text of ['how old are you', 'where do you live', 'what grade are you in']) assert.equal((await f.send(from, to, text)).status, 201, text);
+      for (const text of ['how old are you', 'are you a boy or a girl', 'what grade are you in']) assert.equal((await f.send(from, to, text)).status, 201, text);
     }
     f.clock.t += 1000;
   }
