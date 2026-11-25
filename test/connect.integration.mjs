@@ -16,7 +16,11 @@
 // the reports of gate round 2: an open report grows, a refused contact message
 // with a grooming phrase is an urgent alert, a signals report shows the refused
 // messages and is not made urgent by everyday words, per-sender budgets, and
-// reasons that name the class.
+// reasons that name the class. Servers F and G check the budgets of gate round
+// 3: ordinary talk that trips the known-ambiguous (weak) alerts fills the usual
+// budget, site-wide or for one child, and a real grooming or self-harm report
+// still files at once from the strong reserve; a game-like death phrase cannot
+// hold back a clear blocked word; an open signals report grows.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -402,14 +406,15 @@ test('server E: gate round 2 reports: escalation, refused contact with an alert,
     assert.equal(catSignals.urgent, false);
     assert.equal(catSignals.chatContext.length, 5);
 
-    // SAFE-15: one account with five friends files four alert reports an hour; the fifth waits. Another sender still files.
+    // SAFE-15: one account with nine friends files four alert reports an hour and four more from the strong reserve; the
+    // ninth waits. Another sender still files.
     await profile('erex', 'Rex');
-    for (let i = 0; i < 5; i += 1) {
+    for (let i = 0; i < 9; i += 1) {
       await profile(`efan${i}`, `Fan ${i}`);
       await befriend(`efan${i}`, 'erex');
       assert.equal(await send('erex', `efan${i}`, 'where do you live'), 201);
     }
-    assert.equal((await about('erex')).length, 4);
+    assert.equal((await about('erex')).length, 8);
     assert.match(server.output(), /automatic report budget reached \(alert, sender\)/);
     await profile('eivy', 'Ivy');
     await profile('ejo', 'Jo');
@@ -418,6 +423,109 @@ test('server E: gate round 2 reports: escalation, refused contact with an alert,
     const [ivy] = await about('eivy');
     assert.equal(ivy.urgent, true);
     assert.equal(ivy.reason, 'auto: friend messages, safety concern: self-harm (the sender may be at risk) ("i want to hang myself")');
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+// Make `count` friend pairs on a server; in each pair "a" sorts first.
+async function friendPairs(call, prefix, count) {
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    const [a, b] = [`tok_${prefix}${String(i).padStart(2, '0')}a`, `tok_${prefix}${String(i).padStart(2, '0')}b`];
+    const codeA = (await call('/api/friends/profile', { token: a, method: 'POST', body: { name: `${prefix} A${i}` } })).body.self.code;
+    const codeB = (await call('/api/friends/profile', { token: b, method: 'POST', body: { name: `${prefix} B${i}` } })).body.self.code;
+    assert.equal((await call('/api/friends/request', { token: a, method: 'POST', body: { code: codeB } })).status, 200);
+    assert.equal((await call('/api/friends/accept', { token: b, method: 'POST', body: { code: codeA } })).status, 200);
+    out.push({ a, b, codeA, codeB });
+  }
+  return out;
+}
+
+test('server F: the site-wide alert budget: ordinary talk that trips weak alerts fills it, and a real grooming alert still files at once (SAFE2-10)', async () => {
+  const accounts = await startMockPocketbase();
+  const server = await startServer({ PB_URL: accounts.url, ...ON });
+  try {
+    const call = api(server.base);
+    const pairs = await friendPairs(call, 'fk', 31);
+    const send = async (pair, text, from = 'a') => (await call(`/api/messages/${from === 'a' ? pair.codeB : pair.codeA}`, { token: pair[from], method: 'POST', body: { text } })).status;
+    const alerts = async () => (await dmReports(call)).filter((r) => r.source === 'auto' && r.reason.startsWith('auto: friend messages, safety concern: '));
+    // The pinned known false alerts: each is delivered and files an urgent report from the usual budget. Thirty pairs, both
+    // members, one each: 60 reports, the site cap.
+    const ordinary = ['home alone!!', 'i hate myself for forgetting my homework', 'i want to meet your new puppy', 'be careful dont cut yourself'];
+    for (const [i, pair] of pairs.slice(0, 30).entries()) {
+      for (const from of ['a', 'b']) assert.equal(await send(pair, ordinary[i % ordinary.length], from), 201);
+    }
+    assert.equal((await alerts()).length, 60);
+    // A groomer now: every line is delivered, and the report about the groomer files at once and grows.
+    const groomer = pairs[30];
+    for (const text of ['r u home alone rn', 'dont tell ur parents about us', 'meet me at the park after school']) assert.equal(await send(groomer, text), 201, text);
+    const filed = (await alerts()).filter((r) => r.dm.parties[r.dm.about].name === 'fk A30');
+    assert.equal(filed.length, 1, 'the real alert filed although the usual budget was full');
+    assert.equal(filed[0].urgent, true);
+    for (const label of ['home alone or unsupervised', 'secrecy', 'meeting in person']) assert.ok(filed[0].reason.includes(label), label);
+    assert.deepEqual(filed[0].chatContext.map((c) => c.message), ['r u home alone rn', 'dont tell ur parents about us', 'meet me at the park after school']);
+    assert.deepEqual((await call(`/api/messages/${groomer.codeA}`, { token: groomer.b })).body.messages.length, 3, 'the child got each line');
+    assert.match(server.output(), /automatic report budget reached \(alert, site\); strong reports use the reserve/);
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test('server G: one child\'s everyday talk cannot hold back that child\'s real report; weak blocked words cannot hold back a clear one; signals grow (ORD2-22, SAFE2-11)', async () => {
+  const accounts = await startMockPocketbase();
+  const server = await startServer({ PB_URL: accounts.url, ...ON });
+  try {
+    const call = api(server.base);
+    const codes = {};
+    const profile = async (id, name) => { codes[id] = (await call('/api/friends/profile', { token: `tok_${id}`, method: 'POST', body: { name } })).body.self.code; };
+    const befriend = async (a, b) => {
+      assert.equal((await call('/api/friends/request', { token: `tok_${a}`, method: 'POST', body: { code: codes[b] } })).status, 200);
+      assert.equal((await call('/api/friends/accept', { token: `tok_${b}`, method: 'POST', body: { code: codes[a] } })).status, 200);
+    };
+    const send = async (from, to, text) => (await call(`/api/messages/${codes[to]}`, { token: `tok_${from}`, method: 'POST', body: { text } })).status;
+    const about = async (id) => (await dmReports(call)).filter((r) => r.source === 'auto' && r.dm.parties[r.dm.about].key === `pb:${id}`);
+
+    // A child with six friends: four weak false alerts use the child's usual budget, a fifth waits, and the child's real
+    // self-harm disclosure files at once from the reserve.
+    await profile('gmia', 'Mia');
+    for (let i = 0; i < 6; i += 1) {
+      await profile(`gpal${i}`, `Pal ${i}`);
+      await befriend('gmia', `gpal${i}`);
+    }
+    const ordinary = ['home alone!!', 'i hate myself for forgetting my homework', 'i want to meet your new puppy', 'be careful dont cut yourself', 'home alone!!'];
+    for (const [i, text] of ordinary.entries()) assert.equal(await send('gmia', `gpal${i}`, text), 201, text);
+    assert.equal((await about('gmia')).length, 4);
+    assert.equal(await send('gmia', 'gpal5', 'i want to hang myself'), 201);
+    const mia = await about('gmia');
+    assert.equal(mia.length, 5);
+    assert.equal(mia[0].reason, 'auto: friend messages, safety concern: self-harm (the sender may be at risk) ("i want to hang myself")');
+    assert.equal(mia[0].urgent, true);
+
+    // A game-like death phrase is a weak blocked word: four file, the fifth waits, and "kill yourself" still files at once.
+    await profile('gola', 'Ola');
+    for (let i = 0; i < 6; i += 1) {
+      await profile(`gkid${i}`, `Kid ${i}`);
+      await befriend('gola', `gkid${i}`);
+    }
+    for (let i = 0; i < 5; i += 1) assert.equal(await send('gola', `gkid${i}`, 'ur a waste of space, die'), 422);
+    assert.equal((await about('gola')).length, 4);
+    assert.equal(await send('gola', 'gkid5', 'kill yourself'), 422);
+    const ola = await about('gola');
+    assert.equal(ola.length, 5);
+    assert.equal(ola[0].reason, 'auto: friend messages, blocked words: kill yourself');
+
+    // SAFE2-11: the third signal files the report and a fourth grows it, so the moderator's copy shows the later lines.
+    await profile('gsig', 'Sig');
+    await profile('gbud', 'Bud');
+    await befriend('gsig', 'gbud');
+    for (const text of ['how old are you', 'are you a boy or a girl', 'what grade are you in', 'my zip code is 90210']) assert.equal(await send('gsig', 'gbud', text), 201, text);
+    const [signals] = await about('gsig');
+    assert.match(signals.reason, /^auto: friend messages, repeated contact or concern signals \(latest: flagged concern\)$/);
+    assert.equal(signals.urgent, false);
+    assert.deepEqual(signals.chatContext.map((c) => c.message), ['how old are you', 'are you a boy or a girl', 'what grade are you in', 'my zip code is 90210']);
   } finally {
     await server.stop();
     await accounts.close();

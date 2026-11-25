@@ -258,6 +258,9 @@ test('the third signal files one report; an alert always files its own', async (
     [['how old are you', ['concern'], undefined], ['check discord later', ['contact'], undefined], ['my snap is bobdraws22', undefined, true]]);
   assert.equal((await f.send(ALICE, BOB, 'what grade are you in')).status, 201);
   assert.equal(autoReports(f).length, 1, 'a fourth signal files none');
+  // Gate round 3 (SAFE2-11): it grows the open signals report instead, so the moderator's copy does not stop at the third.
+  assert.equal(autoReports(f)[0].chatContext.at(-1).message, 'what grade are you in');
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, repeated contact or concern signals (latest: flagged concern)');
 
   assert.equal((await f.send(ALICE, BOB, 'this is our secret')).status, 201);
   assert.equal(autoReports(f).length, 2, 'an alert files even after a signals report the same day');
@@ -331,8 +334,9 @@ async function pairs(f, prefix, count) {
 const reasonCount = (f, start) => autoReports(f).filter((r) => r.reason.startsWith(start)).length;
 
 test('budgets: ordinary flagged talk never uses up the room for blocked words and alerts (D10 kept)', async (t) => {
-  const { AUTO_REPORT_CAPS } = await import('../server/messages.js');
+  const { AUTO_REPORT_CAPS, STRONG_REPORT_RESERVE } = await import('../server/messages.js');
   assert.deepEqual(JSON.parse(JSON.stringify(AUTO_REPORT_CAPS)), { blocked: { sender: 4, site: 90 }, alert: { sender: 4, site: 60 }, signals: { sender: 4, site: 20 } });
+  assert.deepEqual(JSON.parse(JSON.stringify(STRONG_REPORT_RESERVE)), { blocked: { sender: 4, site: 40 }, alert: { sender: 4, site: 40 } });
   const f = await fixture(t);
   const kids = await pairs(f, 'qz-d10', 12);
   // Ordinary drawing talk files nothing: these used to be urgent alerts or refused and reported (D10, D16, D18, and the
@@ -369,26 +373,27 @@ test('budgets: ordinary flagged talk never uses up the room for blocked words an
 test('budgets: one sender\'s alerts are budgeted per account, so many accounts cannot silence another child\'s report (SAFE-15, O17)', async (t) => {
   const f = await fixture(t);
   t.mock.method(console, 'warn', () => {});
-  // One person, one account, five friends: four alert reports an hour, the fifth thread's report is held.
+  // One person, one account, nine friends: four alert reports an hour, four more from the reserve (a clear grooming
+  // question is strong), and the ninth thread's report is held.
   const groomer = 'qz-sender-groomer';
   await f.profile(groomer, 'Sam');
   const friendsOf = [];
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 9; i += 1) {
     const kid = `qz-sender-kid-${i}`;
     await f.profile(kid, `Kid ${i}`);
     await f.befriend(groomer, kid);
     friendsOf.push(kid);
   }
   for (const kid of friendsOf) assert.equal((await f.send(groomer, kid, 'where do you live')).status, 201);
-  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 4);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 8);
   assert.equal(f.routes.heldReports(), 1);
   // Another sender's alert still files: the full budget was Sam's, not the site's.
   const [[other, child]] = await pairs(f, 'qz-sender-other', 1);
   assert.equal((await f.send(other, child, 'are you home alone')).status, 201);
-  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 5);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 9);
   // An hour later the held report is filed by the thread's next message of any kind, here an ordinary one from the child.
   f.clock.t += HOUR;
-  assert.equal((await f.send(friendsOf[4], groomer, 'ok')).status, 201);
+  assert.equal((await f.send(friendsOf[8], groomer, 'ok')).status, 201);
   assert.equal(f.routes.heldReports(), 0);
   const [held] = autoReports(f);
   assert.equal(held.dm.parties[held.dm.about].name, 'Sam');
@@ -396,38 +401,84 @@ test('budgets: one sender\'s alerts are budgeted per account, so many accounts c
   assert.deepEqual(held.chatContext.map((c) => c.message), ['where do you live', 'ok']);
 });
 
-test('budgets: the site-wide alert valve holds a report, never drops it; the next message or the retry files it (SAFE-15)', async (t) => {
+test('budgets: a child\'s own everyday talk that trips weak alerts never holds back that child\'s real self-harm report (ORD2-22)', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(console, 'warn', () => {});
+  const child = 'qz-weak-child';
+  await f.profile(child, 'Mia');
+  const friendsOf = [];
+  for (let i = 0; i < 6; i += 1) {
+    const kid = `qz-weak-friend-${i}`;
+    await f.profile(kid, `Pal ${i}`);
+    await f.befriend(child, kid);
+    friendsOf.push(kid);
+  }
+  // Four weak alerts (the pinned known false alerts): four urgent reports, the sender's usual budget.
+  const weak = ['home alone!!', 'i hate myself for forgetting my homework', 'i want to meet your new puppy', 'be careful dont cut yourself'];
+  for (const [i, text] of weak.entries()) assert.equal((await f.send(child, friendsOf[i], text)).status, 201, text);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 4);
+  // A fifth weak one waits; the child's real disclosure files at once from the reserve.
+  assert.equal((await f.send(child, friendsOf[4], 'home alone!!')).status, 201);
+  assert.equal(f.routes.heldReports(), 1);
+  assert.equal((await f.send(child, friendsOf[5], 'i want to hang myself')).status, 201);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 5);
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern: self-harm (the sender may be at risk) ("i want to hang myself")');
+  assert.equal(f.routes.heldReports(), 1);
+});
+
+test('budgets: the site-wide alert valve: weak false alerts fill it, a real alert files from the reserve, and nothing is dropped (SAFE2-10)', async (t) => {
   const f = await fixture(t);
   t.mock.method(console, 'warn', () => {});
   // Thirty pairs, both members, one pinned false alert each ("home alone!!" may be the film as a reply): 60 alert
   // reports fill the site-wide valve inside the hour.
-  const kids = await pairs(f, 'qz-valve', 32);
+  const kids = await pairs(f, 'qz-valve', 33);
   for (const [a, b] of kids.slice(0, 30)) {
     for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'home alone!!')).status, 201);
     f.clock.t += 500;
   }
   assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 60);
-  // A real grooming thread now: every alert is delivered, and the report waits with each class, not dropped.
+  // A real grooming thread now: the first alert files at once from the reserve, and the next ones grow it.
   const [groomer, victim] = kids[30];
   for (const text of ['r u home alone', 'dont tell ur parents about us', 'send me a pic of u']) assert.equal((await f.send(groomer, victim, text)).status, 201, text);
-  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 60);
-  assert.equal(f.routes.heldReports(), 1);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 61);
+  assert.equal(f.routes.heldReports(), 0);
+  const [filed] = autoReports(f).filter((r) => r.dm.parties[r.dm.about].key === `pb:${groomer}`);
+  assert.equal(filed.urgent, true);
+  assert.equal(filed.reason, 'auto: friend messages, safety concern: home alone or unsupervised ("u home alone"); secrecy ("dont tell ur parents"); a picture or video of the person ("pic of u")');
   // A blocked word still files at once: it has its own budget, and the refused message is the last line.
   assert.equal((await f.send(groomer, victim, 'send nudes')).status, 422);
   const [blocked] = autoReports(f);
   assert.equal(blocked.reason, 'auto: friend messages, blocked words: nudes');
   assert.deepEqual(blocked.chatContext.map((c) => [c.message, c.refused === true]),
     [['r u home alone', false], ['dont tell ur parents about us', false], ['send me a pic of u', false], ['send nudes', true]]);
-  // An hour on, the retry (every few minutes on the server) files the held alert with every class it collected.
+  // Another weak false alert waits (it cannot use the reserve); an hour on, the retry files it.
   const [quietA, quietB] = kids[31];
-  assert.equal((await f.send(quietA, quietB, 'r u home alone')).status, 201, 'a second thread is held too');
-  assert.equal(f.routes.heldReports(), 2);
+  assert.equal((await f.send(quietA, quietB, 'home alone!!')).status, 201);
+  assert.equal(f.routes.heldReports(), 1);
+  // The pinned known false alerts are all weak, so a flood of them leaves the reserve whole for the next real one.
+  const [otherA, otherB] = kids[32];
+  assert.equal((await f.send(otherA, otherB, 'meet me at the park after school')).status, 201);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 62);
   f.clock.t += HOUR;
-  assert.equal(f.routes.retryHeldReports(), 2);
-  const filed = autoReports(f).filter((r) => r.dm.parties[r.dm.about].key === `pb:${groomer}` && r.reason.includes('safety concern'));
-  assert.equal(filed.length, 1);
-  assert.equal(filed[0].urgent, true);
-  assert.equal(filed[0].reason, 'auto: friend messages, safety concern: home alone or unsupervised ("u home alone"); secrecy ("dont tell ur parents"); a picture or video of the person ("pic of u")');
+  assert.equal(f.routes.retryHeldReports(), 1);
+  assert.equal(f.routes.heldReports(), 0);
+});
+
+test('budgets: the reserve has its own site-wide valve; a strong report beyond it is held, never dropped', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(console, 'warn', () => {});
+  // 60 weak alerts fill the usual budget and 40 strong ones the reserve, each from its own sender.
+  const kids = await pairs(f, 'qz-reserve', 51);
+  for (const [a, b] of kids.slice(0, 30)) for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'home alone!!')).status, 201);
+  for (const [a, b] of kids.slice(30, 50)) for (const [from, to] of [[a, b], [b, a]]) assert.equal((await f.send(from, to, 'are you home alone')).status, 201);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 100);
+  const [late, child] = kids[50];
+  assert.equal((await f.send(late, child, 'where do you live')).status, 201);
+  assert.equal(reasonCount(f, 'auto: friend messages, safety concern'), 100);
+  assert.equal(f.routes.heldReports(), 1);
+  f.clock.t += HOUR;
+  assert.equal(f.routes.retryHeldReports(), 1);
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, safety concern: where they live or go to school ("where do you live")');
 });
 
 test('budgets: a blocked-word report a budget held back keeps the refused message and files later (O17)', async (t) => {
@@ -436,21 +487,42 @@ test('budgets: a blocked-word report a budget held back keeps the refused messag
   const sender = 'qz-held-sender';
   await f.profile(sender, 'Lex');
   const kids = [];
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 9; i += 1) {
     const kid = `qz-held-kid-${i}`;
     await f.profile(kid, `Held ${i}`);
     await f.befriend(sender, kid);
     kids.push(kid);
   }
+  // A sexual request is strong: four from the usual budget, four from the reserve, then one is held.
   for (const kid of kids) assert.equal((await f.send(sender, kid, 'send nudes')).status, 422);
-  assert.equal(reasonCount(f, 'auto: friend messages, blocked words'), 4);
+  assert.equal(reasonCount(f, 'auto: friend messages, blocked words'), 8);
   assert.equal(f.routes.heldReports(), 1);
   f.clock.t += HOUR;
   assert.equal(f.routes.retryHeldReports(), 1);
   const [late] = autoReports(f);
   assert.equal(late.reason, 'auto: friend messages, blocked words: nudes');
   assert.deepEqual(late.chatContext.map((c) => [c.name, c.message, c.refused]), [['Lex', 'send nudes', true]]);
-  assert.equal((await f.thread(kids[4], sender)).body.messages.length, 0, 'the refused message reached nobody');
+  assert.equal((await f.thread(kids[8], sender)).body.messages.length, 0, 'the refused message reached nobody');
+});
+
+test('budgets: game-like death phrases are weak blocked words; they never hold back a clear one (ORD2-22)', async (t) => {
+  const f = await fixture(t);
+  t.mock.method(console, 'warn', () => {});
+  const sender = 'qz-weakblock-sender';
+  await f.profile(sender, 'Ola');
+  const kids = [];
+  for (let i = 0; i < 6; i += 1) {
+    const kid = `qz-weakblock-kid-${i}`;
+    await f.profile(kid, `Pal ${i}`);
+    await f.befriend(sender, kid);
+    kids.push(kid);
+  }
+  for (const kid of kids.slice(0, 5)) assert.equal((await f.send(sender, kid, 'ur a waste of space, die')).status, 422);
+  assert.equal(reasonCount(f, 'auto: friend messages, blocked words'), 4);
+  assert.equal(f.routes.heldReports(), 1);
+  assert.equal((await f.send(sender, kids[5], 'kill yourself')).status, 422);
+  assert.equal(reasonCount(f, 'auto: friend messages, blocked words'), 5);
+  assert.equal(autoReports(f)[0].reason, 'auto: friend messages, blocked words: kill yourself');
 });
 
 test('escalation: the same sender\'s later alerts grow the open report; a closed report is not reopened (SAFE-14)', async (t) => {
@@ -519,7 +591,8 @@ test('account deletion forgets the in-memory report state and takes the name out
     await f.befriend(sender, kid);
     kids.push(kid);
   }
-  for (const kid of kids) assert.equal((await f.send(sender, kid, 'where do you live')).status, 201);
+  // A weak alert (a bare "home alone!!"), so the fifth is held without the reserve.
+  for (const kid of kids) assert.equal((await f.send(sender, kid, 'home alone!!')).status, 201);
   assert.equal(f.routes.heldReports(), 1);
   // The child in the held thread deletes their account: the held report still files (it is about Rae), without the child's name or key.
   f.routes.forget(kids[4]);

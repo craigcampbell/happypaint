@@ -371,15 +371,19 @@ review rounds named is pinned in `test/fixtures/message-gate-corpus.mjs`.
   person, secrecy about grown-ups or the friendship, home alone and unsupervised,
   self-harm about oneself, crisis talk ("please dont kill yourself"), where they
   live or go to school, meeting in person, body and puberty questions, and death
-  phrases games use too unless the same clause is about the game. A laugh turns
-  the everyday-exaggeration ones into a soft signal.
-- **Flag** (delivered and counted): milder signals. The third in a day from one
-  sender in one thread files a non-urgent "repeated signals" report.
+  phrases games use too unless the same clause is about the game. A laugh (or a
+  skull or crying face) turns the everyday-exaggeration ones into a soft signal;
+  it never excuses secrecy about the friendship.
+- **Flag** (delivered and counted): milder signals, such as a bare "dont tell ur
+  sis". The third in a day from one sender in one thread files a non-urgent
+  "repeated signals" report, and later signals that day grow it.
 
 Each phrase rule sees several readings of the message: lower case, `normalize()`
 (leetspeak, spaced letters) and a deep reading (look-alike letters from other
-scripts, text-speak, symbols inside words, a `*` read as a vowel, stretched
-letters, a spaced-out run re-read as words).
+scripts and small capitals, a capital I inside a word read as l, text-speak,
+symbols inside words, a `*` read as a vowel, stretched letters, a spaced-out run,
+a glued or dotted phrase re-read as words, and one-letter text-speak such as
+"me n u" and "2 know").
 
 **Automatic reports** (`kind: "dm"`, `source: "auto"`) carry up to 20 lines of
 the conversation. Their reason names the matched words (blocked) or each alert
@@ -389,8 +393,14 @@ keyword triage. A later alert or blocked word from the same sender in the same
 thread the same day grows the report that is still open (up to 100 lines); a
 closed report is not reopened. New reports have an hourly budget per kind, per
 sender account and site-wide; a report the budget holds back is filed by the
-thread's next message or by the retry every five minutes. Stamps, held reports
-and refused lines live in memory only, and account deletion forgets them.
+thread's next message or by the retry every five minutes. The gate marks each
+alert and blocked word strong unless it came only from a known-ambiguous rule
+(everyday exaggeration, a bare disclosure, a death phrase games use too); a
+strong report may use a second budget (`STRONG_REPORT_RESERVE`) once its kind's
+usual one is full, so ordinary talk that trips the ambiguous rules, from many
+children or from one, never delays a clear grooming, self-harm or contact
+report. Stamps, held reports and refused lines live in memory only, and account
+deletion forgets them.
 
 **What is kept.** A refused message is never stored with the conversation or
 delivered. Its text is kept in the moderators' copy of the automatic report it
