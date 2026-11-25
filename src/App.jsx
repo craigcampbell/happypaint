@@ -948,6 +948,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // world -> CSS px in the display box: cssX = worldX * scale + tx.
   const viewRef = useRef({ scale: 1, tx: 0, ty: 0, rot: 0 });
   const viewInitRef = useRef(false);
+  // The first view exactly as startView left it. While viewRef still holds
+  // these numbers nobody has panned, zoomed or turned the page, so a layout
+  // change (the header wrapping after the handshake, the film strip arriving)
+  // re-fits the first view instead of leaving the page off-centre.
+  const startViewRef = useRef(null);
   const pointersRef = useRef(new Map()); // active pointers (gesture detection)
   const gestureRef = useRef(null); // two-finger pan/zoom state
   const panPointerRef = useRef(null); // single-pointer pan (hand tool)
@@ -2096,7 +2101,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       rot: 0,
     };
     clampView(viewRef.current);
+    startViewRef.current = { ...viewRef.current };
     syncZoomLabel();
+  };
+
+  // Is the view still the untouched first view? Exact numbers on purpose: any
+  // pan, zoom, rotation, Fit or framing changes at least one of them.
+  const isUntouchedStartView = () => {
+    const a = viewRef.current;
+    const b = startViewRef.current;
+    return !!b && a.scale === b.scale && a.tx === b.tx && a.ty === b.ty && (a.rot || 0) === (b.rot || 0);
   };
 
   // Bring one world rectangle (a Messy Bots play area) wholly into view,
@@ -2628,9 +2642,19 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (!viewInitRef.current) {
       viewInitRef.current = true;
       startView();
+    } else if (isUntouchedStartView() && !activePointerRef.current && !gestureRef.current && !panPointerRef.current) {
+      // Nobody has moved the view yet: centre the first view in the box as it
+      // is now (until the person pans or zooms).
+      startView();
     } else {
+      const untouched = isUntouchedStartView();
       clampView(viewRef.current);
       syncZoomLabel();
+      // A stroke or gesture was live: the page stays put under it, and the
+      // view still counts as untouched for the next layout change.
+      if (untouched) {
+        startViewRef.current = { ...viewRef.current };
+      }
     }
     blitToDisplay();
     // A shape drag in progress is redrawn through the view onto the resized
