@@ -1,0 +1,57 @@
+/* "Share this picture" sheet. The buttons, title row and modal shell reuse the
+   global .studio-modal and .share-invite-* rules in App.css; this file only
+   sizes the sheet, the preview and the status line. */
+.share-art-sheet {
+  width: min(460px, 100%);
+  gap: 14px;
+  border-radius: 18px;
+}
+.share-art-sheet h2 { margin: 0; font-size: 1.3rem; }
+.share-art-preview {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+  border-radius: 14px;
+  background: #f4efe2;
+  overflow: hidden;
+}
+.share-art-preview img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 38dvh;
+  object-fit: contain;
+}
+.share-art-preview-empty {
+  margin: 0;
+  padding: 18px;
+  color: #4a4f57;
+  font-weight: 700;
+  font-size: 0.95rem;
+  text-align: center;
+}
+.share-art-footer-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.share-art-footer-toggle input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+.share-art-status {
+  min-height: 1.4em;
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+  text-align: center;
+  color: #23402b;
+}
+.share-art-status:empty { min-height: 0; }
