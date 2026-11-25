@@ -699,6 +699,9 @@ export function registerMessages(app, { store, friends, configured, enabled, han
     // Held automatic reports, for threads that go quiet after one was held back.
     setInterval(() => { try { reports.retry(); } catch { /* next time */ } }, HELD_REPORT_RETRY_MS).unref?.();
   }
+  // Compile the gate's patterns once at boot (about a quarter of a second), so the first message after a restart
+  // does not wait for it.
+  if (configured && enabled) setTimeout(() => { try { gateMessage('warm up', { maskMessage }); } catch { /* the first send compiles them */ } }, 0).unref?.();
   // `retryHeldReports` runs the retry now (tests), `heldReports` counts them, `forget` is part of account deletion.
   return { sweep, retryHeldReports: () => reports.retry(), heldReports: () => reports.held(), forget: (profileId) => reports.forget(profileId) };
 }
