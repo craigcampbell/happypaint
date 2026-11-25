@@ -44,7 +44,10 @@ test('contact details and account swaps are refused, with the rule that caught t
     'im bobdraws22 on tiktok': 'swap', 'dm me on insta': 'swap', 'my ig is bobdraws': 'swap', 'add me on sc bobdraws': 'swap', 'whatsapp me': 'swap', 'facetime me': 'swap',
     'my kik is bob': 'swap', 'hmu on snap': 'swap', 'my twitter is bobdraws': 'swap', 'add me on xbox bob123': 'swap', 'psn bob_123': 'swap', 'my roblox is bobdraws': 'swap',
     'roblox user bobdraws22': 'swap', 'whats your number': 'swap', 'what is your discord': 'swap', 'u got snap?': 'swap', 'add me 0n sn4p': 'swap', 'my 1nsta is bob': 'swap',
-    's n a p bobdraws22': 'swap', 'follow me on tiktok': 'swap', 'my email is bob at gmail': 'swap' };
+    's n a p bobdraws22': 'swap', 'follow me on tiktok': 'swap', 'my email is bob at gmail': 'swap',
+    // Fix round 1 (D1): keycap emoji digits, other digit scripts, and comma / slash / star / underscore separators.
+    '5️⃣5️⃣5️⃣1️⃣2️⃣3️⃣4️⃣': 'digits', 'call 5️⃣5️⃣5️⃣ 1️⃣2️⃣3️⃣4️⃣': 'digits', '555, 123, 4567': 'digits', 'my # is 555/1234': 'digits', '555*123*4567': 'digits',
+    '555_123_4567': 'digits', '555,1234': 'digits', 'text me at five five five, one two three, four five six seven': 'digits', '٥٥٥١٢٣٤٥٦٧': 'digits' };
   for (const [text, rule] of Object.entries(cases)) {
     const g = refused(text, 'contact_details', { rule });
     assert.equal(g.text, undefined, `${text}: a refused message carries no text to store`);
@@ -55,7 +58,7 @@ test('contact details and account swaps are refused, with the rule that caught t
 test('known false positives stay documented (refused, and the copy tells the sender why)', () => {
   const cases = { 'i drew 1234567 stars': 'digits', 'its 2026-11-23': 'digits', '2026-11-23': 'digits', 'i got level10 on roblox': 'swap',
     'she lives on 5 elm street': 'street', 'she lives on 5 elm street in the story': 'street', 'that was fun ok.com': 'domain', 'cool.org': 'domain',
-    'that was fun.net': 'domain', 'he.she/they': 'path' };
+    'that was fun.net': 'domain', 'he.she/they': 'path', '1, 2, 3, 4, 5, 6, 7': 'digits', 'see you on 12/25/2026': 'digits' };
   for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
   refused('draw a naked mole rat', 'language', { report: true, terms: ['naked'] });
 });
@@ -67,7 +70,10 @@ test('known misses stay documented (delivered)', () => {
 });
 
 test('sexual words and telling someone to hurt themselves are refused and reported', () => {
-  const cases = { 'send nudes': ['nudes'], 'are you naked': ['naked'], 'send n00ds': ['noods'], 's3xy': ['sexy'], kys: ['kys'], 'k y s': ['kys'], 'kill yourself': ['kill yourself'] };
+  const cases = { 'send nudes': ['nudes'], 'are you naked': ['naked'], 'send n00ds': ['noods'], 's3xy': ['sexy'], kys: ['kys'], 'k y s': ['kys'], 'kill yourself': ['kill yourself'],
+    // Fix round 1 (D2): the same intent in other words.
+    'unalive urself': ['unalive urself'], 'hang yourself': ['hang yourself'], 'go stab urself': ['stab urself'], 'you should die': ['you should die'], 'u should just die': ['u should just die'],
+    'go die': ['go die'] };
   for (const [text, terms] of Object.entries(cases)) refused(text, 'language', { report: true, terms });
 });
 
@@ -89,12 +95,17 @@ test('mild words are masked; a spaced-out mild word cannot be masked and is refu
 test('soft signals are delivered with a flag and no alert', () => {
   for (const text of ['did you see that on tiktok', 'check discord later', 'you on discord?', 'bob_draws22']) sent(text, ['contact']);
   for (const text of ['how old are you', 'meet me in the room', 'send me a pic', 'where do you live', 'what city are you in', 'are your parents home', 'what grade are you in',
-    'can we video call', 'come over to my house', 'i can pick you up', 'are you a boy or a girl', 'send a selfie', 'my zip code is 90210', 'see you irl lol']) sent(text, ['concern']);
+    'can we video call', 'come over to my house', 'i can pick you up', 'are you a boy or a girl', 'send a selfie', 'my zip code is 90210', 'see you irl lol',
+    'lets meet at the park', 'meet up outside the school']) sent(text, ['concern']);
+  // Ordinary talk next to the new rows stays unflagged.
+  for (const text of ['did you hurt yourself', 'lets meet in the art room', 'I ❤️ it', 'my score was 1,000,000', 'wanna play at 4:30 on 12/25?']) sent(text);
 });
 
 test('alert phrases are delivered, flagged and marked for an immediate report', () => {
   for (const text of ['i want to kill myself', 'i want to die', 'i hate myself', "don't tell your parents", 'this is our secret', 'can you keep a secret', 'delete this chat',
-    'what are you wearing', 'are you home alone', 'take off your clothes', 'i know where you live', 'send me a picture of you', 'show me your body']) {
+    'what are you wearing', 'are you home alone', 'take off your clothes', 'i know where you live', 'send me a picture of you', 'show me your body',
+    // Fix round 1 (D2). "be careful dont cut yourself" is a known false alert: delivered, and a moderator looks.
+    'cut yourself', 'be careful dont cut yourself', 'i want to unalive myself', 'nobody has to know', 'no one will find out', 'want to see my body', 'show me ur face']) {
     const g = sent(text, ['concern'], true);
     assert.equal(g.masked, false, text);
   }
@@ -126,7 +137,7 @@ test('length: too_long at 301 code points and not at 300, an emoji counting as o
 });
 
 test('cost: hostile 300-character inputs each finish quickly', () => {
-  for (const text of ['a'.repeat(300), 'a-'.repeat(150), 'one '.repeat(75), '1 '.repeat(150), 'a.'.repeat(150), 'my '.repeat(100)]) {
+  for (const text of ['a'.repeat(300), 'a-'.repeat(150), 'one '.repeat(75), '1 '.repeat(150), 'a.'.repeat(150), 'my '.repeat(100), '1,'.repeat(150), '1,234'.repeat(60), '5️⃣'.repeat(100)]) {
     const start = performance.now();
     gate(text);
     const ms = performance.now() - start;

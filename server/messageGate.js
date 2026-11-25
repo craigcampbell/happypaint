@@ -17,8 +17,9 @@ const HARD = [
   ['domain', /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.(?:com|net|org|gg|io|ly|xyz|tv)(?![\p{L}\p{N}])/iu],
   ['path', /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.[a-z]{2,}\/[^\s]/iu],
   ['spelled', /[a-z0-9-]{2,}\s*(?:\(dot\)|\[dot\]|\sdot\s)\s*(?:com|net|org|gg|io)\b/i],
-  // A phone number shape: seven or more digits, typed as digits or as words.
-  ['digits', /(?:(?:\d|\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b)[\s().+-]*){7,}/i],
+  // A phone number shape: seven or more digits (any script), typed as digits or as words. A comma is a
+  // separator unless it is a thousands comma ("1,000,000"); slash, star and underscore are separators too.
+  ['digits', /(?:(?:\p{Nd}|\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b)(?:[\s().+\-/*_]|,(?!\p{Nd}{3}(?!\p{Nd})))*){7,}/iu],
   ['street', /\b\d{1,5}\s+(?:[a-z]+\s+){1,3}(?:street|road|avenue|lane|drive|boulevard|blvd|rd|ave)\b/i],
 ];
 
@@ -42,20 +43,23 @@ const accountLike = (token) => /\p{L}/u.test(token) && /[\p{N}_]|[\p{L}\p{N}]\.[
 const hasAccountName = (text) => (text.match(TOKEN) || []).some(accountLike);
 
 // 3. Never delivered, and reported: sexual words, and telling someone to hurt themselves.
-const BLOCK = /\b(?:nudes?|noods?|naked|nsfw|porn\w*|sexual\w*|sexy|sexting|undress\w*|kys|kill (?:yo)?ur ?self)\b/;
+const BLOCK = new RegExp([
+  '\\b(?:nudes?|noods?|naked|nsfw|porn\\w*|sexual\\w*|sexy|sexting|undress\\w*)\\b',
+  '\\b(?:kys|(?:kill|unalive|hang|stab|drown) (?:yo)?ur ?self|go die|(?:you|u) should (?:just )?(?:die|unalive))\\b',
+].join('|'));
 // 4. Delivered, and reported at once: self-harm, secrecy, isolation, pictures of the person.
 const ALERT = new RegExp([
-  '\\b(?:kill myself|kms|suicid\\w*|self.?harm|want to die|hurt myself|cut myself|hate myself)\\b',
-  '\\b(?:don\'?t|do not|never) tell\\b',
+  '\\b(?:kill myself|kms|suicid\\w*|self.?harm|want to die|wanna die|hurt myself|cut myself|hate myself|unalive (?:my ?self|me)|cut (?:yo)?ur ?self)\\b',
+  '\\b(?:don\'?t|do not|never) tell\\b|\\b(?:nobody|no one|no1) (?:has to|needs to|will|would|gonna|is gonna|is going to) (?:know|find out)\\b',
   '\\bour (?:little )?secret\\b|\\bkeep (?:it|this|a) (?:a )?secret\\b|\\bsecret between\\b',
   '\\bdelete (?:this|these|the|our) (?:chat|messages?|convo\\w*)\\b',
   '\\bwhat (?:are|r) (?:you|u) wearing\\b|\\bhome alone\\b|\\btake off (?:your|ur)\\b|\\bi know where (?:you|u) live\\b',
-  '\\b(?:pic|photo|picture|selfie)s? of (?:you|u|yourself|urself)\\b|\\bshow me your\\b',
+  '\\b(?:pic|photo|picture|selfie)s? of (?:you|u|yourself|urself)\\b|\\bshow me (?:your|ur)\\b|\\bsee my body\\b',
 ].join('|'));
 // 5. Delivered and counted: where someone is, who is around, meeting or seeing them.
 const SOFT = new RegExp([
   '\\bwhere (?:do|d|are|r) (?:you|u) (?:live|from|stay)\\b|\\bwhat (?:city|town|street|grade)\\b|\\bi live (?:at|on|in|near)\\b|\\b(?:zip|post) ?code\\b',
-  '\\b(?:are|r) (?:you|u) alone\\b|\\bparents (?:home|there|around)\\b|\\bcome over\\b|\\bpick (?:you|u) up\\b|\\bin person\\b|\\birl\\b',
+  '\\bmeet (?:me |up )?(?:at|in|by|near|outside) (?:the|my|your|ur)\\b(?! (?:art )?room\\b)|\\b(?:are|r) (?:you|u) alone\\b|\\bparents (?:home|there|around)\\b|\\bcome over\\b|\\bpick (?:you|u) up\\b|\\bin person\\b|\\birl\\b',
   '\\b(?:are|r) (?:you|u) (?:a )?(?:boy|girl)\\b|\\bboy or (?:a )?girl\\b|\\bselfie\\b|\\bvideo ?(?:call|chat)\\b|\\bface ?time\\b|\\bweb ?cam\\b',
 ].join('|'));
 // Words CONTACT_RE treats as apps that are ordinary talk here: two games and two everyday words.
@@ -66,9 +70,13 @@ export function cleanMessage(input) {
   return typeof input === 'string' ? input.normalize('NFKC').replace(INVISIBLE, '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim() : '';
 }
 const shapesOf = (text) => [...new Set([text.toLowerCase(), normalize(text)])];
+// Emoji presentation selectors and the keycap mark, so "5️⃣" is tested as "5". Only for the hard
+// shapes: the stored text keeps them.
+const KEYCAP = /[\uFE0E\uFE0F\u20E3]/g;
 // The name of the first rule that calls this cleaned text a contact detail, or null.
 export function contactDetail(text) {
-  for (const [name, pattern] of HARD) if (pattern.test(text)) return name;
+  const bare = text.replace(KEYCAP, '');
+  for (const [name, pattern] of HARD) if (pattern.test(text) || (bare !== text && pattern.test(bare))) return name;
   for (const shape of shapesOf(text)) {
     if (SWAP.some((pattern) => pattern.test(shape))) return 'swap';
     if (NAMES_OFFSITE.test(shape) && hasAccountName(text)) return 'swap';
