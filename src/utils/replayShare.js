@@ -22,9 +22,12 @@
 //   - Everything honors an AbortSignal (encode cancellation).
 
 import { encodeAnimationVideo } from "./videoExport.js";
+import { drawDocImage } from "./docFit.js";
 
+// 8:5 like the document (and the replay snapshots). A frame of another shape
+// letterboxes the picture instead of stretching it (paintExportFrame).
 export const REPLAY_SHARE_WIDTH = 480;
-export const REPLAY_SHARE_HEIGHT = 360;
+export const REPLAY_SHARE_HEIGHT = 300;
 
 // Per-frame pacing, mirroring the GIF timelapse: ~10fps with a lingering
 // final frame so the finished art is what a viewer (or a first/last-frame
@@ -91,7 +94,7 @@ export function paintExportFrame(
   if (!themed) {
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, width, height);
-    if (image) context.drawImage(image, 0, 0, width, height);
+    drawDocImage(context, image, width, height);
     return;
   }
   const s = width / REPLAY_SHARE_WIDTH; // border metrics scale with the export size
@@ -107,7 +110,9 @@ export function paintExportFrame(
     const artY = edge + 6 * s;
     const artW = width - artX * 2;
     const artH = height - artY - edge - caption - 4 * s;
-    context.drawImage(image, artX, artY, artW, artH);
+    // The art box is wider than 8:5 (the caption band takes height), so the
+    // picture sits centred on the paper at its true shape.
+    drawDocImage(context, image, artW, artH, artX, artY);
   }
   // Caption band: event label + the day's prompt, in ink on the paper band.
   const label = eventLabel || "Inktober";

@@ -294,11 +294,13 @@ button:disabled {
   text-align: left;
 }
 
+/* Every picture here shows the 8:5 document: an 8:5 box at its true shape.
+   `fill` also un-stretches a thumbnail saved at the old 4:3 size. */
 .gallery-item img {
   width: 100%;
   min-height: 0;
-  aspect-ratio: 4 / 3;
-  object-fit: cover;
+  aspect-ratio: 8 / 5;
+  object-fit: fill;
   border-radius: 6px;
   background: #f6f1e7;
 }
@@ -956,11 +958,13 @@ button:disabled {
 .ps-asset {
   width: auto;
   height: auto;
-  grid-template-rows: 96px auto auto;
+  grid-template-rows: auto auto auto;
 }
 
-.ps-asset img {
-  height: 96px;
+.ps-asset img,
+.ps-asset .frame-empty {
+  height: auto;
+  aspect-ratio: 8 / 5;
 }
 
 .ps-palette-swatches {
@@ -4028,10 +4032,12 @@ button:disabled {
   border-radius: 12px;
   text-align: left;
 }
+/* Quick-save previews are pictures of the 8:5 document; `fill` also
+   un-stretches the ones saved at the old 400x300 size. */
 .myart-quick-item img {
   width: 100%;
-  aspect-ratio: 4 / 3;
-  object-fit: cover;
+  aspect-ratio: 8 / 5;
+  object-fit: fill;
   border-radius: 8px;
   background: #f6f1e7;
 }

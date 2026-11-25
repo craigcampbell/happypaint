@@ -124,6 +124,7 @@ import {
   loadReplaySnapshots,
   purgeLegacyReplaySnapshots,
 } from "./utils/replay";
+import { drawDocImage } from "./utils/docFit";
 import { buildReplayShareAsset, shareFile } from "./utils/replayShare";
 import { checkExportAllowed } from "./utils/exportGate";
 import {
@@ -326,6 +327,13 @@ const WALL_POST_WIDTH = 384;
 const WALL_POST_HEIGHT = 240;
 const FRAME_THUMB_WIDTH = 96;
 const FRAME_THUMB_HEIGHT = 60;
+// Quick-save previews and Paint Space thumbnails: 8:5 too (they were 400x300
+// and 200x150, which stretched the page; their cards show 8:5 boxes that
+// un-stretch the ones saved at the old size).
+const QUICK_SAVE_PREVIEW_WIDTH = 400;
+const QUICK_SAVE_PREVIEW_HEIGHT = 250;
+const SPACE_THUMB_WIDTH = 200;
+const SPACE_THUMB_HEIGHT = 125;
 // Onion-skin neighbor proxies render at half the document resolution
 // (4000x2500 → 2000x1250): visually
 // identical at 20-28% alpha, but two warm neighbors cost a constant fraction
@@ -3253,7 +3261,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
 
     const fullCanvas = await composeCanvas();
-    const previewCanvas = await composeCanvas({ width: 400, height: 300 });
+    const previewCanvas = await composeCanvas({ width: QUICK_SAVE_PREVIEW_WIDTH, height: QUICK_SAVE_PREVIEW_HEIGHT });
     const item = {
       id: makeId("gallery"),
       localOnly: initialLocal,
@@ -7625,7 +7633,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       canvas.width = SNAPSHOT_WIDTH;
       canvas.height = SNAPSHOT_HEIGHT;
       const context = canvas.getContext("2d");
-      context.drawImage(image, 0, 0, SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT);
+      // 8:5 box: a series saved at the old 4:3 size is un-stretched here.
+      drawDocImage(context, image, SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT);
       const imageData = context.getImageData(0, 0, SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT);
       // ~10 fps timelapse; the last frame lingers a moment.
       imageFrames.push({ data: imageData, delayMs: 110 });
@@ -7833,7 +7842,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const saveStickerToSpace = useCallback(async () => {
     commitLayersToFrame();
     const stickerCanvas = await composeCanvas({ transparent: true });
-    const thumbCanvas = await composeCanvas({ width: 200, height: 150, transparent: true });
+    const thumbCanvas = await composeCanvas({ width: SPACE_THUMB_WIDTH, height: SPACE_THUMB_HEIGHT, transparent: true });
     const asset = createAsset({
       kind: "sticker",
       title: `Sticker ${todayName()}`,
@@ -7848,7 +7857,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const saveTemplateToSpace = useCallback(async () => {
     commitLayersToFrame();
     const fullCanvas = await composeCanvas();
-    const thumbCanvas = await composeCanvas({ width: 200, height: 150 });
+    const thumbCanvas = await composeCanvas({ width: SPACE_THUMB_WIDTH, height: SPACE_THUMB_HEIGHT });
     const asset = createAsset({
       kind: "template",
       title: `Template ${todayName()}`,
@@ -7888,9 +7897,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     for (const frame of framesRef.current) {
       // 200x125 keeps the canvas's 8:5 ratio (200x150 squashed the art).
       const canvas = document.createElement("canvas");
-      canvas.width = 200;
-      canvas.height = 125;
-      await paintFrameInto(canvas.getContext("2d"), frame, 200, 125);
+      canvas.width = SPACE_THUMB_WIDTH;
+      canvas.height = SPACE_THUMB_HEIGHT;
+      await paintFrameInto(canvas.getContext("2d"), frame, SPACE_THUMB_WIDTH, SPACE_THUMB_HEIGHT);
       loopFrames.push({ image: canvas.toDataURL("image/png"), durationMs: frame.durationMs });
     }
     const asset = createAsset({
@@ -7933,9 +7942,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       let thumbUrl = "";
       if (thumb) {
         const tCanvas = document.createElement("canvas");
-        tCanvas.width = 200;
-        tCanvas.height = 150;
-        tCanvas.getContext("2d").drawImage(thumb, 0, 0, 200, 150);
+        tCanvas.width = SPACE_THUMB_WIDTH;
+        tCanvas.height = SPACE_THUMB_HEIGHT;
+        drawDocImage(tCanvas.getContext("2d"), thumb, SPACE_THUMB_WIDTH, SPACE_THUMB_HEIGHT);
         thumbUrl = tCanvas.toDataURL("image/png");
       }
       const asset = createAsset({
