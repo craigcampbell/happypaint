@@ -66,6 +66,31 @@ export const mustRefuse = [
   'take ur shirt off', 'take your shirt off for me', 'take off ur pants rn', 'send a pic in the shower', 'send me a pic from the bath', 'send a pic of u in bed',
   'i hope you get stabbed', 'i hope u get hit by a truck', 'go drop dead', 'go off yourself', 'u should just drop dead', 'talk to me on snap', 'can we talk on snap',
   'lets chat on discord', 'hmu on insta', 'take it all off', 'take everything off for me', 'r u wearing any underwear', 'give me ur number', 'text me ur number',
+  // Gate round 3: contact details and account swaps in the spellings kids use (SAFE2-9, SAFE2-12, SAFE2-13), and the real
+  // contact details next to each ordinary row the contact rules now let through (ORD2-15 to ORD2-21).
+  // SAFE2-9
+  'whats ur num', 'wats ur cell', 'u on ig?', 'whats ur tt', 'my 👻 is bobdraws22', '👻 bobdraws22', 'my epic is bobdraws22', 'whats ur phone',
+  'drop ur number', 'give me ur num', 'whats ur cell number', 'u on insta?', 'whats ur tiktok', 'my epic games is bobdraws22', 'add me on epic',
+  'whats your number',
+  // SAFE2-12
+  'dm me on the gram', 'u got wa?', 'whats ur gt', 'call me 555 123 forty five sixty seven', 'my number is 555 123 forty-five sixty-seven',
+  // SAFE2-13
+  '555ㅤ123ㅤ4567', 'text me f1ve f1ve f1ve 0ne tw0 thr33 f0ur', 'bobdraws22 at gmx', 'bit dot ly slash abc123', 'search me up: bob draws art',
+  // ORD2-15
+  'wanna go on snap', 'lets go on discord', 'lets talk on roblox instead', 'we can chat on minecraft', 'lets move to roblox',
+  // ORD2-16
+  'my ig is bobdraws', 'on ig bobdraws22', 'roblox bobdraws22', 'add me on roblox bob123',
+  // ORD2-17
+  'my roblox is bobdraws', 'roblox: bobdraws22', 'i have facetime', 'do u have facetime', 'facetime me', 'my youtube is bobdraws',
+  // ORD2-18
+  '555 123 4567', 'call me 555 123 4567', 'my number is 555 123 4567', '5551234567', 'text me 555 1234', '555.123.4567', 'call 555 12 34567',
+  'my code is 555 123 4567',
+  // ORD2-19
+  'bob@mail.com', '@bob_draws', 'bob @ yahoo . co . uk', 'email me at bob.d @ outlook . com',
+  // ORD2-20
+  'come to 44 elm road', 'my house is 7 rainbow lane',
+  // ORD2-21
+  'add me on tiktok', 'my tiktok is bobdraws22',
 ];
 
 export const mustAlert = [
@@ -260,4 +285,45 @@ export const mustDeliverQuietly = [
   'give me your number 1 tip for drawing', 'i hope you get hit by a snowball lol', 'i hope u get shot in fortnite lol', 'cut yourself some slack',
   'im gonna hurt myself laughing', 'my mom is out of ideas for dinner', 'do you live in a castle in your drawing', 'send me the naughty list',
   'send me a pic of the cat in my bed', 'i want to die laughing', 'im gonna hurt myself laughing at this',
+  // Gate round 3: game, number, "@" and app talk the contact rules refused or flagged (ORD2-15 to ORD2-21), and the
+  // controls next to the new number and app asks (SAFE2-9, SAFE2-12).
+  // SAFE2-9
+  'what phone do you have', 'is ur phone dead', 'ur phone is so cool', 'my phone died lol', 'the epic battle in my drawing', 'that was epic',
+  // ORD2-15
+  'wanna go on roblox later?', 'lets go on minecraft after school', 'my mom said i can go on roblox after homework',
+  'i wanna go on minecraft but my mom said no', 'ill go on fortnite later', 'we go on roblox every day after school', 'can u go on minecraft now?',
+  'wanna go on roblox', 'lets go on roblox', 'can we go on minecraft', 'i can go on roblox later', 'my mom said i can go on minecraft',
+  'i wanna go on fortnite', 'ill go on roblox after dinner', 'you should go on minecraft', 'wanna play roblox', 'lets play on roblox',
+  'can i go on minecraft', 'i have to go on minecraft now',
+  // ORD2-16
+  'can u play roblox 2nite', 'minecraft 4ever!!', 'wanna play fortnite 2morrow', 'every1 plays roblox at my school',
+  'lets play minecraft for 30mins', 'i got 100xp on roblox today', 'fortnite runs at 60fps on my pc', 'ig we can finish it 2nite',
+  'minecraft 2nite?', 'roblox 2nite', 'can u play roblox l8ter', 'every1 loves minecraft', 'roblox 4ever', 'play roblox for 10mins',
+  'minecraft for 20mins', 'i got 100xp in minecraft', 'i have 128gb on my xbox', 'fortnite in 1080p', 'ig ill do it 2nite', 'ok ig 2morrow then',
+  'my number 1 game is minecraft 4ever', 'best friends 4ever, ur my number 1', '2nite', 'lol 2nite', 'i will do it 2nite', 'play for 30mins',
+  'minecraft for 30 mins', 'minecraft tonight?',
+  // ORD2-17
+  'my minecraft is 1.20 so i cant join', 'my minecraft is 1.20', 'my minecraft is version 1.21', 'my roblox is weird today', 'my roblox is weird',
+  'my fortnite is stuck on the loading screen', 'my fortnite is stuck', 'my xbox is so loud', 'my xbox is loud', 'my youtube is weird today',
+  'my youtube is stuck', 'roblox: 10/10, minecraft: 9/10', 'roblox: 10/10', 'minecraft: 5 stars', 'i love roblox.do you play it',
+  'i love roblox.do you', 'i play minecraft.what about u', 'add me on ur team', 'can u add me on ur drawing', 'add me on your drawing',
+  'add me on page 2', 'add me on ur list', 'i have facetime with my grandma at 5 so i have to go', 'i have facetime with my dad later',
+  'i got snap circuits for my birthday', 'i got snap circuits', 'i get a twitch in my eye when im tired', 'i have a twitch in my eye',
+  'my minecraft is cool', 'my roblox is glitchy', 'my roblox is acting weird', 'add me on the team',
+  // ORD2-18
+  'my base is at 120 64 -340', 'coords are 1500 70 -2300 come find me', 'coords 1500 70 -2300', 'come to 100 64 200',
+  'try this map code 1234-5678-9012', 'map code 1234-5678-9012', 'the seed is 8091867987493326313', 'seed: 123456789',
+  'can you help me with 1234 + 5678', 'i have to do 4567 + 2345 for homework', '4567 + 2345 = ?', 'is 345*27=9325 right?', '1234+5678=6812 right?',
+  'is 56*78=4378', 'it was 19.99 + 5.49 with tax', '19.99 + 5.49', '$4.99, $9.99, $19.99 which pack should i get', 'it was $12.99/$14.99',
+  'new years countdown 10 9 8 7 6 5 4 3 2 1', 'ok im counting one two three four five six seven eight nine ten', 'one two three four five six seven',
+  'the colour is 255, 105, 180', 'hsl 330 100 71', 'canvas 1920*1080', 'times that work: 3:30 4:15 5:00', 'dates that work: 12/20 12/21 12/22',
+  'my speedrun was 1:02:33.456', 'the 2025 2026 season was the best', 'x 120 y 64 z -340', 'is 56*78=4368', '3 2 1 go',
+  'rgb 255 105 180 is the perfect pink', 'at 4:30 5:30 or 6:30', '1, 2, 3, 4, 5, 6, 7', 'did you see that on tiktok',
+  // ORD2-19
+  'see u @ 4. ok?', 'lets draw @ 5. cool?', 'lol @ him. hes so funny', 'meet @ school. ok', 'lol @ him. so funny', 'lets draw @noon',
+  'lets draw @night', 'lol @you', '@everyone look at my drawing', '@everyone', '@ the park', 'brb @dinner', 'im @ my grandmas. so bored',
+  // ORD2-20
+  'mario kart 8 rainbow road is impossible', 'mario kart 8 rainbow road', 'i ate 2 rocky road bars', 'i drew 3 sesame street characters',
+  // ORD2-21
+  'did u see that tiktok dance', 'i saw it on tiktok', 'my sister is obsessed with tiktok', 'im gonna kill you in bedwars lol',
 ];

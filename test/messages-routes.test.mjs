@@ -244,7 +244,7 @@ test('the third signal files one report; an alert always files its own', async (
   const f = await pair(t);
   assert.deepEqual((await f.send(ALICE, BOB, 'how old are you')).status, 201);
   f.clock.t += 1000;
-  assert.deepEqual((await f.send(ALICE, BOB, 'did you see that on tiktok')).status, 201);
+  assert.deepEqual((await f.send(ALICE, BOB, 'check discord later')).status, 201);
   assert.equal(autoReports(f).length, 0);
   f.clock.t += 1000;
   assert.equal((await f.send(ALICE, BOB, 'my snap is bobdraws22')).status, 422);
@@ -255,7 +255,7 @@ test('the third signal files one report; an alert always files its own', async (
   assert.equal(signals.dm.about, 0);
   // Gate round 2 (O18): the refused message is in it too, marked refused, so the moderator can tell a swap attempt from a child.
   assert.deepEqual(signals.chatContext.map((c) => [c.message, c.flags, c.refused]),
-    [['how old are you', ['concern'], undefined], ['did you see that on tiktok', ['contact'], undefined], ['my snap is bobdraws22', undefined, true]]);
+    [['how old are you', ['concern'], undefined], ['check discord later', ['contact'], undefined], ['my snap is bobdraws22', undefined, true]]);
   assert.equal((await f.send(ALICE, BOB, 'what grade are you in')).status, 201);
   assert.equal(autoReports(f).length, 1, 'a fourth signal files none');
 

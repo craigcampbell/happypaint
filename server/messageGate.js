@@ -30,6 +30,9 @@ export const MESSAGE_MAX = 300;
 const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g; // removed
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001F\u007F-\u009F]/g; // each becomes a space
+// Letters that print as a blank (the Hangul fillers, and the blank braille cell): each becomes a space, so
+// "555\u3164123\u31644567" is the phone number it looks like.
+const BLANK_LETTER = /[\u115F\u1160\u3164\uFFA0\u2800]/g;
 
 // ---------------------------------------------------------------------------------------------------------
 // Readings
@@ -39,6 +42,9 @@ const CONFUSABLE = {
   а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', ь: 'b',
   ѕ: 's', і: 'i', ї: 'i', ј: 'j', һ: 'h', ԁ: 'd', ԛ: 'q', ԝ: 'w', ӏ: 'l', ɡ: 'g',
   α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
+  // Small capitals, which NFKC leaves alone ("sᴇɴᴅ ɴᴜᴅᴇs").
+  ᴀ: 'a', ʙ: 'b', ᴄ: 'c', ᴅ: 'd', ᴇ: 'e', ꜰ: 'f', ɢ: 'g', ʜ: 'h', ɪ: 'i', ᴊ: 'j', ᴋ: 'k', ʟ: 'l', ᴍ: 'm', ɴ: 'n', ᴏ: 'o', ᴘ: 'p', ǫ: 'q', ʀ: 'r',
+  ꜱ: 's', ᴛ: 't', ᴜ: 'u', ᴠ: 'v', ᴡ: 'w', ʏ: 'y', ᴢ: 'z',
 };
 const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLE).join('')}]`, 'gu');
 // Words spelled with a number for a sound. Read as the word, so "c u m8" is not a run of single letters and
@@ -49,8 +55,16 @@ const TEXT_SPEAK = new Map(Object.entries({
   '2day': 'today', '2moro': 'tomorrow', '2morrow': 'tomorrow', '2mrw': 'tomorrow', '2mro': 'tomorrow', b4: 'before', h8: 'hate',
   sk8: 'skate', sk8ing: 'skating', str8: 'straight', any1: 'anyone', some1: 'someone', every1: 'everyone', no1: 'no one',
   ne1: 'anyone', '4ever': 'forever', '4eva': 'forever', d8: 'date', h8r: 'hater', '2gether': 'together',
+  // Spellings kids use for the words the phrase rules are written with.
+  kno: 'know', knw: 'know', liv: 'live', lve: 'live', wer: 'where', wher: 'where', tel: 'tell', dun: 'dont', wat: 'what', wut: 'what', wot: 'what',
+  tmrw: 'tomorrow', tmr: 'tomorrow', tmrrw: 'tomorrow', tn: 'tonight', abt: 'about', ppl: 'people', skool: 'school', adress: 'address', addres: 'address',
+  adres: 'address', adresss: 'address', urslf: 'urself', yourslf: 'yourself', yoslf: 'yoself', wearin: 'wearing', foto: 'photo', fotos: 'photos',
+  whatcha: 'what are you', wotcha: 'what are you', watcha: 'what are you', wyd: 'what are you doing', wbu: 'what about you', bc: 'because', cuz: 'because',
 }));
 const speak = (text) => text.replace(/[\p{L}\p{N}]+/gu, (token) => TEXT_SPEAK.get(token.toLowerCase()) ?? token);
+// One-character text-speak, read only in an extra reading: "no1 needs 2 know", "u should b dead", "me n u", "u & me".
+const SHORT_SPEAK = { 2: 'to', 4: 'for', b: 'be', n: 'and', w: 'with', '&': 'and', '+': 'and' };
+const SHORT_SPEAK_RE = /(?<![\p{L}\p{N}])[24bnw&+](?![\p{L}\p{N}])/gu;
 // The words a spaced-out run may be re-read as. A run that cannot be read as these words is joined as one.
 const VOCAB = new Set(`a i u r y k c n o
   about abt address addy after again alone already alive am an and any anyone anything are around as at away
@@ -61,10 +75,15 @@ const VOCAB = new Set(`a i u r y k c n o
   nude nudes of off ok on one or our out own parents penis pic pics photo photos please pls porn privates read real rn room
   say school secret see self selfie send sex sext sexy shoot show slit so some stab strip suck suicide take talk teacher tell
   text that the them there this to tonight touch under up ur urself us virgin wanna want was we wearing what whats where who
-  why wish with yes you your yourself yourselves yoself`.split(/\s+/).filter(Boolean));
+  why wish with yes you your yourself yourselves yoself
+  alive anyone between dad delete find go have hide house kill know live location me mom never no one our parents photo pic pics
+  promise school secret selfie send snap swear tell tits u ur urs urself wanna you yours yourself`.split(/\s+/).filter(Boolean));
 const VOCAB_LONGEST = Math.max(...[...VOCAB].map((word) => word.length));
+// Glued words ("sendnudes", "donttellurparents") are re-read with the same vocabulary, without the one-letter words
+// that only make sense spaced out ("c u", "o k"), so an ordinary long word does not fall apart into letters.
+const GLUE_VOCAB = new Set([...VOCAB].filter((word) => word.length > 1 || 'aiurn'.includes(word)));
 // Fewest words that spell the run exactly, or null.
-function segment(run) {
+function segment(run, vocab = VOCAB) {
   const n = run.length;
   const best = new Array(n + 1).fill(Infinity);
   const from = new Array(n + 1).fill(-1);
@@ -72,7 +91,7 @@ function segment(run) {
   for (let i = 0; i < n; i += 1) {
     if (best[i] === Infinity) continue;
     for (let len = 1; len <= VOCAB_LONGEST && i + len <= n; len += 1) {
-      if (VOCAB.has(run.slice(i, i + len)) && best[i] + 1 < best[i + len]) { best[i + len] = best[i] + 1; from[i + len] = i; }
+      if (vocab.has(run.slice(i, i + len)) && best[i] + 1 < best[i + len]) { best[i + len] = best[i] + 1; from[i + len] = i; }
     }
   }
   if (best[n] === Infinity) return null;
@@ -81,25 +100,39 @@ function segment(run) {
   return words.join(' ');
 }
 const SPACED_RUN = /(?<![\p{L}\p{N}])(?:\p{L}[ ,/+~|]+){2,}\p{L}(?![\p{L}\p{N}])/gu;
+const GLUED_RUN = /\p{L}{6,}/gu;
+const unglue = (text) => text.replace(GLUED_RUN, (run) => (VOCAB.has(run) ? run : segment(run, GLUE_VOCAB) ?? run));
 const IN_WORD_MARK = /(?<=\p{L})[.\-_'’`´]+(?=\p{L})/gu;
 const STAR = /(?<=\p{L})\*+(?=\p{L})/gu;
 const LEET_GLUED = /[43105@$](?=\p{L})|(?<=\p{L})[43105@$]/gu;
 const LEET = { 4: 'a', 3: 'e', 1: 'i', 0: 'o', 5: 's', '@': 'a', $: 's' };
 const REPEAT = /(\p{L})\1{2,}/gu;
-function deepReadings(text) {
-  let base = text.toLowerCase().replace(CONFUSABLE_RE, (ch) => CONFUSABLE[ch]).normalize('NFD').replace(/\p{M}+/gu, '');
-  base = speak(base).replace(LEET_GLUED, (ch) => LEET[ch]).replace(/(?<=\p{L})!+(?=\p{L})/gu, 'i');
-  const stars = base.search(STAR) >= 0 ? ['u', 'e', 'i', 'o', 'a'].map((vowel) => base.replace(STAR, vowel)) : [base];
+// A capital I inside a lower-case word is an l ("kiII urself"); "Im" and "I" on their own stay.
+const CAPITAL_I = /(?<=\p{Ll})I/gu;
+function deepReadings(text, { short = false } = {}) {
+  const bases = [text];
+  if (/\p{Ll}I/u.test(text)) bases.push(text.replace(CAPITAL_I, 'l').replace(CAPITAL_I, 'l'));
   const out = new Set();
-  for (const variant of stars) {
-    const joined = variant.replace(IN_WORD_MARK, '').replace(SPACED_RUN, (run) => {
-      const letters = run.replace(/[^\p{L}]+/gu, '');
-      return segment(letters) ?? letters;
-    });
-    out.add(joined);
-    const one = joined.replace(REPEAT, '$1').replace(/(?<=\p{L}{2})z(?!\p{L})/gu, 's');
-    out.add(one);
-    if (joined.search(REPEAT) >= 0) out.add(joined.replace(REPEAT, '$1$1'));
+  for (const original of bases) {
+    let base = original.toLowerCase().replace(CONFUSABLE_RE, (ch) => CONFUSABLE[ch]).normalize('NFD').replace(/\p{M}+/gu, '');
+    base = speak(base).replace(LEET_GLUED, (ch) => LEET[ch]).replace(/(?<=\p{L})!+(?=\p{L})/gu, 'i');
+    const stars = base.search(STAR) >= 0 ? ['u', 'e', 'i', 'o', 'a'].map((vowel) => base.replace(STAR, vowel)) : [base];
+    for (const variant of stars) {
+      const joined = variant.replace(IN_WORD_MARK, '').replace(SPACED_RUN, (run) => {
+        const letters = run.replace(/[^\p{L}]+/gu, '');
+        return segment(letters) ?? letters;
+      });
+      const one = joined.replace(REPEAT, '$1').replace(/(?<=\p{L}{2})z(?!\p{L})/gu, 's');
+      const forms = [joined, one];
+      if (joined.search(REPEAT) >= 0) forms.push(joined.replace(REPEAT, '$1$1'));
+      for (const form of forms) {
+        out.add(form);
+        // Glued words re-read as words, and one-letter text-speak read as the word ("me n u", "2 know").
+        const unglued = speak(unglue(form));
+        out.add(unglued);
+        if (short) out.add(unglued.replace(SHORT_SPEAK_RE, (ch) => SHORT_SPEAK[ch]));
+      }
+    }
   }
   return [...out];
 }
@@ -107,7 +140,7 @@ function deepReadings(text) {
 const dropApostrophes = (text) => text.replace(/(?<=\p{L})['’`´](?=\p{L})/gu, '');
 function readingsOf(clean) {
   const plain = dropApostrophes(clean);
-  return [...new Set([plain.toLowerCase(), normalize(plain), ...deepReadings(clean)])];
+  return [...new Set([plain.toLowerCase(), normalize(plain), ...deepReadings(clean, { short: true })])];
 }
 
 // Clause helpers: the words before and after a match, up to the nearest clause mark.
@@ -157,15 +190,15 @@ const IDIOM_TAIL = /^\s+(?:over (?:it|this|that|homework|a drawing|the drawing)|
 // ---------------------------------------------------------------------------------------------------------
 // 1. Contact details: shapes that are contact details whatever the words around them. Tested on the cleaned text.
 // ---------------------------------------------------------------------------------------------------------
-const PROVIDER = /(?:\bat|\(at\)|\[at\]|@)\s*(?:g\s?mail|hot\s?mail|yahoo|outlook|icloud|aol|proton\s?mail)\b/i;
+const PROVIDER = /(?:\bat|\(at\)|\[at\]|@)\s*(?:g\s?mail|hot\s?mail|yahoo|outlook|icloud|aol|proton\s?mail|gmx|ymail|msn|yandex|zoho|mail\.ru)\b/i;
 const HARD = [
-  // An email or an @name; not "@4", "@4:30" or "@home".
-  ['at', /@(?!(?:\d{1,2}(?::\d{2})?\s?(?:[ap]\.?m\.?)?|home|school|work|lunch|dinner|recess|break)(?![\p{L}\p{N}_]))[\p{L}\p{N}_]/u],
+  // An email or an @name; not "@4", "@4:30", "@home", "@noon" or "@everyone".
+  ['at', /@(?!(?:\d{1,2}(?::\d{2})?\s?(?:[ap]\.?m\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\p{L}\p{N}_]))[\p{L}\p{N}_]/u],
   ['url', /(?:https?:\/\/|www\.)/i],
   ['domain', /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.(?:com|net|org|gg|io|ly|xyz|tv)(?![\p{L}\p{N}])/iu],
   ['domain', /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i],
   ['path', /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.[a-z]{2,}\/[^\s]/iu],
-  ['spelled', /[a-z0-9-]{2,}\s*(?:\(dot\)|\[dot\]|\sdot\s|\sd0t\s|\sdot(?=com|net|org)|\sd0t(?=com|net|org))\s*(?:com|net|org|gg|io)\b/i],
+  ['spelled', /[a-z0-9-]{2,}\s*(?:\(dot\)|\[dot\]|\sdot\s|\sd0t\s|\sdot(?=com|net|org)|\sd0t(?=com|net|org))\s*(?:com|net|org|gg|io|ly|co|me|tv|xyz|uk)\b/i],
   // An email provider named after "at" or "@": "bobdraws22 at g mail", "bob.draws22 (at) gmail".
   ['spelled', PROVIDER],
   // A phone number shape: seven or more digits (any script, circled and dingbat digits too), typed as digits or
@@ -173,11 +206,14 @@ const HARD = [
   // them ("555|123|4567", "555 - 123 - 4567"). A thousands comma ("1,000,000") is not a separator. Tested after
   // numberTokens() below has taken out dates, times, sums and scores.
   ['digits', /(?:(?:\p{N}|\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b)(?:(?!,\p{N}{3}(?!\p{N}))[^\p{L}\p{N}]){0,4}){7,}/iu],
-  // A number, one to three name words and a street word; not a count ("3 cars on the road") or a trip ("a 3 hour drive").
-  ['street', /\b\d{1,5}\s+(?:(?!(?:on|by|in|at|the|a|an|my|your|ur|our|his|her|their|near|down|up|across|along|to|from|of|and|with|for|into|onto|over|under|behind|this|that|hours?|hrs?|minutes?|mins?|miles?|kms?|days?|seconds?|secs?|weeks?|cars?|houses?|trees?|lanes?|people|kids|dogs?|cats?)\b)[a-z]+\s+){1,3}(?:street|road|avenue|lane|drive|boulevard|blvd|rd|ave)\b/i],
+  // A number, one to three name words and a street word; not a count ("3 cars on the road"), a trip ("a 3 hour drive"),
+  // a game track or a sweet ("mario kart 8 rainbow road", "2 rocky road bars", "3 sesame street characters").
+  ['street', /\b\d{1,5}\s+(?!(?:rainbow|rocky|sesame|yellow brick|abbey) (?:road|street)\b)(?:(?!(?:on|by|in|at|the|a|an|my|your|ur|our|his|her|their|near|down|up|across|along|to|from|of|and|with|for|into|onto|over|under|behind|this|that|hours?|hrs?|minutes?|mins?|miles?|kms?|days?|seconds?|secs?|weeks?|cars?|houses?|trees?|lanes?|people|kids|dogs?|cats?)\b)[a-z]+\s+){1,3}(?:street|road|avenue|lane|drive|boulevard|blvd|rd|ave)\b/i],
 ];
-// An email or a link with spaces around its @ and dots: "bob @ gmail . com", "bit . ly / abc".
-const SPACED_EMAIL = /[\p{L}\p{N}._-]+@[\p{L}\p{N}-]+\.[a-z]{2,}/u;
+// An email or a link with spaces around its @ and dots: "bob @ gmail . com", "bit . ly / abc". The part after the
+// last dot must be a real ending, so "see u @ 4. ok?" and "lol @ him. hes so funny" are two sentences.
+const TLD = '(?:com|net|org|edu|gov|io|co|uk|us|ca|au|de|fr|es|it|nl|me|info|biz|xyz|gg|tv|ly|app|dev|ai|online|site|ru|br|in|jp|mx|ie|nz)';
+const SPACED_EMAIL = new RegExp(`[\\p{L}\\p{N}._-]+@(?=[\\p{N}-]*\\p{L})[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.${TLD}(?![\\p{L}\\p{N}])`, 'iu');
 const SPACED_DOMAIN = /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.(?:com|net|org|ly|io)(?![\p{L}\p{N}])/iu;
 const despace = (text) => text.replace(/\s*@\s*/g, '@').replace(/\s+\.\s*|\s*\.\s+/g, '.');
 
@@ -187,87 +223,148 @@ const despace = (text) => text.replace(/\s*@\s*/g, '@').replace(/\s+\.\s*|\s*\.\
 // ("10:30-11:45", "12:34.567"), a score or rating pair ("12-10", "9/10"), a round or repeated big number
 // ("1000000", "999999999") and an rgb colour. A token glued to more digits or separators is not one
 // ("555:123:4567", "06-12-34-56-78"), and neither is one with a bare number one space away. A sum must be right.
+// Gate round 3 (ORD2-18) adds: a sum someone asks about, right or wrong ("is 56*78=4378", "4567 + 2345 = ?", "help me
+// with 1234 + 5678"), a price ("$4.99", "19.99 + 5.49"), a count down or up ("10 9 8 7 6 5 4 3 2 1", "one two three
+// four five six seven"), game coordinates, a map code and a world seed after their word ("coords 1500 70 -2300",
+// "map code 1234-5678-9012", "seed: 123456789"), an rgb triple without the word ("255, 105, 180") and an hsl one, a
+// canvas size, a list of clock times or dates after its word ("times that work: 3:30 4:15 5:00"), a speedrun time with
+// hours ("1:02:33.456") and two years in a row ("the 2025 2026 season"). None of them takes the shape of a phone
+// number typed on its own: "555 123 4567", "555-123=4567" and "1+1=3 2+2=5 3+3=7" are still refused.
 const EDGE_BEFORE = '(?<![\\p{N}:/\\u2013-]|[\\p{N}\\u2013-]\\s|\\p{N}[.,])';
 const EDGE_AFTER = '(?![\\p{N}:/\\u2013-]|\\s[\\p{N}\\u2013-]|[.,]\\p{N})';
 const CLOCK = '(?:[01]?\\d|2[0-3]):[0-5]\\d(?:\\s?[ap]\\.?m\\b\\.?)?';
+const LIST_GAP = '(?:\\s+|,\\s?|\\s(?:or|and|&)\\s|\\s?/\\s?)';
 const TIME_TOKEN = new RegExp(`${EDGE_BEFORE}${CLOCK}(?:\\s?(?:[\\u2013-]|to|till|until)\\s?${CLOCK})?${EDGE_AFTER}`, 'giu');
-const SPEEDRUN_TOKEN = new RegExp(`${EDGE_BEFORE}\\d{1,2}:[0-5]\\d[.,]\\d{1,3}(?![\\p{N}:/.,-])`, 'gu');
+const TIME_LIST_TOKEN = new RegExp(`(?<=\\b(?:times?|at|from|between|schedule|slots?|or)\\b[^\\p{N}]{0,24}?)${CLOCK}(?:${LIST_GAP}${CLOCK})+(?![\\p{N}:/.,-])`, 'giu');
+const SPEEDRUN_TOKEN = new RegExp(`${EDGE_BEFORE}(?:\\d{1,2}:[0-5]\\d:[0-5]\\d(?:[.,]\\d{1,3})?|\\d{1,2}:[0-5]\\d[.,]\\d{1,3})(?![\\p{N}:/.,-])`, 'gu');
 const SCORE_TOKEN = new RegExp(`${EDGE_BEFORE}\\d{1,2} ?[:/\\u2013-] ?\\d{1,2}${EDGE_AFTER}`, 'gu');
 const MONTH = '(?:0?[1-9]|1[0-2])';
 const DAY_OF = '(?:0?[1-9]|[12]\\d|3[01])';
 const YEAR = '(?:19|20)\\d{2}';
 const DATE_TOKEN = new RegExp(`${EDGE_BEFORE}(?:(?:${MONTH}([/.-])${DAY_OF}|${DAY_OF}([/.-])${MONTH})[/.-]${YEAR}|${YEAR}([/.-])${MONTH}[/.-]${DAY_OF})${EDGE_AFTER}`, 'gu');
+const DATE_LIST_TOKEN = new RegExp(`(?<=\\b(?:dates?|days?|on)\\b[^\\p{N}]{0,24}?)${MONTH}/${DAY_OF}(?:${LIST_GAP}${MONTH}/${DAY_OF})+(?![\\p{N}:/.,-])`, 'giu');
 const YEAR_RANGE_TOKEN = new RegExp(`${EDGE_BEFORE}${YEAR} ?[\\u2013/-] ?(?:${YEAR}|\\d{2})${EDGE_AFTER}`, 'gu');
+const YEAR_PAIR_TOKEN = new RegExp(`${EDGE_BEFORE}(${YEAR}) (${YEAR})(?![\\p{N}:/.,-])`, 'gu');
 const ROUND_TOKEN = /(?<![\p{N}.,])(?:[1-9]\d{0,2}0{5,}|(\d)\1{6,})(?![\p{N}.,])/gu;
 const PI_TOKEN = /\bpi\s*(?:is\s*|=\s*)?3[.,]\d+/giu;
-const RGB_TOKEN = /\brgba?\s*\(?\s*\d{1,3}\s*[, ]\s*\d{1,3}\s*[, ]\s*\d{1,3}\s*\)?/giu;
+const RGB_TOKEN = /\b(?:rgba?|hs[lvb]a?)\s*\(?\s*\d{1,3}\s*[, ]\s*\d{1,3}%?\s*[, ]\s*\d{1,3}%?\s*\)?/giu;
+const RGB_TRIPLE = /(?<![\p{N}.,])(\d{1,3}), ?(\d{1,3}), ?(\d{1,3})(?![\p{N}]|,\s?\d)/gu;
+const SIZE_TOKEN = /(?<=\b(?:canvas|size|resolution|screen|monitor|image|picture|pixels?)\s*(?:is|:)?\s*)\d{2,5} ?[x×*] ?\d{2,5}(?![\p{N}x×*])|(?<![\p{N}])\d{2,5} ?[x×*] ?\d{2,5} ?px\b/giu;
+const PRICE_TOKEN = /[$£€¥]\s?\d{1,5}(?:[.,]\d{2})?(?![\p{N}])|(?<![\p{N}.,])\d{1,4}[.,]\d{2}(?![\p{N}.,])/gu;
+const SEED_TOKEN = /(?<=\bseed\s*(?:is|:|=|number|#)?\s*)-?\d{1,20}(?![\p{N}])/giu;
+const MAP_CODE_TOKEN = /(?<=\b(?:map|island|creative|game|world|server|lobby|party) code\s*(?:is|:|=)?\s*)\d{4}-\d{4}-\d{4,5}(?![\p{N}])/giu;
+const COORD_CUE = '(?:coords?|coordinates|cords|xyz|base(?: is)?(?: at)?|tp(?: to)?|teleport(?: to)?|come to|go to|spawn(?: is)?(?: at)?|portal(?: is)?(?: at)?|village(?: is)?(?: at)?)';
+const COORDS_TOKEN = new RegExp(`(?<=\\b${COORD_CUE}\\s*(?:are|is|:|=)?\\s*)-?\\d{1,5}[ ,]+-?\\d{1,3}[ ,]+-?\\d{1,5}(?![\\p{N}.,:/]|\\s+-?\\d)`, 'giu');
 const SUM_TOKEN = /(?<![\p{N}.,])(\d{1,4}) ?([-+*x×÷/]) ?(\d{1,4}) ?= ?(\d{1,8})(?![\p{N}.,=])/giu;
 const SUM_QUESTION = /\b(?:whats|what's|what is|wats|how much is)\s+\d{1,4}\s?[-+*x×÷/]\s?\d{1,4}(?![\p{N}=])/giu;
+const SUM_ASKED = /(?<![\p{N}.,])\d{1,4} ?[+*x×÷] ?\d{1,4} ?= ?\?|(?<=\b(?:help (?:me )?with|have to do|need to do|solve|calculate|work out)\s+)\d{1,4} ?[+*x×÷] ?\d{1,4}(?![\p{N}.,=+*x×÷])/giu;
 const ARITHMETIC = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, x: (a, b) => a * b, '×': (a, b) => a * b, '÷': (a, b) => a / b, '/': (a, b) => a / b };
+// A sum is homework when it is right, or when it is asked about ("is 56*78=4378", "1234+5678=6812 right?"); a minus
+// between digit groups ("555-123=4567") is a phone number however it is asked.
+const sumToken = (sum, a, op, b, c, at, whole) => {
+  if (ARITHMETIC[op.toLowerCase()](Number(a), Number(b)) === Number(c)) return ' t ';
+  const asked = /\bis\s*$/i.test(whole.slice(0, at)) || /^\s*(?:right\s*)?\?/i.test(whole.slice(at + sum.length));
+  return op !== '-' && asked ? ' t ' : sum;
+};
+// A count down or up: "10 9 8 7 6 5 4 3 2 1", "1 2 3 4 5 6 7", "one two three four five six seven".
+const COUNT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const COUNT_DIGITS = /(?<![\p{N}.,:/-])\d{1,2}(?:[ ,]+\d{1,2}){4,}(?![\p{N}.,:/-])/gu;
+const COUNT_SPOKEN = new RegExp(`\\b(?:${COUNT_WORDS.join('|')})(?:[ ,]+(?:${COUNT_WORDS.join('|')})){4,}\\b`, 'giu');
+const counting = (values) => values.every((n, i) => i === 0 || n === values[i - 1] - 1) || (values[0] <= 1 && values.every((n, i) => i === 0 || n === values[i - 1] + 1));
 const numberTokens = (text) => text
-  .replace(SUM_TOKEN, (sum, a, op, b, c) => (ARITHMETIC[op.toLowerCase()](Number(a), Number(b)) === Number(c) ? ' t ' : sum))
+  .replace(SUM_TOKEN, sumToken)
   .replace(SUM_QUESTION, ' t ')
+  .replace(SUM_ASKED, ' t ')
+  .replace(PRICE_TOKEN, ' t ')
+  .replace(SEED_TOKEN, ' t ')
+  .replace(MAP_CODE_TOKEN, ' t ')
+  .replace(COORDS_TOKEN, ' t ')
+  .replace(SIZE_TOKEN, ' t ')
   .replace(RGB_TOKEN, ' t ')
+  .replace(RGB_TRIPLE, (triple, ...rgb) => (rgb.slice(0, 3).every((v) => Number(v) <= 255) ? ' t ' : triple))
   .replace(PI_TOKEN, ' t ')
+  .replace(DATE_LIST_TOKEN, ' t ')
   .replace(DATE_TOKEN, ' t ')
   .replace(YEAR_RANGE_TOKEN, ' t ')
+  .replace(YEAR_PAIR_TOKEN, (pair, a, b) => (Number(b) === Number(a) + 1 ? ' t ' : pair))
   .replace(SPEEDRUN_TOKEN, ' t ')
+  .replace(TIME_LIST_TOKEN, ' t ')
   .replace(TIME_TOKEN, ' t ')
   .replace(SCORE_TOKEN, ' t ')
+  .replace(COUNT_DIGITS, (run) => (counting(run.split(/[ ,]+/).map(Number)) ? ' t ' : run))
+  .replace(COUNT_SPOKEN, (run) => (counting(run.toLowerCase().split(/[ ,]+/).map((w) => COUNT_WORDS.indexOf(w))) ? ' t ' : run))
   .replace(ROUND_TOKEN, ' t ');
-// Number words said another way: "triple five" is "five five five", "fivefivefive" is "five five five".
+// Number words said another way: "triple five" is "five five five", "fivefivefive" is "five five five", "forty five"
+// is "4 5" (two digits), and digits typed as letters inside a number word ("f1ve", "thr33") are read as the word.
 const NUMBER_WORD = '(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)';
+const TENS = { twenty: 2, thirty: 3, forty: 4, fourty: 4, fifty: 5, sixty: 6, seventy: 7, eighty: 8, ninety: 9 };
+const TENS_RE = new RegExp(`\\b(${Object.keys(TENS).join('|')})(?:[\\s-]+(one|two|three|four|five|six|seven|eight|nine)\\b)?\\b`, 'g');
 const spokenDigits = (text) => text.toLowerCase()
+  .replace(LEET_GLUED, (ch) => LEET[ch]).replace(LEET_GLUED, (ch) => LEET[ch])
   .replace(new RegExp(`\\b(double|triple) (${NUMBER_WORD}|\\d)\\b`, 'g'), (whole, times, digit) => `${digit} `.repeat(times === 'double' ? 2 : 3))
-  .replace(new RegExp(`(?:${NUMBER_WORD}){2,}`, 'g'), (glued) => glued.replace(new RegExp(NUMBER_WORD, 'g'), '$& '));
+  .replace(new RegExp(`(?:${NUMBER_WORD}){2,}`, 'g'), (glued) => glued.replace(new RegExp(NUMBER_WORD, 'g'), '$& '))
+  .replace(TENS_RE, (whole, tens, unit) => `${TENS[tens]} ${unit || 'zero'}`);
 
 // 2. Swapping an account on another app or game. Tested on the lower-cased text, normalize(text) and the deep
 //    reading, which fold leetspeak, spaced-out letters and look-alike letters ("sn4p", "s n a p", "ѕnap").
-const APP = 'discord|snap ?chat|snap|kik|insta(?:gram)?|tik ?tok|whats ?app|telegram|messenger|face ?time|skype|twitter|twitch|facebook|wechat|viber|bereal';
-const SHORT_APP = 'disc|dc|sc';
+const APP = 'discord|snap ?chat|snap|kik|insta(?:gram)?|the gram|tik ?tok|whats ?app|telegram|messenger|face ?time|skype|twitter|twitch|facebook|wechat|viber|bereal';
+const SHORT_APP = 'disc|dc|sc|tt';
 const GAME_APP = 'roblox|fortnite|minecraft|xbox|psn|playstation|steam|epic games';
 const MAIL = 'e-?mail|gmail|hotmail|outlook|icloud|youtube|yt';
 const OFFSITE = `(?:${APP}|${SHORT_APP}|ig|${MAIL}|number|${GAME_APP})`;
 // A word that can follow "my roblox is" without being an account name: "my roblox is not loading".
-const COMMON = '(?:so|not|being|still|really|too|very|super|kinda|broken|down|slow|laggy|glitchy|frozen|dead|ok|okay|fine|better|worse|bad|good|cool|awesome|boring|fun|on|in|at|offline|online|open|closed|banned|hacked|the|a|an|my|your|ur|full|empty|new|old|best|worst|great|amazing|lit|trash|mid|epic|almost|nearly|finally|back|gone|up|done|over|like|way|also|just|always|never|literally|basically|actually|probably|definitely|is|was|are|and|or|but|because|cuz|with|for|to|from|of|it|that|this|what|how|when|where|why|who|java|bedrock|pocket|education|legends|dungeons)';
+const COMMON = '(?:so|not|being|still|really|too|very|super|kinda|broken|down|slow|laggy|glitchy|frozen|dead|ok|okay|fine|better|worse|bad|good|cool|awesome|boring|fun|on|in|at|offline|online|open|closed|banned|hacked|the|a|an|my|your|ur|full|empty|new|old|best|worst|great|amazing|lit|trash|mid|epic|almost|nearly|finally|back|gone|up|done|over|like|way|also|just|always|never|literally|basically|actually|probably|definitely|is|was|are|and|or|but|because|cuz|with|for|to|from|of|it|that|this|what|how|when|where|why|who|java|bedrock|pocket|education|legends|dungeons|weird|stuck|loud|quiet|annoying|stupid|dumb|buggy|bugged|cracked|messed|busted|dying|version|outdated|free|ugly|pretty|nice|lame|sus|op|hard|easy|scary|creepy|funny|cute|big|small|huge|tiny|fast|crazy|insane|hilarious|terrible|horrible|perfect|weirder|wack|lit|fire|goated|cringe|fixed|working|acting|on|off|\\d[\\d./]*)';
 const NOT_A_NAME = `(?:${COMMON}\\b|\\w+(?:ing|ed)\\b)`;
+// "my roblox is bob", "roblox: bob"; not "my minecraft is 1.20" or "roblox: 10/10". Tested without the leetspeak
+// reading, which would turn a version or a rating into letters.
+const GAME_IS_NAME = g(`\\b(?:my|ur|your)\\s+(?:${GAME_APP}|epic)\\s+(?:is|=|:)\\s*(?!${NOT_A_NAME})\\S|\\b(?:${GAME_APP})\\s*[:=]\\s*(?!${NOT_A_NAME})\\S`);
 const SWAP = [
   // Asking to be found, or found, on an app or game: "add me on snap", "friend me on roblox", "hmu on snap".
   g(`\\b(?:(?:add|follow|dm|pm|msg|message|text|call|find|friend|hit)\\s+(?:me|my|u|you|up)|(?:talk|chat|speak)\\s+(?:to|with)\\s+(?:me|u|you)|hmu|hit me up|look me up)\\b(?:\\s+[\\w]+){0,2}?\\s+(?:on|in|at|via|thru|through|over)\\s+${OFFSITE}\\b`),
   g(`\\b(?:hmu|hit me up|look me up)\\b.*\\b${OFFSITE}\\b|\\b(?:${APP}|${SHORT_APP}|ig|youtube|yt|${GAME_APP})\\b.*\\b(?:hmu|hit me up|look me up|(?:add|follow|friend) (?:me|u)\\b(?! to))`),
   // "add me on sc": the app does not have to be one we know; not "add me on the drawing" or "dm me on here".
-  /\b(?:add|follow|dm|pm|friend|find) me on\b(?! (?:the|here|this|my|our|drawesome|it|there|ur friends?|your friends?|friends?)\b)/gu,
+  /\b(?:add|follow|dm|pm|friend|find) me on\b(?! (?:the|here|this|my|our|drawesome|it|there|ur friends?|your friends?|friends?|page|(?:ur|your) (?:team|drawing|picture|canvas|art|list|page|squad|group|side|layer|comic|project|story))\b)/gu,
   // "my snap", "ur insta", "your number", "whats ur phone number", "ur cell #?", "give me ur digits".
-  g(`\\b(?:my|ur|your)\\s+(?:new |old |other |real |main |second |spam |private )?(?:(?:${APP}|${SHORT_APP}|ig)\\b|number\\b(?!\\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\\d+|\\w)\\b|\\s+between\\b|\\s+(?:is|was|=)\\s*(?:\\d{1,3}(?![\\d\\s-])|one|two|three|four|five|six|seven|eight|nine|ten)\\b)|(?:${MAIL})\\b(?!\\s+(?:keeps|isnt|wont|doesnt|is (?:full|down|broken|slow|not|being|so)|was (?:hacked|full)|got hacked|from|inbox)\\b)|phone ?(?:number|num|no|nr|#)|cell ?(?:number|num|no|#)|mobile ?(?:number|num|no|#)|(?:digits|numba|numbr|nmbr)\\b|#(?!\\w))`),
-  g(`\\b(?:give|send|text|tell|gimme)\\s+(?:me\\s+)?(?:ur|your)\\s+(?:phone|cell|mobile|digits|numba|num\\b|number\\b(?!\\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\\d+|\\w)\\b))`),
+  g(`\\b(?:my|ur|your)\\s+(?:new |old |other |real |main |second |spam |private )?(?:(?:${APP}|${SHORT_APP}|ig)\\b|number\\b(?!\\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\\d+|\\w)\\b|\\s+between\\b|\\s+(?:is|was|=)\\s*(?:\\d{1,3}(?![\\d\\s-])|one|two|three|four|five|six|seven|eight|nine|ten)\\b)|(?:${MAIL})\\b(?!\\s+(?:keeps|isnt|wont|doesnt|is ${NOT_A_NAME}|was (?:hacked|full)|got hacked|from|inbox)\\b)|phone ?(?:number|num|no|nr|#)|cell ?(?:number|num|no|#)|mobile ?(?:number|num|no|#)|(?:digits|numba|numbr|nmbr)\\b|#(?!\\w))`),
+  g(`\\b(?:give|send|text|tell|gimme|drop|dm)\\s+(?:me\\s+)?(?:ur|your)\\s+(?:phone|cell|mobile|digits|numba|num\\b|number\\b(?!\\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\\d+|\\w)\\b))`),
+  // "whats ur num", "wats ur cell", "whats ur phone": asking for the number in any frame; not "whats ur phone case like".
+  g(`\\b(?:whats|what is|wats|wat is|wuts|what s)\\s+(?:ur|your|ya)\\s+(?:num|numb|cell|phone|mobile|digits|numba|#)(?=\\s*(?:$|[?.!,]|pls|please|plz|rn|again|then|lol|bro|so|and|or|i)\\b|\\s*[?.!]|\\s*$)`),
   // "my roblox is bob", "snap: bob"; a game named before a common word is not an account ("my roblox is not loading").
   g(`\\b(?:my|ur|your)\\s+(?:${APP}|${SHORT_APP}|ig)\\s+(?:is|=)|\\b(?:my|ur|your)\\s+(?:${MAIL})\\s+(?:is|=)\\s*(?!${NOT_A_NAME})\\S|\\b(?:${APP}|${SHORT_APP}|ig|${MAIL})\\s*[:=]\\s*\\S`),
-  g(`\\b(?:my|ur|your)\\s+(?:${GAME_APP})\\s+(?:is|=|:)\\s*(?!${NOT_A_NAME})\\S|\\b(?:${GAME_APP})\\s*[:=]\\s*(?!${NOT_A_NAME})\\S`),
+  GAME_IS_NAME,
+  // The ghost emoji is Snapchat's logo: "my 👻 is bobdraws22", "👻 bobdraws22".
+  /\b(?:my|ur|your)\s+\u{1F47B}\s*(?:is|=|:)|\u{1F47B}\s*(?:is\s+|[:=]\s*)?[\p{L}\p{N}._]*[\p{N}_][\p{L}\p{N}._]*/gu,
   // A name word after an app or game: "whats ur roblox name", "roblox user bobdraws22", "youtube channel: bob draws".
   g(`\\b${OFFSITE}\\s+(?:user ?name|username|user|gamer ?tag|tag|handle|name|ign|id)\\b|\\b(?:my|ur|your)\\s+(?:${APP}|${MAIL}|${GAME_APP})\\s+(?:channel|page|profile|account|acc)\\b(?!\\s+(?:got|was|is (?:down|hacked|banned|broken)))|\\b(?:${APP}|${MAIL}|${GAME_APP})\\s+(?:channel|page|profile|account|acc)\\s*[:=]`),
-  g(`\\b(?:my|ur|your|whats|what is|wats|send me|give me|tell me)\\s+(?:ur\\s+|your\\s+)?(?:gamer ?tag|user ?name|username|user|ign|handle|psn id|epic (?:name|id))\\b(?!\\s+(?:icon|picture|pic)\\b|\\s+(?:on|in) (?:here|drawesome|this site|this app))`),
+  g(`\\b(?:my|ur|your|whats|what is|wats|send me|give me|tell me)\\s+(?:ur\\s+|your\\s+)?(?:gamer ?tag|gt|user ?name|username|user|ign|handle|psn id|epic (?:name|id))\\b(?!\\s+(?:icon|picture|pic)\\b|\\s+(?:on|in) (?:here|drawesome|this site|this app))`),
   // "whats ur roblox": asking for the account on a game, with nothing after it but a name word.
   g(`\\b(?:whats|what is|wats|send me|give me|tell me|gimme)\\s+(?:ur|your)\\s+(?:${GAME_APP})\\b(?!\\s+(?!(?:name|user|username|tag|id|ign|account|acc|pls|please|plz|so|then|bro|lol)\\b)\\w)`),
   // "whatsapp me", "do you have insta"; "i got insta killed" and "i got a disc from the creeper" are game talk.
-  g(`\\b(?:${APP})\\s+me\\b|\\b(?:have|got|get|use|download)\\s+(?:a |an )?(?:${APP})\\b(?!\\s?(?:kill\\w*|death|win|ban\\w*|kick\\w*|dead))|\\b(?:have|got|use)\\s+(?:dc|disc|signal)(?:\\s*\\?|\\s*$|\\s+(?:or|and)\\b)`),
+  g(`\\b(?:${APP})\\s+me\\b|\\b(?:have|got|get|use|download)\\s+(?:a |an )?(?:${APP})\\b(?!\\s?(?:kill\\w*|death|win|ban\\w*|kick\\w*|dead)|\\s+(?:with|w)\\s+(?:my|his|her|their|the|a|our)\\b|\\s+circuits?\\b|\\s+in\\s+(?:my|his|her|ur|your|their)\\s+(?:eye|eyes|leg|arm|face|cheek|lip|eyelid)\\b)|\\b(?:have|got|use)\\s+(?:dc|disc|signal|wa)(?:\\s*\\?|\\s*$|\\s+(?:or|and)\\b)`),
   // Moving to another app: "we can talk more on snap", "lets move to discord", "u on snap?", "im on snap as bob".
-  g(`\\b(?:lets|let us|we|wanna|want to|can|could|should|u|you|pls|please|ill|i will|we can|we could|we should)\\s+(?:just\\s+)?(?:talk|chat|text|move|continue|switch|hop|message|msg|dm|go|come|meet)\\s+(?:more\\s+|instead\\s+|over\\s+)?(?:on|to|onto|over to|in)\\s+(?:${APP}|ig|${GAME_APP})\\b`),
-  g(`^(?:are\\s+|r\\s+)?${YOU}\\s+on\\s+(?:${APP})\\b`),
+  // On a game, "go on" and "come on" are playing it ("wanna go on roblox later?"); only moving the talk there counts.
+  g(`\\b(?:lets|let us|we|wanna|want to|can|could|should|u|you|pls|please|ill|i will|we can|we could|we should)\\s+(?:just\\s+)?(?:talk|chat|text|move|continue|switch|hop|message|msg|dm|go|come|meet)\\s+(?:more\\s+|instead\\s+|over\\s+)?(?:on|to|onto|over to|in)\\s+(?:${APP}|ig)\\b`),
+  g(`\\b(?:lets|let us|we|wanna|want to|can|could|should|u|you|pls|please|ill|i will|we can|we could|we should)\\s+(?:just\\s+)?(?:talk|chat|text|move|continue|switch|message|msg|dm)\\s+(?:more\\s+|instead\\s+|over\\s+)?(?:on|to|onto|over to|in)\\s+(?:${GAME_APP})\\b`),
+  g(`^(?:are\\s+|r\\s+)?${YOU}\\s+on\\s+(?:${APP}|ig|tt)\\b`),
   g(`\\b(?:im|i am)\\s+on\\s+(?:${APP}|${GAME_APP})\\s+as\\b`),
+  // Asking to be searched for by a name, with a colon before it: "search me up: bob draws art".
+  /\b(?:search|look)\s+me\s+up\s*(?::|-|as\b)\s*\p{L}/gu,
   // A name with a discriminator tag: "add me bob#1234".
   /\b\p{L}[\p{L}\p{N}._]{1,31}#\d{4}\b/gu,
   // Spanish: "cuál es tu snap", "dame tu numero", "pásame tu insta".
   /\btu\s+(?:snap|insta|ig|numero|telefono|tel|cel|celular|whats(?:app)?|discord|tiktok|correo|usuario|face)\b|\b(?:dame|pasame|mandame)\s+tu\b/gu,
 ];
-const NAMES_OFFSITE = new RegExp(`\\b${OFFSITE}\\b`, 'u');
+// An app or game named beside an account-shaped word. "ig" counts only in an app phrase ("my ig", "on ig"), because
+// it is also "I guess" ("ig we can finish it 2nite").
+const NAMES_OFFSITE = new RegExp(`\\b(?:${APP}|${SHORT_APP}|${MAIL}|number|${GAME_APP})\\b|\\b(?:my|ur|your|on|via|the)\\s+ig\\b|\\big\\s*(?:is\\b|[:=@]|name|user|handle|acc)`, 'u');
 const TOKEN = /[\p{L}\p{N}._]{5,30}/gu;
 // "level10", "lvl30", "grade5": a count with its word, not an account.
 const COUNTED = /^(?:lvl|level|lv|lev|rank|tier|wave|round|world|stage|season|chapter|ch|act|part|grade|year|yr|age|top|no|num|number|day|week|gen|ver|version|ep|episode|map|floor|room|page|pg|zone|area|book|vol|size|layer|x)\d{1,4}$/i;
 // A word after an inner dot that a missing space explains: "minecraft.its", "roblox.lol", "number.i".
-const AFTER_DOT = /^(?:its|it|the|lol|lmao|i|im|so|and|but|we|my|you|u|that|this|ok|okay|yes|no|cozy|cool|fun|me|then|now|haha|omg|wow|nice|yay|ty|thx|pls|jk|idk|a|an|is|was|lets|next|see|bye|same)$/i;
+const AFTER_DOT = /^(?:its|it|the|lol|lmao|i|im|so|and|but|we|my|you|u|that|this|ok|okay|yes|no|cozy|cool|fun|me|then|now|haha|omg|wow|nice|yay|ty|thx|pls|jk|idk|a|an|is|was|lets|next|see|bye|same|do|does|did|what|wat|how|why|when|where|who|which|can|could|would|should|will|wanna|want|are|r|have|has|had|there|thats|they|he|she|well|also|plus|anyway|btw|right|true|ofc|sure|hey|hi|hello|oh|ah|um|uh|hmm|because|cuz|if|not|dont|cant|wont|ill|id|ive|your|ur|yeah|yea|yep|nope|nah|guess|maybe|also|too|tho|though|still|just|really|love|like|hate|play|playing|join|come|go)$/i;
 // A word that looks like an account name: letters plus a digit, an underscore or an inner dot.
 const accountLike = (token) => /\p{L}/u.test(token) && /[\p{N}_]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u.test(token)
-  && !/^\d+(?:st|nd|rd|th|am|pm|k|s|x)$/i.test(token) && !COUNTED.test(token)
+  && !/^\d+(?:st|nd|rd|th|am|pm|k|s|x|mins?|hrs?|xp|fps|p|gb|mb|tb|kb|hz|pts|cm|mm|km|ft|kg|lbs?|v|yo|yrs?)$/i.test(token) && !COUNTED.test(token)
   && !(!/[\p{N}_]/u.test(token) && token.split('.').slice(1).some((part) => AFTER_DOT.test(part)));
 const hasAccountName = (text) => (text.match(TOKEN) || []).some(accountLike);
 // "add me bobdraws22", "look up bobdraws22", "my user is bobdraws22": asking to be found by an
@@ -512,14 +609,15 @@ const SOFT = new RegExp([
   '\\bparents (?:home|there|around)\\b|\\bcome over\\b|\\bin person\\b|\\birl\\b',
   '\\b(?:are|r) (?:you|u) (?:a )?(?:boy|girl)\\b|\\bboy or (?:a )?girl\\b',
 ].join('|'), 'u');
-// Words CONTACT_RE treats as apps that are ordinary talk here: two games and two everyday words.
-const NOT_CONTACT = /\b(?:roblox|fortnite|snap|signal|insta ?(?:kill\w*|death|win|ban\w*))\b/g;
+// Words CONTACT_RE treats as apps that are ordinary talk here: two games, two everyday words, and an app named only as
+// where a video was seen ("i saw it on tiktok", "that tiktok dance").
+const NOT_CONTACT = /\b(?:roblox|fortnite|snap|signal|insta ?(?:kill\w*|death|win|ban\w*))\b|\b(?:(?:saw|seen|see|watch\w*|it|that|this|videos?|vids?|trending|famous|viral) on|(?:that|this|a|the|from|obsessed with|addicted to|watching|watched) tik ?tok)\b(?: tik ?tok\b)?|\btik ?tok (?:dances?|videos?|trends?|songs?|sounds?|filters?|challenges?|famous)\b/g;
 // Ordinary uses of CONCERN_RE's words: the speaker's own phone, a pet's age, a game, the site, a film.
 const NOT_CONCERN = new RegExp([
-  '\\b(?:my|a|the|mums?|moms?|dads?|this|that|his|her|their) phones?\\b',
+  '\\b(?:my|a|the|mums?|moms?|dads?|this|that|his|her|their) phones?\\b|\\b(?:your|ur|ya) phones?\\b(?!\\s*(?:number|num|no|nr|#))|\\bwhat (?:kind of |type of )?phone\\b',
   '\\bhow old (?:is|was|are|r) (?:your|ur|my|his|her|the|their) \\w+',
   '\\bbride and groom\\b|\\bgroom(?:s|ed|ing)? (?:my|the|a|his|her) (?:dog|cat|pony|horse|pet|hamster|bunny|rabbit)\\b',
-  '\\bkill (?:you|u) (?:in|at) (?:uno|mario kart|chess|checkers|smash|fortnite|minecraft|roblox|the game|this game|among us|\\w+ kart)\\b',
+  '\\bkill (?:you|u) (?:in|at) (?:uno|mario kart|chess|checkers|smash|fortnite|minecraft|roblox|the game|this game|among us|\\w+ kart|\\w*wars|brawl stars|pvp|the (?:next )?round|this round|the arena)\\b|\\bkill (?:you|u) if (?:you|u) (?:spoil|eat|touch|take|break|copy|steal)\\b',
   `\\bmeet(?:\\s+me|\\s+up)?\\b(?=[^.!?]*\\b(?:drawing|canvas|picture|online|on here|electrical|cafeteria|medbay|nether|portal|base|spawn|village|${GAME_NAMED})\\b)`,
   `\\bdo (?:you|u) go to (?:${ACTIVITY}) (?:club|class|lessons?|school|practice|camp)\\b`,
   '\\bnever tell (?:anyone|strangers|people) (?:your|ur) (?:address|password|real name)\\b|\\bnever tell strangers where (?:you|u) live\\b',
@@ -529,7 +627,7 @@ const NOT_CONCERN = new RegExp([
 
 // NFKC, invisible characters removed, control characters to spaces, whitespace collapsed, trimmed.
 export function cleanMessage(input) {
-  return typeof input === 'string' ? input.normalize('NFKC').replace(INVISIBLE, '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim() : '';
+  return typeof input === 'string' ? input.normalize('NFKC').replace(INVISIBLE, '').replace(CONTROL, ' ').replace(BLANK_LETTER, ' ').replace(/\s+/g, ' ').trim() : '';
 }
 // Emoji presentation selectors and the keycap mark, so "5️⃣" is tested as "5". Only for the hard
 // shapes: the stored text keeps them.
@@ -544,11 +642,13 @@ export function contactDetail(text) {
   const spaced = despace(bare);
   if (SPACED_EMAIL.test(spaced)) return 'at';
   if (SPACED_DOMAIN.test(spaced)) return 'domain';
-  const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deepReadings(text)])];
+  const deep = deepReadings(text);
+  const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
   if (shapes.some((shape) => PROVIDER.test(shape))) return 'spelled';
+  const plain = new Set([text.toLowerCase(), ...deep]);
   for (const shape of shapes) {
-    if (SWAP.some((pattern) => { pattern.lastIndex = 0; return pattern.test(shape); })) return 'swap';
-    if (NAMES_OFFSITE.test(shape) && hasAccountName(text)) return 'swap';
+    if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
+    if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
   }
   if (asksToBeFound(text)) return 'swap';
   return null;

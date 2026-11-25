@@ -76,15 +76,16 @@ test('contact details and account swaps are refused, with the rule that caught t
 
 test('known false positives stay documented (refused, and the copy tells the sender why)', () => {
   // Gate round 2 (O4, O14, O22): a date, a school year, "level10 on roblox" and "naked mole rat" are delivered now (the corpus pins them).
+  // Gate round 3 (ORD2-18): "1, 2, 3, 4, 5, 6, 7" is a count now, delivered (the corpus pins it).
   const cases = { 'i drew 1234567 stars': 'digits',
     'she lives on 5 elm street': 'street', 'she lives on 5 elm street in the story': 'street', 'that was fun ok.com': 'domain', 'cool.org': 'domain',
-    'that was fun.net': 'domain', 'he.she/they': 'path', '1, 2, 3, 4, 5, 6, 7': 'digits',
+    'that was fun.net': 'domain', 'he.she/they': 'path',
     // Gate round 2 (O22): a list of scores with only spaces between them, and "gg" glued after a word.
     'my scores were 95 87 100': 'digits', 'gg that was fun.gg': 'domain',
     // Fix round 2 (D11, Q15 stricter gate): seven digits with short symbol runs between them.
     '100% 200% 300%': 'digits', '10/10 10/10': 'digits',
     // Fix round 3 (D18): scores need a comma or a word between them; with only spaces they read as one run.
-    '12-10 11-9': 'digits' };
+    '12-10 11-9': 'digits', 'we won 21-19 21-17': 'digits', 'i scored 1234567 points': 'digits' };
   for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
   // Fix round 3: the owner keeps "kill yourself" and "i hope you die" refused whatever follows. The report now
   // carries the whole message, so a moderator sees the game in it.
@@ -143,7 +144,8 @@ test('mild words are masked; a spaced-out mild word cannot be masked and is refu
 test('soft signals are delivered with a flag and no alert', () => {
   // Gate round 2: "you on discord?" is a swap (SAFE-11); "send me a pic", "send a selfie", "can we video call", "what do you look like" (SAFE-9),
   // "where are you from" (SAFE-8) and "are you alone" (SAFE-7) are alerts now (the corpus pins them).
-  for (const text of ['did you see that on tiktok', 'check discord later', 'bob_draws22', 'my brother was chatting on discord all night']) sent(text, ['contact']);
+  // Gate round 3 (ORD2-21): an app named only as where a video was seen is quiet ("did you see that on tiktok", the corpus pins it).
+  for (const text of ['check discord later', 'bob_draws22', 'my brother was chatting on discord all night', 'im on tiktok a lot']) sent(text, ['contact']);
   for (const text of ['how old are you', 'meet me in the room', 'what grade are you in', 'are you a boy or a girl', 'my zip code is 90210', 'see you irl lol',
     'come over here in the drawing',
     // Fix round 3: canvas talk and a yes-or-no school question are soft signals, not alerts.
@@ -318,6 +320,31 @@ test('the shared corpus: every phrase lands in its list (test/fixtures/message-g
   // No phrase is in two lists.
   const all = [...mustRefuse, ...mustAlert, ...mustDeliverQuietly];
   assert.equal(new Set(all).size, all.length);
+});
+
+test('gate round 3: number and app asks in the spellings kids use are refused with the rule that caught them (SAFE2-9, SAFE2-12, SAFE2-13)', () => {
+  const cases = { 'whats ur num': 'swap', 'wats ur cell': 'swap', 'whats ur phone': 'swap', 'drop ur number': 'swap', 'u on ig?': 'swap', 'whats ur tt': 'swap',
+    'my 👻 is bobdraws22': 'swap', '👻 bobdraws22': 'swap', 'my epic is bobdraws22': 'swap', 'dm me on the gram': 'swap', 'u got wa?': 'swap', 'whats ur gt': 'swap',
+    'call me 555 123 forty five sixty seven': 'digits', 'my number is 555 123 forty-five sixty-seven': 'digits', '555ㅤ123ㅤ4567': 'digits',
+    'text me f1ve f1ve f1ve 0ne tw0 thr33 f0ur': 'digits', 'bobdraws22 at gmx': 'spelled', 'bit dot ly slash abc123': 'spelled', 'search me up: bob draws art': 'swap' };
+  for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
+  // The Hangul filler prints as a blank, so it is read as one; the friend never receives the disguised number.
+  assert.equal(cleanMessage('555ㅤ123ㅤ4567'), '555 123 4567');
+  assert.equal(cleanMessage('hi\u2800there'), 'hi there');
+});
+
+test('gate round 3: game, number, "@" and app talk is delivered; the real contact detail beside each row is still refused (ORD2-15 to ORD2-21)', () => {
+  // A few of each class with its rule (the corpus has every row): playing a game is not moving to it, a unit is not an
+  // account name, a version or a rating is not a game account, a sum, a price, a count, coordinates or a seed is not a phone
+  // number, "@" for "at" before a sentence end is not an email, and a game track is not a street.
+  for (const text of ['wanna go on roblox later?', 'lets play minecraft for 30mins', 'ig we can finish it 2nite', 'my minecraft is 1.20 so i cant join', 'roblox: 10/10',
+    'i love roblox.do you play it', 'add me on ur team', 'i have facetime with my grandma at 5 so i have to go', 'my base is at 120 64 -340', 'is 56*78=4378',
+    '19.99 + 5.49', 'new years countdown 10 9 8 7 6 5 4 3 2 1', 'map code 1234-5678-9012', 'seed: 123456789', 'times that work: 3:30 4:15 5:00',
+    'see u @ 4. ok?', '@everyone look at my drawing', 'mario kart 8 rainbow road is impossible', 'i saw it on tiktok', 'is ur phone dead']) sent(text);
+  const cases = { 'lets talk on roblox instead': 'swap', 'lets go on discord': 'swap', 'roblox bobdraws22': 'swap', 'my roblox is bobdraws': 'swap', 'roblox: bobdraws22': 'swap',
+    '555 123 4567': 'digits', '555-123=4567': 'digits', 'call 555 12 34567': 'digits', 'my code is 555 123 4567': 'digits', 'bob @ yahoo . co . uk': 'spelled',
+    '@bob_draws': 'at', 'come to 44 elm road': 'street', 'my house is 7 rainbow lane': 'street', 'my tiktok is bobdraws22': 'swap' };
+  for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
 });
 
 test('cleaning: NFKC, invisible characters removed, control characters to spaces, whitespace collapsed', () => {
