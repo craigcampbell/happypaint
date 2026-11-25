@@ -1,6 +1,7 @@
 /* eslint-env node */
 // The fill op (bugfix spec step 7): a fill is shared with the room as one op
-// in document space, { kind: "fill", v: 1, x, y, color, opacity, tolerance },
+// in document space, { kind: "fill", v: 1, x, y, color, opacity, tolerance,
+// box, n [, chain] },
 // and every consumer floods its own raster of the op's layer from that point.
 // These are the pure parts: the normalizer the server and every client run,
 // the fill budgets, the flood fill's dirty box, the paint bots' grid, the
@@ -15,14 +16,20 @@ import { fileURLToPath } from "node:url";
 
 import {
   FILL_OP_VERSION,
+  FILL_PAGES_PER_FRAME,
   FILL_RATE_SERVER,
   FILL_RATE_STUDIO,
   FILL_REPLAY_POINT_WEIGHT,
   FILL_TOLERANCE,
+  applyFillOp,
   createFillBudget,
+  fillMaskCovers,
+  fillPageWeight,
+  fillReplayPlan,
   floodFill,
   normalizeFillOp,
 } from "../src/utils/fill.js";
+import { fillDependents, mayHaveDependents } from "../server/fillDeps.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from "../src/utils/layers.js";
 import { FREE, GRID_H, GRID_W, PAGE_H, PAGE_W, PAINT, createGrid, markOp, opBounds } from "../server/botCanvas.js";
 import { createCheckpointService } from "../server/checkpoints.js";
@@ -30,23 +37,28 @@ import { CHECKPOINT_RENDERER_FILES } from "../server/checkpointVersion.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-const good = { kind: "fill", v: 1, x: 120, y: 340, color: "#12ab9f", opacity: 0.86, tolerance: 0.16 };
+const good = { kind: "fill", v: 1, x: 120, y: 340, color: "#12ab9f", opacity: 0.86, tolerance: 0.16, box: [100, 300, 50, 60], n: 2400 };
 
 test("normalizeFillOp keeps exactly the drawing fields, canonicalised", () => {
   assert.equal(FILL_OP_VERSION, 1);
   assert.deepEqual(normalizeFillOp(good), good);
   // Rounded point, lower-case six-digit colour, 3-decimal numbers.
   assert.deepEqual(
-    normalizeFillOp({ ...good, x: 12.4, y: 99.6, color: "#ABC", opacity: 0.861234, tolerance: 0.1666 }),
-    { kind: "fill", v: 1, x: 12, y: 100, color: "#aabbcc", opacity: 0.861, tolerance: 0.167 },
+    normalizeFillOp({ ...good, x: 12.4, y: 99.6, color: "#ABC", opacity: 0.861234, tolerance: 0.1666, box: [0, 90, 20, 20], n: 7 }),
+    { kind: "fill", v: 1, x: 12, y: 100, color: "#aabbcc", opacity: 0.861, tolerance: 0.167, box: [0, 90, 20, 20], n: 7 },
   );
+  // A recolour claim is kept as 1 (true reads as 1); anything else is dropped.
+  assert.equal(normalizeFillOp({ ...good, chain: true }).chain, 1);
+  assert.equal(normalizeFillOp({ ...good, chain: 1 }).chain, 1);
+  assert.equal("chain" in normalizeFillOp({ ...good, chain: "yes" }), false);
+  assert.equal("force" in normalizeFillOp({ ...good, force: true }), false, "force is a replay's own flag, never stored");
   // Everything that is not a drawing field goes (the server adds back the
   // layerId and frameId it has checked itself).
   const stripped = normalizeFillOp({
     ...good, strokeId: "s1", points: [{ x: 1, y: 1 }], settings: { brush: "marker" }, dataUrl: "data:image/png;base64,AAAA",
     userId: "u1", opId: 9, layerId: "L1", frameId: "f1", end: true,
   });
-  assert.deepEqual(Object.keys(stripped).sort(), ["color", "kind", "opacity", "tolerance", "v", "x", "y"]);
+  assert.deepEqual(Object.keys(stripped).sort(), ["box", "color", "kind", "n", "opacity", "tolerance", "v", "x", "y"]);
 });
 
 test("normalizeFillOp clamps opacity (never an erasing fill) and tolerance", () => {
@@ -70,11 +82,18 @@ test("normalizeFillOp refuses what no consumer can draw", () => {
     { ...good, color: "#1122334" }, { ...good, color: "rgb(1,2,3)" }, { ...good, color: null }, { ...good, color: 0x112233 },
     { ...good, opacity: "1" }, { ...good, opacity: NaN }, { ...good, opacity: undefined },
     { ...good, tolerance: "0.2" }, { ...good, tolerance: Infinity }, { ...good, tolerance: null },
+    // The box: whole numbers, inside the page, around the point; n fits it.
+    { ...good, box: undefined }, { ...good, box: [100, 300, 50] }, { ...good, box: [100.5, 300, 50, 60] },
+    { ...good, box: [100, 300, 0, 60] }, { ...good, box: [-1, 300, 50, 60] }, { ...good, box: [3990, 300, 11, 60] },
+    { ...good, box: [0, 2490, 10, 11] }, { ...good, box: [121, 300, 50, 60] }, { ...good, box: [100, 341, 50, 60] },
+    { ...good, box: [70, 300, 50, 60] }, { ...good, box: "100,300,50,60" },
+    { ...good, n: undefined }, { ...good, n: 0 }, { ...good, n: 3001 }, { ...good, n: 12.5 }, { ...good, n: "5" },
   ];
   for (const op of bad) assert.equal(normalizeFillOp(op), null, JSON.stringify(op));
   // The last pixel of the page is still the page.
-  assert.deepEqual(normalizeFillOp({ ...good, x: CANVAS_WIDTH - 0.6, y: CANVAS_HEIGHT - 1 }), { ...good, x: CANVAS_WIDTH - 1, y: CANVAS_HEIGHT - 1 });
-  assert.deepEqual(normalizeFillOp({ ...good, x: -0.4, y: 0 }), { ...good, x: 0, y: 0 });
+  const corner = [CANVAS_WIDTH - 10, CANVAS_HEIGHT - 10, 10, 10];
+  assert.deepEqual(normalizeFillOp({ ...good, x: CANVAS_WIDTH - 0.6, y: CANVAS_HEIGHT - 1, box: corner, n: 100 }), { ...good, x: CANVAS_WIDTH - 1, y: CANVAS_HEIGHT - 1, box: corner, n: 100 });
+  assert.deepEqual(normalizeFillOp({ ...good, x: -0.4, y: 0, box: [0, 0, 5, 5], n: 25 }), { ...good, x: 0, y: 0, box: [0, 0, 5, 5], n: 25 });
 });
 
 test("the studio's tolerance is the one it always used", () => {
@@ -157,7 +176,7 @@ test("floodFill answers with the box it filled, or false", () => {
   // A 20 x 10 sheet with an opaque black wall at x = 10.
   const canvas = fakeCanvas(20, 10, (x) => (x === 10 ? [0, 0, 0, 255] : null));
   const box = floodFill(canvas, 2.4, 2.6, "#ff8000", { tolerance: 0.16, opacity: 0.5 });
-  assert.deepEqual(box, { x0: 0, y0: 0, w: 10, h: 10 });
+  assert.deepEqual(box, { x0: 0, y0: 0, w: 10, h: 10, n: 100 });
   assert.deepEqual(canvas.puts, [[0, 0, 10, 10]]);
   assert.deepEqual([...canvas.data.subarray(0, 4)], [255, 128, 0, 128]);
   assert.deepEqual([...canvas.data.subarray(10 * 4, 10 * 4 + 4)], [0, 0, 0, 255], "the wall is untouched");
@@ -174,13 +193,13 @@ test("a small fill reads and writes only a window around the tap, not the page",
   // A 3000 x 2000 sheet with a closed 41 x 41 box drawn around (1500, 1000).
   const wall = (x, y) => (Math.abs(x - 1500) === 20 && Math.abs(y - 1000) <= 20) || (Math.abs(y - 1000) === 20 && Math.abs(x - 1500) <= 20);
   const canvas = fakeCanvas(3000, 2000, (x, y) => (wall(x, y) ? [0, 0, 0, 255] : null));
-  assert.deepEqual(floodFill(canvas, 1500, 1000, "#3366cc", { tolerance: 0.16, opacity: 1 }), { x0: 1481, y0: 981, w: 39, h: 39 });
+  assert.deepEqual(floodFill(canvas, 1500, 1000, "#3366cc", { tolerance: 0.16, opacity: 1 }), { x0: 1481, y0: 981, w: 39, h: 39, n: 39 * 39 });
   assert.deepEqual(canvas.reads, [[988, 488, 1025, 1025]], "one 1025 x 1025 window");
   assert.deepEqual(canvas.puts, [[1481, 981, 39, 39]]);
   // Outside the box the region reaches the window's edge: the fill starts
   // again on the whole canvas, and fills all of it but the box.
   const box = floodFill(canvas, 100, 100, "#cc6633", { tolerance: 0.16, opacity: 1 });
-  assert.deepEqual(box, { x0: 0, y0: 0, w: 3000, h: 2000 });
+  assert.deepEqual(box, { x0: 0, y0: 0, w: 3000, h: 2000, n: 3000 * 2000 - 41 * 41 });
   assert.deepEqual(canvas.reads.slice(1), [[0, 0, 613, 613], [0, 0, 3000, 2000]]);
 });
 
@@ -204,8 +223,10 @@ function referenceFill(width, height, source, x, y, rgba, tolerance) {
   let minY = y;
   let maxX = x;
   let maxY = y;
+  let n = 0;
   while (queue.length) {
     const i = queue.shift();
+    n += 1;
     data.set(rgba, i * 4);
     const px = i % width;
     const py = (i / width) | 0;
@@ -219,7 +240,7 @@ function referenceFill(width, height, source, x, y, rgba, tolerance) {
       }
     }
   }
-  return { data, box: { x0: minX, y0: minY, w: maxX - minX + 1, h: maxY - minY + 1 } };
+  return { data, box: { x0: minX, y0: minY, w: maxX - minX + 1, h: maxY - minY + 1, n } };
 }
 
 test("floodFill fills exactly the reference region, whatever its first window", () => {
@@ -251,20 +272,123 @@ test("floodFill fills exactly the reference region, whatever its first window", 
   }
 });
 
-test("the paint bots count a fill as paint over the whole page, without going blind", () => {
+test("the paint bots count a fill as paint over its box only, without going blind", () => {
   const grid = createGrid();
-  markOp(grid, { ...good, layerId: "L0", userId: "u1", opId: 4 });
+  // A fill near a corner: only the cells of its box are paint.
+  markOp(grid, { ...good, x: 3950, y: 2450, box: [3900, 2400, 100, 100], n: 9000, layerId: "L0", userId: "u1", opId: 4 });
   assert.equal(grid.blind, false, "a fill is paint the grid can place, not an op it cannot read");
   assert.equal(grid.cells.length, GRID_W * GRID_H);
-  assert.equal(grid.cells.every((cell) => cell === PAINT), true, "no cell is left free");
-  // Its bounds (what a bot stroke yields to) are the whole page, wherever it was tapped.
-  assert.deepEqual(opBounds({ ...good, x: 3990, y: 5 }), { x0: 0, y0: 0, x1: PAGE_W, y1: PAGE_H });
-  // Even a fill whose numbers are nonsense (it draws nothing anywhere) only
-  // ever marks more; it never frees a cell.
+  assert.equal(grid.cells[0], FREE, "the far corner stays free");
+  assert.ok(grid.cells.filter((cell) => cell === FREE).length > GRID_W * GRID_H * 0.95, "almost the whole page stays free");
+  assert.equal(grid.cells[GRID_W * GRID_H - 1], PAINT, "the fill's own corner is paint");
+  // Its bounds (what a bot stroke yields to) are its box.
+  assert.deepEqual(opBounds({ ...good, x: 3950, y: 2450, box: [3900, 2400, 100, 100] }), { x0: 3900, y0: 2400, x1: PAGE_W, y1: PAGE_H });
+  // A fill without a readable box (the server never stores one) is still paint
+  // over the whole page: it only ever marks more, never frees a cell.
   const other = createGrid();
   markOp(other, { kind: "fill", v: 9, x: "?", color: 3 });
   assert.equal(other.blind, false);
   assert.equal(other.cells.some((cell) => cell === FREE), false);
+});
+
+test("a fill replay never floods outside the op's box (its outline gone)", () => {
+  // A 30 x 20 sheet, empty: the outline the painter filled inside is gone.
+  const canvas = fakeCanvas(30, 20);
+  const op = { ...good, x: 12, y: 8, box: [10, 5, 6, 7], n: 42, color: "#ff0000", opacity: 1 };
+  const box = applyFillOp(canvas, op);
+  assert.deepEqual({ x0: box.x0, y0: box.y0, w: box.w, h: box.h, n: box.n }, { x0: 10, y0: 5, w: 6, h: 7, n: 42 });
+  let painted = 0;
+  for (let i = 0; i < 30 * 20; i += 1) if (canvas.data[i * 4 + 3]) painted += 1;
+  assert.equal(painted, 42, "only the box");
+  assert.deepEqual(canvas.reads, [[10, 5, 6, 7]], "it reads only the box");
+  // With the outline in place the clip changes nothing: same pixels as an unclipped fill.
+  const wall = (x, y) => (x === 9 || x === 16) && y >= 4 && y <= 12 || (y === 4 || y === 12) && x >= 9 && x <= 16;
+  const a = fakeCanvas(30, 20, (x, y) => (wall(x, y) ? [0, 0, 0, 255] : null));
+  const b = fakeCanvas(30, 20, (x, y) => (wall(x, y) ? [0, 0, 0, 255] : null));
+  const free = floodFill(a, 12, 8, "#ff0000", { tolerance: 0.16, opacity: 1 });
+  applyFillOp(b, { ...op, box: [free.x0, free.y0, free.w, free.h], n: free.n });
+  assert.deepEqual(a.data, b.data);
+  // Scaled down (a half-size target): the box scales too.
+  const half = fakeCanvas(15, 10);
+  applyFillOp(half, op, 0.5, 0.5);
+  assert.deepEqual(half.reads, [[5, 2, 3, 4]]);
+  // force: fills even where the tapped pixel already has the fill colour.
+  const same = fakeCanvas(4, 4, () => [255, 0, 0, 255]);
+  assert.equal(applyFillOp(same, { ...good, x: 1, y: 1, box: [0, 0, 4, 4], n: 16, color: "#ff0000", opacity: 1 }), false);
+  assert.equal(applyFillOp(same, { ...good, x: 1, y: 1, box: [0, 0, 4, 4], n: 16, color: "#ff0000", opacity: 1, force: true }).n, 16);
+});
+
+test("fillMaskCovers tells a recolour of exactly the same pixels", () => {
+  const wall = (x, y) => x === 10 || y === 10;
+  const canvas = fakeCanvas(20, 20, (x, y) => (wall(x, y) ? [0, 0, 0, 255] : null));
+  const first = floodFill(canvas, 3, 3, "#ff0000", { tolerance: 0.16, opacity: 1, keepMask: true });
+  const second = floodFill(canvas, 7, 2, "#00ff00", { tolerance: 0.16, opacity: 1, keepMask: true });
+  assert.equal(second.n, first.n);
+  assert.equal(fillMaskCovers(second, first), true);
+  const elsewhere = floodFill(canvas, 15, 15, "#0000ff", { tolerance: 0.16, opacity: 1, keepMask: true });
+  assert.equal(fillMaskCovers(elsewhere, first), false);
+});
+
+test("a run of recolours replays as one fill with the same pixels as the whole run", () => {
+  // Outline, fill A, recolour B (chain), recolour C (chain): the plan fills A
+  // once in C's colour and skips B and C, and the pixels match the full run.
+  const wall = (x, y) => (x === 4 || x === 25) && y >= 3 && y <= 16 || (y === 3 || y === 16) && x >= 4 && x <= 25;
+  const make = () => fakeCanvas(30, 20, (x, y) => (wall(x, y) ? [0, 0, 0, 255] : [250, 250, 250, 255]));
+  const live = make();
+  const a = floodFill(live, 10, 10, "#ff0000", { tolerance: 0.16, opacity: 1, keepMask: true });
+  const b = floodFill(live, 12, 8, "#00ff00", { tolerance: 0.16, opacity: 0.5, keepMask: true });
+  const c = floodFill(live, 20, 12, "#fafafa", { tolerance: 0.16, opacity: 1, keepMask: true });
+  assert.equal(fillMaskCovers(b, a) && fillMaskCovers(c, b), true);
+  const box = [a.x0, a.y0, a.w, a.h];
+  const ops = [
+    { ...good, x: 10, y: 10, color: "#ff0000", opacity: 1, box, n: a.n, layerId: "L0", opId: 1 },
+    { ...good, x: 12, y: 8, color: "#00ff00", opacity: 0.5, box, n: b.n, chain: 1, layerId: "L0", opId: 2 },
+    { ...good, x: 20, y: 12, color: "#fafafa", opacity: 1, box, n: c.n, chain: 1, layerId: "L0", opId: 3 },
+  ];
+  const plan = fillReplayPlan(ops, (op) => op.layerId);
+  assert.deepEqual([...plan.skip].map((op) => op.opId), [2, 3]);
+  const head = plan.substitute.get(ops[0]);
+  assert.equal(head.color, "#fafafa");
+  assert.equal(head.force, true, "the last colour is the paper's own: it must still be set");
+  const replay = make();
+  applyFillOp(replay, head);
+  assert.deepEqual(replay.data, live.data, "one flood gives the run's pixels");
+  // Anything else on that layer between two fills breaks the run; another layer does not.
+  const between = [ops[0], { kind: "draw", strokeId: "s", layerId: "L0", points: [] }, ops[1]];
+  assert.equal(fillReplayPlan(between, (op) => op.layerId).skip.size, 0);
+  const otherLayer = [ops[0], { kind: "draw", strokeId: "s", layerId: "L1", points: [] }, ops[1]];
+  assert.equal(fillReplayPlan(otherLayer, (op) => op.layerId).skip.size, 1);
+  // A chain claim that does not match the fill before it (box or count) is an ordinary fill.
+  assert.equal(fillReplayPlan([ops[0], { ...ops[1], n: a.n - 1 }], (op) => op.layerId).skip.size, 0);
+  assert.equal(fillReplayPlan([ops[0], { ...ops[1], box: [a.x0, a.y0, a.w - 1, a.h] }], (op) => op.layerId).skip.size, 0);
+  // A frame holds FILL_PAGES_PER_FRAME pages' worth of boxes.
+  assert.equal(fillPageWeight({ box: [0, 0, PAGE_W, PAGE_H] }), 1);
+  assert.ok(FILL_PAGES_PER_FRAME >= 4 && FILL_PAGES_PER_FRAME <= 16);
+});
+
+test("the fills leaning on a gone op: same layer, after it, box meeting where it painted", () => {
+  const outline = { kind: "shape", tool: "rect", start: { x: 100, y: 100 }, end: { x: 300, y: 300 }, opts: { size: 8 }, layerId: "L0", opId: 1, userId: "u" };
+  const inside = { ...good, x: 200, y: 200, box: [105, 105, 191, 191], n: 191 * 191, layerId: "L0", opId: 2 };
+  const far = { ...good, x: 3000, y: 2000, box: [2900, 1900, 50, 50], n: 2500, layerId: "L0", opId: 3 };
+  const otherLayer = { ...good, x: 200, y: 200, box: [105, 105, 191, 191], n: 191 * 191, layerId: "L1", opId: 4 };
+  const onTheFill = { ...good, x: 150, y: 150, box: [120, 120, 60, 60], n: 3600, layerId: "L0", opId: 5 };
+  const before = { ...good, x: 200, y: 200, box: [105, 105, 191, 191], n: 191 * 191, layerId: "L0", opId: 0 };
+  const history = [before, outline, inside, far, otherLayer, onTheFill];
+  const key = (op) => op.layerId;
+  const gone = fillDependents([history], (op) => op.opId === 1, key);
+  assert.deepEqual([...gone.keys()].sort(), [2, 5], "the fill inside, and the fill poured on that fill");
+  assert.deepEqual([...gone.get(5)], [1], "each names the op it leans on");
+  // A stroke: its settings come from the stroke's first op.
+  const s1 = { kind: "draw", strokeId: "s", userId: "u", opId: 10, layerId: "L0", points: [{ x: 1000, y: 1000 }], settings: { brush: "marker", size: 10, color: "#000" } };
+  const s2 = { kind: "draw", strokeId: "s", userId: "u", opId: 11, layerId: "L0", points: [{ x: 1100, y: 1000 }], end: true };
+  const nearStroke = { ...good, x: 1050, y: 1010, box: [1040, 1006, 30, 30], n: 900, layerId: "L0", opId: 12 };
+  const farFromStroke = { ...good, x: 1500, y: 1500, box: [1400, 1400, 30, 30], n: 900, layerId: "L0", opId: 13 };
+  assert.deepEqual([...fillDependents([[s1, s2, nearStroke, farFromStroke]], (op) => op.opId === 11, key).keys()], [12]);
+  // Several lists walk as one (a trim's cut-off ops, then the history that stays).
+  assert.deepEqual([...fillDependents([[outline], [inside, far]], (op) => op === outline, key).keys()], [2]);
+  // The quick look agrees: nothing near, no walk needed.
+  assert.equal(mayHaveDependents([outline], [far, otherLayer], key), false);
+  assert.equal(mayHaveDependents([outline], [inside], key), true);
 });
 
 // Trusted checkpoints: a stub worker, the same as test/checkpoint-prefix-guard.test.mjs.

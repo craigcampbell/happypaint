@@ -2,14 +2,22 @@
 // the fill op that shares it with the room.
 //
 // A fill reaches the room as ONE small op in document space:
-//   { kind: "fill", v: 1, x, y, color, opacity, tolerance }  (+ layerId, frameId)
+//   { kind: "fill", v: 1, x, y, color, opacity, tolerance, box, n [, chain] }
+//   (+ layerId, frameId)
 // x, y: the tapped pixel, integer world px inside the 4000 x 2500 page;
-// color: "#rrggbb"; opacity 0.05..1 and tolerance 0..1, 3 decimals.
+// color: "#rrggbb"; opacity 0.05..1 and tolerance 0..1, 3 decimals;
+// box: [x0, y0, w, h], the box the painter's fill covered (world px, holds
+// x, y); n: how many pixels it filled; chain: 1 when the painter checked that
+// this fill covers exactly the pixels of the fill just before it on the same
+// layer (a recolour, see fillReplayPlan).
 // The server never rasterises: it checks the op with normalizeFillOp and
 // stores the canonical form. Every consumer (the painter, live peers, late
 // joiners, spectators, the moderator view, film export, cold frames, trusted
 // checkpoints) runs this same floodFill on its own raster of the op's layer at
-// the same point in op order, so they all fill the same pixels.
+// the same point in op order, so they all fill the same pixels, and NEVER
+// outside the op's box: a fill whose outline has gone (a moderator hid it, the
+// history cap trimmed it, the painter's own local Undo took it off one
+// screen) can only fill its own box, never flood the page.
 //
 // No imports but the page size: the server (validation, server/checkpoints.js)
 // and the checkpoint renderer load this file as it is (it is on the pinned
@@ -52,8 +60,10 @@ const round3 = (value) => Math.round(value * 1000) / 1000;
  * The canonical fill op, or null when `op` is not a fill this version can
  * draw: not kind "fill" v1, a point that is not a finite number inside the
  * page, a colour that is not #rgb / #rrggbb, an opacity or tolerance that is
- * not a finite number. Only the drawing fields are kept (the server adds back
- * the layerId and frameId it has checked; consumers read those from the op).
+ * not a finite number, a box that is not whole numbers inside the page around
+ * the point, a pixel count that does not fit the box. Only the drawing fields
+ * are kept (the server adds back the layerId and frameId it has checked;
+ * consumers read those from the op).
  */
 export function normalizeFillOp(op) {
   if (!op || typeof op !== "object" || Array.isArray(op)) return null;
@@ -68,7 +78,11 @@ export function normalizeFillOp(op) {
   if (!HEX6.test(color)) return null;
   if (typeof opacity !== "number" || !Number.isFinite(opacity)) return null;
   if (typeof tolerance !== "number" || !Number.isFinite(tolerance)) return null;
-  return {
+  const box = normalizeFillBox(op.box, px, py);
+  if (!box) return null;
+  const n = op.n;
+  if (!Number.isInteger(n) || n < 1 || n > box[2] * box[3]) return null;
+  const fill = {
     kind: "fill",
     v: FILL_OP_VERSION,
     x: px,
@@ -76,7 +90,125 @@ export function normalizeFillOp(op) {
     color: color.toLowerCase(),
     opacity: round3(Math.max(MIN_FILL_OPACITY, Math.min(1, opacity))),
     tolerance: round3(Math.max(0, Math.min(1, tolerance))),
+    box,
+    n,
   };
+  if (op.chain === 1 || op.chain === true) fill.chain = 1;
+  return fill;
+}
+
+// [x0, y0, w, h] in whole world px, inside the page, holding (px, py); or null.
+function normalizeFillBox(box, px, py) {
+  if (!Array.isArray(box) || box.length !== 4) return null;
+  if (!box.every((value) => Number.isInteger(value))) return null;
+  const [x0, y0, w, h] = box;
+  if (x0 < 0 || y0 < 0 || w < 1 || h < 1 || x0 + w > CANVAS_WIDTH || y0 + h > CANVAS_HEIGHT) return null;
+  if (px < x0 || py < y0 || px >= x0 + w || py >= y0 + h) return null;
+  return [x0, y0, w, h];
+}
+
+// ---- What a room's fills cost to replay ---------------------------------------
+//
+// Every fill runs again on every join (and on every moderation rebuild), and
+// what it costs is its box: a fill inside a petal is nearly free, one around
+// the whole picture reads and walks the whole 4000 x 2500 layer (~0.25 s on a
+// desktop, over a second on a slow phone). So a frame may hold at most
+// FILL_PAGES_PER_FRAME whole pages' worth of fill boxes; past that the room
+// refuses big fills (small ones still fit) until the frame is cleared. A
+// recolour (a chained fill, see fillReplayPlan) is free: a replay fills its
+// pixels once, in the last colour.
+export const FILL_PAGES_PER_FRAME = 8;
+const PAGE_AREA = CANVAS_WIDTH * CANVAS_HEIGHT;
+
+/** A fill's replay weight in whole pages (its box over the page). */
+export function fillPageWeight(fill) {
+  return (fill.box[2] * fill.box[3]) / PAGE_AREA;
+}
+
+/**
+ * How a replay of `ops` (in op order) can skip recolours. A fill marked
+ * `chain` whose layer's previous op is a fill with the same box and pixel
+ * count covers exactly that fill's pixels (its painter checked), and a fill
+ * SETS every pixel it covers, so only the last colour of such a run shows.
+ * The replay then floods the first fill of the run once, in the last fill's
+ * colour and opacity (forced: it must also set pixels that already had that
+ * colour), and skips the rest.
+ *
+ * `layerKeyOf(op)` names the layer an op paints on (frame and layer, routed
+ * exactly as the caller routes the op; null for an op that paints nothing).
+ * Returns { skip: Set<op>, substitute: Map<op, op> } (empty for no chains).
+ */
+export function fillReplayPlan(ops, layerKeyOf) {
+  const skip = new Set();
+  const substitute = new Map();
+  const last = new Map(); // layer key -> { op, fill, head } (fill/head null for any other op)
+  for (const op of ops) {
+    if (!op || typeof op !== "object") continue;
+    const key = layerKeyOf(op);
+    if (key == null) continue;
+    if (op.kind !== "fill") {
+      last.set(key, { op, fill: null, head: null });
+      continue;
+    }
+    const fill = normalizeFillOp(op);
+    if (!fill) continue; // skipped by every consumer: paints nothing
+    const prev = last.get(key);
+    if (fill.chain && prev && prev.fill && sameFillPixels(prev.fill, fill)) {
+      const head = prev.head;
+      skip.add(op);
+      substitute.set(head.op, { ...head.op, color: fill.color, opacity: fill.opacity, force: true });
+      last.set(key, { op, fill, head });
+      continue;
+    }
+    last.set(key, { op, fill, head: { op } });
+  }
+  return { skip, substitute };
+}
+
+function sameFillPixels(a, b) {
+  return a.n === b.n && a.box[0] === b.box[0] && a.box[1] === b.box[1] && a.box[2] === b.box[2] && a.box[3] === b.box[3];
+}
+
+/**
+ * Apply one fill op to a layer canvas whose size may differ from the page
+ * (sx, sy: canvas px per world px). Floods only inside the op's box; an op
+ * this version cannot read paints nothing. Returns the filled box in canvas
+ * px (as floodFill), or false.
+ */
+export function applyFillOp(canvas, op, sx = 1, sy = 1, { keepMask = false } = {}) {
+  const fill = normalizeFillOp(op);
+  if (!fill || !canvas) return false;
+  const [bx, by, bw, bh] = fill.box;
+  const x0 = Math.floor(bx * sx);
+  const y0 = Math.floor(by * sy);
+  const clip = { x0, y0, w: Math.ceil((bx + bw) * sx) - x0, h: Math.ceil((by + bh) * sy) - y0 };
+  return floodFill(canvas, fill.x * sx, fill.y * sy, fill.color, {
+    tolerance: fill.tolerance,
+    opacity: fill.opacity,
+    clip,
+    force: op.force === true,
+    keepMask,
+  });
+}
+
+/**
+ * Whether the region `next` (floodFill's result with keepMask) holds every
+ * pixel of `prev` (an earlier result with keepMask, on the same canvas).
+ * With equal pixel counts that makes them the same pixels.
+ */
+export function fillMaskCovers(next, prev) {
+  if (!next?.mask || !prev?.mask) return false;
+  const a = prev.mask;
+  const b = next.mask;
+  for (let row = prev.y0; row < prev.y0 + prev.h; row += 1) {
+    const aRow = (row - a.y0) * a.w - a.x0;
+    const bRow = (row - b.y0) * b.w - b.x0;
+    if (row < b.y0 || row >= b.y0 + b.h) return false;
+    for (let col = prev.x0; col < prev.x0 + prev.w; col += 1) {
+      if (a.bits[aRow + col] && (col < b.x0 || col >= b.x0 + b.w || !b.bits[bRow + col])) return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -136,29 +268,40 @@ const ESCAPED = 1; // the region reached an edge of the window that is not the c
 
 // Flood fill `canvas` starting at (startX, startY) with `hexColor`.
 // tolerance: 0..1 (mapped to a per-channel threshold). opacity: 0..1.
-// Returns the filled box { x0, y0, w, h } in canvas px (the wet-mix map's
-// dirty-rect shape), or false when nothing changed.
+// Returns the filled box { x0, y0, w, h, n } in canvas px (the wet-mix map's
+// dirty-rect shape, plus n, the number of pixels filled), or false when
+// nothing changed.
 //
 // What gets filled: the 4-connected run of pixels around the start whose
 // ORIGINAL colour is within the tolerance of the start pixel's (squared RGBA
-// distance <= 4 * (tolerance * 255)^2). Every pixel of it is set to the fill
-// colour at `opacity` alpha. A fill is shared with the room, so every client
-// runs this on every fill, live and again on every join; it costs what the
-// filled area costs, not the page:
-//   - it fills inside a window around the tapped point first. If the region
-//     never reaches an edge of the window that is not the canvas's own edge,
-//     it is the whole region (a path out of the window would cross that
-//     edge), so the window is written back and that is all;
-//   - otherwise it starts again on the whole canvas. Either way the same
-//     pixels are filled, on every client, whatever the window.
-// `firstWindowHalf` is only for tests.
-export function floodFill(canvas, startX, startY, hexColor, { tolerance = 0.12, opacity = 1, firstWindowHalf = FIRST_WINDOW_HALF } = {}) {
+// distance <= 4 * (tolerance * 255)^2), and inside `clip` when one is given
+// (canvas px { x0, y0, w, h }: the op's box; its edges are walls). Every
+// pixel of it is SET to the fill colour at `opacity` alpha. A fill is shared
+// with the room, so every client runs this on every fill, live and again on
+// every join; it costs what the filled area costs, not the page:
+//   - with a clip (every replay), it works inside the clip only;
+//   - without one (the painter), it fills inside a window around the tapped
+//     point first. If the region never reaches an edge of the window that is
+//     not the canvas's own edge, it is the whole region (a path out of the
+//     window would cross that edge), so the window is written back and that
+//     is all; otherwise it starts again on the whole canvas. Either way the
+//     same pixels are filled, on every client, whatever the window.
+// `force` fills even when the tapped pixel already has the fill colour (a
+// replay of a recolour run, fillReplayPlan). `keepMask` adds `mask`
+// { x0, y0, w, bits } (canvas px; bits[i] = 1 for a filled pixel) to the
+// result. `firstWindowHalf` is only for tests.
+export function floodFill(canvas, startX, startY, hexColor, { tolerance = 0.12, opacity = 1, firstWindowHalf = FIRST_WINDOW_HALF, clip = null, force = false, keepMask = false } = {}) {
   const width = canvas.width;
   const height = canvas.height;
   const x = Math.round(startX);
   const y = Math.round(startY);
 
-  if (x < 0 || y < 0 || x >= width || y >= height) {
+  // The area the fill may use: the canvas, cut down to the clip.
+  const ax0 = clip ? Math.max(0, clip.x0) : 0;
+  const ay0 = clip ? Math.max(0, clip.y0) : 0;
+  const ax1 = clip ? Math.min(width, clip.x0 + clip.w) : width;
+  const ay1 = clip ? Math.min(height, clip.y0 + clip.h) : height;
+  if (x < ax0 || y < ay0 || x >= ax1 || y >= ay1) {
     return false;
   }
 
@@ -167,14 +310,14 @@ export function floodFill(canvas, startX, startY, hexColor, { tolerance = 0.12, 
   const fillAlpha = Math.round(Math.max(0, Math.min(1, opacity)) * 255);
   const threshold = Math.max(0, Math.min(1, tolerance)) * 255;
 
-  for (const half of [firstWindowHalf, Infinity]) {
-    const x0 = Math.max(0, x - half);
-    const y0 = Math.max(0, y - half);
-    const x1 = Math.min(width, x + half + 1);
-    const y1 = Math.min(height, y + half + 1);
+  for (const half of clip ? [Infinity] : [firstWindowHalf, Infinity]) {
+    const x0 = Math.max(ax0, x - half);
+    const y0 = Math.max(ay0, y - half);
+    const x1 = Math.min(ax1, x + half + 1);
+    const y1 = Math.min(ay1, y + half + 1);
     const image = context.getImageData(x0, y0, x1 - x0, y1 - y0);
-    const open = { left: x0 > 0, top: y0 > 0, right: x1 < width, bottom: y1 < height };
-    const result = floodImage(image, x - x0, y - y0, fill, fillAlpha, threshold, open);
+    const open = { left: x0 > ax0, top: y0 > ay0, right: x1 < ax1, bottom: y1 < ay1 };
+    const result = floodImage(image, x - x0, y - y0, fill, fillAlpha, threshold, open, force);
     if (result === NOTHING) {
       return false;
     }
@@ -184,17 +327,20 @@ export function floodFill(canvas, startX, startY, hexColor, { tolerance = 0.12, 
     // putImageData's dirty-rect overload writes only the filled bounding box
     // back to the canvas, leaving the rest of the (unmodified) buffer alone.
     context.putImageData(image, x0, y0, result.minX, result.minY, result.w, result.h);
-    return { x0: x0 + result.minX, y0: y0 + result.minY, w: result.w, h: result.h };
+    const box = { x0: x0 + result.minX, y0: y0 + result.minY, w: result.w, h: result.h, n: result.n };
+    if (keepMask) box.mask = { x0, y0, w: x1 - x0, h: y1 - y0, bits: result.filled };
+    return box;
   }
-  return false; // unreachable: the second pass has no open edge
+  return false; // unreachable: the last pass has no open edge
 }
 
 // The fill itself, on one ImageData (a window, or the whole canvas), in place.
 // Works on a 32-bit view of the pixels with a flat stack of pixel indices and
 // one filled-mark per pixel: nothing is allocated per span or per pixel.
 // Returns NOTHING, ESCAPED (as soon as a filled span touches an `open` edge),
-// or the filled box { minX, minY, w, h } inside the image.
-function floodImage(image, x, y, fill, fillAlpha, threshold, open) {
+// or the filled box { minX, minY, w, h } inside the image, with n (pixels
+// filled) and filled (the per-pixel marks).
+function floodImage(image, x, y, fill, fillAlpha, threshold, open, force = false) {
   const { width, height, data } = image;
   const words = new Uint32Array(data.buffer, data.byteOffset, width * height);
   const start = y * width + x;
@@ -206,7 +352,7 @@ function floodImage(image, x, y, fill, fillAlpha, threshold, open) {
   const targetWord = words[start];
 
   // No-op if the clicked pixel already matches the fill exactly.
-  if (tr === fill.r && tg === fill.g && tb === fill.b && ta === fillAlpha) {
+  if (!force && tr === fill.r && tg === fill.g && tb === fill.b && ta === fillAlpha) {
     return NOTHING;
   }
 
@@ -232,6 +378,7 @@ function floodImage(image, x, y, fill, fillAlpha, threshold, open) {
   let minY = y;
   let maxX = x;
   let maxY = y;
+  let count = 0;
   const stack = [start];
 
   while (stack.length > 0) {
@@ -256,6 +403,7 @@ function floodImage(image, x, y, fill, fillAlpha, threshold, open) {
       filled[index] = 1;
       words[index] = fillWord;
     }
+    count += right - left + 1;
     if (left - rowStart < minX) minX = left - rowStart;
     if (right - rowStart > maxX) maxX = right - rowStart;
     if (row < minY) minY = row;
@@ -290,5 +438,5 @@ function floodImage(image, x, y, fill, fillAlpha, threshold, open) {
     }
   }
 
-  return { minX, minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  return { minX, minY, w: maxX - minX + 1, h: maxY - minY + 1, n: count, filled };
 }

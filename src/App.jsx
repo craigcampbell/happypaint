@@ -33,7 +33,7 @@ import {
   snapshotLayers,
   snapshotActiveLayer,
 } from "./utils/layers";
-import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, createFillBudget, floodFill, normalizeFillOp } from "./utils/fill";
+import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, applyFillOp, createFillBudget, fillMaskCovers, fillReplayPlan, floodFill, normalizeFillOp } from "./utils/fill";
 import { drawShapeSymmetric, drawText, isZeroLengthShape } from "./utils/shapes";
 import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
 import { drawSymmetryGuide } from "./utils/viewGuides";
@@ -883,6 +883,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const mpRef = useRef(null); // { sendOp, sendCursor, sendClear } once the hook mounts
   const strokeNetRef = useRef(null); // outgoing in-progress brush stroke buffer
   const fillBudgetRef = useRef(null); // the studio's fill rate budget (utils/fill.js), made on the first fill
+  // The last fill this screen applied (its own or a friend's): { canvas, box, n,
+  // result } with the filled pixels' mask, so the next fill can tell the room
+  // it is a recolour of exactly those pixels (fill op `chain`, utils/fill.js).
+  const lastFillRef = useRef(null);
+  // The painter's last fill sent to the room: { entry (its undo step), at }, so
+  // a fill the room refuses (fill_denied) can be taken back off this screen.
+  const sentFillRef = useRef(null);
   const remoteStrokeLastRef = useRef(new Map()); // incoming strokeId -> last point
   const remoteStampQueueRef = useRef(new Map()); // strokeId -> { ops, loading }
   const applyRemoteOpRef = useRef(null);
@@ -4295,6 +4302,24 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   // ---- Pointer lifecycle. Branches by tool but shares capture/setup. ----
 
+  // A host locked the room, or this story page is finished: nobody but a host
+  // may paint (brush, shapes, Fill or Text). The server also drops these ops;
+  // this is the immediate feedback, so paint never shows here and then
+  // vanishes on the next history replay. Answers true (and says why) when
+  // painting is refused.
+  const roomRefusesPaint = useCallback(() => {
+    if (roomLocked && !isRoomHost) {
+      setStatus("🔒 A host locked the canvas");
+      return true;
+    }
+    const storyPage = storybook?.pages?.find((page) => page.sceneId === activeSceneIdRef.current);
+    if (storyPage?.locked && !isRoomHost) {
+      setStatus("🔒 This story page is finished");
+      return true;
+    }
+    return false;
+  }, [roomLocked, isRoomHost, storybook]);
+
   const beginInteraction = useCallback(
     (event) => {
       // Pen tip (0) or the stylus eraser end (5) may stroke; barrel / mouse
@@ -4303,16 +4328,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         return false;
       }
 
-      // A host locked the room: nobody but a host may draw. (The server also
-      // drops these ops, this is just immediate feedback so strokes don't appear
-      // and then vanish on the next history replay.)
-      if (roomLocked && !isRoomHost) {
-        setStatus("🔒 A host locked the canvas");
-        return false;
-      }
-      const storyPage = storybook?.pages?.find((page) => page.sceneId === activeSceneIdRef.current);
-      if (storyPage?.locked && !isRoomHost) {
-        setStatus("🔒 This story page is finished");
+      if (roomRefusesPaint()) {
         return false;
       }
 
@@ -4342,7 +4358,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       activeCanvasRectRef.current = event.currentTarget.getBoundingClientRect();
       return true;
     },
-    [getActiveLayer, roomLocked, isRoomHost, storybook],
+    [getActiveLayer, roomRefusesPaint],
   );
 
   // Decide whether to ignore a touch contact for palm rejection / pen priority
@@ -4452,6 +4468,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           color: settings.color,
           opacity: settings.opacity,
           tolerance: FILL_TOLERANCE,
+          // Placeholders until the fill below says what it covered.
+          box: [0, 0, CANVAS_WIDTH, CANVAS_HEIGHT],
+          n: 1,
         });
         if (!fillOp) {
           return; // off the page, or a colour a fill cannot use
@@ -4467,9 +4486,28 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         const box = floodFill(active.canvas, fillOp.x, fillOp.y, fillOp.color, {
           tolerance: fillOp.tolerance,
           opacity: fillOp.opacity,
+          keepMask: true,
         });
         if (box) {
           budget.spend();
+          // The op carries the box this fill covered and how many pixels: every
+          // peer and replay clips its flood to that box (an outline that later
+          // goes can never let it flood the page) and the bots know its area.
+          fillOp.box = [box.x0, box.y0, box.w, box.h];
+          fillOp.n = box.n;
+          // A recolour: exactly the pixels of the last fill on this layer (the
+          // mask says so), so a replay can fill them once, in the last colour.
+          const lastFill = lastFillRef.current;
+          if (
+            lastFill
+            && lastFill.canvas === active.canvas
+            && lastFill.n === box.n
+            && lastFill.box.every((value, index) => value === fillOp.box[index])
+            && fillMaskCovers(box, lastFill.result)
+          ) {
+            fillOp.chain = 1;
+          }
+          lastFillRef.current = { canvas: active.canvas, box: fillOp.box, n: box.n, result: box };
           // A marked write on layer 0 (utils/mixMap.js): its box goes on the
           // wet-mix dirty list, as on every peer that applies the op.
           markMixDirty(active, box);
@@ -4478,6 +4516,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               fillOp.frameId = framesRef.current[activeFrameIndexRef.current]?.id;
             }
             mpRef.current?.sendOp(fillOp); // relayOp adds the active layer's id
+            sentFillRef.current = { entry: historyRef.current[historyRef.current.length - 1] || null, at: Date.now() };
           }
           renderDisplay();
           refreshActiveThumbnail();
@@ -8905,12 +8944,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         // are still in their buffers, exactly as in every other replay of the
         // room, so they land on top of the fill here too. A fill this version
         // cannot read is skipped, like an unknown kind.
+        // The flood never leaves the op's box (applyFillOp clips to it).
         const fill = normalizeFillOp(op);
         if (!fill) return undefined;
-        const box = floodFill(targetLayer.canvas, fill.x, fill.y, fill.color, {
-          tolerance: fill.tolerance,
-          opacity: fill.opacity,
-        });
+        const box = applyFillOp(targetLayer.canvas, op, 1, 1, { keepMask: true });
+        // Remembered so this painter's next fill can be a recolour of it, but
+        // only when this screen filled exactly what the friend's did.
+        lastFillRef.current = box && box.n === fill.n && box.x0 === fill.box[0] && box.y0 === fill.box[1] && box.w === fill.box[2] && box.h === fill.box[3]
+          ? { canvas: targetLayer.canvas, box: fill.box, n: fill.n, result: box }
+          : null;
         if (box) {
           if (isActiveFrame(frame)) {
             markMixDirty(targetLayer, box); // a marked write, like the painter's own
@@ -8966,20 +9008,29 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const replayHistoryChunked = useCallback(
     (ops, liveLocalStrokeId, epoch) => {
       const isCurrent = () => historyReplayEpochRef.current === epoch;
+      // A run of recolours (chained fills, utils/fill.js) is filled once, in
+      // its last colour: a joiner pays for one flood, not one per colour tried.
+      const plan = fillReplayPlan(ops, (op) => {
+        const frame = op.frameId ? framesRef.current.find((item) => item.id === op.frameId) || null : framesRef.current[0] || null;
+        const layer = frameLayerTarget(frame, op.layerId);
+        return frame && layer ? `${frame.id}|${layer.id}` : null;
+      });
       return replayInSlices(ops, async (op) => {
         // Decode a stamp before applying later operations, just like images.
         const dab = op?.kind === "draw" && op.settings?.v >= 3 ? getStrokeDab(op.settings) : null;
         if (dab?.shape === "stamp" && !isBrushStampReady(dab)) await preloadBrushStamp(dab);
         if (!isCurrent()) return;
-        if (!(op?.kind === "draw" && liveLocalStrokeId && op.strokeId === liveLocalStrokeId)) {
-          await applyRemoteOp(op);
+        if (plan.skip.has(op)) {
+          // Painted by the first fill of its run (the substitute below).
+        } else if (!(op?.kind === "draw" && liveLocalStrokeId && op.strokeId === liveLocalStrokeId)) {
+          await applyRemoteOp(plan.substitute.get(op) || op);
         }
         if (isCurrent() && typeof op?.opId === "number" && op.opId > lastOpIdRef.current) {
           lastOpIdRef.current = op.opId;
         }
       }, { isCurrent, onSlice: renderDisplay });
     },
-    [applyRemoteOp, renderDisplay],
+    [applyRemoteOp, frameLayerTarget, renderDisplay],
   );
 
   // Buffers are transient: drop the idle sweep and every open stroke buffer
@@ -10139,6 +10190,25 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "frame_full":
           setStatus("🎞️ This frame is full, start the next one!");
           break;
+        case "fill_denied": {
+          // The room holds a limited amount of big fills per picture (every
+          // join replays them all, utils/fill.js). If the refused fill is still
+          // this screen's latest change, take it back off, so this screen keeps
+          // showing what everyone else sees.
+          const sent = sentFillRef.current;
+          sentFillRef.current = null;
+          lastFillRef.current = null;
+          const top = historyRef.current[historyRef.current.length - 1];
+          if (sent?.entry && top === sent.entry && Date.now() - sent.at < 20000) {
+            historyRef.current.pop();
+            applySnapshot(top);
+            updateHistoryCounts();
+            showToast("🪣 This picture already has lots of big fills, so that one didn't stick. Small fills still work, or use the brush.");
+          } else {
+            showToast("🪣 That fill stayed on your screen only: this picture already has lots of big fills.");
+          }
+          break;
+        }
         case "frame_denied":
           setStatus(data.reason || "Can't add more frames here");
           break;
@@ -10524,7 +10594,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
       }
     },
-    [abortActiveStroke, activateFrame, announcePresence, applyInkOnlyTools, applyRemoteOp, applySoundtrack, commitAllRemoteStrokes, commitLayersToFrame, dropRemoteStrokes, ensureMixMap, isActiveFrame, loadSheetImage, publishCrewPresence, reconcileFrameLayers, reconcileFrames, refreshActiveThumbnail, renderDisplay, replayHistoryChunked, resetReplay, roomId, roomOrchestra, scheduleRemoteRender, scheduleStrokeFrame, showBeacon, showClearBanner, showToast, stopPlayback, switchScene, syncFrameState, syncLayerState, touchFrame],
+    [abortActiveStroke, activateFrame, announcePresence, applyInkOnlyTools, applyRemoteOp, applySnapshot, applySoundtrack, commitAllRemoteStrokes, commitLayersToFrame, dropRemoteStrokes, ensureMixMap, isActiveFrame, loadSheetImage, publishCrewPresence, reconcileFrameLayers, reconcileFrames, refreshActiveThumbnail, renderDisplay, replayHistoryChunked, resetReplay, roomId, roomOrchestra, scheduleRemoteRender, scheduleStrokeFrame, showBeacon, showClearBanner, showToast, stopPlayback, switchScene, syncFrameState, syncLayerState, touchFrame, updateHistoryCounts],
   );
 
   // Deferred messages drain by re-entering handleMpMessage, so it needs a

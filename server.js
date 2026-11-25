@@ -69,7 +69,8 @@ import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js'
 import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps, soloGuestDoor } from './server/roomBots.js';
 import { createSiteSettings } from './server/siteSettings.js';
 import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
-import { FILL_RATE_SERVER, createFillBudget, normalizeFillOp } from './src/utils/fill.js';
+import { FILL_PAGES_PER_FRAME, FILL_RATE_SERVER, createFillBudget, fillPageWeight, fillReplayPlan, normalizeFillOp } from './src/utils/fill.js';
+import { fillDependents, mayHaveDependents } from './server/fillDeps.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -1625,6 +1626,8 @@ function loadRoom(roomId) {
       audience: typeof data.audience === 'string' ? data.audience : null,
       listed: typeof data.listed === 'boolean' ? data.listed : null,
       hiddenOpIds: Array.isArray(data.hiddenOpIds) ? data.hiddenOpIds : [],
+      // Fills hidden because an op they lean on is hidden: [fillOpId, [rootOpId, ...]].
+      hiddenWith: Array.isArray(data.hiddenWith) ? data.hiddenWith : [],
       userSeconds: Number(data.userSeconds) || 0,
       chat: Array.isArray(data.chat) ? data.chat.slice(-CHAT_BUFFER_MAX) : [],
       chatSeq: Number(data.chatSeq) || 0,
@@ -1668,7 +1671,7 @@ function loadRoom(roomId) {
       lastSaved: roomLastSavedMs(roomId, data),
     };
   } catch {
-    return { history, historyOnDisk: stored.onDisk, sheetId: null, ownerProfileId: null, coHosts: [], mutedProfileIds: [], locked: false, title: null, audience: null, listed: null, hiddenOpIds: [], userSeconds: 0, chat: [], botPrefs: normalizeBotPrefs(null), wetCanvas: false, brushMode: 'realistic', customPrompt: null, frames: null, scenes: null, animation: false, game: false, phone: false, dailyDate: null, productionId: null, symmetry: null, quests: null, storybook: null, remixSource: null, soundtrack: null, mentionKeys: [], painters: [], gallery: defaultGallery(), inktober: false, sketchbook: null };
+    return { history, historyOnDisk: stored.onDisk, sheetId: null, ownerProfileId: null, coHosts: [], mutedProfileIds: [], locked: false, title: null, audience: null, listed: null, hiddenOpIds: [], hiddenWith: [], userSeconds: 0, chat: [], botPrefs: normalizeBotPrefs(null), wetCanvas: false, brushMode: 'realistic', customPrompt: null, frames: null, scenes: null, animation: false, game: false, phone: false, dailyDate: null, productionId: null, symmetry: null, quests: null, storybook: null, remixSource: null, soundtrack: null, mentionKeys: [], painters: [], gallery: defaultGallery(), inktober: false, sketchbook: null };
   }
 }
 // Write-behind saves: rooms currently mid-write, and rooms whose save fired
@@ -1740,6 +1743,7 @@ async function saveRoomNow(roomId) {
         featuredContributors: Array.from(room.featuredContributors || []),
         listed: typeof room.listed === 'boolean' ? room.listed : null,
         hiddenOpIds: Array.from(room.hiddenOpIds || []),
+        hiddenWith: Array.from(room.hiddenWith || [], ([opId, roots]) => [opId, Array.from(roots)]),
         userSeconds: room.userSeconds || 0,
         chat: (room.chat || []).slice(-CHAT_BUFFER_MAX),
         chatSeq: room.chatSeq || 0,
@@ -2294,6 +2298,73 @@ function opFrameId(room, op) {
   return op.frameId || (room.frames[0] && room.frames[0].id) || 'f0';
 }
 
+// The layer an op paints on, as clients route it: its frame, and the layer it
+// names or else the frame's first layer. One key per (frame, layer).
+function opLayerKeyFn(room) {
+  const firstLayer = new Map(room.frames.map((frame) => [frame.id, frame.layers?.[0]?.id || '']));
+  return (op) => {
+    const frameId = opFrameId(room, op);
+    return `${frameId}|${op.layerId || firstLayer.get(frameId) || ''}`;
+  };
+}
+
+// Saved hiddenWith pairs back into a Map, keeping only fills that are still hidden.
+function loadHiddenWith(pairs, hiddenOpIds) {
+  const hidden = new Set(Array.isArray(hiddenOpIds) ? hiddenOpIds : []);
+  const map = new Map();
+  for (const entry of Array.isArray(pairs) ? pairs : []) {
+    if (!Array.isArray(entry) || !hidden.has(entry[0]) || !Array.isArray(entry[1]) || !entry[1].length) continue;
+    map.set(entry[0], new Set(entry[1]));
+  }
+  return map;
+}
+
+// Hide ops, and every fill that leans on them (server/fillDeps.js): a fill
+// poured into an outline goes when the outline goes, instead of flooding its
+// box with colour on the next rebuild. Only ops not hidden yet count (a fill
+// made after an op was hidden was made without it). Returns the ids that
+// became hidden.
+function hideOpsAndTheirFills(room, ids) {
+  if (!room.hiddenWith) room.hiddenWith = new Map();
+  const fresh = new Set(ids.filter((opId) => !room.hiddenOpIds.has(opId)));
+  const added = [];
+  for (const opId of ids) {
+    if (!room.hiddenOpIds.has(opId)) added.push(opId);
+    room.hiddenOpIds.add(opId);
+    room.hiddenWith.delete(opId); // hidden on its own now: only a restore of it brings it back
+  }
+  if (!fresh.size) return added;
+  const leaning = fillDependents([room.history], (op) => fresh.has(op.opId), opLayerKeyFn(room));
+  for (const [fillId, roots] of leaning) {
+    if (room.hiddenOpIds.has(fillId) && !room.hiddenWith.has(fillId)) continue; // already hidden on its own
+    if (!room.hiddenOpIds.has(fillId)) added.push(fillId);
+    room.hiddenOpIds.add(fillId);
+    const known = room.hiddenWith.get(fillId) || new Set();
+    for (const root of roots) known.add(root);
+    room.hiddenWith.set(fillId, known);
+  }
+  return added;
+}
+
+// Restore ops; a fill hidden only with them comes back once nothing it leans
+// on is still hidden. Returns how many ops became visible.
+function restoreOpsAndTheirFills(room, ids) {
+  let restored = 0;
+  for (const opId of ids) {
+    if (room.hiddenOpIds.delete(opId)) restored += 1;
+    room.hiddenWith?.delete(opId);
+  }
+  if (room.hiddenWith?.size) {
+    for (const [fillId, roots] of room.hiddenWith) {
+      for (const opId of ids) roots.delete(opId);
+      if (roots.size) continue;
+      room.hiddenWith.delete(fillId);
+      if (room.hiddenOpIds.delete(fillId)) restored += 1;
+    }
+  }
+  return restored;
+}
+
 // A scene's frames, in flat-array order (scene blocks stay contiguous).
 function framesOfScene(room, sceneId) {
   return room.frames.filter((f) => f.sceneId === sceneId);
@@ -2473,6 +2544,7 @@ function trimHistoryFront(room) {
       if (!carried.size) break;
     }
   }
+  dropFillsLeaningOn(room, removed);
   // A baked snapshot stays valid only while every op past its opId still
   // survives in history. If this trim cut into the tail (ops newer than the
   // snapshot were dropped), the snapshot no longer represents "everything
@@ -2480,6 +2552,57 @@ function trimHistoryFront(room) {
   if (room.snapshotOpId > 0 && history.length && (history[0].opId || 0) > room.snapshotOpId + 1) {
     invalidateRoomSnapshot(room);
   }
+}
+
+// Whether a new fill fits its frame's fill budget (FILL_PAGES_PER_FRAME pages
+// of fill boxes, recolours free) and whether it really is a recolour of the
+// fill before it on its layer, read exactly as every replay reads it
+// (fillReplayPlan over the frame's visible ops).
+function fillFitsFrame(room, fill, frameId) {
+  const ops = [];
+  for (const op of room.history) {
+    if (opFrameId(room, op) !== frameId) continue;
+    if (room.hiddenOpIds.size && room.hiddenOpIds.has(op.opId)) continue;
+    ops.push(op);
+  }
+  ops.push(fill);
+  const plan = fillReplayPlan(ops, opLayerKeyFn(room));
+  const chain = plan.skip.has(fill);
+  if (chain) return { ok: true, chain };
+  let pages = 0;
+  for (const op of ops) {
+    if (op.kind !== 'fill' || plan.skip.has(op)) continue;
+    const canonical = normalizeFillOp(op);
+    if (canonical) pages += fillPageWeight(canonical);
+  }
+  return { ok: pages <= FILL_PAGES_PER_FRAME + 1e-9, chain };
+}
+
+// A fill poured against an op the history cap just cut off would flood a
+// different shape (a box of colour) on every later rebuild, so it goes with
+// that op, and so do the fills after it that lean on it (server/fillDeps.js).
+// Live screens keep what they have, as for the trimmed ops themselves. An op
+// that was already hidden took its fills with it when it was hidden.
+function dropFillsLeaningOn(room, removed) {
+  const history = room.history;
+  const gone = removed.filter((op) => op && !room.hiddenOpIds.has(op.opId));
+  if (!gone.length) return;
+  const layerKeyOf = opLayerKeyFn(room);
+  if (!mayHaveDependents(gone, history, layerKeyOf)) return; // the per-op common case: no fill nearby
+  const goneSet = new Set(gone);
+  const leaning = fillDependents([removed, history], (op) => goneSet.has(op), layerKeyOf);
+  if (!leaning.size) return;
+  for (const op of history) {
+    if (!leaning.has(op.opId)) continue;
+    const frameId = opFrameId(room, op);
+    room.frameOpCounts.set(frameId, Math.max(0, (room.frameOpCounts.get(frameId) || 0) - 1));
+  }
+  room.history = history.filter((op) => !leaning.has(op.opId)); // a new history generation: the next save rewrites the base
+  for (const opId of leaning.keys()) {
+    room.hiddenOpIds.delete(opId);
+    room.hiddenWith?.delete(opId);
+  }
+  room.hiddenGen = (room.hiddenGen || 0) + 1;
 }
 
 // The shared tail of every accepted op: store it, count it, trim at the cap,
@@ -2542,6 +2665,7 @@ function getRoom(roomId) {
         // The dropped ops' ids will be handed out again: none may stay hidden.
         const still = new Set(kept.map((op) => op.opId));
         saved.hiddenOpIds = (saved.hiddenOpIds || []).filter((opId) => still.has(opId));
+        saved.hiddenWith = (saved.hiddenWith || []).filter((entry) => Array.isArray(entry) && still.has(entry[0]));
         saved.history = kept;
         saved.historyOnDisk = false; // the first save rewrites a clean history base
       }
@@ -2630,6 +2754,10 @@ function getRoom(roomId) {
       listed,
       opSeq,
       hiddenOpIds: new Set(saved.hiddenOpIds), // moderation: reversibly hidden ops
+      // Fills hidden only because an op they lean on is hidden (server/fillDeps.js):
+      // fill opId -> Set of the hidden op ids it leans on. Restoring the last of
+      // them restores the fill. A fill hidden on its own is never in here.
+      hiddenWith: loadHiddenWith(saved.hiddenWith, saved.hiddenOpIds),
       flags: [], // recent moderation flags (in-memory, for corroboration)
       flaggedOps: new Set(), // op ids already alerted on (avoids duplicate Tier-1 alerts)
       chat: saved.chat || [], // recent chat buffer (late-joiner context, persisted)
@@ -3134,7 +3262,7 @@ function ensureDailyFresh() {
   room.lastClearedChat = null;
   // Yesterday's ops are gone, stale moderation state on them is pure liability
   // (recycled opIds would silently hide innocent new-day strokes).
-  room.hiddenOpIds.clear(); room.hiddenGen = (room.hiddenGen || 0) + 1;
+  room.hiddenOpIds.clear(); room.hiddenWith?.clear(); room.hiddenGen = (room.hiddenGen || 0) + 1;
   room.flaggedOps.clear();
   broadcast('DAILY', { type: 'clear', userId: 'system', name: 'Daily Challenge', gameRound: true });
   broadcast('DAILY', { type: 'sheet', sheetId: null });
@@ -3298,7 +3426,7 @@ function ensureRoomFresh(roomId) {
   room.lastClearedChat = null;
   // The old ops are gone; stale moderation state on recycled opIds would
   // silently hide innocent new strokes (same reasoning as the daily wipe).
-  room.hiddenOpIds.clear(); room.hiddenGen = (room.hiddenGen || 0) + 1;
+  room.hiddenOpIds.clear(); room.hiddenWith?.clear(); room.hiddenGen = (room.hiddenGen || 0) + 1;
   room.flaggedOps.clear();
   if (room.keepVotes) room.keepVotes.clear();
   room.wipeAt = Date.now() + ROOM_WIPE_MS;
@@ -5665,6 +5793,21 @@ wss.on('connection', async (ws, req) => {
           }
           break;
         }
+        // A frame holds at most FILL_PAGES_PER_FRAME pages' worth of fill boxes
+        // (every join replays them all; src/utils/fill.js). A recolour of the
+        // fill just before it on its layer is free; a `chain` claim that is
+        // not one is dropped, so the stored op says only what is true.
+        if (data.op.kind === 'fill') {
+          const fit = fillFitsFrame(room, data.op, countKey);
+          if (!fit.ok) {
+            ws.send(JSON.stringify({ type: 'fill_denied', reason: 'fill_cap' }));
+            break;
+          }
+          if (data.op.chain && !fit.chain) {
+            data.op = { ...data.op };
+            delete data.op.chain;
+          }
+        }
         // Fills have their own budget on top of the op rate (src/utils/fill.js
         // says why), spent only by a fill that is otherwise accepted.
         if (data.op.kind === 'fill' && !(user.fillBudget || (user.fillBudget = createFillBudget(FILL_RATE_SERVER))).spend()) break;
@@ -7350,7 +7493,7 @@ wss.on('connection', async (ws, req) => {
           // that is still in the room is marked hidden (see moderateHideOps).
           const toHide = splitBotOps(room, flagged.people).people.filter((opId) => !room.hiddenOpIds.has(opId));
           if (toHide.length) {
-            toHide.forEach((opId) => room.hiddenOpIds.add(opId)); room.hiddenGen = (room.hiddenGen || 0) + 1;
+            hideOpsAndTheirFills(room, toHide); room.hiddenGen = (room.hiddenGen || 0) + 1;
             invalidateRoomSnapshot(room); // baked pixels may include the hidden ops
             const authorIds = new Set(room.history.filter((op) => toHide.includes(op.opId)).map((op) => op.userId));
             authorIds.forEach((uid) => { const au = room.users.get(uid); if (au) au.muted = true; });
@@ -8285,7 +8428,7 @@ function moderateHideOps(room, actor, opIds) {
   const present = splitBotOps(room, normalizeOpIds(opIds));
   const ids = [...present.people, ...present.bots];
   if (!ids.length) return 0;
-  ids.forEach((opId) => room.hiddenOpIds.add(opId));
+  hideOpsAndTheirFills(room, ids);
   room.hiddenGen = (room.hiddenGen || 0) + 1;
   invalidateRoomSnapshot(room); // the baked pixels may include now-hidden ops
   if (room.animationEnabled) broadcast(room.code, { type: 'resync' });
@@ -8298,7 +8441,7 @@ function moderateHideOps(room, actor, opIds) {
 function moderateRestoreOps(room, actor, opIds) {
   const ids = normalizeOpIds(opIds);
   if (!ids.length) return 0;
-  ids.forEach((opId) => room.hiddenOpIds.delete(opId));
+  restoreOpsAndTheirFills(room, ids);
   room.hiddenGen = (room.hiddenGen || 0) + 1;
   invalidateRoomSnapshot(room); // restored ops change the baked pixels
   if (room.animationEnabled) broadcast(room.code, { type: 'resync', restored: true });
@@ -8313,8 +8456,18 @@ function moderateRemoveOps(room, actor, opIds) {
   roomBots?.noteModerated(room, opIds); // before the removal, while the ops can still be looked up
   const ids = new Set(normalizeOpIds(opIds));
   if (!ids.size) return 0;
+  // Fills that lean on a removed op go too (server/fillDeps.js): a visible op
+  // takes every later fill poured against it; a hidden one takes the fills
+  // that were hidden with it (fills made while it was hidden never saw it).
+  const visibleGone = new Set([...ids].filter((opId) => !room.hiddenOpIds.has(opId)));
+  if (visibleGone.size) {
+    for (const fillId of fillDependents([room.history], (op) => visibleGone.has(op.opId), opLayerKeyFn(room)).keys()) ids.add(fillId);
+  }
+  for (const [fillId, roots] of room.hiddenWith || []) {
+    if ([...roots].some((root) => ids.has(root))) ids.add(fillId);
+  }
   room.history = room.history.filter((op) => !ids.has(op.opId));
-  ids.forEach((opId) => room.hiddenOpIds.delete(opId));
+  ids.forEach((opId) => { room.hiddenOpIds.delete(opId); room.hiddenWith?.delete(opId); });
   room.hiddenGen = (room.hiddenGen || 0) + 1;
   recountFrameOps(room);
   invalidateRoomSnapshot(room); // removed ops are gone from the baked pixels

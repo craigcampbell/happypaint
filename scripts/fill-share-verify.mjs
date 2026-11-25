@@ -4,13 +4,21 @@
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/claude-1000/bugs-tmp node scripts/fill-share-verify.mjs [sections]
 //
-// sections (comma list, default all): share, replay, checkpoint, oldbundle
+// sections (comma list, default all): share, replay, checkpoint, oldbundle, vanish
 //
 // share: a painter on a desktop studio fills inside an outline that a third
 //   party drew; a friend on a phone, a late joiner and the painter after a
 //   reload all hold byte-identical layer pixels; the friend's touch fill (on a
 //   one-finger tap's release) reaches everyone the same way; the ops on the
 //   wire are the canonical fill op.
+// vanish (fix round 1, D1/D3): a fill never floods the page when the outline
+//   it was poured into goes. Painter A draws a Rectangle, friend B fills inside
+//   it; A's local Undo leaves A with at most the fill's box, not the page; B
+//   recolours the same pixels (the op says chain) and a late joiner, who
+//   replays the run as one fill, matches B; a fill with no outline at all
+//   (sent by a socket) fills only its box everywhere; a host hiding the
+//   Rectangle takes its fill with it on every screen (not a page of colour),
+//   and Restore brings back B's exact pixels.
 // oldbundle: a studio built from 06b3cfe (before the fill op existed) joins a
 //   room whose history holds fills and receives a live one: no page error, and
 //   it keeps painting what it knows.
@@ -325,9 +333,13 @@ async function main() {
       const wire = await artist.waitFor((message) => message.type === 'op' && message.op.kind === 'fill', { timeoutMs: 4000, label: 'the fill op' }).catch(() => null);
       const opacity = await painter.page.evaluate(() => window.__T.settings()?.opacity);
       const expected = { kind: 'fill', v: 1, x: 1600, y: 1100, color: '#e76f51', opacity: Math.round(opacity * 1000) / 1000, tolerance: 0.16 };
-      const sent = wire ? (({ userId, opId, layerId, ...rest }) => ({ rest, layerId, userId, opId }))(wire.op) : null;
-      check('the room gets one canonical fill op from the painter', sent && JSON.stringify(sent.rest) === JSON.stringify(expected) && /^L\d+$/.test(sent.layerId) && sent.opId > 0,
+      const sent = wire ? (({ userId, opId, layerId, box, n, ...rest }) => ({ rest, layerId, userId, opId, box, n }))(wire.op) : null;
+      // The box is what the painter's fill covered: inside the square's ink ring, around the tap.
+      const boxOk = sent && Array.isArray(sent.box) && sent.box[0] > 1200 && sent.box[1] > 700 && sent.box[0] + sent.box[2] < 2000 && sent.box[1] + sent.box[3] < 1500
+        && sent.box[0] <= 1600 && sent.box[1] <= 1100 && Number.isInteger(sent.n) && sent.n > 400_000 && sent.n <= sent.box[2] * sent.box[3];
+      check('the room gets one canonical fill op from the painter, with its box and pixel count', sent && JSON.stringify(sent.rest) === JSON.stringify(expected) && boxOk && /^L\d+$/.test(sent.layerId) && sent.opId > 0,
         sent ? JSON.stringify(wire.op) : 'none');
+      check('the fill pixel count is what the painter\'s layer gained', sent && filled && sent.n === filled.ink - before.ink, sent && filled ? `${sent.n} vs ${filled.ink - before.ink}` : '');
       const same = await settle(async () => ((await layerHash(friend)).hash === filled?.hash));
       check('the friend\'s phone fills the same pixels', same, `${(await layerHash(friend)).hash} vs ${filled?.hash}`);
 
@@ -489,6 +501,106 @@ async function main() {
       }
     }
 
+    if (want('vanish')) {
+      const runtime = await buildRuntime();
+      const server = await startServer(runtime);
+      stops.push(() => server.stop());
+      const room = roomCode('FX');
+      // The host is a socket (it moderates); A and B are desktop studios.
+      const host = new SimClient(server.wsBase, { room, name: 'host' });
+      await host.connect();
+      const a = await openStudio(browser, server.base, room, { width: 1280, height: 800 });
+      const b = await openStudio(browser, server.base, room, { width: 1280, height: 800 });
+      const pick = async (studio, name) => {
+        await studio.page.locator('.tool-section .brush-chip', { hasText: name }).first().click();
+        await studio.page.evaluate(() => document.activeElement?.blur?.());
+        await sleep(150);
+        return studio.page.evaluate(() => window.__T.settings()?.tool);
+      };
+      const colour = async (studio, hex) => {
+        const picker = studio.page.locator('label.color-picker input[type=color]').first();
+        if (await picker.count()) await picker.fill(hex);
+        await studio.page.evaluate(() => document.activeElement?.blur?.());
+        await sleep(150);
+      };
+      // A draws a Rectangle (1300,800)-(1900,1400).
+      check('vanish: A has the Rectangle tool', (await pick(a, 'Rectangle')) === 'rect');
+      const p0 = await a.page.evaluate(() => window.__T.toClient(1300, 800));
+      const p1 = await a.page.evaluate(() => window.__T.toClient(1900, 1400));
+      await a.page.mouse.move(p0.x, p0.y);
+      await a.page.mouse.down();
+      for (let k = 1; k <= 8; k += 1) await a.page.mouse.move(p0.x + ((p1.x - p0.x) * k) / 8, p0.y + ((p1.y - p0.y) * k) / 8);
+      await a.page.mouse.up();
+      const outlined = await settle(async () => {
+        const [ha, hb] = await Promise.all([layerHash(a), layerHash(b)]);
+        return ha.ink > 1000 && ha.hash === hb.hash ? ha : null;
+      });
+      check('vanish: A and B hold the Rectangle', outlined, outlined ? `${outlined.ink} px` : '');
+      const shapeOp = await host.waitFor((message) => message.type === 'op' && message.op.kind === 'shape', { timeoutMs: 4000, label: 'the shape' }).catch(() => null);
+      // B fills inside it.
+      // (A colour pick puts the brush back in hand: colour first, then the tool.)
+      await colour(b, '#e76f51');
+      check('vanish: B has the Fill tool', (await pick(b, 'Fill')) === 'fill');
+      const inside = await b.page.evaluate(() => window.__T.toClient(1600, 1100));
+      await b.page.mouse.click(inside.x, inside.y);
+      const fillMsg = await host.waitFor((message) => message.type === 'op' && message.op.kind === 'fill', { timeoutMs: 4000, label: 'the fill' }).catch(() => null);
+      const filledB = await settle(async () => {
+        const [ha, hb] = await Promise.all([layerHash(a), layerHash(b)]);
+        return outlined && hb.ink > outlined.ink + 100_000 && ha.hash === hb.hash ? hb : null;
+      });
+      if (!filledB) await b.page.screenshot({ path: join(TMP, 'vanish-b.png') });
+      check('vanish: A and B hold the same filled Rectangle', filledB, filledB ? `${filledB.ink} px` : `B ${(await layerHash(b)).ink} px, A ${(await layerHash(a)).ink} px, op ${fillMsg ? JSON.stringify(fillMsg.op) : 'none'}, screenshot ${join(TMP, 'vanish-b.png')}`);
+      const box = fillMsg?.op?.box || [0, 0, 0, 0];
+      // A presses Undo: its Rectangle leaves A's screen only (Undo is local).
+      await a.page.keyboard.press('Control+z');
+      await sleep(600);
+      const undone = await layerHash(a);
+      const boxArea = box[2] * box[3];
+      check('vanish: after A\'s Undo, A holds at most the fill\'s box, never the page', undone.ink <= boxArea && undone.ink < 1_000_000, `${undone.ink} px, box ${boxArea} px (it used to be the whole page, 10,000,000 px)`);
+      check('vanish: ... and B still holds the filled Rectangle', (await layerHash(b)).hash === filledB?.hash);
+
+      // B recolours the same pixels: the op says chain, a late joiner replays
+      // the run as one fill and matches B.
+      await colour(b, '#2a9d8f');
+      check('vanish: B has the Fill tool again', (await pick(b, 'Fill')) === 'fill');
+      const fromRecolour = host.messages.length;
+      await b.page.mouse.click(inside.x + 30, inside.y + 20);
+      const recolour = await host.waitFor((message) => message.type === 'op' && message.op.kind === 'fill' && host.messages.indexOf(message) >= fromRecolour, { timeoutMs: 4000, label: 'the recolour' }).catch(() => null);
+      check('vanish: B\'s recolour reaches the room as a chained fill', recolour?.op?.chain === 1 && JSON.stringify(recolour.op.box) === JSON.stringify(box), recolour ? JSON.stringify(recolour.op) : 'none');
+      await sleep(400);
+      const recoloured = await layerHash(b);
+      // A fill no outline holds (a socket sends it on an empty part of the page): only its box.
+      host.sendOp({ kind: 'fill', v: 1, x: 600, y: 600, color: '#264653', opacity: 1, tolerance: 0.16, box: [500, 500, 300, 200], n: 60_000 });
+      const boxed = await settle(async () => {
+        const hb = await layerHash(b);
+        return hb.ink === recoloured.ink + 60_000 ? hb : null;
+      });
+      check('vanish: a fill without an outline fills only its box on a live screen', boxed, `${(await layerHash(b)).ink - recoloured.ink} px more (box 60,000 px)`);
+      const late = await openStudio(browser, server.base, room, { width: 390, height: 844, touch: true });
+      const lateOk = await settle(async () => ((await layerHash(late)).hash === boxed?.hash));
+      check('vanish: a late joiner (recolour run replayed as one fill, the box-only fill) matches B', lateOk, `${(await layerHash(late)).hash}/${(await layerHash(late)).ink} vs ${boxed?.hash}/${boxed?.ink}`);
+
+      // The host hides the Rectangle: its fills go with it on every screen.
+      host.modHide([shapeOp?.op?.opId]);
+      const hidden = await settle(async () => {
+        const all = await Promise.all([a, b, late].map(layerHash));
+        return all.every((h) => h.ink === 60_000) ? all : null;
+      });
+      const nowInk = (await Promise.all([a, b, late].map(layerHash))).map((h) => h.ink).join(', ');
+      check('vanish: hiding the Rectangle takes its fills with it (A, B, late: only the box-only fill is left)', hidden, `${nowInk} px (it used to be 10,000,000 px)`);
+      host.modRestore([shapeOp?.op?.opId]);
+      const restored = await settle(async () => {
+        const all = await Promise.all([a, b, late].map(layerHash));
+        return all.every((h) => h.hash === boxed?.hash) ? all : null;
+      });
+      check('vanish: Restore brings back B\'s exact pixels on every screen', restored, (await Promise.all([a, b, late].map(layerHash))).map((h) => `${h.hash}/${h.ink}`).join(' '));
+      for (const [name, studio] of [['A', a], ['B', b], ['late', late]]) {
+        check(`vanish: no page errors (${name})`, studio.errors.length === 0, studio.errors.join(' | '));
+      }
+      await host.close();
+      for (const studio of [a, b, late]) await studio.context.close();
+    }
+
     if (want('oldbundle')) {
       if (!OLD_DIST || !existsSync(join(OLD_DIST, 'index.html'))) {
         console.log(`SKIP  oldbundle: no 06b3cfe build ${OLD_DIST ? `at ${OLD_DIST}` : '(set OLD_DIST)'}`);
@@ -501,7 +613,7 @@ async function main() {
         const sender = new SimClient(server.wsBase, { room, name: 'new-client' });
         await sender.connect();
         sender.sendOp(squareOutline('old-outline', 1200, 700, 2000, 1500));
-        sender.sendOp({ kind: 'fill', v: 1, x: 1600, y: 1100, color: '#e76f51', opacity: 1, tolerance: 0.16 });
+        sender.sendOp({ kind: 'fill', v: 1, x: 1600, y: 1100, color: '#e76f51', opacity: 1, tolerance: 0.16, box: [1220, 720, 760, 760], n: 500_000 });
         await sleep(300);
         const old = await openStudio(browser, server.base, room, { width: 390, height: 844, touch: true });
         const start = await settle(async () => {
@@ -509,7 +621,7 @@ async function main() {
           return h && h.ink > 10_000 ? h : null;
         });
         check('oldbundle: a 06b3cfe studio loads a room whose history holds a fill', start, start ? `${start.ink} px` : 'no outline');
-        sender.sendOp({ kind: 'fill', v: 1, x: 600, y: 600, color: '#2a9d8f', opacity: 1, tolerance: 0.16 });
+        sender.sendOp({ kind: 'fill', v: 1, x: 600, y: 600, color: '#2a9d8f', opacity: 1, tolerance: 0.16, box: [0, 0, 4000, 2500], n: 9_000_000 });
         sender.sendOp({ ...squareOutline('old-later', 2400, 700, 3000, 1300) });
         const later = await settle(async () => {
           const h = await layerHash(old);

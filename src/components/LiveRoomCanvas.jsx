@@ -21,7 +21,7 @@ import { createMixMap } from "../utils/mixMap";
 import { CANVAS_WIDTH, CANVAS_HEIGHT } from "../utils/layers";
 // The op interpreter lives in utils/opReplay now, shared byte-for-byte with
 // the production film renderer, one parity-tested replay path for both.
-import { applyOp } from "../utils/opReplay";
+import { applyOp, replayFillPlanFor } from "../utils/opReplay";
 import { orderedFrameDecoder, supportsGzipFrames } from "../utils/wsInflate";
 import { sheetFullUrl } from "../utils/sheetAssets";
 import { FULL_PAGE, createContentTracker, cropFor, lerpCrop, nextCrop } from "../utils/liveCrop";
@@ -394,8 +394,10 @@ export default function LiveRoomCanvas({
             onReplayFrames(null);
           }
           const sampleEvery = Math.max(1, Math.ceil((data.ops || []).length / 10));
-          for (const [index, op] of (data.ops || []).entries()) {
-            applyOp(offCtx, op, lastMapRef.current, strokes, snap ? markSnapDirty : blit, mix, deferred);
+          const planned = replayFillPlanFor(data.ops || []); // a run of recolours fills once
+          for (const [index, listed] of (data.ops || []).entries()) {
+            const op = planned(listed);
+            if (op) applyOp(offCtx, op, lastMapRef.current, strokes, snap ? markSnapDirty : blit, mix, deferred);
             if (preview && (index + 1) % sampleEvery === 0 && previewSamples.length < 10) {
               blit(); previewSamples.push(capturePreview());
             }

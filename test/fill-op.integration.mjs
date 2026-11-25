@@ -13,7 +13,8 @@ import test from "node:test";
 import { FILL_RATE_SERVER } from "../src/utils/fill.js";
 import { freshCode, joinRoom, readRoomHistory, sleep, startServer } from "./harness/botsServer.mjs";
 
-const FILL = { kind: "fill", v: 1, x: 640, y: 410, color: "#2a9d8f", opacity: 0.9, tolerance: 0.16 };
+// The box holds every x a test taps along y = 410 (a 1000 x 20 strip, a sliver of a page).
+const FILL = { kind: "fill", v: 1, x: 640, y: 410, color: "#2a9d8f", opacity: 0.9, tolerance: 0.16, box: [0, 400, 1000, 20], n: 20000 };
 const fillOps = (client) => client.all("op").map((message) => message.op).filter((op) => op.kind === "fill");
 const baseLayer = (client) => client.last("history").frames[0].layers[0].id;
 const line = (strokeId) => ({
@@ -88,6 +89,9 @@ test("fills no client could draw are dropped, and nothing else about them is sto
       { ...FILL, color: "#12345" },
       { ...FILL, opacity: "1" },
       { ...FILL, tolerance: null },
+      { ...FILL, box: undefined },
+      { ...FILL, box: [700, 400, 100, 20] }, // a box that does not hold the tapped point
+      { ...FILL, n: 20001 }, // more pixels than the box holds
       { ...FILL, layerId: "L404" }, // a layer the room does not have: see below
       { ...FILL, frameId: "nope" }, // a frame the room does not have
       { ...FILL, note: "x".repeat(2000) }, // far bigger than any fill message
@@ -248,13 +252,13 @@ test("a Messy Bots round refuses fills from its countdown to its end", async () 
     await host.waitFor((message) => message.type === "bots_state", { label: "bots_state" });
     host.sendBots("messy_start");
     await host.waitFor((message) => message.type === "messy_state" && message.messy?.phase === "countdown", { label: "the countdown" });
-    await sendAndSettle(host, friend, [{ ...FILL, x: 50, y: 50 }]);
+    await sendAndSettle(host, friend, [{ ...FILL, x: 50 }]);
     await host.waitFor((message) => message.type === "messy_state" && message.messy?.phase === "playing", { timeoutMs: 6000, label: "play" });
-    await sendAndSettle(host, friend, [{ ...FILL, x: 60, y: 60 }]);
+    await sendAndSettle(host, friend, [{ ...FILL, x: 60 }]);
     assert.equal(fillOps(friend).length, 0, "no fill during the round");
     await host.waitFor((message) => message.type === "messy_state" && message.messy?.phase === "done", { timeoutMs: 15_000, label: "the end" });
     await sleep(300);
-    await sendAndSettle(host, friend, [{ ...FILL, x: 70, y: 70 }]);
+    await sendAndSettle(host, friend, [{ ...FILL, x: 70 }]);
     assert.equal(fillOps(friend).length, 1, "fills are back once the round is over");
   } finally {
     await Promise.all(clients.map((client) => client.close().catch(() => {})));

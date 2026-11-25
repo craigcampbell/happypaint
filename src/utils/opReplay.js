@@ -9,7 +9,10 @@
 // wire batching can't move dabs; smudge drags the paper directly; v3 stamp
 // brushes defer until their tip pixels load. A fill op floods the op's own
 // layer canvas from its point with utils/fill.js, the same call the studio
-// makes, so every consumer fills the same pixels at the same op-order point.
+// makes, inside the op's box, so every consumer fills the same pixels at the
+// same op-order point. Whole op lists (replayFrameOnto, and
+// replayFillPlanFor for callers that loop themselves) fill a run of
+// recolours once, in its last colour (fillReplayPlan).
 
 import {
   drawBrushSegment,
@@ -23,7 +26,7 @@ import {
   prepareStrokeCommit,
 } from "./brushes";
 import { createMixMap } from "./mixMap";
-import { floodFill, normalizeFillOp } from "./fill";
+import { applyFillOp, fillReplayPlan } from "./fill";
 import { drawShapeSymmetric, drawText } from "./shapes";
 import { CANVAS_WIDTH, CANVAS_HEIGHT } from "./layers";
 import { normalizeSymmetry, transformPointsBySymmetry } from "./symmetry";
@@ -206,13 +209,12 @@ export function applyOp(ctx, op, lastMap, strokes, onImage, mix, deferred, docW 
   } else if (op.kind === "fill") {
     // A fill this version cannot read (a newer `v`, numbers out of range) is
     // skipped, the way an unknown kind always has been.
-    const fill = normalizeFillOp(op);
-    if (!fill || !dest.canvas) return;
+    if (!dest.canvas) return;
     // Every consumer replays onto world-size canvases; scale anyway, so a
-    // smaller target would still fill under the right pixel.
+    // smaller target would still fill under the right pixel (and box).
     const sx = dest.canvas.width / docW;
     const sy = dest.canvas.height / docH;
-    const box = floodFill(dest.canvas, fill.x * sx, fill.y * sy, fill.color, { tolerance: fill.tolerance, opacity: fill.opacity });
+    const box = applyFillOp(dest.canvas, op, sx, sy);
     // A fill is a MARKED write (utils/mixMap.js): its box goes on the wet-mix
     // dirty list like a commit's, in world px.
     if (box) mix.markDirty({ x0: box.x0 / sx, y0: box.y0 / sy, w: box.w / sx, h: box.h / sy });
@@ -231,6 +233,23 @@ export function applyOp(ctx, op, lastMap, strokes, onImage, mix, deferred, docW 
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The recolour plan (utils/fill.js fillReplayPlan) for a list of ops that a
+// caller replays in order with applyOp: route each op by its frame and layer
+// as `targetFor` would (no targetFor: one flat canvas per frame). Returns
+// (op) => the op to apply, or null to skip it.
+export function replayFillPlanFor(ops, targetFor = null) {
+  if (!ops.some((op) => op && op.kind === "fill" && op.chain)) return (op) => op;
+  const ids = new WeakMap();
+  let next = 0;
+  const idOf = (canvas) => {
+    if (!canvas) return "flat";
+    if (!ids.has(canvas)) ids.set(canvas, `c${(next += 1)}`);
+    return ids.get(canvas);
+  };
+  const plan = fillReplayPlan(ops, (op) => `${op.frameId || ""}|${targetFor ? idOf(targetFor(op)?.canvas) : "flat"}`);
+  return (op) => (plan.skip.has(op) ? null : plan.substitute.get(op) || op);
+}
 
 // Offline frame renderer for film export: reset the given full-res world
 // canvas, replay ONE frame's complete op list onto it, and settle async
@@ -268,7 +287,10 @@ export async function replayFrameOnto(canvas, ops, docW = canvas.width, docH = c
   const lastMap = new Map();
   const strokes = new Map();
   const deferred = new Map();
-  for (const op of ops) {
+  const planned = replayFillPlanFor(ops, targetFor);
+  for (const listed of ops) {
+    const op = planned(listed);
+    if (!op) continue; // a recolour the first fill of its run already painted
     if (op.kind === "image") {
       const img = decodedImages.get(op.dataUrl);
       if (img) {
