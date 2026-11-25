@@ -9,8 +9,8 @@
 //
 // Server A has accounts and both flags on, server B has no accounts, server C
 // has accounts and both flags unset. Server A also checks the Wall card (spec
-// 10.2 A9) and server B that an anonymous deployment still serves it (B3). The
-// public-chat friend-code mask (A10 and the last part of B2) is added by step 16.
+// 10.2 A9) and the public-chat friend-code mask (A10); server B checks that an
+// anonymous deployment masks nothing (B2) and still serves the card (B3).
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -59,6 +59,22 @@ async function wallCardRoundTrip(base, call, userKey) {
   assert.deepEqual([meta.format, meta.width, meta.height], ['jpeg', 1200, 630]);
   assert.equal((await call(`/api/wall/${id}/unpublish`, { method: 'POST', body: { userKey } })).status, 200);
   assert.equal((await fetch(`${base}/wall-card/${id}.jpg`)).status, 404);
+}
+
+// One person says a line in a room; returns the line the other person receives.
+// With accounts on, a fresh private room needs signed-in members: pass two tokens.
+async function chatLineSeen(wsBase, room, text, tokens = []) {
+  const speaker = new SimClient(wsBase, { room, name: 'speaker', token: tokens[0] });
+  const listener = new SimClient(wsBase, { room, name: 'listener', token: tokens[1] });
+  try {
+    await speaker.connect();
+    await listener.connect();
+    speaker.sendChat(text);
+    const got = await listener.waitFor((m) => m.type === 'chat' && !m.system && /^add me /.test(String(m.message || '')), { label: `chat in ${room}` });
+    return String(got.message);
+  } finally {
+    await Promise.all([speaker.close(), listener.close()]);
+  }
 }
 
 test('server A: friends, handles, messages, reports, a block, a restart and account deletion', async () => {
@@ -167,6 +183,10 @@ test('server A: friends, handles, messages, reports, a block, a restart and acco
 
     // 9. The Wall card.
     await wallCardRoundTrip(server.base, call, 'u_connectcardA');
+
+    // 10. A friend code typed into public room chat is masked; the same line in a private room is not.
+    assert.equal(await chatLineSeen(server.wsBase, 'MAIN', 'add me ABCDEFGH2345'), `add me ${'*'.repeat(12)}`);
+    assert.equal(await chatLineSeen(server.wsBase, freshCode('CM'), 'add me ABCDEFGH2345', ['tok_dave', 'tok_erin']), 'add me ABCDEFGH2345');
   } finally {
     await server.stop();
     await accounts.close();
@@ -198,6 +218,8 @@ test('server B: no accounts: every Connect route answers 503, guests still paint
     clients.push(privateRoom);
     assert.ok((await privateRoom.connect()).userName, 'a guest still opens a fresh private room');
     await Promise.all(clients.splice(0).map((client) => client.close()));
+    // 2 (end). Without accounts there are no friend codes, so public chat masks nothing.
+    assert.equal(await chatLineSeen(server.wsBase, 'MAIN', 'add me ABCDEFGH2345'), 'add me ABCDEFGH2345');
     // 3. The Wall card works on an anonymous deployment.
     await wallCardRoundTrip(server.base, call, 'u_connectcardB');
     assert.equal(existsSync(join(server.dataDir, '.messages')), false);

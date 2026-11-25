@@ -44,6 +44,7 @@ import { createCurator } from './server/curator.js';
 import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
+import { maskFriendCodes } from './server/messageGate.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
@@ -6034,6 +6035,10 @@ wss.on('connection', async (ws, req) => {
             break;
           }
           if (verdict.hit && (room.audience === 'kid_safe' || room.audience === ARTIST_AUDIENCE)) message = maskMessage(message);
+          // Connect: a 12-character friend code typed into public chat is masked. A speed
+          // bump only (spaces, drawing or a display name get around it): no public page may
+          // promise it. Without accounts there are no friend codes, so nothing is masked.
+          if (ACCOUNTS_CONFIGURED && (room.audience === 'kid_safe' || room.audience === ARTIST_AUDIENCE)) message = maskFriendCodes(message);
         }
         // Draw & Guess: a message that is (or contains) the secret word is a
         // guess, score it and SUPPRESS the raw text so the word never leaks to
