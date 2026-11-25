@@ -34,7 +34,7 @@ import {
   snapshotActiveLayer,
 } from "./utils/layers";
 import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, createFillBudget, floodFill, normalizeFillOp } from "./utils/fill";
-import { drawShape, drawText } from "./utils/shapes";
+import { drawShapeSymmetric, drawText } from "./utils/shapes";
 import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
 import { drawSymmetryGuide } from "./utils/viewGuides";
 import { placeImport } from "./utils/importPlacement";
@@ -443,6 +443,22 @@ const writeRailPreference = (open) => {
 // `scale`, then translate by (tx, ty). Rotation is per-user (local view state),
 // so a tablet kid can spin the page like a sheet of paper.
 //   screen = scale * R(rot) * world + t
+// A Line / Rectangle / Ellipse's drawing numbers, plus the room's symmetry
+// when it has one (an op without symmetry stays exactly as before).
+function shapeOptsFor(settings, roomSymmetry) {
+  const opts = {
+    color: settings.color,
+    size: settings.size,
+    opacity: settings.opacity,
+    fillShape: settings.fillShape,
+  };
+  const symmetry = normalizeSymmetry(roomSymmetry);
+  if (symmetry.copies > 1) {
+    opts.symmetry = symmetry;
+  }
+  return opts;
+}
+
 function worldToScreen(v, wx, wy) {
   const c = Math.cos(v.rot || 0);
   const s = Math.sin(v.rot || 0);
@@ -2231,16 +2247,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     ctx.clearRect(0, 0, width, height);
     ctx.setTransform(k * cos, k * sin, -k * sin, k * cos, v.tx * dpr, v.ty * dpr);
     // Only the part on the page will be committed, so only that part is shown.
+    // In a symmetry room every copy shows, as pen-up will commit them.
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
     ctx.clip();
-    drawShape(ctx, shapeToolRef.current, start, end, {
-      color: settings.color,
-      size: settings.size,
-      opacity: settings.opacity,
-      fillShape: settings.fillShape,
-    });
+    drawShapeSymmetric(ctx, shapeToolRef.current, start, end, shapeOptsFor(settings, roomSymmetryRef.current), CANVAS_WIDTH, CANVAS_HEIGHT);
     ctx.restore();
   }, []);
 
@@ -4779,13 +4791,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         if (start && active) {
           const end = getPoint(event.nativeEvent);
           pushHistory();
-          const shapeOpts = {
-            color: settingsRef.current.color,
-            size: settingsRef.current.size,
-            opacity: settingsRef.current.opacity,
-            fillShape: settingsRef.current.fillShape,
-          };
-          drawShape(active.canvas.getContext("2d"), tool, start, end, shapeOpts);
+          // The room's symmetry travels in the op's opts (like a draw op's
+          // settings), so peers, late joiners and every replay draw the copies.
+          const shapeOpts = shapeOptsFor(settingsRef.current, roomSymmetryRef.current);
+          drawShapeSymmetric(active.canvas.getContext("2d"), tool, start, end, shapeOpts, CANVAS_WIDTH, CANVAS_HEIGHT);
           invalidateMixPrefetch(active); // direct, unmarked layer write
           if (roomAnimationRef.current || activeFrameIndexRef.current === 0) {
             const shapeOp = {
@@ -8875,7 +8884,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           lastMap.set(op.strokeId, last);
         }
       } else if (op.kind === "shape") {
-        drawShape(ctx, op.tool, op.start, op.end, op.opts || {});
+        drawShapeSymmetric(ctx, op.tool, op.start, op.end, op.opts || {}, CANVAS_WIDTH, CANVAS_HEIGHT);
         invalidateMixPrefetch(targetLayer); // direct, unmarked write to that layer
         touchFrame(frame.id);
       } else if (op.kind === "fill") {

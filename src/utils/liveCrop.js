@@ -50,11 +50,17 @@ export function extendContent(box, op, settings = op?.settings) {
     const r = halfWidth(settings?.size);
     for (const p of Array.isArray(op.points) ? op.points : []) box = growSymmetric(box, p, symmetry, r);
   } else if (op.kind === "shape") {
-    // Shapes carry no symmetry today; read one if a shape op ever names it.
+    // A shape made in a symmetry room carries it in opts (src/utils/shapes.js
+    // drawShapeSymmetric). A radial copy of a rectangle or ellipse is turned,
+    // so all four corners of its box count, not just the two it was dragged by.
     const symmetry = normalizeSymmetry(op.symmetry || op.opts?.symmetry || "none");
     const r = halfWidth(op.opts?.size);
-    box = growSymmetric(box, op.start, symmetry, r);
-    box = growSymmetric(box, op.end, symmetry, r);
+    const { start, end } = op;
+    if (!start || !end || !finite(start.x) || !finite(start.y) || !finite(end.x) || !finite(end.y)) return box;
+    const corners = op.tool === "line"
+      ? [start, end]
+      : [start, end, { x: start.x, y: end.y }, { x: end.x, y: start.y }];
+    for (const corner of corners) box = growSymmetric(box, corner, symmetry, r);
   } else if (op.kind === "text" && op.point && finite(op.point.x) && finite(op.point.y)) {
     // drawText: bold, top baseline, 1.2 line height; ~0.62 em per character.
     const fontSize = Math.max(8, finite(op.opts?.fontSize) ? op.opts.fontSize : 64);

@@ -24,7 +24,7 @@ import {
 } from "./brushes";
 import { createMixMap } from "./mixMap";
 import { floodFill, normalizeFillOp } from "./fill";
-import { drawShape, drawText } from "./shapes";
+import { drawShapeSymmetric, drawText } from "./shapes";
 import { CANVAS_WIDTH, CANVAS_HEIGHT } from "./layers";
 import { normalizeSymmetry, transformPointsBySymmetry } from "./symmetry";
 import { isInlineRaster, remoteOpImage } from "./safeImage";
@@ -200,7 +200,9 @@ export function applyOp(ctx, op, lastMap, strokes, onImage, mix, deferred, docW 
       lastMap.set(op.strokeId, last);
     }
   } else if (op.kind === "shape") {
-    drawShape(dest, op.tool, op.start, op.end, op.opts || {});
+    // A shape made in a symmetry room carries it in opts: every copy, around
+    // the document's own axes (docW/docH), as the studio drew them.
+    drawShapeSymmetric(dest, op.tool, op.start, op.end, op.opts || {}, docW, docH);
   } else if (op.kind === "fill") {
     // A fill this version cannot read (a newer `v`, numbers out of range) is
     // skipped, the way an unknown kind always has been.

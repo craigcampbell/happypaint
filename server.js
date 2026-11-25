@@ -5574,6 +5574,17 @@ wss.on('connection', async (ws, req) => {
             };
           }
         }
+        // A Line / Rectangle / Ellipse made in a symmetry room names the room's
+        // symmetry in its opts (src/utils/shapes.js drawShapeSymmetric), the
+        // way a draw op does in its settings: stored in the canonical form
+        // every client expands the same way, and dropped when it means none.
+        if (data.op.kind === 'shape' && data.op.opts && typeof data.op.opts === 'object' && !Array.isArray(data.op.opts) && data.op.opts.symmetry != null) {
+          const symmetry = normalizeRoomSymmetry(data.op.opts.symmetry);
+          const opts = { ...data.op.opts };
+          if (symmetry.copies > 1) opts.symmetry = symmetry;
+          else delete opts.symmetry;
+          data.op = { ...data.op, opts };
+        }
         // Ink & Pencil room (INKTOBER): ink/pencil ops ONLY, the server is the
         // boundary, so a patched client cannot self-attest its way around the
         // room's rules. Draw ops must be ink, pencil, or the eraser; a v3
