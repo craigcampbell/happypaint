@@ -4442,6 +4442,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           setStatus(active.locked ? "Layer is locked" : "Layer is hidden");
           return;
         }
+        // A locked room or a finished story page refuses a guest's fill like
+        // any other paint (the room would drop the op).
+        if (roomRefusesPaint()) {
+          return;
+        }
         // Public rooms are brush-only: the Tool section is hidden there and the
         // server refuses fills, so a tool left over from before the room's
         // audience arrived must not fill this screen alone.
@@ -4546,6 +4551,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
         if (active.locked || !active.visible) {
           setStatus(active.locked ? "Layer is locked" : "Layer is hidden");
+          return;
+        }
+        // A locked room or a finished story page refuses a guest's text too.
+        if (roomRefusesPaint()) {
           return;
         }
         event.preventDefault();
@@ -4771,7 +4780,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // finishStroke's markChanged("Stroke saved") covers the status update.
       dirtyRef.current = true;
     },
-    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, flushStrokeNet, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, markMixDirty, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, sampleMix, shouldRejectPointer, showToast, updateHistoryCounts],
+    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, flushStrokeNet, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, markMixDirty, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, roomRefusesPaint, sampleMix, shouldRejectPointer, showToast, updateHistoryCounts],
   );
 
   const continueStroke = useCallback(

@@ -540,6 +540,22 @@ try {
     check('locked room: a guest finger paints nothing', (await docInk(st.page)) === ink0);
     const n = await navigate(st);
     check('locked room: the guest can still pinch, pan and twist', navOk(n), n.detail);
+    // Fill and Text are refused like the brush (fix round 1, D4): nothing on
+    // this screen, no undo step, nothing on the wire, and the lock is named.
+    const host = st.clients[0];
+    const opsBefore = host.all('op').length;
+    check('locked room: the guest picks Fill', (await selectTool(st.page, 'Fill')) === 'fill');
+    await st.t.down(1, A.x, A.y); await sleep(60); await st.t.up(1); await sleep(500);
+    const fillStatus = await st.page.evaluate(() => document.body.innerText.includes('A host locked the canvas'));
+    check('locked room: a guest\'s Fill tap fills nothing and adds no undo step', (await docInk(st.page)) === ink0 && (await undoEnabled(st.page)) === false, `ink ${await docInk(st.page)}`);
+    check('locked room: ... and says the canvas is locked', fillStatus);
+    const prompts = [];
+    st.page.on('dialog', (dialog) => { prompts.push(dialog.type()); dialog.accept('hello').catch(() => {}); });
+    check('locked room: the guest picks Text', (await selectTool(st.page, 'Text')) === 'text');
+    await st.t.down(1, A.x, A.y); await sleep(60); await st.t.up(1); await sleep(500);
+    check('locked room: a guest\'s Text tap asks nothing and places nothing', prompts.length === 0 && (await docInk(st.page)) === ink0 && (await undoEnabled(st.page)) === false, `prompts ${prompts.length}, ink ${await docInk(st.page)}`);
+    await sleep(300);
+    check('locked room: nothing reached the room', host.all('op').length === opsBefore, `${host.all('op').length - opsBefore} ops`);
     await Promise.all(st.clients.map((c) => c.close().catch(() => {})));
     await st.context.close();
   }
