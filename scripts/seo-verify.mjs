@@ -9,7 +9,8 @@ import { SimClient } from "../test/harness/client.mjs";
 
 const ROOT = process.cwd();
 const SCRATCH = path.join(process.env.TEMP || "/tmp", "seo-verify-data");
-const PORT = 8927;
+// SEO_VERIFY_PORT lets a parallel worktree pick its own port; the default stays 8927.
+const PORT = Number(process.env.SEO_VERIFY_PORT) || 8927;
 const BASE = `http://localhost:${PORT}`;
 const BASE_WS = `ws://localhost:${PORT}`;
 
@@ -122,7 +123,12 @@ const run = async () => {
 
   if (post.id) {
     r = await html(`/wall/${post.id}`);
-    check("/wall/:id gets a per-post card", titleOf(r.body).includes("Fridge Wall") && metaContent(r.body, "og:image").includes(`/api/wall/${post.id}/frame/0`), titleOf(r.body));
+    check("/wall/:id gets a per-post card", titleOf(r.body).includes("Fridge Wall") && metaContent(r.body, "og:image").endsWith(`/wall-card/${post.id}.jpg`), titleOf(r.body));
+    check("/wall/:id keeps the 1200 x 630 og:image size tags", r.body.includes('property="og:image:width" content="1200"') && r.body.includes('property="og:image:height" content="630"'));
+    const card = await fetch(`${BASE}/wall-card/${post.id}.jpg`);
+    const cardBytes = Buffer.from(await card.arrayBuffer());
+    check("the Wall card answers 200 image/jpeg", card.status === 200 && card.headers.get("content-type") === "image/jpeg" && cardBytes[0] === 0xff && cardBytes[1] === 0xd8, `${card.status} ${card.headers.get("content-type")}`);
+    check("the Wall card is no-store + nosniff", card.headers.get("cache-control") === "no-store" && card.headers.get("x-content-type-options") === "nosniff");
     check("/wall/:id og:type is article", metaContent(r.body, "og:type") === "article");
     check("hostile title is escaped in the head", !r.body.includes("<script>alert(1)</script>"));
     check("$-sequences did not splice the shell (exactly one <title>)", (r.body.match(/<title/g) || []).length === 1 && r.body.includes("$&amp;"));
@@ -135,6 +141,15 @@ const run = async () => {
     r = await html("/sitemap.xml");
     check("sitemap picks up the new wall post", r.body.includes(`<loc>https://drawesome.art/wall/${post.id}</loc>`));
   }
+
+  const noCard = await fetch(`${BASE}/wall-card/wp_doesnotexist.jpg`);
+  check("the Wall card 404s for a missing post", noCard.status === 404);
+
+  // ---- /messages (Connect): its own title, never indexed --------------------
+  res = await fetch(`${BASE}/messages`);
+  r = { status: res.status, body: await res.text() };
+  check("/messages gets its own title", r.status === 200 && titleOf(r.body) === "Messages | Drawesome", titleOf(r.body));
+  check("/messages is served noindex, nofollow", res.headers.get("x-robots-tag") === "noindex, nofollow", String(res.headers.get("x-robots-tag")));
 
   r = await html("/wall/does-not-exist");
   check("missing wall post falls back to the wall card (200 shell)", r.status === 200 && titleOf(r.body).includes("Fridge Wall"));

@@ -8,17 +8,20 @@
 // point this at a live site.
 //
 // Server A has accounts and both flags on, server B has no accounts, server C
-// has accounts and both flags unset. The Wall card (spec 10.2 A9 and B3) and
-// the public-chat friend-code mask (A10 and the last part of B2) are added by
-// the steps that build them.
+// has accounts and both flags unset. Server A also checks the Wall card (spec
+// 10.2 A9) and server B that an anonymous deployment still serves it (B3). The
+// public-chat friend-code mask (A10 and the last part of B2) is added by step 16.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import sharp from 'sharp';
 import { ADMIN_KEY, freshCode, scratchDataDir, startServer } from './harness/botsServer.mjs';
 import { SimClient } from './harness/client.mjs';
 import { startMockPocketbase } from './harness/mockPocketbase.mjs';
+import { makePngDataUrl } from './harness/syntheticPng.mjs';
 
 const ON = { FRIEND_MESSAGES_ENABLED: 'true', SOCIAL_HANDLES_ENABLED: 'true' };
 const OFF = { FRIEND_MESSAGES_ENABLED: '', SOCIAL_HANDLES_ENABLED: '' };
@@ -38,6 +41,25 @@ function api(base) {
   };
 }
 const dmReports = async (call) => (await call('/api/admin/reports', { admin: true })).body.reports.filter((r) => r.kind === 'dm');
+
+// Post a drawing with a device key; the /wall/<id> page names the card; the card is a
+// 1200 x 630 JPEG; after the owner unpublishes, the card is gone at once.
+async function wallCardRoundTrip(base, call, userKey) {
+  const frame = makePngDataUrl(384, 240, (x, y) => [(x * 2) % 256, (y * 3) % 256, 140]);
+  const posted = await call('/api/wall', { method: 'POST', body: { userKey, title: 'Connect card', frames: [frame] } });
+  assert.equal(posted.status, 200, posted.text);
+  const id = posted.body.id;
+  const page = await (await fetch(`${base}/wall/${id}`)).text();
+  assert.match(page, new RegExp(`content="[^"]*/wall-card/${id}\\.jpg"[^>]*data-seo="og:image"`));
+  const card = await fetch(`${base}/wall-card/${id}.jpg`);
+  assert.equal(card.status, 200);
+  assert.equal(card.headers.get('content-type'), 'image/jpeg');
+  assert.equal(card.headers.get('cache-control'), 'no-store');
+  const meta = await sharp(Buffer.from(await card.arrayBuffer())).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ['jpeg', 1200, 630]);
+  assert.equal((await call(`/api/wall/${id}/unpublish`, { method: 'POST', body: { userKey } })).status, 200);
+  assert.equal((await fetch(`${base}/wall-card/${id}.jpg`)).status, 404);
+}
 
 test('server A: friends, handles, messages, reports, a block, a restart and account deletion', async () => {
   const accounts = await startMockPocketbase();
@@ -142,6 +164,9 @@ test('server A: friends, handles, messages, reports, a block, a restart and acco
 
     // 8. Nothing here ever joined a room.
     assert.equal(await painting(), 0);
+
+    // 9. The Wall card.
+    await wallCardRoundTrip(server.base, call, 'u_connectcardA');
   } finally {
     await server.stop();
     await accounts.close();
@@ -172,6 +197,9 @@ test('server B: no accounts: every Connect route answers 503, guests still paint
     const privateRoom = new SimClient(server.wsBase, { room: freshCode('CN'), name: 'private' });
     clients.push(privateRoom);
     assert.ok((await privateRoom.connect()).userName, 'a guest still opens a fresh private room');
+    await Promise.all(clients.splice(0).map((client) => client.close()));
+    // 3. The Wall card works on an anonymous deployment.
+    await wallCardRoundTrip(server.base, call, 'u_connectcardB');
     assert.equal(existsSync(join(server.dataDir, '.messages')), false);
   } finally {
     await Promise.all(clients.map((client) => client.close()));

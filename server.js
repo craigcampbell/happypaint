@@ -44,6 +44,7 @@ import { createCurator } from './server/curator.js';
 import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
+import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
   ARTIST_AUDIENCE, ARTIST_VIEWER_ALLOWLIST, ARTIST_MANAGE_HOST_ONLY,
@@ -9961,6 +9962,18 @@ app.get('/api/wall/:id/frame/:n', (req, res) => {
   res.send(decoded.buffer);
 });
 
+// Connect: the Wall link-preview card (/wall-card/<id>.jpg, 1200 x 630), the
+// image the /wall/<id> page's og:image names. Publication is re-checked on every
+// request; readFrame only ever sees an exact key of wallPosts.
+registerWallCard(app, {
+  rateOk, clientIp,
+  isPublished: (id) => wallPublished(wallPosts.get(id)),
+  readFrame: (id) => {
+    try { return decodeWallFrame(JSON.parse(readFileSync(wallFramesFile(id), 'utf8'))[0]) || null; } // { mime, buffer }
+    catch { return null; }
+  },
+});
+
 // One post, by id, powers the /wall/:id deep link (share a drawing with a
 // friend and it opens on exactly that card, with its own OG preview).
 app.get('/api/wall/:id', async (req, res) => {
@@ -13001,7 +13014,7 @@ function seoOverridesFor(reqPath) {
         title: `“${post.title}” by ${post.artist}, the Fridge Wall`,
         description: wallSensitive(post) ? 'A freely shared community tribute on Drawesome. View this drawing and the invitation to participate.' : `A drawing on Drawesome's Fridge Wall${hearts ? ` with ${hearts} ❤️` : ''}${post.frameCount > 1 ? ', it moves!' : ''}. See it, heart it, or remix it live.`,
         url: `${SITE_ORIGIN}/wall/${post.id}`,
-        image: `${SITE_ORIGIN}/api/wall/${post.id}/frame/0`,
+        image: `${SITE_ORIGIN}/wall-card/${post.id}.jpg`,
         type: 'article',
       };
     }
