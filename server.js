@@ -29,6 +29,9 @@ import { createCheckpointService } from './server/checkpoints.js';
 import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens } from './server/pocketbaseAuth.js';
 import { createBilling } from './server/billing.js';
 import { createAiColoringStore } from './server/aiColoringStore.js';
+import { createAiBuddy } from './server/aiBuddy.js';
+import { botOpsIn, botBlockReason } from './server/roomBots.js';
+import { isSkinLikeHex } from './server/botDoodles.js';
 import { AI_COLORING_CONSENT_VERSION, getColoringRecipe } from './src/data/aiColoring.js';
 import { createEconomy } from './server/economy.js';
 import { scan } from './server/moderation/textFilter.js';
@@ -338,10 +341,17 @@ app.use((_req, res, next) => {
   res.set('Connection', 'close').status(503).json({ error: 'server_restarting' });
 });
 const aiColoringEnabled = Boolean(ACCOUNTS_CONFIGURED && process.env.AI_COLORING_ENABLED === 'true' && process.env.OPENROUTER_API_KEY?.trim());
+// Paint buddy: accounts, an explicit opt-in, a Jam Pass product, the OpenRouter key and the bot engine.
+// Off unless all five hold.
+const aiBuddyEnabled = Boolean(ACCOUNTS_CONFIGURED && process.env.AI_BUDDY_ENABLED === 'true' &&
+  process.env.STRIPE_PRODUCT_FAMILY?.trim() && process.env.OPENROUTER_API_KEY?.trim() &&
+  process.env.ROOM_BOTS !== 'off');
+let aiBuddy = null; // created once the bot engine exists (see createAiBuddy below)
 const aiColoring = createAiColoringStore(DATA_DIR);
 const paidColoringTimers = new Map();
 const billing = createBilling({
   aiColoringEnabled,
+  aiBuddyEnabled,
   dataDir: DATA_DIR,
   verifyAccessToken,
   onEntitlementChange: refreshFamilyRoomEntitlement,
@@ -7602,6 +7612,21 @@ roomBots.registerRoutes(app, {
   genRoomCode, getRoom, accountsConfigured: ACCOUNTS_CONFIGURED,
 });
 
+// ---- AI paint buddy for Jam Pass hosts (server/aiBuddy.js) ----
+aiBuddy = createAiBuddy({
+  dataDir: DATA_DIR, enabled: aiBuddyEnabled, env: process.env,
+  rooms, billing, roomBots,
+  botsPaused: () => siteSettings.get().botsPaused,
+  botOpsIn,
+  botBlockReason: (room) => botBlockReason(room, { isFeatured: (code) => FEATURED_CODES.has(code), isFlagRoom, inkEnforcedFor }),
+  isSkinLikeHex,
+  accountsConfigured: ACCOUNTS_CONFIGURED,
+  identity: (req) => verifyAccessToken(bearerToken(req)),
+  eligibleOwner: eligibleColoringOwner, liveMember: liveColoringMember,
+  historyCapFor, broadcast, pushSystemChat, rateOk, clientIp, adminGuard,
+});
+aiBuddy.registerRoutes(app);
+
 app.get('/api/artworks', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const key = await resolveArtOwner(req);
@@ -8473,6 +8498,8 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   const billingScrubbed = await billing.cancelAndDeleteProfile(pid);
   try { aiColoring.scrub(pid); }
   catch { return res.status(503).json({ error: 'coloring_erasure_failed' }); }
+  try { aiBuddy.scrub(pid); }
+  catch { return res.status(503).json({ error: 'buddy_erasure_failed' }); }
   // 5) ARTIST STUDIOS: unpublish every studio this account owns and cut the
   //    account from every painter/co-host ACL: INCLUDING persisted OFFLINE
   //    room files (a restart must not resurrect access). Ownership itself is
@@ -13124,6 +13151,7 @@ async function shutdown() {
   };
   clearInterval(dailyRolloverTimer);
   clearInterval(roomWipeTimer);
+  aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)
   stopRoomTimers();
   try {
     const httpClosed = new Promise((resolve) => server.close(resolve));
