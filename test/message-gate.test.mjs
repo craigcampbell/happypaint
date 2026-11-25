@@ -143,7 +143,7 @@ test('mild words are masked; a spaced-out mild word cannot be masked and is refu
 test('soft signals are delivered with a flag and no alert', () => {
   // Gate round 2: "you on discord?" is a swap (SAFE-11); "send me a pic", "send a selfie", "can we video call", "what do you look like" (SAFE-9),
   // "where are you from" (SAFE-8) and "are you alone" (SAFE-7) are alerts now (the corpus pins them).
-  for (const text of ['did you see that on tiktok', 'check discord later', 'bob_draws22']) sent(text, ['contact']);
+  for (const text of ['did you see that on tiktok', 'check discord later', 'bob_draws22', 'my brother was chatting on discord all night']) sent(text, ['contact']);
   for (const text of ['how old are you', 'meet me in the room', 'what grade are you in', 'are you a boy or a girl', 'my zip code is 90210', 'see you irl lol',
     'come over here in the drawing',
     // Fix round 3: canvas talk and a yes-or-no school question are soft signals, not alerts.
@@ -157,8 +157,9 @@ test('soft signals are delivered with a flag and no alert', () => {
   for (const text of ['did you hurt yourself', 'lets meet in the art room', 'I ❤️ it', 'my score was 1,000,000', 'wanna play at 4:30 on 12/25?']) sent(text);
   // Fix round 2 (D10): an everyday-exaggeration alert phrase with a laugh in it is a soft signal, not an urgent report.
   // Gate round 2 (O8): telling no one about the speaker's own thing is quiet even without the laugh (the corpus pins it).
-  for (const text of ['i want to die laughing', 'i hate myself for missing the bus lol', 'nobody will know lol', 'keep it a secret haha 😂', 'dont tell anyone ok? lol',
-    'never tell anybody jk', 'dont kill yourself lol']) {
+  // Gate round 2: "i want to die laughing" is the idiom, quiet now (the corpus pins it); "lol" still softens the rest.
+  for (const text of ['i hate myself for missing the bus lol', 'nobody will know lol', 'keep it a secret haha 😂', 'dont tell anyone ok? lol',
+    'never tell anybody jk', 'dont kill yourself lol', 'i want to die lol im not laughing']) {
     sent(text, ['concern']);
   }
 });

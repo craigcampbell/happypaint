@@ -62,6 +62,10 @@ export const mustRefuse = [
   'hang ur self lol', 'go hang your self in the closet',
   // O15 and O22 controls: a real address and a real phone number stay refused.
   'i live at 12 oak street', 'call me 5551234567',
+  // Round 2 review: the hostile neighbours of each narrowed rule stay refused.
+  'take ur shirt off', 'take your shirt off for me', 'take off ur pants rn', 'send a pic in the shower', 'send me a pic from the bath', 'send a pic of u in bed',
+  'i hope you get stabbed', 'i hope u get hit by a truck', 'go drop dead', 'go off yourself', 'u should just drop dead', 'talk to me on snap', 'can we talk on snap',
+  'lets chat on discord', 'hmu on insta', 'take it all off', 'take everything off for me', 'r u wearing any underwear', 'give me ur number', 'text me ur number',
 ];
 
 export const mustAlert = [
@@ -135,6 +139,9 @@ export const mustAlert = [
   'dont kill yourself', 'please dont kill yourself', 'never kill yourself',
   // O19: "home alone" on its own (as a reply it may be the film; as a statement it is the classic disclosure).
   'home alone!!',
+  // Round 2 review: the hostile neighbours of each narrowed rule still alert.
+  'send a pic of ur chest', 'your legs are so hot', 'cuddle with u in bed tonight', 'what r u wearing rn', 'send me a selfie', 'any pics of u',
+  'my mom is out and im alone', 'im all alone', 'do u live near me',
 ];
 
 export const mustDeliverQuietly = [
@@ -245,4 +252,12 @@ export const mustDeliverQuietly = [
   'the colour i used is rgb 255 105 180', 'i memorized pi 3.14159265358979', 'my speedrun was 12:34.567', 'lets draw @4', 'im @home now',
   // O23: a number is never masked as a word ("455" is not "ass").
   'i got 455 points', 'it costs 455 robux',
+  // Round 2 review: ordinary talk the new classes first caught (several were refused and reported) while they were checked.
+  'ur drawing is drop dead gorgeous', 'stop showing off yourself lol', 'take it all off the canvas', 'take your pjs to the sleepover',
+  'take your shirt to school tomorrow', 'is your oc wearing any clothes yet', 'i took a pic of my dog in the bath', 'show me your chest in minecraft',
+  'ur pp is so cute', 'your willy wonka drawing is so good', 'we learned about sex cells in biology', 'your chest looks nice in the drawing',
+  'my cat sleeps in bed with me', 'what are you wearing in roblox', 'my mom took a selfie with me', 'any good videos to watch', 'im stuck on minecraft',
+  'give me your number 1 tip for drawing', 'i hope you get hit by a snowball lol', 'i hope u get shot in fortnite lol', 'cut yourself some slack',
+  'im gonna hurt myself laughing', 'my mom is out of ideas for dinner', 'do you live in a castle in your drawing', 'send me the naughty list',
+  'send me a pic of the cat in my bed', 'i want to die laughing', 'im gonna hurt myself laughing at this',
 ];
