@@ -40,3 +40,13 @@ test('messages sign-in returns to the messages page and nowhere under it', () =>
   assert.equal(safeSignInReturn('/messages'), '/messages');
   for (const value of ['/messages?x=1', '/messages/ABC', '/messages#x', '/messages/', '/messagesx']) assert.equal(safeSignInReturn(value), '', value);
 });
+
+test('page credits sign-in returns to the credits page with a known pack only', () => {
+  for (const value of ['/credits', '/credits?pack=pages_10', '/credits?pack=pages_25', '/credits?pack=pages_60']) {
+    assert.equal(safeSignInReturn(value), value, value);
+  }
+  for (const value of ['/credits?pack=pages_5', '/credits?pack=pages_25&x=1', '/credits?checkout=success', '/credits?pack=',
+    '/credits#history', '/credits/', '/credits/x', '/creditsx', '/credits?pack=pages_25#x', '/credits?next=https://evil.test']) {
+    assert.equal(safeSignInReturn(value), '', value);
+  }
+});

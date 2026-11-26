@@ -39,11 +39,12 @@ export default function SignupPage({ onNavigate }) {
   const friendsReturn = returnPath.startsWith("/friends");
   const passReturn = returnPath === "/jam-pass" || returnPath === "/family";
   const bookReturn = returnPath === "/coloring-book";
+  const creditsReturn = returnPath === "/credits" || returnPath.startsWith("/credits?");
   const messagesReturn = returnPath === "/messages";
   const promptReturn = returnPath.startsWith("/draw?");
   // A rejected token may still look valid to the local PocketBase store.
   // The prompt's explicit reauthentication link opens the form in that case.
-  const reauthenticate = (promptReturn || friendsReturn || passReturn || bookReturn || messagesReturn) && new URLSearchParams(window.location.search).get("reauth") === "1";
+  const reauthenticate = (promptReturn || friendsReturn || passReturn || bookReturn || creditsReturn || messagesReturn) && new URLSearchParams(window.location.search).get("reauth") === "1";
   const showSignedIn = session && !reauthenticate;
   const newRoomPath = () => {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -133,6 +134,7 @@ export default function SignupPage({ onNavigate }) {
       <main className="site-page-body site-page-narrow">
         <h1>{showSignedIn ? "You’re signed in"
           : bookReturn ? "Sign in to My Coloring Book"
+          : creditsReturn ? "Sign in to buy page credits"
           : passReturn ? "Your Drawesome Jam Pass"
           : mode === "login" ? "Welcome back"
           : friendsReturn ? "Sign up to draw with friends"
@@ -140,6 +142,8 @@ export default function SignupPage({ onNavigate }) {
           : "Keep your gallery across devices"}</h1>
         <p className="site-lead">
           {bookReturn ? "Open the private collection of outlines and finished paintings saved with your Jam Pass."
+            : creditsReturn && showSignedIn ? "Continue to see your page credits and choose a pack."
+            : creditsReturn ? "Page credits are bought by a grown-up on their own Drawesome account. Sign in or create a free account, then choose a pack."
             : passReturn && showSignedIn ? "Continue to Jam Pass to see the subscription on this account."
             : passReturn ? "Already have a Jam Pass? Sign in with the Drawesome account you used at checkout. To get a pass, create a free account and choose a plan through Stripe."
             : friendsReturn ? "Choose a nickname and exchange friend codes to draw and color together."
@@ -152,7 +156,7 @@ export default function SignupPage({ onNavigate }) {
             <>
               <p className="signup-signedin">✅ Signed in as <strong>{sessionLabel(session)}</strong>.</p>
               <button type="button" className="primary-action" onClick={() => onNavigate(returnPath || "/me")}>
-                {bookReturn ? "Open My Coloring Book →" : messagesReturn ? "Open Messages →" : passReturn ? "Continue to Jam Pass →" : friendsReturn ? "Open Friends →" : promptReturn ? "Open my drawing prompt →" : returnPath.startsWith("/join/") ? "🎨 Back to your room →" : returnPath === "/rooms" ? "🎨 Continue to my rooms →" : "🎨 Continue to my studio →"}
+                {bookReturn ? "Open My Coloring Book →" : creditsReturn ? "Continue to page credits →" : messagesReturn ? "Open Messages →" : passReturn ? "Continue to Jam Pass →" : friendsReturn ? "Open Friends →" : promptReturn ? "Open my drawing prompt →" : returnPath.startsWith("/join/") ? "🎨 Back to your room →" : returnPath === "/rooms" ? "🎨 Continue to my rooms →" : "🎨 Continue to my studio →"}
               </button>
               <button type="button" className="signup-guest" onClick={() => onNavigate(newRoomPath())}>
                 ✨ Start a private Art Jam

@@ -4,7 +4,8 @@
 //
 // Anonymous-first: with no account (or no PocketBase at all) it still shows
 // this device's recent rooms and device-saved art. Signing in swaps in the
-// account's copies. Everything here reads existing stores, so there is no new
+// account's copies. Everything here reads existing stores (including the
+// server's page-credit balance from GET /api/credits/me), so there is no new
 // durable client data to add to the account-deletion wipe lists.
 
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
@@ -37,7 +38,9 @@ function useCopy() {
 
 function Plan({ session, onNavigate }) {
   const [config, setConfig] = useState(null);
+  const [creditsEnabled, setCreditsEnabled] = useState(false);
   const [billing, setBilling] = useState(null);
+  const [credits, setCredits] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const token = session?.access_token || "";
@@ -45,7 +48,11 @@ function Plan({ session, onNavigate }) {
   useEffect(() => {
     let active = true;
     fetch("/api/billing/config", { cache: "no-store" }).then(res => (res.ok ? res.json() : null))
-      .then(value => { if (active) setConfig(value?.configured ? value : null); }).catch(() => {});
+      .then(value => {
+        if (!active) return;
+        setConfig(value?.configured ? value : null);
+        setCreditsEnabled(isCloudConfigured && value?.coloringCredits?.enabled === true);
+      }).catch(() => {});
     return () => { active = false; };
   }, []);
   useEffect(() => {
@@ -54,6 +61,16 @@ function Plan({ session, onNavigate }) {
     let active = true;
     fetch("/api/billing/me", { cache: "no-store", headers: { Authorization: `Bearer ${token}` } })
       .then(res => (res.ok ? res.json() : null)).then(value => { if (active) setBilling(value); }).catch(() => {});
+    return () => { active = false; };
+  }, [token]);
+  // Page credits: the balance (while credits are on) and whether the account
+  // has credit pages in My Coloring Book (even after credits are switched off).
+  useEffect(() => {
+    setCredits(null);
+    if (!token) return undefined;
+    let active = true;
+    fetch("/api/credits/me", { cache: "no-store", headers: { Authorization: `Bearer ${token}` } })
+      .then(res => (res.ok ? res.json() : null)).then(value => { if (active) setCredits(value); }).catch(() => {});
     return () => { active = false; };
   }, [token]);
 
@@ -87,13 +104,19 @@ function Plan({ session, onNavigate }) {
           : billing?.manageable
             ? <p>Your Jam Pass billing needs attention. Update your payment method to keep painting ad-free.</p>
             : <p>Draw in any room for free. Free rooms show one small ad.{config?.display?.monthly ? ` Jam Pass removes ads for you and your guests for ${config.display.monthly}.` : ""}</p>}
+        {creditsEnabled && credits && Number.isSafeInteger(credits.balance) && (
+          <p className="studio-credits"><span>Page credits: <strong>{credits.balance}</strong></span>
+            <a className="studio-link" href="/credits" onClick={go("/credits")}>Add page credits</a>{" "}
+            <a className="studio-link" href="/credits#history" onClick={go("/credits#history")}>History</a>
+          </p>
+        )}
         {error && <p role="alert">{error}</p>}
       </div>
       <div className="studio-plan-actions">
         {hasPass || billing?.manageable
           ? <button type="button" className="studio-button" disabled={busy} onClick={manage}>{busy ? "Opening Stripe…" : "Manage billing"}</button>
           : <a className="studio-button is-loud" href="/jam-pass" onClick={go("/jam-pass")}>{config?.display?.monthly ? "Get Jam Pass" : "See Jam Pass"} <span aria-hidden="true">↗</span></a>}
-        {hasPass && billing.aiColoringPaid === true && <a className="studio-link" href="/coloring-book" onClick={go("/coloring-book")}>My Coloring Book</a>}
+        {((hasPass && billing.aiColoringPaid === true) || credits?.hasPages === true) && <a className="studio-link" href="/coloring-book" onClick={go("/coloring-book")}>My Coloring Book</a>}
       </div>
     </section>
     {/* Free plan only, and never while the plan is still loading for a signed-in person. */}

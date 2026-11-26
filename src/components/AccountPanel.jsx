@@ -36,6 +36,8 @@ export default function AccountPanel({ onClose, onDeleted }) {
   const [syncLabel, setSyncLabel] = useState(() => getSyncStatus().label);
   // Buddy the bot is named in the Jam Pass card only while the server offers it.
   const [buddyEnabled, setBuddyEnabled] = useState(false);
+  // Unused page credits on the signed-in account, read when deletion is opened.
+  const [unusedCredits, setUnusedCredits] = useState(0);
 
   useEffect(() => {
     if (!isCloudConfigured) return undefined;
@@ -68,6 +70,17 @@ export default function AccountPanel({ onClose, onDeleted }) {
       unsubSync();
     };
   }, []);
+
+  const token = session?.access_token || "";
+  useEffect(() => {
+    if (!confirmDelete || !token) return undefined;
+    let active = true;
+    fetch("/api/credits/me", { cache: "no-store", headers: { Authorization: `Bearer ${token}` } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((value) => { if (active) setUnusedCredits(Number.isSafeInteger(value?.balance) && value.balance > 0 ? value.balance : 0); })
+      .catch(() => {});
+    return () => { active = false; setUnusedCredits(0); };
+  }, [confirmDelete, token]);
 
   const handleEmail = async (event) => {
     event?.preventDefault?.();
@@ -242,6 +255,12 @@ export default function AccountPanel({ onClose, onDeleted }) {
           {deletion ? (
             <p className="account-note compliance">
               Last deletion attempt: {new Date(deletion.requested_at).toLocaleString()}.
+            </p>
+          ) : null}
+          {confirmDelete && token && unusedCredits > 0 ? (
+            <p className="account-note compliance" role="status">
+              You have {unusedCredits} unused page {unusedCredits === 1 ? "credit" : "credits"}. Deleting your account removes them and
+              they can’t be refunded afterwards. To ask for a refund of a pack you haven’t used, <a href="/contact">contact us</a> before deleting.
             </p>
           ) : null}
           {confirmDelete ? (
