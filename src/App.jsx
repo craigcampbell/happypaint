@@ -458,6 +458,20 @@ function penHoverName(hit) {
   }
   return "add";
 }
+// The pen chip's settling (spec 2.4): for PEN_CHIP_SETTLE_MS after it
+// arrives, moves, or changes its buttons or size, it takes no pointer presses,
+// so a tap aimed at the canvas falls through instead of pressing a button that
+// has just appeared under the finger. `holder.timer` is shared by every
+// caller, so a later settle never gets cut short by an earlier one's timer.
+const PEN_CHIP_SETTLE_MS = 300;
+function settlePenChip(el, holder) {
+  if (!el) {
+    return;
+  }
+  el.classList.add("is-settling");
+  window.clearTimeout(holder.timer);
+  holder.timer = window.setTimeout(() => el.classList.remove("is-settling"), PEN_CHIP_SETTLE_MS);
+}
 function setPenHoverAttr(el, value) {
   if (!el) {
     return;
@@ -1070,7 +1084,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const penChipRef = useRef(null); // the Done / Cancel chip (PenPathChip)
   // The chip's size and the studio chrome it keeps clear of, in pen canvas
   // px, measured when the chip's content or the layout changes (A11).
-  const penObstaclesRef = useRef({ chip: null, obstacles: [], layout: "", boxW: 0, boxH: 0 });
+  const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], layout: "", boxW: 0, boxH: 0 });
+  const penSettleRef = useRef({ timer: 0 }); // the chip's settling timer (settlePenChip)
   const penMeasureRef = useRef(null);
   const penHintTimerRef = useRef(0);
   // One in-memory note for Undo (pen path spec 2.8): { kind: "cancelled" |
@@ -12512,7 +12527,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     let chipView = "";
     let chipLayout = "";
     let chipType = "";
-    let settleTimer = 0;
+    const settle = penSettleRef.current;
     const paint = () => {
       frame = window.requestAnimationFrame(paint);
       const pen = penRef.current;
@@ -12621,15 +12636,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // Settling: for 300 ms after it arrives or moves, taps fall through it
       // to the canvas (a tap aimed at the canvas must not press a button that
       // has just slid under the finger).
-      el.classList.add("is-settling");
-      window.clearTimeout(settleTimer);
-      settleTimer = window.setTimeout(() => el.classList.remove("is-settling"), 300);
+      settlePenChip(el, settle);
     };
     penRef.current.dirty = true;
     frame = window.requestAnimationFrame(paint);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.clearTimeout(settleTimer);
+      window.clearTimeout(settle.timer);
       chipEl?.classList.remove("is-settling");
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -12669,8 +12682,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           obstacles.push({ l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top });
         }
       }
+      // The chip changed its buttons or its size in place (a point chosen,
+      // Done enabled, Inking…): settle it now, in this commit, before the
+      // tap that caused it delivers its click. The guide loop only settles
+      // it a frame later and only when it moves, which is too late for a
+      // touch tap: its click hit-tests after pointerup, so it pressed
+      // whatever button the grown chip had put under the finger.
+      const chipSig = chip
+        ? `${chip.offsetWidth}x${chip.offsetHeight}|${chip.textContent}|${chip.querySelectorAll("button:disabled").length}`
+        : "";
+      const before = penObstaclesRef.current;
+      if (chip && chipSig !== before.chipSig) {
+        settlePenChip(chip, penSettleRef.current);
+      }
       penObstaclesRef.current = {
         chip: chip ? { w: chip.offsetWidth, h: chip.offsetHeight } : null,
+        chipSig,
         obstacles,
         layout: `${layoutTier}|${toolsOpen}|${showChat}|${window.innerWidth}x${window.innerHeight}`,
         boxW: canvas.clientWidth,

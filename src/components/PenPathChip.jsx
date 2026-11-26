@@ -4,8 +4,9 @@ import "./pen-path.css";
 // penUi: { count, chosenKind, reEdit, inking, ... }. It renders nothing until
 // the path has a point. The studio's guide loop positions it (writes
 // style.transform and data-where, and adds "is-settling" for 300 ms after
-// each move); this component never positions itself, and keeps its class
-// name fixed so a re-render never drops "is-settling".
+// each move; the studio's measure adds it too, in the same commit, whenever
+// the chip's buttons or size change); this component never positions itself,
+// and keeps its class name fixed so a re-render never drops "is-settling".
 //
 //   none chosen   Cancel · ✓ Done              (Done disabled under 2 points)
 //   one chosen    Sharp | Smooth · 🗑 · ✕ · ✓ Done

@@ -25,7 +25,8 @@
 //   touch the touch entry points (step 9): item 16 at 375 x 667, 390 x 844
 //         and 1024 x 768 touch (Size pill, Draw with, Pen path, the Paint
 //         button's Pen, the taper box, Freehand; the eight-item quick bar at
-//         360 px), 18, 19, 20 and 28 at 375, 22 (finger-paint room), 29
+//         360 px), 18, 19, 20 and 28 at 375, 36 (a tap that chooses a point
+//         never presses the chip it grows), 22 (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot,undo,touch] [--base=<rev>] [--keep] [--shots=<dir>]
@@ -1750,6 +1751,43 @@ async function touchItems(server) {
     check(28, '375 zoomed in (the spots now over 22 px apart): the same three spots add three points', sZ.nodes.length === 3 && gap > 22,
       `${sZ.nodes.length} points, closest pair ${r2(gap)} px at scale ${r2(scaleZ)} (fit ${r2(scaleFit)})`);
     check('18-28', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 36 (fix round 2, D8). Touch: tap a point lying to the right of the plain
+  // chip, at its row, to choose it. The chip grows its point tools in the
+  // same commit; a touch click hit-tests after pointerup, so before the fix it
+  // pressed the grown chip's ✓ Done and inked the path. The tester's drawing
+  // (375 x 667 /draw, the canvas top at 233 px there), then each point in turn.
+  {
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    const rect = await T(page, () => window.__T.rect());
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const walk = [[331, 117], [295, 75], [294, 153], [241, 209], [268, 123]].map(([x, y]) => ({ x: Math.round(rect.x + x), y: Math.round(rect.y + y) }));
+    for (const p of walk) { await page.touchscreen.tap(p.x, p.y); await sleep(600); }
+    const chip0 = await T(page, () => {
+      const r = document.querySelector('.canvas-paper .pen-chip')?.getBoundingClientRect();
+      return r ? { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom) } : null;
+    });
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    const picks = [];
+    for (const i of [1, 2, 3, 4]) {
+      const p = await T(page, (k) => window.__T.nodeAt(k), i);
+      await page.touchscreen.tap(Math.round(p.x), Math.round(p.y)); await sleep(500);
+      const s = await T(page, () => ({ ...window.__T.state(), inking: !!window.__T.penRef().inking }));
+      const tools = await T(page, () => [...document.querySelectorAll('.canvas-paper .pen-chip button')].map((b) => b.textContent.trim()).join('|'));
+      picks.push(`${i}:${s.nodes.length}/${s.selected}${s.inking ? '/inking' : ''}/${tools.startsWith('Sharp') ? 'tools' : 'plain'}`);
+      if (s.nodes.length !== 5) break;
+      await T(page, () => window.__T.acts().deselect()); await sleep(450);
+    }
+    const h1 = (await T(page, () => window.__T.history())) || 0;
+    const p1 = walk[1];
+    check(36, '375 touch: the 2nd point sits right of the plain chip at its row (the case that pressed ✓ Done)',
+      chip0 && p1.x > chip0.r && p1.y > chip0.t && p1.y < chip0.b, `chip ${JSON.stringify(chip0)}, point ${p1.x},${p1.y}`);
+    check(36, '375 touch: a tap on each point chooses it (the chip shows Sharp | Smooth); no chip button is pressed, nothing is inked',
+      picks.join(',') === '1:5/1/tools,2:5/2/tools,3:5/3/tools,4:5/4/tools' && h1 === h0, `${picks.join(',')}, history ${h0} -> ${h1}`);
+    check(36, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 
