@@ -377,8 +377,10 @@ const IN_PAGE = () => {
   T.tips = () => { try { return JSON.parse(localStorage.getItem('happypaint:input-prefs:v1') || '{}').penTips; } catch { return undefined; } };
   // Overlap (px^2) of the chip and the tips with each other and the chrome,
   // whether each is inside the viewport with 8px margins, horizontal scroll.
+  // Chrome hidden with visibility: hidden (the phone tier's zoom pill and
+  // reactions button while the chip is docked over them) is not there.
   T.layout = () => {
-    const rect = (sel) => { const el = document.querySelector(sel); if (!el || !el.getClientRects().length) return null; const r = el.getBoundingClientRect(); return r.width && r.height ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null; };
+    const rect = (sel) => { const el = document.querySelector(sel); if (!el || !el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') return null; const r = el.getBoundingClientRect(); return r.width && r.height ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null; };
     const chip = rect('.canvas-paper .pen-chip');
     const hint = rect('.canvas-paper .pen-hint');
     const overlap = (a, b) => (a && b ? Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)) : 0);
@@ -1835,65 +1837,138 @@ async function touchItems(server) {
     await context.close();
   }
 
-  // 37 (fix round 2, D1). A cramped band (/draw on a 375 x 667 or 360 x 640
-  // phone, under 330 px between the chrome): the plain chip docks in the gap
-  // of the bottom chrome row between the reactions button and the zoom pill,
-  // drawn narrow (✕ | Done); its ✕ and Done still work. A roomy band (390 x
-  // 844) keeps it beside the path at full size.
-  for (const [w, h] of [[375, 667], [360, 640], [390, 844]]) {
-    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
-    const rect = await T(page, () => window.__T.rect());
+  // 37 (fix round 3, D1, D12, D13; replaces fix round 2's cramped-band row
+  // gap). On the phone tier the chip has one fixed place in the bottom chrome
+  // row in every state: right-aligned on the 8 px margin (Done in one spot),
+  // bottom on the reactions button's bottom, out of the drawing band. The
+  // reactions button and (portrait) the zoom pill step aside meanwhile, and
+  // come back when the path ends. Done always reads "✓ Done". After a tap
+  // chooses a point, no other point (or 8 px around it) is under the chip.
+  // The dock does not move as the tips come and go (D12), and the round-3
+  // tester's tall zigzag at 360 x 740 never taps it.
+  const phoneLayouts = [[320, 568, '/draw'], [360, 640, '/draw'], [360, 740, '/draw'], [375, 667, '/draw'], [390, 844, '/draw'], [412, 732, '/draw'],
+    [320, 568, `/join/${roomCode('PD')}`], [375, 667, `/join/${roomCode('PD')}`]];
+  for (const [w, h, path] of phoneLayouts) {
+    const where = `${w}x${h} ${path.startsWith('/join') ? 'room' : '/draw'}`;
+    const { page, context, errors } = await openStudio(server.base, path, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await T(page, () => window.__T.watchToasts());
     await openBrushMenu(page);
     await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
-    const two = [{ x: Math.round(rect.x + rect.w * 0.3), y: Math.round(rect.y + 60) }, { x: Math.round(rect.x + rect.w * 0.6), y: Math.round(rect.y + 90) }];
-    for (const p of two) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
-    const g = await T(page, () => {
-      const chip = document.querySelector('.canvas-paper .pen-chip');
-      const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
-      const c = box(chip);
-      const others = ['.reaction-picker', '.zoom-controls', '.mobile-quickbar', '.canvas-paper .pen-hint'].map((s) => document.querySelector(s)).filter((el) => el && el.getClientRects().length).map(box);
+    // The free band, as the testers measure it (rows with no chrome at 8%, 50% and 92% across).
+    const band = await T(page, () => {
+      const r = document.querySelector('.overlay-canvas').getBoundingClientRect();
+      const bare = (y) => [0.08, 0.5, 0.92].every((f) => document.elementFromPoint(r.left + r.width * f, y)?.classList.contains('overlay-canvas'));
+      let best = { y0: 0, y1: 0 }; let s0 = null;
+      for (let y = Math.ceil(r.top); y <= Math.floor(r.bottom); y += 2) { if (bare(y)) { if (s0 == null) s0 = y; if (y - s0 > best.y1 - best.y0) best = { y0: s0, y1: y }; } else s0 = null; }
+      return { x0: r.left, x1: r.right, y0: best.y0, y1: best.y1 };
+    });
+    const chrome = () => T(page, () => {
+      const look = (sel) => {
+        const el = document.querySelector(sel);
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom), hidden: getComputedStyle(el).visibility === 'hidden', tappable: !!top && el.contains(top) };
+      };
+      return { emoji: look('.reaction-picker'), zoom: look('.zoom-controls') };
+    });
+    const before = await chrome();
+    const zoomInRow = w <= 430; // portrait phones: the zoom pill is in the bottom row
+    const my = Math.round((band.y0 + band.y1) / 2);
+    const pts = [[0.25, 0.3], [0.5, -0.1], [0.75, 0.3]].map(([fx, fy]) => ({ x: Math.round(band.x0 + (band.x1 - band.x0) * fx), y: Math.round(my + (band.y1 - band.y0) * fy) }));
+    for (const p of pts) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
+    await sleep(350);
+    const look = () => T(page, () => {
+      const el = document.querySelector('.canvas-paper .pen-chip');
+      const r = el.getBoundingClientRect();
+      const done = el.querySelector('.pen-chip-done').getBoundingClientRect();
+      const pen = window.__T.penRef();
+      const under = [];
+      pen.nodes.forEach((n, j) => {
+        if (j === pen.selected) return;
+        const s = window.__T.w2s(n.x, n.y);
+        for (const [dx, dy] of [[0, 0], [0, 8], [0, -8], [8, 0], [-8, 0]]) if (el.contains(document.elementFromPoint(s.x + dx, s.y + dy))) under.push(`point ${j} ${dx},${dy}`);
+      });
       return {
-        where: chip.dataset.where,
-        fit: chip.dataset.fit || '',
-        chip: c,
-        clear: others.every((o) => c.r <= o.l || c.l >= o.r || c.b <= o.t || c.t >= o.b),
-        emoji: box(document.querySelector('.reaction-picker')),
-        zoom: box(document.querySelector('.zoom-controls')),
-        labels: [...chip.querySelectorAll('button')].map((b) => `${b.getAttribute('aria-label') || b.textContent.trim()}:${Math.round(b.getBoundingClientRect().width)}`).join('|'),
+        where: el.dataset.where, l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom),
+        done: `${Math.round(done.left)}..${Math.round(done.right)}`, doneText: el.querySelector('.pen-chip-done').textContent.trim(),
+        labels: [...el.querySelectorAll('button')].map((x) => x.getAttribute('aria-label') || x.textContent.trim()).join('|'),
+        under, n: pen.nodes.length, selected: pen.selected, hscroll: document.documentElement.scrollWidth > window.innerWidth,
       };
     });
-    if (w < 390) {
-      check(37, `${w}x${h} /draw: the plain chip docks in the chrome row between the reactions button and the zoom pill, clear of all chrome, as ✕ | Done`,
-        g.where === 'row' && g.fit === 'row' && g.clear && g.chip.l >= g.emoji.r && g.chip.r <= g.zoom.l && g.chip.t < g.zoom.b && g.chip.b > g.zoom.t
-        && /^Cancel path:44\|✓ Done:\d+$/.test(g.labels), JSON.stringify(g));
-      // Taps on it after it settled: ✕ throws the path away (the toast), and
-      // on a new two-point path Done inks it.
-      await sleep(350);
-      await page.locator('.canvas-paper .pen-chip button[aria-label="Cancel path"]').tap(); await sleep(300);
-      const gone = await T(page, () => ({ n: window.__T.state().nodes.length, toast: document.querySelector('.save-toast')?.textContent || '' }));
-      for (const p of two) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
-      const h0 = (await T(page, () => window.__T.history())) || 0;
-      await sleep(350);
-      await page.locator('.canvas-paper .pen-chip .pen-chip-done').tap();
-      await inked(page);
-      const h1 = (await T(page, () => window.__T.history())) || 0;
-      check(37, `${w}x${h} /draw: the docked chip's ✕ throws the path away and its Done inks a path`,
-        gone.n === 0 && gone.toast.includes('Path thrown away') && h1 === h0 + 1, `after ✕ ${gone.n} points, toast "${gone.toast}"; history ${h0} -> ${h1}`);
+    const plain = await look();
+    const during = await chrome();
+    const docked = (c) => c.where === 'row' && Math.abs(c.r - (w - 8)) <= 1 && Math.abs(c.b - before.emoji.b) <= 1 && c.t >= band.y1 - 4 && c.l >= 8 && !c.hscroll && c.under.length === 0;
+    check(37, `${where}: with 3 points the plain chip (Cancel | ✓ Done) sits in the bottom chrome row, right-aligned, out of the band, over no point`,
+      plain.n === 3 && docked(plain) && plain.labels === 'Cancel path|✓ Done' && plain.doneText === '✓ Done', `${JSON.stringify(plain)} band ${band.y0}..${band.y1} row bottom ${before.emoji.b}`);
+    check(37, `${where}: the reactions button${zoomInRow ? ' and the zoom pill' : ''} step aside while it is docked (not shown, not tappable)`,
+      before.emoji.tappable && !before.emoji.hidden && during.emoji.hidden && !during.emoji.tappable && (!zoomInRow || (before.zoom.tappable && during.zoom.hidden && !during.zoom.tappable)),
+      `before ${JSON.stringify(before)} during ${JSON.stringify(during)}`);
+    // Choose the middle point: the wider chip stays in the same place, Done
+    // in the same spot with its tick, and no other point is under it.
+    const mid = await T(page, () => window.__T.nodeAt(1));
+    await page.touchscreen.tap(Math.round(mid.x), Math.round(mid.y)); await sleep(500);
+    const chosen = await look();
+    check(37, `${where}: a point chosen, the chip (Sharp | Smooth | 🗑 | ✕ | ✓ Done) stays in that place, Done in the same spot, no other point under it`,
+      chosen.selected === 1 && docked(chosen) && chosen.done === plain.done && chosen.doneText === '✓ Done'
+      && chosen.labels === 'Sharp|Smooth|Delete point|Cancel path|✓ Done', JSON.stringify(chosen));
+    if (w === 360 && h === 740 || w === 412) {
+      // D12: the tips going away does not move it. Hide them (✕ twice: the
+      // three steps, then the editing line), let go, and look again.
+      for (let k = 0; k < 2; k += 1) {
+        const x = await T(page, () => window.__T.box(document.querySelector('.canvas-paper .pen-hint button')));
+        if (x) { await page.touchscreen.tap(Math.round((x.x0 + x.x1) / 2), Math.round((x.y0 + x.y1) / 2)); await sleep(600); }
+      }
+      await T(page, () => window.__T.acts().deselect()); await sleep(600);
+      const noTips = await look();
+      const tipsGone = await T(page, () => !document.querySelector('.canvas-paper .pen-hint'));
+      check(37, `${where}: with the tips gone the plain chip is in the same place as with them (D12)`,
+        tipsGone && noTips.where === 'row' && noTips.l === plain.l && noTips.t === plain.t && noTips.r === plain.r, `tips gone ${tipsGone}: ${JSON.stringify(noTips)} vs ${JSON.stringify(plain)}`);
     } else {
-      check(37, `${w}x${h} /draw: a roomy band keeps the chip beside the path, full size (Cancel | ✓ Done)`,
-        g.where !== 'row' && g.fit === '' && g.clear && /^Cancel path:\d+\|✓ Done:\d+$/.test(g.labels) && g.chip.b <= g.zoom.t, JSON.stringify(g));
+      await T(page, () => window.__T.acts().deselect()); await sleep(600);
     }
-    check(37, `${w}x${h}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    if (w === 360 && h === 740) {
+      // The round-3 tester's tall zigzag up the middle of the band (its 7th
+      // tap pressed the plain chip's Done before this fix): every next tap
+      // finds the canvas, and the path gets all 7 points.
+      await T(page, () => window.__T.acts().cancel()); await sleep(400);
+      const M = 22; const fy0 = band.y0 + M; const fy1 = band.y1 - M; const cx = (band.x0 + band.x1) / 2;
+      const zig = Array.from({ length: 7 }, (_, i) => ({ x: Math.round(cx + (i % 2 ? 60 : -60)), y: Math.round(fy1 - 10 - (i * (fy1 - fy0 - 20)) / 6) }));
+      const onChip = [];
+      for (const p of zig) {
+        if (await T(page, ({ x, y }) => !!document.elementFromPoint(x, y)?.closest?.('.pen-chip'), p)) onChip.push(`${p.x},${p.y}`);
+        await page.touchscreen.tap(p.x, p.y); await sleep(450);
+      }
+      const zn = (await T(page, () => window.__T.state())).nodes.length;
+      check(37, `${where}: the tall zigzag (7 taps up the band) never taps the chip and gets 7 points`, onChip.length === 0 && zn === 7, `${zn} points, on the chip: ${onChip.join(' ') || 'none'}`);
+    }
+    // ✕ on the docked chip throws the path away (the toast); a new path's
+    // Done inks it; then the reactions button and the zoom pill are back.
+    await sleep(350);
+    await page.locator('.canvas-paper .pen-chip button[aria-label="Cancel path"]').tap(); await sleep(300);
+    const gone = await T(page, () => ({ n: window.__T.state().nodes.length, toasts: window.__T.toasts() }));
+    for (const p of pts.slice(0, 2)) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    await sleep(350);
+    await page.locator('.canvas-paper .pen-chip .pen-chip-done').tap();
+    await inked(page);
+    const h1 = (await T(page, () => window.__T.history())) || 0;
+    const after = await chrome();
+    check(37, `${where}: the docked chip's ✕ throws the path away and its Done inks a path; then the reactions button${zoomInRow ? ' and the zoom pill are' : ' is'} back and tappable`,
+      gone.n === 0 && gone.toasts.some((t) => t.includes('Path thrown away')) && h1 === h0 + 1
+      && !after.emoji.hidden && after.emoji.tappable && (!zoomInRow || (!after.zoom.hidden && after.zoom.tappable)),
+      `after ✕ ${gone.n} points, toasts ${JSON.stringify(gone.toasts)}; history ${h0} -> ${h1}; after ${JSON.stringify(after)}`);
+    check(37, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 
   // 38 (fix round 2, D9). The room note at the top of the canvas
-  // (.room-prompt-chip) without data-pen-avoid, as wip/events' RoomNoteChip
-  // renders it: the chip still keeps clear of it (found by its class), and
-  // when the note grows over the chip (opened to show all its words) the chip
-  // moves without waiting for a tap (a ResizeObserver re-measures).
+  // (.room-prompt-chip) without data-pen-avoid: the chip still keeps clear of
+  // it (found by its class), and when the note grows over the chip (opened to
+  // show all its words) the chip moves without waiting for a tap (a
+  // ResizeObserver re-measures). On the tablet tier since fix round 3 (the
+  // phone tier docks the chip in the bottom row, away from the notes).
   {
-    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PN')}`, { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PN')}`, { viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: false });
     await until(() => T(page, () => !!document.querySelector('.room-prompt-chip')), 'the room note', 10_000);
     await T(page, () => { for (const el of document.querySelectorAll('.room-prompt-chip')) el.removeAttribute('data-pen-avoid'); });
     const rect = await T(page, () => window.__T.rect());
@@ -1916,13 +1991,13 @@ async function touchItems(server) {
       };
     });
     const g1 = await geo();
-    check(38, '375 room: with the note\'s data-pen-avoid gone, the studio still measures the room note as chrome to keep clear of, and the chip is clear of it',
+    check(38, '1024x768 tablet room: with the note\'s data-pen-avoid gone, the studio still measures the room note as chrome to keep clear of, and the chip is clear of it',
       g1.notes.length > 0 && g1.noteMeasured && g1.clear, JSON.stringify(g1));
     // Grow the first note down past the chip's top (as an opened note would).
     await T(page, (to) => { const n = document.querySelector('.room-prompt-chip'); n.style.minHeight = `${to - n.getBoundingClientRect().top}px`; }, g1.chip.t + 20);
     await sleep(500);
     const g2 = await geo();
-    check(38, '375 room: when the note grows over the chip, the chip moves clear of it with no tap', g2.notes[0].b > g1.chip.t && g2.noteMeasured && g2.clear, JSON.stringify(g2));
+    check(38, '1024x768 tablet room: when the note grows over the chip, the chip moves clear of it with no tap', g2.notes[0].b > g1.chip.t && g2.noteMeasured && g2.clear, JSON.stringify(g2));
     check(38, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }

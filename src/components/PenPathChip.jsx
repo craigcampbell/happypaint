@@ -12,10 +12,8 @@ import "./pen-path.css";
 //   one chosen    Sharp | Smooth · 🗑 · ✕ · ✓ Done
 //   reopened line Put back instead of Cancel, ↩ instead of ✕
 //   inking        one disabled "Inking…"
-// On a cramped phone band the studio sets data-fit="row" on the root before
-// measuring it, and the CSS draws Cancel / Put back as ✕ / ↩ and Done
-// without its tick, so the chip fits a gap of the bottom chrome row (penEdit
-// placeChip's rowDock; 111 px wide, for the 116 px a 360 px phone leaves).
+// On the phone tier the studio docks it, in every state, in one fixed place
+// in the bottom chrome row (penEdit phoneDock); Done always reads "✓ Done".
 export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutBack, onKind, onDelete }) {
   if (!ui.count) {
     return null;

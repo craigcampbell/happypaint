@@ -233,6 +233,13 @@
     bottom: calc(148px + env(safe-area-inset-bottom));
   }
 }
+/* While a path is open the phone tier docks the Done / Cancel chip in the
+   bottom chrome row (pen-path.css), right-aligned, where the tips sit on a
+   landscape phone or a portrait iPad: they go up above that row meanwhile,
+   as they always are on a portrait phone. */
+.studio-shell[data-layout="phone"] .canvas-paper[data-pen-dock] .pen-hint {
+  bottom: calc(148px + env(safe-area-inset-bottom));
+}
 
 /* ---- Tablet: right-hand side sheet --------------------------------------- */
 .studio-shell[data-layout="tablet"] {

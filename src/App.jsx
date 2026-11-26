@@ -38,7 +38,6 @@ import { drawShapeSymmetric, drawText, isZeroLengthShape } from "./utils/shapes"
 import { constrainAngle, samplePenPath } from "./utils/penPath";
 import { drawPenGuide } from "./utils/penGuide";
 import {
-  PEN_CRAMPED_BAND_PX,
   PEN_MAX_ANCHORS,
   PEN_MAX_SAMPLES,
   PEN_PAST_MAX,
@@ -47,12 +46,12 @@ import {
   closePath,
   deleteAnchor,
   dragHandle,
-  drawingBand,
   hitTest,
   insertAnchor,
   isDoubleDown,
   keepClearZones,
   moveAnchor,
+  phoneDock,
   placeChip,
   pullHandles,
   reachFor,
@@ -1090,7 +1089,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const penChipRef = useRef(null); // the Done / Cancel chip (PenPathChip)
   // The chip's size and the studio chrome it keeps clear of, in pen canvas
   // px, measured when the chip's content or the layout changes (A11).
-  const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], rowDock: false, layout: "", boxW: 0, boxH: 0 });
+  const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], dock: null, layout: "", boxW: 0, boxH: 0 });
   const penSettleRef = useRef({ timer: 0 }); // the chip's settling timer (settlePenChip)
   const penMeasureRef = useRef(null);
   const penHintTimerRef = useRef(0);
@@ -12646,7 +12645,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // The chip: beside the path, clear of every point, of the focus point
       // and of where the next point is likely to go, and of the studio
       // chrome; it stays put after an edit while that spot is still allowed.
-      // On a cramped phone band it docks in the bottom chrome row instead.
+      // On the phone tier it has one fixed place in the bottom chrome row
+      // (measured.dock), left only while a point lies under it.
       const el = penChipRef.current;
       if (el !== chipEl) {
         chipEl = el;
@@ -12673,7 +12673,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         keep: keepClearZones(pen, toScreen, { pointerType: chipType, selected: pen.selected }),
         obstacles: measured.obstacles,
         previous: fresh ? null : pen.chipAt,
-        rowDock: measured.rowDock,
+        dock: measured.dock,
       });
       const x = Math.round(at.x);
       const y = Math.round(at.y);
@@ -12740,17 +12740,26 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           obstacles.push({ l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top });
         }
       }
-      // A cramped band on the touch tiers (a phone's /draw page): the chip
-      // docks in a gap of the bottom chrome row (penEdit rowDock), drawn
-      // narrow for it (data-fit="row" in pen-path.css), so it is measured so.
-      const rowDock = layoutTier !== "desktop"
-        && drawingBand({ w: canvas.clientWidth, h: canvas.clientHeight }, obstacles).h < PEN_CRAMPED_BAND_PX;
-      if (chip) {
-        if (rowDock) {
-          chip.dataset.fit = "row";
-        } else {
-          delete chip.dataset.fit;
+      // The chip's size, rounded up (offsetWidth rounds a 144.4 px chip down
+      // to 144, and a chip placed by it ran 0.4 px past the 8 px margin).
+      const chipRect = chip ? chip.getBoundingClientRect() : null;
+      const chipSize = chipRect ? { w: Math.ceil(chipRect.width), h: Math.ceil(chipRect.height) } : null;
+      // The phone tier: the chip's one fixed place, in the bottom chrome
+      // row (penEdit phoneDock), from the row's own chrome only (the
+      // reactions button and the zoom pill, which the CSS hides while the
+      // chip is docked: .canvas-paper[data-pen-dock]), never from the tips,
+      // so it does not move as they come and go.
+      let dock = null;
+      if (chip && layoutTier === "phone") {
+        resized?.observe(chip); // its size sets where its right edge goes
+        const row = [];
+        for (const el of canvas.parentElement?.querySelectorAll(".reaction-picker, .zoom-controls") || []) {
+          if (el.getClientRects().length) {
+            const r = el.getBoundingClientRect();
+            row.push({ l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top });
+          }
         }
+        dock = phoneDock({ box: { w: canvas.clientWidth, h: canvas.clientHeight }, chip: chipSize, row });
       }
       // The chip changed its buttons or its size in place (a point chosen,
       // Done enabled, Inking…): settle it now, in this commit, before the
@@ -12766,11 +12775,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         settlePenChip(chip, penSettleRef.current);
       }
       penObstaclesRef.current = {
-        chip: chip ? { w: chip.offsetWidth, h: chip.offsetHeight } : null,
+        chip: chipSize,
         chipSig,
         obstacles,
-        rowDock,
-        layout: `${layoutTier}|${toolsOpen}|${showChat}|${rowDock}|${window.innerWidth}x${window.innerHeight}`,
+        dock,
+        layout: `${layoutTier}|${toolsOpen}|${showChat}|${window.innerWidth}x${window.innerHeight}`,
         boxW: canvas.clientWidth,
         boxH: canvas.clientHeight,
       };
@@ -13243,6 +13252,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   const penToolOn = penMode && !handTool && selectedTool === "brush";
   const penHintStage = inputPrefs.penTips; // 0 three steps, 1 one editing line, 2 none
+  // The phone tier docks the pen chip in the bottom chrome row from the first
+  // point until the path ends (inked, thrown away or pen mode off).
+  const penDocked = penMode && layoutTier === "phone" && penUi.count > 0;
   const isPaintActive = !handTool && selectedTool === "brush" && selectedBrush !== "eraser";
   const isEraserActive = !handTool && selectedTool === "brush" && selectedBrush === "eraser";
   // What the paint bots hook may do to the studio, refreshed every render so
@@ -13970,7 +13982,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
         {showRoomBanner && <RoomSponsorSlot />}
         <div className="canvas-stage">
-          <div className="canvas-paper">
+          {/* data-pen-dock: on the phone tier the pen chip sits in the bottom
+              chrome row while a path is open, and the zoom pill and the
+              reactions button there step aside until the path ends
+              (pen-path.css). */}
+          <div className="canvas-paper" data-pen-dock={penDocked ? "row" : undefined}>
             <canvas ref={displayCanvasRef} className="drawing-canvas display-canvas" aria-label="Drawing canvas" />
             <canvas
               ref={overlayCanvasRef}
@@ -13988,8 +14004,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             />
             <canvas ref={penCanvasRef} className="pen-path-canvas" aria-hidden="true" />
             {/* Pen path: Done / Cancel beside the path (placed by the guide
-                loop), and the tips at the bottom until they are learnt. Both
-                stay while the hand tool is on, so Done is there after a pan. */}
+                loop; on the phone tier docked in the bottom chrome row), and
+                the tips at the bottom until they are learnt. Both stay while
+                the hand tool is on, so Done is there after a pan. */}
             {penMode ? (
               <PenPathChip
                 chipRef={penChipRef}

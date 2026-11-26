@@ -38,12 +38,10 @@ const CHIP_STAY_BONUS = 0.15; // a kept spot wins a near-tie in the fallbacks
 // radius from its centre (a new spot must clear the whole ring), so the chip
 // does not hop on every point.
 const CHIP_KEEP_RING = 0.8;
-// A drawing band (the box between the chrome along its top and along its
-// bottom) shorter than this is cramped: a phone's /draw page, where the page
-// card above the canvas leaves under 300 px. Wherever the chip sits in such a
-// band, some drawing's next press lands on it (fix round 2, D1), so there it
-// docks in a gap of the bottom chrome row instead (placeChip's `rowDock`).
-export const PEN_CRAMPED_BAND_PX = 330;
+// The phone dock (placeChip's `dock`) is refused only while a point's or a
+// handle's centre lies within this far of it (a point the person put in the
+// bottom row itself, or panned there): a press on that point must reach it.
+const DOCK_CLEAR_PX = 8;
 
 // Screen-px reach per pointer type (point, handle, line), the slop a press
 // must travel before it becomes a drag, and the double-click distance. A
@@ -531,39 +529,23 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
   return zones;
 }
 
-// The drawing band of a canvas box: between the lowest obstacle in the top
-// half and the highest one in the bottom half (canvas box CSS px).
-//   -> { t, b, h }
-export function drawingBand(box, obstacles = []) {
-  let t = 0;
-  let b = box.h;
-  for (const o of obstacles) {
-    if ((o.t + o.b) / 2 > box.h / 2) b = Math.min(b, o.t);
-    else t = Math.max(t, o.b);
-  }
-  return { t, b, h: Math.max(0, b - t) };
-}
-
-// Spots for the chip in the gaps of the bottom chrome row (say between the
-// reactions button and the zoom pill): for each obstacle below the band, the
-// gap to the nearest obstacle on its left on the same row, when the chip
-// fits with CHIP_MARGIN on both sides; the chip is centred in the gap and on
-// that obstacle's row. Widest gap first.
-function chromeRowSpots(box, obstacles, chip) {
-  const band = drawingBand(box, obstacles);
-  const lower = obstacles.filter((o) => o.t >= band.b - 0.5);
-  const spots = [];
-  for (const right of lower) {
-    let left = null;
-    for (const o of lower) {
-      if (o !== right && o.r <= right.l && o.t < right.b && o.b > right.t && (!left || o.r > left.r)) left = o;
-    }
-    if (!left) continue;
-    const room = right.l - left.r - 2 * CHIP_MARGIN;
-    if (room < chip.w) continue;
-    spots.push({ x: left.r + CHIP_MARGIN + (room - chip.w) / 2, y: (right.t + right.b) / 2 - chip.h / 2, room });
-  }
-  return spots.sort((a, b) => b.room - a.room);
+// The chip's one fixed place on the phone layout tier (fix round 3, the
+// orchestrator's decision after three rounds of chip collisions on phones):
+// the bottom chrome row, right above the quick bar, out of the drawing band,
+// whatever the path and whatever the tips. `row` holds the rects (canvas box
+// CSS px) of the row's own chrome, the reactions button and, on a portrait
+// phone, the zoom pill (the studio hides both while the chip is docked; they
+// come back when the path ends). Items in the top half of the box (the zoom
+// pill sits top right on a landscape phone) do not count. The chip is
+// right-aligned at the box's 8 px margin, so Done sits in the same spot in
+// every chip state, and its bottom lines up with the row's; with no row in the
+// bottom half it sits 8 px above the bottom of the box.
+//   -> { x, y }
+export function phoneDock({ box, chip, row = [] }) {
+  const M = CHIP_MARGIN;
+  const lower = row.filter((o) => (o.t + o.b) / 2 > box.h / 2);
+  const bottom = Math.min(box.h - M, lower.length ? Math.max(...lower.map((o) => o.b)) : box.h - M);
+  return { x: Math.max(M, box.w - M - chip.w), y: Math.max(M, bottom - chip.h) };
 }
 
 // Where the Done / Cancel chip goes, in the canvas box's CSS px.
@@ -576,13 +558,13 @@ function chromeRowSpots(box, obstacles, chip) {
 //   keep       keepClearZones circles; obstacles: rects { l, t, r, b } of the
 //              studio chrome (quick bar, zoom pill, hint, ...)
 //   previous   the last placement, to keep it still while it is allowed
-//   rowDock    true on the touch tiers: when the drawing band is cramped
-//              (PEN_CRAMPED_BAND_PX), a gap of the bottom chrome row the chip
-//              fits in comes before every other spot, unless it would cover a
-//              point, a handle or the focus point. The next-press rings and
-//              the look-ahead do not count there: the row sits among the
-//              bottom chrome, out of the band, and reads as part of it.
-//              where: "row".
+//   dock       the phone tier's fixed place { x, y } (phoneDock): the chip
+//              goes there, in every state, whatever the path, the tips or
+//              the next-press guesses (the row is chrome, out of the band),
+//              unless a point's or a handle's centre lies under it or within
+//              DOCK_CLEAR_PX of it; only then does it take the spots below.
+//              where: "row". The row's chrome is not an obstacle to it: the
+//              studio hides the zoom pill and the reactions button there.
 // A spot is out when it leaves the box (8 px margin) or overlaps an obstacle.
 // Spots, in order: the previous one (unless it was docked or at the side,
 // only while within 96 px of the path); centred above the path; centred
@@ -612,7 +594,7 @@ export function placeChip({
   keep = [],
   obstacles = [],
   previous = null,
-  rowDock = false,
+  dock = null,
 }) {
   const M = CHIP_MARGIN;
   const clampX = (x) => Math.max(M, Math.min(box.w - chip.w - M, x));
@@ -635,15 +617,21 @@ export function placeChip({
     const dy = Math.max(bounds.t - (p.y + chip.h), 0, p.y - bounds.b);
     return hyp(dx, dy) <= CHIP_STICKY_PX;
   };
-  if (rowDock && drawingBand(box, obstacles).h < PEN_CRAMPED_BAND_PX) {
-    for (const p of chromeRowSpots(box, obstacles, chip)) {
-      if (!out(p) && worst(p, (k) => !k.ring && !k.ahead) >= 1) return { x: p.x, y: p.y, where: "row", base: "row" };
-    }
+  if (dock && Number.isFinite(dock.x) && Number.isFinite(dock.y)) {
+    // Points and handles are the circles with no flag (the focus circle is
+    // centred on a point too); the rings and the look-ahead are guesses
+    // about the band, and the row is not in the band.
+    const C = DOCK_CLEAR_PX;
+    const covers = keep.some(
+      (k) => !k.ring && !k.ahead && !k.strong && k.x >= dock.x - C && k.x <= dock.x + chip.w + C && k.y >= dock.y - C && k.y <= dock.y + chip.h + C,
+    );
+    if (!covers) return { x: dock.x, y: dock.y, where: "row", base: "row" };
   }
   const spots = [];
   if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.y)) {
     const base = previous.base || previous.where;
-    if (base === "dock" || base === "top" || previous.side || nearPath(previous)) {
+    // A refused phone dock is never kept: it was refused for covering a point.
+    if (base !== "row" && (base === "dock" || base === "top" || previous.side || nearPath(previous))) {
       spots.push({ x: previous.x, y: previous.y, where: "kept", base, kept: true, side: previous.side });
     }
   }
@@ -666,7 +654,7 @@ export function placeChip({
     if (!hit.length) break;
     dy = Math.min(...hit.map((o) => o.t)) - M - chip.h;
   }
-  const dock = { x: dx, y: dy, where: "dock", base: "dock" };
+  const bottomDock = { x: dx, y: dy, where: "dock", base: "dock" };
   add(dx, dy, "dock");
   // Top dock: start at the top and drop below whatever it overlaps there.
   let ty = safeTop;
@@ -704,7 +692,7 @@ export function placeChip({
     if (pick) return result(pick);
   }
   const pick = best(open, (p) => worst(p, all));
-  return pick ? result(pick) : dock;
+  return pick ? result(pick) : bottomDock;
 }
 
 // Is `now` the second press of a double-click / double-tap after `last`?

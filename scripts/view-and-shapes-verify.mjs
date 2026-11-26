@@ -466,8 +466,12 @@ try {
       const s = await openStudio(browser, base, roomCode('PB'), { width: w, height: h, touch: true });
       const { page, cdp } = s;
       await page.keyboard.press('p'); await sleep(300);
+      // Chrome hidden with visibility: hidden (on the phone tier the zoom
+      // pill and the reactions button step aside while the pen chip is
+      // docked in their row: pen path fix round 3) is not there to cover.
       const measure = () => page.evaluate(() => {
-        const rect = (sel) => { const el = document.querySelector(sel); if (!el || getComputedStyle(el).display === 'none') return null; const r = el.getBoundingClientRect(); return r.width && r.height ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null; };
+        const shown = (el) => getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
+        const rect = (sel) => { const el = document.querySelector(sel); if (!el || !shown(el)) return null; const r = el.getBoundingClientRect(); return r.width && r.height ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null; };
         const chip = rect('.pen-chip');
         const hint = rect('.pen-hint');
         const overlap = (a, b2) => (a && b2 ? Math.max(0, Math.min(a.x1, b2.x1) - Math.max(a.x0, b2.x0)) * Math.max(0, Math.min(a.y1, b2.y1) - Math.max(a.y0, b2.y0)) : 0);
@@ -479,7 +483,7 @@ try {
         }
         hits['chip tips'] = Math.round(overlap(chip, hint));
         const buttons = [...document.querySelectorAll('.zoom-controls button, .mobile-quickbar .qb-zoom, .pen-chip button, .pen-hint button')]
-          .filter((el) => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0)
+          .filter((el) => shown(el) && el.getBoundingClientRect().width > 0)
           .map((el) => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { label: (el.getAttribute('aria-label') || el.title || el.innerText || el.type).trim().slice(0, 20), ok: top === el || el.contains(top) }; });
         const vw = window.innerWidth; const vh = window.innerHeight;
         const inside = (r) => r.x0 >= 8 && r.y0 >= 8 && r.x1 <= vw - 8 && r.y1 <= vh - 8;
