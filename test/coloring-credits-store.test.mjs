@@ -407,6 +407,38 @@ test('11. gifts (1 to 20, with a note), clear hold, clear lock; owner by hash pr
   assert.equal(s.view('ned').purchaseLock, false);
 });
 
+test('11b. the hold list shares the cached totals pass; a new hold or a moderator action shows at once (fix D13)', (t) => {
+  const { s, dir, c } = store(t, { cacheSize: 1 });
+  const prefixOf = (who) => sha(who).slice(0, 12);
+  for (const who of ['h1', 'h2', 'h3']) s.grant(who, pack10('pi_' + who));
+  assert.deepEqual(s.listHolds(), []);
+  // A new hold clears the cache, so it is listed at once.
+  while (s.check('h1') !== 'cooling_off') s.release(s.reserve('h1', page()), 'safety_prompt');
+  assert.deepEqual(s.listHolds().map((row) => [row.owner, row.kind]), [[prefixOf('h1'), 'cooling_off']]);
+  assert.equal(s.totals().coolingOff, 1);
+  // A cached read does not touch the files: remove one behind the store's back.
+  rmSync(fileOf(dir, 'h1'));
+  assert.equal(s.listHolds().length, 1, 'served from the cached pass');
+  assert.equal(s.totals().accounts, 3);
+  assert.equal(s.listHolds({ fresh: true }).length, 0, 'a fresh pass re-reads the folder');
+  assert.equal(s.totals().accounts, 2, 'and refreshes the totals with it');
+  // A moderator action clears the cache.
+  while (s.check('h2') !== 'cooling_off') s.release(s.reserve('h2', page()), 'safety_prompt');
+  assert.equal(s.listHolds().length, 1);
+  s.clearHold(prefixOf('h2'));
+  assert.deepEqual(s.listHolds(), []);
+  // A cooling-off that ends while the pass is still cached is left out of the list.
+  c.t = Date.UTC(2026, 10, 27) - 10_000; // 10 s before the next UTC midnight
+  while (s.check('h3') !== 'cooling_off') s.release(s.reserve('h3', page()), 'safety_prompt');
+  const rows = s.listHolds();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].until, Date.UTC(2026, 10, 27));
+  rmSync(fileOf(dir, 'h2')); // proves the next read is the cached pass
+  c.advance(10_000);
+  assert.deepEqual(s.listHolds(), []);
+  assert.equal(s.totals().accounts, 2, 'still the cached pass');
+});
+
 test('12. site usage: the ceiling, unknown cost charges the reservation, 62 days kept, no owner data', (t) => {
   const dir = scratch(t);
   const c = clock();

@@ -418,10 +418,12 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
     reservation.settled = true;
     try {
       if (erased.has(reservation.owner)) return null;
+      let newHold = false;
       const out = mutate(reservation.owner, false, (a) => {
         if (!Object.hasOwn(a.holds, reservation.pageId)) return SKIP;
         settleHold(a, reservation.pageId, used, reason);
         if (used) return undefined;
+        const holdBefore = a.hold;
         // Safety refusals count toward cooling off and the review hold. Misses:
         // any attempt without a page whose image call was billed, whatever the
         // reason, except a restart and a franchise refusal.
@@ -433,8 +435,10 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
         }
         if (miss) a.dayMisses += 1;
         applyLimits(a, refusal, miss);
+        newHold = a.hold !== holdBefore;
         return undefined;
       });
+      if (newHold) totalsCache = null; // /admin shows a new hold at once
       return out && out.result !== SKIP ? out.account.balance : null;
     } catch {
       console.warn('[coloring-credits] Could not settle a credit hold; it is settled on the next load');
@@ -645,20 +649,24 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
     return { owner: owner.slice(0, 12), cleared: Boolean(out && out.result !== SKIP) };
   }
 
-  // Sums over every account (cached for a minute). Month figures are for the
-  // current UTC month; refunds, disputes, gifts, pages used and attempts not
-  // charged (by reason) are read from history rows, which keep each account's
-  // newest 100 changes.
-  function totals({ fresh = false } = {}) {
+  // One pass over every account builds the totals and the hold list; both are
+  // cached for a minute (cleared by a new hold and every moderator action), so
+  // a busy /admin does not re-read thousands of files on the event loop.
+  function scan(fresh) {
     const t = now();
-    if (!fresh && totalsCache && t - totalsCache.at < TOTALS_TTL_MS) return structuredClone(totalsCache.value);
+    if (!fresh && totalsCache && t - totalsCache.at < TOTALS_TTL_MS) return totalsCache;
     const start = monthStartOf(t);
+    const holdRows = [];
     const value = {
       accounts: 0, outstanding: 0, negative: 0, holds: 0, reviewHolds: 0, coolingOff: 0, purchaseLocks: 0, malformed: 0,
       month: { purchases: 0, sold: 0, grossCents: 0, testPurchases: 0, refunded: 0, disputed: 0, gifted: 0, used: 0, notCharged: {} },
     };
     value.malformed = eachAccount((owner, a) => {
       const hold = liveHold(a, t);
+      if (hold) {
+        const refusals30 = a.refusals.filter((at) => at > t - 30 * DAY_MS).length;
+        holdRows.push({ owner: owner.slice(0, 12), ...publicHold(hold), refusals30 });
+      }
       value.accounts += 1;
       value.outstanding += Math.max(0, a.balance);
       if (a.balance < 0) value.negative += 1;
@@ -686,8 +694,16 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
         }
       }
     });
-    totalsCache = { at: t, value };
-    return structuredClone(value);
+    totalsCache = { at: t, value, holds: holdRows };
+    return totalsCache;
+  }
+
+  // Sums over every account (cached for a minute). Month figures are for the
+  // current UTC month; refunds, disputes, gifts, pages used and attempts not
+  // charged (by reason) are read from history rows, which keep each account's
+  // newest 100 changes.
+  function totals({ fresh = false } = {}) {
+    return structuredClone(scan(fresh).value);
   }
 
   // One purchase by its Checkout Session or PaymentIntent id. Scans the files
@@ -725,16 +741,11 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
     return null;
   }
 
-  // Accounts on a hold right now (review holds first, oldest first).
-  function listHolds() {
+  // Accounts on a hold right now (review holds first, oldest first), from the
+  // same cached pass as totals(); a cooling-off that ended since is left out.
+  function listHolds({ fresh = false } = {}) {
     const t = now();
-    const rows = [];
-    eachAccount((owner, a) => {
-      const hold = liveHold(a, t);
-      if (!hold) return;
-      const refusals30 = a.refusals.filter((at) => at > t - 30 * DAY_MS).length;
-      rows.push({ owner: owner.slice(0, 12), ...publicHold(hold), refusals30 });
-    });
+    const rows = structuredClone(scan(fresh).holds).filter((row) => row.kind === 'review' || row.until > t);
     const at = (row) => row.since ?? row.until;
     rows.sort((x, y) => (x.kind === 'review' ? 0 : 1) - (y.kind === 'review' ? 0 : 1) || at(x) - at(y));
     return rows;
