@@ -58,6 +58,26 @@
 }
 .cc-note:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
 
+/* The link under a system line (the support note's "Get help"): a page of
+   this site, in a new tab. Big enough to tap. */
+.cc-sys-link {
+  display: inline-block;
+  margin: 4px 0 0 2px;
+  padding: 6px 10px;
+  min-height: 32px;
+  border-radius: 999px;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #bae6fd;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-decoration: none;
+}
+.cc-sys-link:hover,
+.cc-sys-link:focus-visible { color: #fff; text-decoration: underline; }
+.cc-sys-link:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+
 /* A short phone or tablet screen (the on-screen keyboard is open): the panel
    keeps the strip, the conversation and the composer, and drops the room rows,
    as it does while the doodle pad is open (App.css), so the input and Send
@@ -68,4 +88,13 @@
   .cc-panel.cc-panel .mp-chat-room,
   .cc-panel.cc-panel .mp-participants,
   .cc-panel.cc-panel .vote-card { display: none !important; }
+}
+
+/* In the 340 px desktop panel the room row wraps instead of running past the
+   edge, so focusing the composer no longer scrolls the panel sideways and
+   shifts the strip and the notes out of view. Phones lay that row out on
+   their own (a taller row there would push the composer down). Doubled
+   class: this file loads before App.css. */
+@media (min-width: 1025px) {
+  .cc-panel.cc-panel .mp-chat-room { flex-wrap: wrap; row-gap: 6px; }
 }

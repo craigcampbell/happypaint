@@ -166,7 +166,7 @@ import DrawPhonePanel from "./components/DrawPhonePanel";
 import { useRoomBots } from "./hooks/useRoomBots";
 import RoomBotsLayer, { BotRosterRows } from "./components/RoomBotsLayer";
 import CanvasChat from "./components/CanvasChat";
-import { CHAT_BLOCKED_REASONS, CHAT_REFUSED_COPY } from "./data/chatCheck.js";
+import { CHAT_BLOCKED_REASONS, CHAT_MOD_ALERT_TOAST, CHAT_REFUSED_COPY } from "./data/chatCheck.js";
 import { HYPES } from "./utils/hypes";
 import { evictPageImage } from "./utils/pageImageCache";
 import WallPostModal from "./components/WallPostModal";
@@ -10651,7 +10651,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "mod_alert":
           // Host-only, the server only sends these to a room's hosts.
           setModAlerts((list) => [{ ...data, id: `ma_${Date.now()}_${list.length}`, ts: Date.now() }, ...list].slice(0, 50));
-          showToast(data.hidden ? "🛡️ Auto-hid a flagged drawing, see Host controls" : "🛡️ A drawing was flagged, see Host controls");
+          // Chat checks (chat spec 5.7): a chat alert says so. A line that was
+          // delivered and flagged, or a sender paused, shows the server's
+          // child-safe sentence (a label, never the words or the category).
+          if (data.kind === "chat") {
+            const said = typeof data.reason === "string" ? data.reason.trim().slice(0, 120) : "";
+            showToast(!said || said.startsWith("Chat message stopped") ? CHAT_MOD_ALERT_TOAST : `🛡️ ${said}`);
+          } else showToast(data.hidden ? "🛡️ Auto-hid a flagged drawing, see Host controls" : "🛡️ A drawing was flagged, see Host controls");
           break;
         case "chat_blocked":
           // Honest feedback per cause, a rate-limited kid shouldn't be told

@@ -51,8 +51,17 @@ function clusterOf(list, i) {
   return "mid";
 }
 
+// A system line's link (the support note's "Get help"): a page of this site
+// only, opened in a new tab so the room stays open.
+const safeSysLink = (link) => (
+  link && typeof link.label === "string" && link.label && typeof link.href === "string" && /^\/[A-Za-z0-9/_#-]*$/.test(link.href)
+    ? link
+    : null
+);
+
 const Bubble = memo(function Bubble({ m, mine, cluster, onReact, onNameTap, onReply, onQuoteTap, pickerOpen, onTogglePicker }) {
   const sys = !!m.system;
+  const sysLink = sys ? safeSysLink(m.link) : null;
   return (
     <div className={`cc-row ${mine ? "is-mine" : ""} ${sys ? "is-system" : ""} cc-${cluster}`}>
       {!mine && !sys && (cluster === "solo" || cluster === "first") ? (
@@ -82,6 +91,9 @@ const Bubble = memo(function Bubble({ m, mine, cluster, onReact, onNameTap, onRe
           {m.doodle ? <PageImage id={m.doodle} alt="a doodle" className="cc-doodle" placeholder="🎨 doodle faded" /> : null}
           {m.message ? <span className="cc-text">{m.message}</span> : null}
         </button>
+        {sysLink ? (
+          <a className="cc-sys-link" href={sysLink.href} target="_blank" rel="noopener noreferrer">{sysLink.label}</a>
+        ) : null}
         {m.reactions && Object.keys(m.reactions).length ? (
           <span className="cc-tapbacks">
             {Object.entries(m.reactions).map(([e, n]) => (

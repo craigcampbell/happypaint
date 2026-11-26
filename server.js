@@ -8720,10 +8720,15 @@ function chatModEvent(room, name, text, verdict, category, by) {
   room.mods.forEach((mws) => { if (mws.readyState === 1) mws.send(frame); });
 }
 // A private room's hosts hear about a stopped or flagged line with a child-safe
-// label only (co-hosts can be children): never the text or the category.
+// label only (co-hosts can be children): never the text or the category, and
+// never about their own line (a host who wrote it already has their note).
 function chatHostAlert(room, user, reason) {
   if (chatPublicRoom(room)) return; // public rooms have no hosts; moderators see the reports
-  alertHosts(room, { kind: 'chat', level: 'warn', reason, author: user.name, source: 'auto' });
+  const frame = JSON.stringify({ type: 'mod_alert', kind: 'chat', level: 'warn', reason, author: user.name, source: 'auto' });
+  room.users.forEach((u) => {
+    if (u === user || (user.profileId && u.profileId === user.profileId)) return;
+    if (isHost(room, u) && u.ws.readyState === 1) u.ws.send(frame);
+  });
   room.modLog.unshift({ ts: Date.now(), reason, author: user.profileId || null });
   if (room.modLog.length > 100) room.modLog.length = 100;
 }

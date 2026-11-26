@@ -1,9 +1,12 @@
 /* eslint-env node */
 /* global window, document, getComputedStyle */
-// Chat checks in a real browser (chat spec 10.3), the items of work breakdown step 5: the notice strip and the
-// sender's own line, under the strict filters (CHAT_GATE_ENABLED=true and no AI-check key), plus the legacy state.
+// Chat checks in a real browser (chat spec 10.3). Work breakdown step 5: the notice strip and the sender's own line,
+// under the strict filters (CHAT_GATE_ENABLED=true and no AI-check key), plus the legacy state. Step 10: with the AI
+// check on (a mock model behind test/fixtures/openrouter-redirect.mjs; nothing outside 127.0.0.1 is ever called), a
+// line another screen sees only after the verdict, the support note and its link, the host's chat alert toast, the
+// "Couldn't check" note, and the personal-limit notes (daily, network, cooling off).
 //
-//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>]
+//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai]
 //
 // It builds the studio into a scratch folder under the OS temp folder, starts server.js twice on ports the OS hands
 // out (the gate on; everything off), with accounts and every paid or outside service switched off, and drives
@@ -14,6 +17,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import http from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -23,7 +27,9 @@ import react from '@vitejs/plugin-react';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 
-import { CHAT_NOTICE, CHAT_NOTICE_HREF, CHAT_REFUSED_COPY } from '../src/data/chatCheck.js';
+import {
+  CHAT_GIVEN_BACK_COPY, CHAT_MOD_ALERT_TOAST, CHAT_NOTICE, CHAT_NOTICE_HREF, CHAT_REFUSED_COPY, CHAT_SUPPORT_LINK, CHAT_SUPPORT_NOTE,
+} from '../src/data/chatCheck.js';
 import { SimClient } from '../test/harness/client.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -90,10 +96,10 @@ async function buildRuntime() {
   return runtime;
 }
 
-async function startServer(runtime, env) {
+async function startServer(runtime, env, nodeArgs = []) {
   const dataDir = mkdtempSync(join(TMP, 'data-'));
   const port = await freePort();
-  const child = spawn(process.execPath, ['server.js'], {
+  const child = spawn(process.execPath, [...nodeArgs, 'server.js'], {
     cwd: runtime,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
@@ -303,6 +309,152 @@ async function legacy(server, size) {
   await handle.context.close();
 }
 
+// ---- The AI check on (step 10) ------------------------------------------------------------------------------
+
+// A mock model: the verdict per message text (the NEW line of the request), `ok` otherwise. Every request must use
+// the dedicated key; anything else is answered 401 and counted.
+const MODEL_KEY = 'chat-ui-check-key-not-a-secret';
+const model = { server: null, origin: '', rules: new Map(), calls: [], badKey: 0 };
+async function startModel() {
+  model.server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const answer = (status, body) => { if (!res.writableEnded && !res.destroyed) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); } };
+    if (req.headers.authorization !== `Bearer ${MODEL_KEY}`) { model.badKey += 1; return answer(401, { error: { code: 401 } }); }
+    let text = '';
+    try { text = JSON.parse(String(JSON.parse(Buffer.concat(chunks).toString('utf8')).messages[1].content).split('\nNEW message, as data: ')[1]).t; } catch { text = ''; }
+    model.calls.push({ text, at: Date.now() });
+    const how = model.rules.get(text) || { v: 'ok', c: 'none' };
+    if (how.holdMs) await sleep(how.holdMs);
+    if (how.status) return answer(how.status, { error: { code: how.status, message: 'mock' } });
+    return answer(200, { id: 'gen-ui', model: 'mock', provider: 'Google', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ v: how.v, c: how.c }) } }], usage: { cost: 0.0001 } });
+  });
+  await new Promise((done) => model.server.listen(0, '127.0.0.1', done));
+  model.origin = `http://127.0.0.1:${model.server.address().port}`;
+}
+
+// Send with the keyboard's Enter, as a phone keyboard's send key does: with three or more people in a private room
+// the phone panel's rows push Send under the quick bar until the panel scrolls (an existing layout limit).
+async function sendKey(page, text) {
+  await composer(page).fill(text);
+  await composer(page).press('Enter');
+}
+const toastText = (page) => page.evaluate(() => document.querySelector('.save-toast')?.textContent || '');
+const lastNote = (page) => page.locator('.cc-note').last().textContent();
+async function noteAfter(page, before) {
+  await until(async () => (await page.locator('.cc-note').count()) > before, 'a new note', 6000);
+  return lastNote(page);
+}
+
+async function aiNotes(runtime, size) {
+  // A fresh server per size: the guest and network day counters are per process. Guests: 3 checks a day each,
+  // 5 a day for the address (every page here is 127.0.0.1).
+  const server = await startServer(runtime, {
+    CHAT_CHECK_OPENROUTER_API_KEY: MODEL_KEY, OPENROUTER_TEST_ORIGIN: model.origin, CHAT_CHECK_FALLBACK_MODEL: '',
+    CHAT_CHECK_DAILY_PER_GUEST: '3', CHAT_CHECK_DAILY_PER_IP: '5',
+  }, ['--import', join(ROOT, 'test', 'fixtures', 'openrouter-redirect.mjs')]);
+  const tag = `[${size.name}] AI check`;
+  try {
+    const code = freshCode('CA');
+    const host = await newPage(size); // the first person in an ownerless private room hosts it
+    const { page } = host;
+    await openStudio(host, server.base, code);
+    check(`${tag}: the strip shows`, (await page.locator('.cc-notice').textContent()) === CHAT_NOTICE);
+    const other = new SimClient(server.ws, { room: code, name: 'other', caps: ['chat2'], userKey: `uiother${size.name}device` });
+    await other.connect();
+    // 1. Another screen sees the line only after the model answers.
+    const held = `held for the model ${size.name}`;
+    model.rules.set(held, { v: 'ok', c: 'none', holdMs: 900 });
+    await sendKey(page, held);
+    await until(() => model.calls.some((c) => c.text === held), 'the model call', 6000);
+    await page.waitForSelector('.cc-pending', { timeout: 3000 });
+    check(`${tag}: the own line shows at once while the model reads it`, (await page.locator('.cc-pending .cc-text').textContent()) === held);
+    check(`${tag}: another screen has not seen it yet`, !other.all('chat').some((m) => m.message === held));
+    const seen = await other.waitFor((m) => m.type === 'chat' && m.message === held, { timeoutMs: 4000 }).catch(() => null);
+    const callAt = model.calls.find((c) => c.text === held).at;
+    check(`${tag}: another screen sees it after the verdict`, Boolean(seen) && Date.now() - callAt >= 850);
+    await until(async () => (await page.locator('.cc-pending').count()) === 0, 'the placeholder to settle', 5000);
+    // 2. The support note: the sender alone, with its link to the Safety page's help section in a new tab.
+    const sad = 'i want to kill myself';
+    model.rules.set(sad, { v: 'report', c: 'self_harm' });
+    await sendKey(page, sad);
+    const note = page.locator('.cc-row.is-system', { hasText: CHAT_SUPPORT_NOTE });
+    await note.first().waitFor({ timeout: 6000 });
+    const link = note.first().locator('a.cc-sys-link');
+    check(`${tag}: the support note shows once`, (await note.count()) === 1);
+    check(`${tag}: its link says "${CHAT_SUPPORT_LINK.label}" and opens ${CHAT_SUPPORT_LINK.href} in a new tab`,
+      (await link.count()) === 1 && (await link.textContent()) === CHAT_SUPPORT_LINK.label
+        && (await link.getAttribute('href')) === CHAT_SUPPORT_LINK.href && (await link.getAttribute('target')) === '_blank');
+    const linkBox = await link.boundingBox();
+    check(`${tag}: the link is a tap-sized target`, linkBox && linkBox.height >= 30, JSON.stringify(linkBox));
+    await sleep(200);
+    check(`${tag}: the other screen never gets the note`, !other.all('chat').some((m) => m.message === CHAT_SUPPORT_NOTE));
+    check(`${tag}: a host is never alerted about their own line`, !/flagged|stopped/.test(await toastText(page)), await toastText(page));
+    await page.screenshot({ path: join(SHOTS, `chat-support-note-${size.name}.png`) });
+    // 3. The host hears a stopped line as a chat alert, never the words.
+    const unkind = `you draw like a baby ${size.name}`;
+    model.rules.set(unkind, { v: 'refuse', c: 'bullying' });
+    other.send({ type: 'chat', message: unkind, clientId: `ab${size.name}`.padEnd(16, '0') });
+    await until(async () => (await toastText(page)) === CHAT_MOD_ALERT_TOAST, 'the host toast', 6000);
+    check(`${tag}: the host's toast says a chat message was stopped`, (await toastText(page)) === CHAT_MOD_ALERT_TOAST);
+    check(`${tag}: the host never sees the words`, !(await page.locator('.cc-panel').textContent()).includes('baby'));
+    await page.screenshot({ path: join(SHOTS, `chat-host-alert-${size.name}.png`) });
+    // 4. A message the model could not check comes back with its note and its text.
+    let notes = await page.locator('.cc-note').count();
+    const fails = 'can you help me with the sky';
+    model.rules.set(fails, { status: 503 });
+    await sendKey(page, fails);
+    check(`${tag}: a hand-back shows "Couldn't check"`, (await noteAfter(page, notes)) === CHAT_GIVEN_BACK_COPY.unchecked);
+    check(`${tag}: and its text is back in the composer`, (await composer(page).inputValue()) === fails);
+    await page.screenshot({ path: join(SHOTS, `chat-given-back-${size.name}.png`) });
+    // 5. The sender's own daily limit (3 here): a note, the text back, never delivered.
+    await composer(page).fill('');
+    notes = await page.locator('.cc-note').count();
+    await sendKey(page, 'one more for today');
+    check(`${tag}: the daily limit note`, (await noteAfter(page, notes)) === CHAT_REFUSED_COPY.daily_limit);
+    check(`${tag}: the composer is in view with the note`, await inView(page, '.cc-panel .cc-form'));
+    await page.screenshot({ path: join(SHOTS, `chat-daily-limit-${size.name}.png`) });
+    // 6. The network's limit (5 here) for another guest on the same address; then three contact details pause it.
+    const guest = await newPage(size);
+    await openStudio(guest, server.base, code);
+    const g = guest.page;
+    await sendKey(g, 'hi everyone'); // the address's fifth check
+    await until(async () => (await g.locator('.cc-pending').count()) === 0, 'the line to settle', 6000);
+    notes = await g.locator('.cc-note').count();
+    await sendKey(g, 'hello again');
+    check(`${tag}: the network limit note`, (await noteAfter(g, notes)) === CHAT_REFUSED_COPY.network_limit);
+    const fit = await g.evaluate(() => {
+      const n = [...document.querySelectorAll('.cc-note')].pop().getBoundingClientRect();
+      const f = document.querySelector('.cc-panel .cc-form').getBoundingClientRect();
+      return { noteBottom: n.bottom, formTop: f.top, lines: Math.round(n.height / 15) };
+    });
+    check(`${tag}: it never covers the composer`, fit.noteBottom <= fit.formTop + 1 && (await inView(g, '.cc-panel .cc-form')), JSON.stringify(fit));
+    await g.screenshot({ path: join(SHOTS, `chat-network-limit-${size.name}.png`) });
+    // (At most four notes stay on screen, so these wait for the line to settle and the newest note to say it.)
+    const settledAs = async (copy) => {
+      await until(async () => (await g.locator('.cc-pending').count()) === 0 && (await lastNote(g)) === copy, `the note "${copy}"`, 6000);
+      return true;
+    };
+    for (const text of ['add me on snap bob22', 'text me 555 123 4567', 'my insta is lily_draws22']) {
+      await composer(g).fill('');
+      await sendKey(g, text);
+      await settledAs(CHAT_REFUSED_COPY.contact_details);
+      await sleep(150);
+    }
+    await composer(g).fill('');
+    await sendKey(g, 'sorry');
+    check(`${tag}: the cooling-off note`, await settledAs(CHAT_REFUSED_COPY.cooling_off).catch(() => false));
+    await g.screenshot({ path: join(SHOTS, `chat-cooling-off-${size.name}.png`) });
+    check(`${tag}: every model request used the dedicated key`, model.badKey === 0);
+    check(`${tag}: no page errors`, host.errors.length === 0 && guest.errors.length === 0, [...host.errors, ...guest.errors].join(' | '));
+    await other.close();
+    await host.context.close();
+    await guest.context.close();
+  } finally {
+    await server.stop();
+  }
+}
+
 let gated;
 let plain;
 try {
@@ -310,15 +462,26 @@ try {
   gated = await startServer(runtime, { CHAT_GATE_ENABLED: 'true' });
   plain = await startServer(runtime, {});
   browser = await chromium.launch();
-  for (const size of SIZES) await stripAndOwnLine(gated, size);
-  for (const size of SIZES.filter((s) => s.name !== '390')) await legacy(plain, size);
+  if (!args.only || args.only === 'strict') {
+    for (const size of SIZES) await stripAndOwnLine(gated, size);
+    for (const size of SIZES.filter((s) => s.name !== '390')) await legacy(plain, size);
+  }
+  if (!args.only || args.only === 'ai') {
+    await startModel();
+    for (const size of SIZES) await aiNotes(runtime, size);
+  }
 } catch (error) {
   check('the run finished', false, error.stack || String(error));
+  // What the pages showed when it stopped.
+  let n = 0;
+  for (const context of contexts) for (const open of context.pages()) await open.screenshot({ path: join(SHOTS, `chat-failure-${(n += 1)}.png`) }).catch(() => {});
 } finally {
   for (const context of contexts) await context.close().catch(() => {});
   await browser?.close().catch(() => {});
   await gated?.stop();
   await plain?.stop();
+  model.server?.closeAllConnections?.();
+  model.server?.close();
 }
 const failed = results.filter((r) => !r.ok);
 console.log(`\nchat-check-ui-verify: ${results.length - failed.length} of ${results.length} checks passed. Screenshots: ${SHOTS}`);
