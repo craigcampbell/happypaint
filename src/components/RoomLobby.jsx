@@ -9,7 +9,7 @@ import { QUICK_JOIN_PATH } from "../data/curatorContent";
 import { getRecentRooms } from "../utils/recentRooms";
 import MyRooms from "./MyRooms";
 
-export default function RoomLobby({ token, signedIn, currentRoom, onJoin, onHome, onClose, onToast }) {
+export default function RoomLobby({ token, signedIn, currentRoom, onJoin, onHome, onClose, onToast, onBoardLimit }) {
   const [rooms, setRooms] = useState(null); // null = loading
   // Snapshot on open so the list is stable while the modal is up.
   const [recent] = useState(() => getRecentRooms());
@@ -59,6 +59,16 @@ export default function RoomLobby({ token, signedIn, currentRoom, onJoin, onHome
         setCreating(false);
         return;
       }
+      // A full account's new private room is refused: say why (the studio's
+      // board limit card), not "try again".
+      if (res.status === 409) {
+        const body = await res.json().catch(() => null);
+        if (body?.error === "board_limit" && onBoardLimit) {
+          setCreating(false);
+          onBoardLimit(body);
+          return;
+        }
+      }
       if (!res.ok) {
         onToast?.("Couldn't make the room, please try again");
         setCreating(false);
@@ -74,7 +84,7 @@ export default function RoomLobby({ token, signedIn, currentRoom, onJoin, onHome
       onToast?.("Couldn't make the room, please try again");
     }
     setCreating(false);
-  }, [creating, makePublic, signedIn, token, title, onJoin, onToast]);
+  }, [creating, makePublic, signedIn, token, title, onJoin, onToast, onBoardLimit]);
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>

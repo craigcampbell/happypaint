@@ -17,6 +17,7 @@ const dir = await mkdtemp(join(tmpdir(), 'family-coloring-'));
 const calls = [];
 const sockets = new Set();
 const adminKey = 'fixture-coloring-moderator';
+const secondReviewer = 'anthropic/claude-haiku-5.5';
 let rejectStage = '';
 let delayReviewUntil = 0;
 const slowPrompt = 'A green turtle painting daisies';
@@ -61,12 +62,15 @@ const mock = http.createServer(async (req, res) => {
   }
   if (req.url === '/api/v1/chat/completions') {
     const isImage = body.messages.some(msg => Array.isArray(msg.content) && msg.content.some(part => part.type === 'image_url'));
-    const stage = isImage ? 'reviewImage' : 'reviewPrompt';
+    // The second image reviewer is another vendor's model; the shared reviewer answers everything else.
+    const stage = !isImage ? 'reviewPrompt' : body.model === secondReviewer ? 'reviewImage2' : 'reviewImage';
     calls.push(stage);
     if (delayReviewUntil && (isImage || body.messages.at(-1).content.includes(slowPrompt))) {
       await delay(Math.max(0, delayReviewUntil - Date.now()));
     }
-    return reply(200, { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: rejectStage === stage ? 'BLOCK' : 'ALLOW' } }] });
+    // Only the prompt review is offered the BRAND verdict (a franchise character).
+    const verdict = rejectStage === stage ? 'BLOCK' : rejectStage === 'brand' && stage === 'reviewPrompt' ? 'BRAND' : 'ALLOW';
+    return reply(200, { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: verdict } }] });
   }
   return reply(404, {});
 });
@@ -93,7 +97,7 @@ async function start(accounts = true, enabled = true) {
     env: { ...process.env, PORT: String(port), DATA_DIR: dir, THUMB_DIR: join(dir, '.thumbs'), ADMIN_KEY: adminKey,
       PB_URL: accounts ? mockOrigin : '', POCKETBASE_URL: '',
       AI_COLORING_ENABLED: String(enabled), OPENROUTER_API_KEY: 'coloring-test-key', COLORING_TEST_ORIGIN: mockOrigin,
-      AI_COLORING_MODEL: 'x-ai/grok-imagine-image-2.0', STRIPE_PRODUCT_FAMILY: 'prod_family', STRIPE_PRICE_FAMILY_MONTHLY: 'price_test',
+      AI_COLORING_MODEL: 'x-ai/grok-imagine-image-2.0', AI_COLORING_SECOND_REVIEW_MODEL: secondReviewer, STRIPE_PRODUCT_FAMILY: 'prod_family', STRIPE_PRICE_FAMILY_MONTHLY: 'price_test',
       STRIPE_PAST_DUE_GRACE_HOURS: '72', STRIPE_SECRET_KEY: '', STRIPE_CHECKOUT_ENABLED: 'false' },
   });
   child.stdout.on('data', b => { logs = (logs + b).slice(-4000); });
@@ -202,9 +206,17 @@ try {
   rejectStage = 'reviewImage';
   assert.equal((await api(sheetApi, 'owner', request, randomUUID())).body.stage, 'image');
   assert.deepEqual(calls.splice(0), ['reviewPrompt', 'image', 'reviewImage']);
+  rejectStage = 'reviewImage2';
+  assert.equal((await api(sheetApi, 'owner', request, randomUUID())).body.stage, 'image', 'the second image reviewer can block');
+  assert.deepEqual(calls.splice(0), ['reviewPrompt', 'image', 'reviewImage', 'reviewImage2']);
+  rejectStage = 'brand';
+  const brand = await api(sheetApi, 'owner', request, randomUUID());
+  assert.equal(brand.status, 422);
+  assert.equal(brand.body.error, 'character_not_allowed');
+  assert.deepEqual(calls.splice(0), ['reviewPrompt']);
   rejectStage = 'blank';
   assert.equal((await api(sheetApi, 'owner', request, randomUUID())).body.error, 'unusable_page');
-  assert.deepEqual(calls.splice(0), ['reviewPrompt', 'image', 'reviewImage']);
+  assert.deepEqual(calls.splice(0), ['reviewPrompt', 'image'], 'a blank render is refused before the paid image reviews');
   rejectStage = '';
   const key = randomUUID();
   const made = await api(sheetApi, 'owner', request, key);
@@ -213,7 +225,7 @@ try {
   assert.match(id, /^ai_/);
   assert.equal(remaining, 4);
   assert.match(image, /^data:image\/png;base64,/);
-  assert.deepEqual(calls.splice(0), ['reviewPrompt', 'image', 'reviewImage']);
+  assert.deepEqual(calls.splice(0), ['reviewPrompt', 'image', 'reviewImage', 'reviewImage2']);
   const repeated = await api(sheetApi, 'owner', request, key);
   assert.equal(repeated.body.id, id);
   assert.equal(calls.length, 0);
@@ -244,7 +256,7 @@ try {
   assert.equal(pending.items[0].id, id);
   assert.equal(pending.items[0].room, room);
   assert.equal(pending.items[0].status, 'pending');
-  assert.deepEqual(pending.counts, { pending: 1, reviewed: 0, removed: 0, blockedPrompt: 1, blockedImage: 1 });
+  assert.deepEqual(pending.counts, { pending: 1, reviewed: 0, removed: 0, blockedPrompt: 2, blockedImage: 2 });
   assert(!JSON.stringify(pending).includes(request.prompt));
   assert(!JSON.stringify(pending).includes('data:image'));
   assert.equal((await (await admin('?room=OTHERBOX')).json()).total, 0);

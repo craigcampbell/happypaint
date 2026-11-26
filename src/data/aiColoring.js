@@ -1,5 +1,16 @@
 export const AI_COLORING_CONSENT_VERSION = 'family-page-2026-11-21';
+// A page paid for with a page credit carries its own request version. Both
+// versions are written into the page entry's filename (the consent slot in
+// server/aiColoringStore.js), which is how a page's funding is known later, so
+// a version must only ever use [a-zA-Z0-9_-] and at most 48 characters.
+export const AI_COLORING_CREDIT_CONSENT_VERSION = 'credit-page-2026-12-01';
 export const MAX_COLORING_PROMPT = 300;
+
+// 'credit' for a page made with a page credit, 'pass' for everything else
+// (every entry written before credits existed carries the Jam Pass version).
+export function fundingOfConsent(version) {
+  return typeof version === 'string' && version.startsWith('credit-page-') ? 'credit' : 'pass';
+}
 
 export const COLORING_DETAILS = [
   { id: 'simple', label: 'Big shapes' },

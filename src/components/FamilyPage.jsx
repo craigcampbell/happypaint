@@ -155,6 +155,11 @@ export default function FamilyPage({ onNavigate }) {
                 <dt>My Coloring Book</dt>
                 <dd>Your generated outlines go into a private book. Choose <strong>Keep this version</strong> after an Art Jam to keep everyone’s brushstrokes beside the original. Print a favorite or color the same outline another day.</dd>
               </>}
+              {/* Only where the server enforces the saved-board limit (it sends `boards`). */}
+              {config?.boards && <>
+                <dt>More saved boards</dt>
+                <dd>{Number(config.boards.pass) > 0 ? `Keep up to ${config.boards.pass} private boards at a time.` : "Keep as many private boards as you like."} Free accounts keep {config.boards.free}. A board you haven’t opened for a month or more can still fade, on every plan.</dd>
+              </>}
               <dt>Art postcards</dt>
               <dd>Open Invite in your room, choose <strong>Make an art postcard</strong> and add a note. Save the PNG to attach to an email, or share it through a supported app on your device.</dd>
               <dt>Ad-free painting for you</dt>
@@ -184,6 +189,13 @@ export default function FamilyPage({ onNavigate }) {
                         : "Buddy the bot unlocks when Stripe confirms payment for your current billing period."}</p>
                 )}
                 {isCloudConfigured && billing.aiColoringPaid === true && <button type="button" className="family-manage" onClick={() => onNavigate("/coloring-book")}>My Coloring Book</button>}
+                {isCloudConfigured && billing.active && config?.coloringCredits?.purchases === true && (
+                  <a className="family-manage" href="/credits" onClick={(event) => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                    event.preventDefault();
+                    onNavigate("/credits");
+                  }}>Need more pages? Add page credits</a>
+                )}
                 <button type="button" className="family-manage" disabled={busy} onClick={() => callBilling("/api/billing/portal")}>Manage billing</button>
               </>
             ) : (

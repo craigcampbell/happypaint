@@ -659,7 +659,8 @@
 
 .home-page :is(button, input, a):focus-visible,
 .parents-page :is(button, a):focus-visible {
-  outline: 4px solid rgba(111, 70, 219, 0.35);
+  /* Opaque, so the ring keeps 3:1 on the paper grounds (WCAG 1.4.11); the 35% tint measured 1.7:1. */
+  outline: 4px solid #6f46db;
   outline-offset: 3px;
 }
 

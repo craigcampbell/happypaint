@@ -33,11 +33,12 @@ const GROUPS = [
     label: "Explore",
     links: [
       { href: "/rooms", label: "Live rooms" },
-      { href: "/events", label: "Community events" },
+      { href: "/events", label: "Events calendar" },
       { href: "/studios", label: "Artist studios" },
       { href: "/wall", label: "The Wall" },
       { href: "/inktober", label: "Inktober" },
       { href: "/planet", label: "Painted Planet" },
+      { href: "/news", label: "What's new" },
     ],
   },
   {

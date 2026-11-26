@@ -26,6 +26,7 @@ export const LOCAL_STORAGE_KEYS = [
   "happypaint:social-sessions:v1",
   "happypaint:welcomed:v1",
   "happypaint:recent-rooms:v1",
+  "happypaint:jump-back-in:v1", // per account (a one-way tag), whether it had rooms last time (components/JumpBackIn)
   "happypaint:notifications:v1",
   "happypaint:studio-rail:v1", // desktop tool-rail open/closed preference
   "happypaint:pen-pressure:v1", // learned stylus pressure ceiling (utils/penInput)

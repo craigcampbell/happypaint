@@ -11,6 +11,7 @@ import inktober from "./data/inktober2026.json";
 // its tools, billing UI, or the admin console. Each route loads when needed.
 const StudioApp = lazy(() => import("./App"));
 const PrivatePromptStudio = lazy(() => import("./components/PrivatePromptStudio"));
+const CalendarPromptStudio = lazy(() => import("./components/CalendarPromptStudio"));
 const AboutPage = lazy(() => import("./components/AboutPage"));
 const PrivacyPage = lazy(() => import("./components/PrivacyPage"));
 const ContactPage = lazy(() => import("./components/ContactPage"));
@@ -24,11 +25,13 @@ const SafetyPage = lazy(() => import("./components/SafetyPage"));
 const ParentsPage = lazy(() => import("./components/ParentsPage"));
 const FamilyPage = lazy(() => import("./components/FamilyPage"));
 const ColoringBookPage = lazy(() => import("./components/ColoringBookPage"));
+const CreditsPage = lazy(() => import("./components/CreditsPage"));
 const FaqPage = lazy(() => import("./components/FaqPage"));
 const LiveAdmin = lazy(() => import("./components/LiveAdmin"));
 const RoomRadar = lazy(() => import("./components/RoomRadar"));
 const AdminUsers = lazy(() => import("./components/AdminUsers"));
 const AdminCurator = lazy(() => import("./components/AdminCurator"));
+const AdminEvents = lazy(() => import("./components/AdminEvents"));
 const AdminGallery = lazy(() => import("./components/AdminGallery"));
 const RoomWatch = lazy(() => import("./components/RoomWatch"));
 const PublicWatch = lazy(() => import("./components/PublicWatch"));
@@ -41,7 +44,11 @@ const PlanetPage = lazy(() => import("./components/PlanetPage"));
 const ArtistGalleryRoute = lazy(() => import("./components/ArtistGalleryRoute"));
 const DiscoveryPage = lazy(() => import("./components/DiscoveryPage"));
 const CommunityEventPage = lazy(() => import("./components/CommunityEventPage"));
+const EventsPage = lazy(() => import("./components/EventsPage"));
+const CalendarEventPage = lazy(() => import("./components/CalendarEventPage"));
+const PlannedEventPage = lazy(() => import("./components/PlannedEventPage"));
 const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
+const NewsPage = lazy(() => import("./components/NewsPage"));
 
 class RouteErrorBoundary extends Component {
   state = { failed: false };
@@ -90,7 +97,7 @@ export default function Router() {
     // Dynamic artwork pages keep their server-provided share metadata on a
     // direct load. On SPA navigation they still get their own canonical URL.
     if (!meta) {
-      const privatePath = /^\/(?:admin|watch|join|sketchbook|me)(?:\/|$)/.test(path);
+      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits)(?:\/|$)/.test(path);
       const canonical = document.querySelector('[data-seo="canonical"]');
       canonical?.setAttribute("href", `https://drawesome.art${privatePath ? "/" : path}`);
       return;
@@ -108,12 +115,18 @@ export default function Router() {
 
   let page;
   const drawing = path === "/draw" || (path.startsWith("/studio") && !path.startsWith("/studios")) || path.startsWith("/join");
-  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/contact", "/me", "/messages", "/inbox"].some(prefix => path.startsWith(prefix));
+  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox"].some(prefix => path.startsWith(prefix));
   if (path === "/draw") {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
     const prompt = params.get("prompt") || "";
-    if (params.has("idea") || (!event && prompt.trim())) {
+    // "Draw my own" for a calendar event (/draw?event=valentines-day): a private canvas
+    // with the day's idea. Community invitations keep their own ids (never a series id).
+    const rawEvent = params.get("event") || "";
+    const calendarId = !event && rawEvent.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(rawEvent) ? rawEvent : "";
+    if (calendarId) {
+      page = <CalendarPromptStudio Studio={StudioApp} eventId={calendarId} />;
+    } else if (params.has("idea") || (!event && prompt.trim())) {
       page = <PrivatePromptStudio Studio={StudioApp} idea={params.get("idea")} prompt={prompt} />;
     } else {
       // Only an official event prompt may override the public invitation's default.
@@ -143,7 +156,9 @@ export default function Router() {
     // Three consoles, three pages: the original overview (/admin), the room
     // radar (/admin/rooms) and the user + gallery inspectors. Each is its own
     // lazy chunk so a moderator only pays for the page they open.
-    if (path === "/admin/curator") {
+    if (path === "/admin/events") {
+      page = <AdminEvents onNavigate={navigate} />;
+    } else if (path === "/admin/curator") {
       page = <AdminCurator onNavigate={navigate} />;
     } else if (path.startsWith("/admin/rooms")) {
       page = <RoomRadar onNavigate={navigate} />;
@@ -160,6 +175,8 @@ export default function Router() {
     page = <ParentsPage onNavigate={navigate} />;
   } else if (path === "/coloring-book") {
     page = <ColoringBookPage onNavigate={navigate} />;
+  } else if (path === "/credits") {
+    page = <CreditsPage onNavigate={navigate} />;
   } else if (path === "/jam-pass" || path.startsWith("/family")) {
     page = <FamilyPage onNavigate={navigate} />;
   } else if (path.startsWith("/faq")) {
@@ -187,9 +204,17 @@ export default function Router() {
   } else if (path.startsWith("/gallery")) {
     page = <DiscoveryPage onNavigate={navigate} />;
   } else if (path === "/events") {
-    page = <DiscoveryPage onNavigate={navigate} initialTab="events" />;
+    page = <EventsPage onNavigate={navigate} />;
   } else if (path.startsWith("/events/")) {
-    page = <CommunityEventPage onNavigate={navigate} eventId={path.split("/")[2] || ""} />;
+    // Community invitations keep their own pages; every other id is a calendar event.
+    const eventId = path.split("/")[2] || "";
+    page = getCommunityEvent(eventId)
+      ? <CommunityEventPage onNavigate={navigate} eventId={eventId} />
+      : <CalendarEventPage onNavigate={navigate} eventId={eventId} />;
+  } else if (path.startsWith("/plan/")) {
+    // A member's planned event: reachable only by its link (never listed or indexed).
+    const id = (path.split("/")[2] || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 22);
+    page = <PlannedEventPage key={`plan-${id}`} planId={id} onNavigate={navigate} />;
   } else if (path.startsWith("/wall")) {
     page = <WallPage onNavigate={navigate} initialPostId={(path.split("/")[2] || "").slice(0, 64)} />;
   } else if (path.startsWith("/sketchbook/invite/")) {
@@ -212,6 +237,8 @@ export default function Router() {
   } else if (path.startsWith("/play/messy-bots")) {
     // "Play Messy Bots": one button that opens a fresh private room for a game.
     page = <MessyBotsStartPage onNavigate={navigate} />;
+  } else if (path === "/news" || path === "/news/") {
+    page = <NewsPage onNavigate={navigate} />;
   } else {
     page = <HomePage onNavigate={navigate} />;
   }

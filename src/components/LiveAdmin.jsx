@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import AdminLogin from "./AdminLogin";
 import AdminColoringModeration from "./AdminColoringModeration";
+import AdminColoringCredits from "./AdminColoringCredits";
 import AdminContactInbox from "./AdminContactInbox";
 import AdminPaintBots from "./AdminPaintBots";
 import AdminPaintBuddy from "./AdminPaintBuddy";
@@ -480,6 +481,7 @@ export default function LiveAdmin({ onNavigate }) {
             People
           </button>
           <button type="button" onClick={() => onNavigate("/admin/curator")}>Curator · Page headers</button>
+          <button type="button" onClick={() => onNavigate("/admin/events")}>Events calendar</button>
           <button type="button" onClick={() => onNavigate("/admin/gallery")}>
             Gallery saves
           </button>
@@ -516,6 +518,7 @@ export default function LiveAdmin({ onNavigate }) {
         </button>
       </nav>
 
+      {page === "ai-coloring" && <AdminColoringCredits adminKey={adminKey} onUnauthorized={endSession} />}
       {page === "ai-coloring" && <AdminColoringModeration adminKey={adminKey} onUnauthorized={endSession} />}
       {page === "contact" && <AdminContactInbox key={adminKey} adminKey={adminKey} openCount={metrics?.contactOpen} onUnauthorized={endSession} />}
 
@@ -897,6 +900,19 @@ export default function LiveAdmin({ onNavigate }) {
               <span className="metric-label">Webhook events</span>
               <span className="metric-sub">last {timeAgo(billing.lastStripeEventAt)}</span>
             </div>
+            {billing.credits ? (
+              <div className="metric">
+                <span className={`metric-num ${billing.credits.mode === "misconfigured" || billing.credits.erasedAccountPayments || billing.credits.unmatchedPayments ? "is-bad" : "is-ok"}`}>
+                  {billing.credits.mode === "ready" ? "Ready" : billing.credits.mode === "paused" ? "Paused" : billing.credits.mode === "misconfigured" ? "Check setup" : "Off"}
+                </span>
+                <span className="metric-label">Credit packs</span>
+                <span className="metric-sub">
+                  {billing.credits.reason ? `${billing.credits.reason.replace(/_/g, " ")} · ` : ""}Payments for erased accounts: {formatCount(billing.credits.erasedAccountPayments)}
+                  {billing.credits.unmatchedPayments ? ` · unmatched: ${formatCount(billing.credits.unmatchedPayments)}` : ""}
+                  {billing.credits.erasedAccountPayments || billing.credits.unmatchedPayments ? " (refund those in Stripe)" : ""}
+                </span>
+              </div>
+            ) : null}
           </div>
         </section>
       ) : null}

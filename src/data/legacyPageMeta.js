@@ -67,5 +67,9 @@ export const LEGACY_PAGE_META = {
   "/contact": {
     "title": "Contact the Drawesome team | Drawesome",
     "description": "Send a private message to the Drawesome team about drawing rooms, Jam Pass, safety, privacy, or a problem with the site."
+  },
+  "/news": {
+    "title": "What's New on Drawesome | Updates and What's Coming",
+    "description": "What changed on Drawesome, newest first: new drawing tools, room games, fixes and safety updates, plus the short list of what we're building now."
   }
 };

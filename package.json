@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "audit:ui": "node scripts/ui-audit.mjs",
     "test:buddy": "node --test test/open-router.test.mjs test/ai-buddy-plan.test.mjs test/ai-buddy-store.test.mjs test/ai-buddy-provider.test.mjs test/ai-buddy-service.test.mjs test/ai-buddy.integration.mjs",
-    "test:family": "node scripts/test-family-entitlement.mjs && node scripts/test-billing-hardening.mjs && node scripts/test-ai-coloring.mjs"
+    "test:family": "node scripts/test-family-entitlement.mjs && node scripts/test-billing-hardening.mjs && node scripts/test-ai-coloring.mjs",
+    "test:credits": "node --test test/coloring-credits-store.test.mjs test/coloring-prompt-rules.test.mjs test/coloring-lineart.test.mjs test/ai-coloring-provider.test.mjs test/ai-coloring-store.test.mjs test/credit-packs.test.mjs test/sign-in-return.test.mjs test/signup-return.test.mjs test/coloring-credits.integration.mjs"
   },
   "dependencies": {
     "@tensorflow/tfjs": "^4.22.0",

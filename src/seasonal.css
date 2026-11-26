@@ -352,7 +352,7 @@
 .ink-card-link {
   display: inline-block;
   margin-top: 6px;
-  color: #2d6cdf;
+  color: #2457b8;
   font-weight: 800;
   font-size: 0.9rem;
 }
@@ -597,7 +597,7 @@
   line-height: 1.55;
 }
 .jar-note h2 { margin: 0 0 6px; font-size: 1.05rem; color: #0f2c22; }
-.jar-updated { color: #6b8a7c; font-size: 0.85rem; font-weight: 600; }
+.jar-updated { color: #4b6a5d; font-size: 0.85rem; font-weight: 600; }
 .jar-status, .jar-error {
   margin-top: 24px;
   padding: 28px 18px;

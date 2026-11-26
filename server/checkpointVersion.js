@@ -13,6 +13,8 @@ export const CHECKPOINT_RENDERER_FILES = Object.freeze([
   'src/utils/strokeBuffer.js',
   'src/utils/mixMap.js',
   'src/utils/pigment.js',
+  'src/utils/paintMix.js',
+  'src/utils/srgbTables.js',
   'src/utils/layers.js',
   'src/utils/opReplay.js',
   'src/utils/symmetry.js',

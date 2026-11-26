@@ -22,6 +22,7 @@
 .book-message h3 { margin: 0; } .book-message p { margin: 0 0 12px; } .book-message h3 + p { margin-top: 8px; }
 :is(.book-detail, .book-message, .book-pagination) :is(a, button) { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 12px; font: inherit; font-weight: 650; color: #264e41; background: #fff; border: 1px solid #bac7bc; border-radius: 9px; box-sizing: border-box; }
 :is(.book-detail, .book-message) .book-primary { background: #285545; color: white; border-color: #285545; text-decoration: none; }
+.book-message-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .book-pagination button:disabled { opacity: .45; }
 .book-embedded { overflow: auto; min-height: 0; padding: 3px 5px 8px; }
 .coloring-book-print-sheet { display: none; }

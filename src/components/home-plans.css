@@ -36,7 +36,7 @@
   display: inline-flex; align-items: center; gap: 12px; min-height: 48px; font: 800 1rem/1.2 var(--body-font);
 }
 .artwall-home .artwall-main .plan > a.plan-cta {
-  padding: 10px 18px; border: 2px solid #fffdf0; background: #e7472d; color: #fffdf0; text-decoration: none; box-shadow: 5px 5px 0 #edf15a;
+  padding: 10px 18px; border: 2px solid #fffdf0; background: #c93a22; color: #fffdf0; text-decoration: none; box-shadow: 5px 5px 0 #edf15a;
   font: 400 1.35rem/1.1 'Anton', sans-serif; letter-spacing: .04em; text-transform: uppercase; transition: transform .15s, box-shadow .15s;
 }
 .artwall-home .artwall-main .plan > a.plan-cta:hover { transform: translate(2px, 2px); box-shadow: 3px 3px 0 #edf15a; }

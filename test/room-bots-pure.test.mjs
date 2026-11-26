@@ -324,12 +324,13 @@ function featuredRoom(entry) {
   });
 }
 
-test("botBlockReason: a plain private room and exactly the twelve plain featured rooms may have bots", () => {
+test("botBlockReason: a plain private room and exactly the thirteen plain featured rooms may have bots", () => {
   assert.equal(botBlockReason(plainRoom(), deps), null);
   assert.ok(FEATURED_LIST.length >= 20, "the featured list was read");
   const allowed = FEATURED_LIST.filter((entry) => botBlockReason(featuredRoom(entry), deps) === null).map((entry) => entry.code);
   assert.deepEqual(allowed, [
     "MAIN", "DOODLE", "SPOOKY", "SPACE", "OCEAN", "PETS", "RAINBOW", "CASTLE", "MEMEWALL", "VIBES", "OCCORNER", "GRAFFITI",
+    "EVENTS",
   ]);
   for (const entry of FEATURED_LIST) {
     if (!allowed.includes(entry.code)) {
