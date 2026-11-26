@@ -130,7 +130,9 @@ export default function RoomWatch({ roomCode = "", onNavigate }) {
       row.points += Array.isArray(op.points) ? op.points.length : 0;
       if (op.frameId) row.frameId = op.frameId;
       row.lastTs = Date.now();
-      if (op.end) row.done = true;
+      // A brush stroke is done at its end op; every other kind (fill, shape,
+      // text, image) is one op, done as it lands.
+      if (op.end || row.kind !== "draw") row.done = true;
       rowsRef.current.set(key, row);
     }
     if (rowsRef.current.size > 400) {

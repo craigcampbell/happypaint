@@ -22,8 +22,13 @@ import { idbGetKV, idbSetKV, idbDeleteKV, isIdbAvailable } from "./idb";
 
 // Downscaled snapshot size, small enough that 80 of them is a few MB of PNG,
 // and a good source resolution for the GIF timelapse (which downscales further).
+// 8:5 like the 4000 x 2500 document. Snapshots were 480 x 360 (4:3, the page
+// stretched 20% taller) until 2026-11; records saved then keep their size, and
+// every consumer draws a snapshot into an 8:5 box with drawDocImage
+// (utils/docFit.js), which ignores the record's pixel size, so those old
+// series play back at the true shape as well.
 export const SNAPSHOT_WIDTH = 480;
-export const SNAPSHOT_HEIGHT = 360;
+export const SNAPSHOT_HEIGHT = 300;
 
 // Cap on retained keyframes. Past this, decimateSnapshots() halves the density
 // of the oldest portion so the series stays bounded over a long session.

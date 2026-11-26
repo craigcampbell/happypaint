@@ -33,10 +33,11 @@ import {
   snapshotLayers,
   snapshotActiveLayer,
 } from "./utils/layers";
-import { floodFill } from "./utils/fill";
-import { drawShape, drawText } from "./utils/shapes";
+import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, applyFillOp, createFillBudget, fillMaskCovers, fillReplayPlan, floodFill, normalizeFillOp } from "./utils/fill";
+import { drawShapeSymmetric, drawText, isZeroLengthShape } from "./utils/shapes";
 import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
 import { drawSymmetryGuide } from "./utils/viewGuides";
+import { placeImport } from "./utils/importPlacement";
 import {
   DEFAULT_FRAME_DURATION,
   MAX_FRAMES,
@@ -124,6 +125,7 @@ import {
   loadReplaySnapshots,
   purgeLegacyReplaySnapshots,
 } from "./utils/replay";
+import { drawDocImage } from "./utils/docFit";
 import { buildReplayShareAsset, shareFile } from "./utils/replayShare";
 import { checkExportAllowed } from "./utils/exportGate";
 import {
@@ -326,6 +328,13 @@ const WALL_POST_WIDTH = 384;
 const WALL_POST_HEIGHT = 240;
 const FRAME_THUMB_WIDTH = 96;
 const FRAME_THUMB_HEIGHT = 60;
+// Quick-save previews and Paint Space thumbnails: 8:5 too (they were 400x300
+// and 200x150, which stretched the page; their cards show 8:5 boxes that
+// un-stretch the ones saved at the old size).
+const QUICK_SAVE_PREVIEW_WIDTH = 400;
+const QUICK_SAVE_PREVIEW_HEIGHT = 250;
+const SPACE_THUMB_WIDTH = 200;
+const SPACE_THUMB_HEIGHT = 125;
 // Onion-skin neighbor proxies render at half the document resolution
 // (4000x2500 → 2000x1250): visually
 // identical at 20-28% alpha, but two warm neighbors cost a constant fraction
@@ -397,6 +406,13 @@ const TOUCH_HOLD_MS = 160;
 // A held touch that lifts inside the hold window is dropped as a stray palm
 // tap unless it traveled this far, a real quick flick still draws.
 const TOUCH_HOLD_FLICK_PX = 12;
+// A finger stroke paints on this screen at once but stays TENTATIVE (nothing
+// is sent to the room) until it is clearly a stroke: the finger has moved
+// TOUCH_STROKE_SLOP_PX, or TOUCH_PINCH_WINDOW_MS passed with no second finger.
+// A second finger inside that window makes it the first finger of a pinch, and
+// the stroke is wiped: no pixels, no undo step, nothing on the wire.
+const TOUCH_PINCH_WINDOW_MS = 250;
+const TOUCH_STROKE_SLOP_PX = 16;
 // A palm-sized touch contact during a pen session (penAt = lastPenAtRef; 0 =
 // no pen yet this page load).
 const isPalmContact = (event, penAt) =>
@@ -427,6 +443,22 @@ const writeRailPreference = (open) => {
 // `scale`, then translate by (tx, ty). Rotation is per-user (local view state),
 // so a tablet kid can spin the page like a sheet of paper.
 //   screen = scale * R(rot) * world + t
+// A Line / Rectangle / Ellipse's drawing numbers, plus the room's symmetry
+// when it has one (an op without symmetry stays exactly as before).
+function shapeOptsFor(settings, roomSymmetry) {
+  const opts = {
+    color: settings.color,
+    size: settings.size,
+    opacity: settings.opacity,
+    fillShape: settings.fillShape,
+  };
+  const symmetry = normalizeSymmetry(roomSymmetry);
+  if (symmetry.copies > 1) {
+    opts.symmetry = symmetry;
+  }
+  return opts;
+}
+
 function worldToScreen(v, wx, wy) {
   const c = Math.cos(v.rot || 0);
   const s = Math.sin(v.rot || 0);
@@ -817,6 +849,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // pointerdown, the moves that arrived while it waited, and the timer that
   // releases it. Null when nothing is held.
   const heldTouchRef = useRef(null);
+  // A lone finger on the canvas that owns no stroke, pan or pen point: a Fill
+  // or Text tap waiting for its lift (`tap` = the snapshot of its pointerdown),
+  // or a touch the room or layer would not let paint (`tap` null). It is a
+  // live pinch candidate, so a second finger makes a pinch instead of being
+  // read as a fresh first touch. { pointerId, tap } or null.
+  const idleTouchRef = useRef(null);
   const dirtyRef = useRef(false);
   const autosaveTimerRef = useRef(null);
   const saveInFlightRef = useRef(false);
@@ -844,6 +882,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const mobileProfileRef = useRef(null); // scroll target for the mobile notifications/profile
   const mpRef = useRef(null); // { sendOp, sendCursor, sendClear } once the hook mounts
   const strokeNetRef = useRef(null); // outgoing in-progress brush stroke buffer
+  const fillBudgetRef = useRef(null); // the studio's fill rate budget (utils/fill.js), made on the first fill
+  // The last fill this screen applied (its own or a friend's): { canvas, box, n,
+  // result } with the filled pixels' mask, so the next fill can tell the room
+  // it is a recolour of exactly those pixels (fill op `chain`, utils/fill.js).
+  const lastFillRef = useRef(null);
+  // The painter's recent fills sent to the room, newest last: { ref (the op's
+  // number, echoed in a fill_denied), entry (its undo step), pushed (what that
+  // step displaced), op, layerId, at }, so a fill the room refuses can be taken
+  // back off this screen, and only that fill.
+  const sentFillsRef = useRef([]);
+  const fillRefSeqRef = useRef(0);
   const remoteStrokeLastRef = useRef(new Map()); // incoming strokeId -> last point
   const remoteStampQueueRef = useRef(new Map()); // strokeId -> { ops, loading }
   const applyRemoteOpRef = useRef(null);
@@ -855,6 +904,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const historyReplayEpochRef = useRef(0);
   const deferredMpMessagesRef = useRef([]);
   const handleMpMessageRef = useRef(null);
+  // A friend's fill waiting a moment before it floods this screen: { msgs, last,
+  // apply, timer }. A run of recolours that arrives together (chained fills,
+  // utils/fill.js) then floods once, in the last colour, instead of once per
+  // fill; anything else that arrives, and any change of our own, applies it
+  // first (flushRemoteFillsRef), so the order of the room is kept.
+  const pendingFillRef = useRef(null);
+  const flushRemoteFillsRef = useRef(null);
   // A `snapshot` frame arrives right before a tail `history`; hold its dataURL
   // so the history handler can bake it onto layer 0 before replaying the tail.
   const pendingSnapshotRef = useRef(null);
@@ -926,6 +982,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // world -> CSS px in the display box: cssX = worldX * scale + tx.
   const viewRef = useRef({ scale: 1, tx: 0, ty: 0, rot: 0 });
   const viewInitRef = useRef(false);
+  // The first view exactly as startView left it. While viewRef still holds
+  // these numbers nobody has panned, zoomed or turned the page, so a layout
+  // change (the header wrapping after the handshake, the film strip arriving)
+  // re-fits the first view instead of leaving the page off-centre.
+  const startViewRef = useRef(null);
   const pointersRef = useRef(new Map()); // active pointers (gesture detection)
   const gestureRef = useRef(null); // two-finger pan/zoom state
   const panPointerRef = useRef(null); // single-pointer pan (hand tool)
@@ -941,6 +1002,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [showAvatarMenu, setShowAvatarMenu] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const profileRef = useRef(null); // persisted { name, color }, applied on connect
+  // The profile saved before the latest name change, until the server answers:
+  // a rename_rejected puts it back so the refused name is not re-sent on join.
+  const pendingRenameRef = useRef(null);
 
   // Saved-to-server artwork ("My Art"). Signed out → keyed by an anonymous
   // per-device id (`u_…`, kept in deviceKeyRef). Signed in → keyed by the
@@ -2071,7 +2135,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       rot: 0,
     };
     clampView(viewRef.current);
+    startViewRef.current = { ...viewRef.current };
     syncZoomLabel();
+  };
+
+  // Is the view still the untouched first view? Exact numbers on purpose: any
+  // pan, zoom, rotation, Fit or framing changes at least one of them.
+  const isUntouchedStartView = () => {
+    const a = viewRef.current;
+    const b = startViewRef.current;
+    return !!b && a.scale === b.scale && a.tx === b.tx && a.ty === b.ty && (a.rot || 0) === (b.rot || 0);
   };
 
   // Bring one world rectangle (a Messy Bots play area) wholly into view,
@@ -2189,20 +2262,31 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     const k = v.scale * dpr;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, width, height);
+    // A tap (no real drag yet) commits nothing, so nothing is shown.
+    if (isZeroLengthShape(start, end, v.scale, activePointerTypeRef.current)) {
+      return;
+    }
     ctx.setTransform(k * cos, k * sin, -k * sin, k * cos, v.tx * dpr, v.ty * dpr);
     // Only the part on the page will be committed, so only that part is shown.
+    // In a symmetry room every copy shows, as pen-up will commit them.
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
     ctx.clip();
-    drawShape(ctx, shapeToolRef.current, start, end, {
-      color: settings.color,
-      size: settings.size,
-      opacity: settings.opacity,
-      fillShape: settings.fillShape,
-    });
+    drawShapeSymmetric(ctx, shapeToolRef.current, start, end, shapeOptsFor(settings, roomSymmetryRef.current), CANVAS_WIDTH, CANVAS_HEIGHT);
     ctx.restore();
   }, []);
+
+  // Put the brush-size ring back under a resting pointer after the view or
+  // the canvas box changed. Only a ring that is already showing: a
+  // button-pan or a pinch hides it, and a repaint must not bring it back at
+  // a stale position.
+  const refreshRestingRing = () => {
+    const hover = brushHoverPointRef.current;
+    if (hover && brushCursorRef.current?.classList.contains("is-visible")) {
+      brushRingRefreshRef.current?.(hover.x, hover.y);
+    }
+  };
 
   const applyView = () => {
     clampView(viewRef.current);
@@ -2211,12 +2295,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // A shape being dragged follows the page when the view moves under it,
     // and the brush-size ring under a resting pointer follows the zoom.
     paintShapePreview();
-    // Only a ring that is already showing: a button-pan or a pinch hides it,
-    // and a view change must not bring it back at a stale position.
-    const hover = brushHoverPointRef.current;
-    if (hover && brushCursorRef.current?.classList.contains("is-visible")) {
-      brushRingRefreshRef.current?.(hover.x, hover.y);
-    }
+    refreshRestingRing();
   };
 
   // Coalesce gesture-driven repaints (mirrors scheduleStrokeFrame): two moving
@@ -2597,12 +2676,26 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (!viewInitRef.current) {
       viewInitRef.current = true;
       startView();
+    } else if (isUntouchedStartView() && !activePointerRef.current && !gestureRef.current && !panPointerRef.current) {
+      // Nobody has moved the view yet: centre the first view in the box as it
+      // is now (until the person pans or zooms).
+      startView();
     } else {
+      const untouched = isUntouchedStartView();
       clampView(viewRef.current);
       syncZoomLabel();
+      // A stroke or gesture was live: the page stays put under it, and the
+      // view still counts as untouched for the next layout change.
+      if (untouched) {
+        startViewRef.current = { ...viewRef.current };
+      }
     }
     blitToDisplay();
+    // A shape drag in progress is redrawn through the view onto the resized
+    // overlay (an orientation flip, the rail toggling), and the size ring
+    // under a resting pointer moves back under it with the canvas box.
     paintShapePreview();
+    refreshRestingRing();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [blitToDisplay, paintShapePreview]);
 
@@ -2686,20 +2779,23 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // (add/delete/reorder/merge/duplicate/visibility) pass scope="full".
   const pushHistory = useCallback(
     (scope = "active") => {
+      flushRemoteFillsRef.current?.(); // a friend's fill that came first goes under this change
       const entry =
         scope === "full"
           ? snapshotLayers(layersRef.current, activeLayerIdRef.current)
           : snapshotActiveLayer(layersRef.current, activeLayerIdRef.current);
       // Where the room was when these pixels were captured (see above).
       entry.sharedMark = sharedOpLogRef.current.mark();
+      const redo = redoRef.current;
       historyRef.current.push(entry);
 
-      if (historyRef.current.length > MAX_HISTORY) {
-        historyRef.current.shift();
-      }
+      const dropped = historyRef.current.length > MAX_HISTORY ? historyRef.current.shift() : null;
 
       redoRef.current = [];
       updateHistoryCounts();
+      // What this push displaced, so a finger stroke that turns out to be the
+      // start of a pinch can put it all back (see discardTouchStroke).
+      return { dropped, redo };
     },
     [updateHistoryCounts],
   );
@@ -2721,6 +2817,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // every other layer untouched. Ensures the active id still points at a layer.
   const applySnapshot = useCallback(
     (snapshot) => {
+      flushRemoteFillsRef.current?.();
       if (snapshot.kind === "active") {
         const target = layersRef.current.find((layer) => layer.id === snapshot.activeLayerId);
         if (target && snapshot.activeCanvas) {
@@ -3182,9 +3279,30 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     return null;
   }, [roomId]);
 
+  // A host locked the room, or this story page is finished: nobody but a host
+  // may paint (brush, shapes, Fill or Text). The server also drops these ops;
+  // this is the immediate feedback, so paint never shows here and then
+  // vanishes on the next history replay. Answers true (and says why) when
+  // painting is refused.
+  const roomRefusesPaint = useCallback(() => {
+    if (roomLocked && !isRoomHost) {
+      setStatus("🔒 A host locked the canvas");
+      return true;
+    }
+    const storyPage = storybook?.pages?.find((page) => page.sceneId === activeSceneIdRef.current);
+    if (storyPage?.locked && !isRoomHost) {
+      setStatus("🔒 This story page is finished");
+      return true;
+    }
+    return false;
+  }, [roomLocked, isRoomHost, storybook]);
+
   const restoreDraft = useCallback(async () => {
     // Artist-studio watchers: a restored draft pastes divergent local pixels.
     if (paintGate("draft restore")) return;
+    // A locked room or a finished story page refuses a guest's paint: pixels
+    // pasted here would show on this screen only.
+    if (roomRefusesPaint()) return;
     // Ink-only rooms: restoring a saved draft would paste pixels (possibly
     // non-ink, definitely not this room's op truth) into a shared mural that
     // only accepts ink/pencil ops, divergent art. Closed here.
@@ -3215,7 +3333,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       dirtyRef.current = true;
     }
     markChanged("Draft restored");
-  }, [applyDraftSettings, loadDraft, markChanged, paintGate, pushHistory, restoreLayersFromDraft, syncLayerState]);
+  }, [applyDraftSettings, loadDraft, markChanged, paintGate, roomRefusesPaint, pushHistory, restoreLayersFromDraft, syncLayerState]);
 
   const saveToGallery = useCallback(async () => {
     const epoch = galleryEpochRef.current;
@@ -3224,7 +3342,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
 
     const fullCanvas = await composeCanvas();
-    const previewCanvas = await composeCanvas({ width: 400, height: 300 });
+    const previewCanvas = await composeCanvas({ width: QUICK_SAVE_PREVIEW_WIDTH, height: QUICK_SAVE_PREVIEW_HEIGHT });
     const item = {
       id: makeId("gallery"),
       localOnly: initialLocal,
@@ -3629,7 +3747,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   );
 
   // Import a GIF / image (open to everyone) and stamp it onto the active layer,
-  // centered in the current view, then broadcast it so friends see it too.
+  // centered in the current view (kept on the page, see utils/importPlacement),
+  // then broadcast it so friends see it too.
   const importImage = useCallback(
     async (file) => {
       if (!file) {
@@ -3637,6 +3756,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
       // Artist-studio watchers: no imports (local-only divergent pixels).
       if (paintGate("image import")) return;
+      if (roomRefusesPaint()) return; // locked room / finished story page (see restoreDraft)
       // Ink-only rooms: no image/stamp imports (the server drops image ops).
       if (inkOnlyRef.current) {
         setStatus("The Ink & Pencil room is hand-drawn only, no image imports ✒️");
@@ -3667,10 +3787,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       const ratio = Math.min(maxW / image.width, maxH / image.height, 1);
       const w = Math.max(1, Math.round(image.width * ratio));
       const h = Math.max(1, Math.round(image.height * ratio));
+      // The middle of the view, kept on the page: over the table it moves to
+      // the part of the page on screen, so the picture always shows up.
       const vs = getViewportSize();
-      const center = screenToWorld(viewRef.current, vs.w / 2, vs.h / 2);
-      const x = Math.round(center.x - w / 2);
-      const y = Math.round(center.y - h / 2);
+      const v = viewRef.current;
+      const { x, y } = placeImport({
+        viewCorners: [[0, 0], [vs.w, 0], [vs.w, vs.h], [0, vs.h]].map(([cx, cy]) => screenToWorld(v, cx, cy)),
+        center: screenToWorld(v, vs.w / 2, vs.h / 2),
+        w,
+        h,
+        pageW: CANVAS_WIDTH,
+        pageH: CANVAS_HEIGHT,
+      });
       pushHistory();
       active.canvas.getContext("2d").drawImage(image, x, y, w, h);
       markMixDirty(active, { x0: x, y0: y, w, h }); // wet-mix mirror (layer 0 only)
@@ -3700,7 +3828,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
       markChanged("Image added");
     },
-    [getActiveLayer, markChanged, markMixDirty, paintGate, pushHistory, refreshActiveThumbnail, renderDisplay],
+    [getActiveLayer, markChanged, markMixDirty, paintGate, roomRefusesPaint, pushHistory, refreshActiveThumbnail, renderDisplay],
   );
 
   // "Share this picture": the painting itself to X / Instagram / a file. A file
@@ -3742,6 +3870,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       if (!getVisibleGallery([item], gallerySessionRef.current).length) return;
       const epoch = galleryEpochRef.current;
       if (paintGate("pasting saved art")) return;
+      if (roomRefusesPaint()) return; // locked room / finished story page (see restoreDraft)
       if (inkOnlyRef.current) {
         setStatus("Saved art can't be pasted into the Ink & Pencil room ✒️");
         return;
@@ -3769,7 +3898,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       syncFrameState();
       markChanged("Artwork restored");
     },
-    [adoptRoomFrameId, markChanged, paintGate, pushHistory, renderDisplay, syncFrameState, syncLayerState],
+    [adoptRoomFrameId, markChanged, paintGate, roomRefusesPaint, pushHistory, renderDisplay, syncFrameState, syncLayerState],
   );
 
   const chooseBrush = useCallback(
@@ -3912,6 +4041,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       return;
     }
     if (!end) {
+      // A finger stroke that may still be the first finger of a pinch keeps
+      // its points here until it is known to be paint (see startStroke).
+      if (net.tentative) {
+        return;
+      }
       if (net.pending.length === 0) {
         return;
       }
@@ -4059,9 +4193,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         // buffer-grow history and copy paths are byte-identical to what every
         // remote / spectator / replay consumer derives from the op. A point
         // the dedupe drops is not fed at all (remotes never see it; the walk
-        // would skip it as stationary anyway). Legacy drawBrushSegment
-        // strokes (spray / eraser / custom) keep the raw point as they always
-        // have; lastPointRef, the orchestra and the cursor relay stay raw.
+        // would skip it as stationary anyway). Seeded legacy drawBrushSegment
+        // strokes (spray / custom, buffered; the eraser, direct) walk the
+        // wire points too (see wiredLegacy / wiredEraser below); lastPointRef,
+        // the orchestra and the cursor relay stay raw.
         let wirePoint = null;
         const nx = Math.round(point.x * 4) / 4;
         const ny = Math.round(point.y * 4) / 4;
@@ -4097,11 +4232,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         // remote / history replay / cold-frame raster derives, a deduped
         // point paints nothing, because remotes never see it either.
         const wiredEraser = !stroke && net?.settings?.brush === "eraser" && net.settings.seed != null;
-        const walkPoint = (dabWalk || wiredEraser) ? wirePoint : point;
+        // A buffered stroke of a dab-less brush (Spray, custom) with a seed is
+        // wired the same way (fill fix round 4, L1): each segment runs from
+        // the PREVIOUS WIRE point to this one (a stroke's first point is a
+        // tap on itself) and rolls the stroke seed's dice for the wire point,
+        // copy by copy, exactly as opReplay and applyRemoteOp walk the op.
+        // Raw points and raw-point dice made the painter's Spray differ from
+        // every other screen (~12% of a ring's pixels), and a fill poured
+        // into it with them.
+        const wiredLegacy = !!stroke && !dabWalk && net?.settings?.seed != null;
+        const walkPoint = (dabWalk || wiredEraser || wiredLegacy) ? wirePoint : point;
         if (walkPoint) {
           const activeSymmetry = normalizeSymmetry(net?.settings?.symmetry || "none");
           const symmetricPoints = transformPointBySymmetry(walkPoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT);
-          const symmetricLastPoints = transformPointBySymmetry(lastPoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT);
+          const symmetricLastPoints = wiredLegacy
+            ? (prevWirePoint ? transformPointBySymmetry(prevWirePoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT) : symmetricPoints)
+            : transformPointBySymmetry(lastPoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT);
           if (stroke?.copies) {
             stroke.copies.forEach((copy, copyIndex) => {
               const copyPoint = symmetricPoints[copyIndex];
@@ -4110,13 +4256,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 prepareStrokeCommit(copy.buf, copy.renderer, copy.fx, false); // overflow chunk: no end(), ink bbox restarts
                 copy.buf.commit(stroke.layer.canvas.getContext("2d"), stroke.opacity);
                 markMixDirty(stroke.layer, copy.buf.bounds());
+                stroke.banked = true; // the layer itself now holds part of this stroke
                 copy.buf.reset();
                 copy.buf.ensure(copyPoint.x, copyPoint.y, stroke.pad);
               }
               if (copy.renderer) {
                 copy.renderer.addPoints(copy.buf.getCtx(), [copyPoint], copy.buf.base());
               } else {
-                drawBrushSegment(copy.buf.getCtx(), copyLast, copyPoint, stroke.drawSettings, pointRand(stroke.seed + copyIndex, copyPoint.x, copyPoint.y));
+                // Wired: every copy rolls the stroke's own seed at its own
+                // point, as opReplay's symmetry expansion does.
+                drawBrushSegment(copy.buf.getCtx(), copyLast, copyPoint, stroke.drawSettings, pointRand(wiredLegacy ? stroke.seed : stroke.seed + copyIndex, copyPoint.x, copyPoint.y));
               }
             });
           } else if (stroke) {
@@ -4131,6 +4280,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               prepareStrokeCommit(stroke.buf, stroke.renderer, stroke.fx, false);
               stroke.buf.commit(stroke.layer.canvas.getContext("2d"), stroke.opacity);
               markMixDirty(stroke.layer, stroke.buf.bounds()); // overflow chunk landed on the layer
+              stroke.banked = true;
               stroke.buf.reset();
               stroke.buf.ensure(walkPoint.x, walkPoint.y, stroke.pad);
             }
@@ -4140,7 +4290,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               // (matching how remote batches are unpacked per point).
               stroke.renderer.addPoints(stroke.buf.getCtx(), [walkPoint], stroke.buf.base());
             } else {
-              drawBrushSegment(stroke.buf.getCtx(), lastPoint, walkPoint, stroke.drawSettings, pointRand(stroke.seed, walkPoint.x, walkPoint.y));
+              drawBrushSegment(stroke.buf.getCtx(), wiredLegacy ? symmetricLastPoints[0] : lastPoint, walkPoint, stroke.drawSettings, pointRand(stroke.seed, walkPoint.x, walkPoint.y));
             }
           } else {
             // Seeded eraser: each segment starts at the PREVIOUS WIRE point
@@ -4183,6 +4333,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         lastPointRef.current = point;
       }
 
+      // A tentative finger stroke that has moved like a stroke is paint, not
+      // the first finger of a pinch: from here on it streams like any other.
+      if (net?.tentative && Math.hypot(event.clientX - net.tentative.x, event.clientY - net.tentative.y) >= TOUCH_STROKE_SLOP_PX) {
+        net.tentative = null;
+      }
       // Stream the buffered points to the room (throttled), so friends see the
       // stroke grow live rather than only on pen-up.
       flushStrokeNet(false);
@@ -4196,6 +4351,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   // ---- Pointer lifecycle. Branches by tool but shares capture/setup. ----
 
+
   const beginInteraction = useCallback(
     (event) => {
       // Pen tip (0) or the stylus eraser end (5) may stroke; barrel / mouse
@@ -4204,16 +4360,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         return false;
       }
 
-      // A host locked the room: nobody but a host may draw. (The server also
-      // drops these ops, this is just immediate feedback so strokes don't appear
-      // and then vanish on the next history replay.)
-      if (roomLocked && !isRoomHost) {
-        setStatus("🔒 A host locked the canvas");
-        return false;
-      }
-      const storyPage = storybook?.pages?.find((page) => page.sceneId === activeSceneIdRef.current);
-      if (storyPage?.locked && !isRoomHost) {
-        setStatus("🔒 This story page is finished");
+      if (roomRefusesPaint()) {
         return false;
       }
 
@@ -4243,7 +4390,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       activeCanvasRectRef.current = event.currentTarget.getBoundingClientRect();
       return true;
     },
-    [getActiveLayer, roomLocked, isRoomHost, storybook],
+    [getActiveLayer, roomRefusesPaint],
   );
 
   // Decide whether to ignore a touch contact for palm rejection / pen priority
@@ -4327,29 +4474,114 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           setStatus(active.locked ? "Layer is locked" : "Layer is hidden");
           return;
         }
+        // A locked room or a finished story page refuses a guest's fill like
+        // any other paint (the room would drop the op).
+        if (roomRefusesPaint()) {
+          return;
+        }
+        // Public rooms are brush-only: the Tool section is hidden there and the
+        // server refuses fills, so a tool left over from before the room's
+        // audience arrived must not fill this screen alone.
+        if (roomAudienceRef.current === "kid_safe") {
+          return;
+        }
+        // A Messy Bots round takes its mess out when it ends, which would
+        // change what a fill made now covers: the room refuses fills meanwhile.
+        if (roomBotsRef.current?.blockFill?.()) {
+          return;
+        }
         event.preventDefault();
         activeCanvasRectRef.current = event.currentTarget.getBoundingClientRect();
         const point = getPoint(event.nativeEvent);
-        pushHistory();
-        const filled = floodFill(active.canvas, point.x, point.y, settings.color, {
-          tolerance: 0.16,
+        activeCanvasRectRef.current = null;
+        // The fill is shared with the room as one op (utils/fill.js), and this
+        // screen fills with exactly the op's numbers, so every peer, late
+        // joiner and replay floods the same pixels from the same point.
+        const fillOp = normalizeFillOp({
+          kind: "fill",
+          v: FILL_OP_VERSION,
+          x: point.x,
+          y: point.y,
+          color: settings.color,
           opacity: settings.opacity,
+          tolerance: FILL_TOLERANCE,
+          // Placeholders until the fill below says what it covered.
+          box: [0, 0, CANVAS_WIDTH, CANVAS_HEIGHT],
+          n: 1,
         });
-        if (filled) {
-          // Flood fill has no cheap bbox, if it touched layer 0, re-mirror
-          // the whole wet-mix map on next sample (fills are rare).
-          if (active === layersRef.current[0]) {
-            mixMapRef.current?.markAllDirty();
+        if (!fillOp) {
+          return; // off the page, or a colour a fill cannot use
+        }
+        // The room keeps a budget of fills per painter; this one is a little
+        // stricter, so a fill shown here is never one the room then drops.
+        const budget = fillBudgetRef.current || (fillBudgetRef.current = createFillBudget(FILL_RATE_STUDIO));
+        if (!budget.ready()) {
+          showToast("🪣 That's a lot of fills at once! Wait a moment, then tap again.");
+          return;
+        }
+        const pushed = pushHistory();
+        const box = floodFill(active.canvas, fillOp.x, fillOp.y, fillOp.color, {
+          tolerance: fillOp.tolerance,
+          opacity: fillOp.opacity,
+          keepMask: true,
+        });
+        if (box) {
+          budget.spend();
+          // The op carries the box this fill covered and how many pixels: every
+          // peer and replay clips its flood to that box (an outline that later
+          // goes can never let it flood the page) and the bots know its area.
+          fillOp.box = [box.x0, box.y0, box.w, box.h];
+          fillOp.n = box.n;
+          // ...and how many of them lie on the box's edges: a replay that spills
+          // past both numbers (the outline is gone) paints nothing (utils/fill.js).
+          fillOp.e = box.edge;
+          // A recolour: exactly the pixels of the last fill on this layer (the
+          // mask says so), so a replay can fill them once, in the last colour.
+          const lastFill = lastFillRef.current;
+          if (
+            lastFill
+            && lastFill.canvas === active.canvas
+            && lastFill.n === box.n
+            && lastFill.box.every((value, index) => value === fillOp.box[index])
+            && fillMaskCovers(box, lastFill.result)
+          ) {
+            fillOp.chain = 1;
+          }
+          lastFillRef.current = { canvas: active.canvas, box: fillOp.box, n: box.n, result: box };
+          // A marked write on layer 0 (utils/mixMap.js): its box goes on the
+          // wet-mix dirty list, as on every peer that applies the op.
+          markMixDirty(active, box);
+          if (roomAnimationRef.current || activeFrameIndexRef.current === 0) {
+            if (roomAnimationRef.current) {
+              fillOp.frameId = framesRef.current[activeFrameIndexRef.current]?.id;
+            }
+            fillOp.ref = (fillRefSeqRef.current = (fillRefSeqRef.current + 1) % 0x7fffffff);
+            mpRef.current?.sendOp(fillOp); // relayOp adds the active layer's id
+            const now = Date.now();
+            sentFillsRef.current = sentFillsRef.current.filter((sent) => now - sent.at < 20000).slice(-15);
+            sentFillsRef.current.push({
+              ref: fillOp.ref,
+              entry: historyRef.current[historyRef.current.length - 1] || null,
+              pushed,
+              op: { ...fillOp },
+              layerId: active.id,
+              at: now,
+            });
           }
           renderDisplay();
           refreshActiveThumbnail();
           recordReplay(true);
           markChanged("Filled");
         } else {
+          // Nothing changed (the tapped pixel already has this colour): take
+          // the undo step back, with whatever the push displaced.
           historyRef.current.pop();
+          if (pushed.dropped) {
+            historyRef.current.unshift(pushed.dropped);
+          }
+          redoRef.current = pushed.redo;
           updateHistoryCounts();
         }
-        activeCanvasRectRef.current = null;
         return;
       }
 
@@ -4364,6 +4596,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
         if (active.locked || !active.visible) {
           setStatus(active.locked ? "Layer is locked" : "Layer is hidden");
+          return;
+        }
+        // A locked room or a finished story page refuses a guest's text too.
+        if (roomRefusesPaint()) {
           return;
         }
         event.preventDefault();
@@ -4444,7 +4680,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       lastPointRef.current = getPoint(event.nativeEvent);
       // Smudge + goo edit LAYER 0 even when another layer is active, snapshot
       // the full stack in that case so undo restores the right layer's pixels.
-      pushHistory((brushId === "smudge" || brushId === "goo") && activeLayerIdRef.current !== layersRef.current[0]?.id ? "full" : "active");
+      const undoDisplaced = pushHistory((brushId === "smudge" || brushId === "goo") && activeLayerIdRef.current !== layersRef.current[0]?.id ? "full" : "active");
       buildCompositeCache();
       // Per-stroke randomness seed: rides the wire so every client renders the
       // exact same jitter/scatter for this stroke (see pointRand in brushes).
@@ -4514,14 +4750,29 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
       }
       // Open an outgoing network stroke so each painted point streams to friends.
-      strokeNetRef.current = {
+      const net = {
         id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         settings: netSettings,
         pending: [],
         lastSent: 0,
         sentSettings: false,
         last: null, // last appended net point (wire-level dedupe)
+        undo: undoDisplaced,
+        // A finger may be the first of a pinch: its stroke shows here at once
+        // but reaches nobody until it moves like a stroke (drawBrushFromEvent)
+        // or the pinch window passes (below). A second finger before that
+        // wipes it (discardTouchStroke). Pen-up sends it in any case.
+        tentative: event.pointerType === "touch" ? { x: event.clientX, y: event.clientY } : null,
       };
+      strokeNetRef.current = net;
+      if (net.tentative) {
+        window.setTimeout(() => {
+          if (strokeNetRef.current === net && net.tentative) {
+            net.tentative = null;
+            flushStrokeNet(false);
+          }
+        }, TOUCH_PINCH_WINDOW_MS);
+      }
       // Stage-1 buffered stroke (#62) for everything but the eraser. A
       // buffered eraser preview would appear to punch holes through LOWER
       // layers mid-stroke, so erasing keeps the direct destination-out path.
@@ -4574,7 +4825,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // finishStroke's markChanged("Stroke saved") covers the status update.
       dirtyRef.current = true;
     },
-    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, sampleMix, shouldRejectPointer, updateHistoryCounts],
+    [beginInteraction, buildCompositeCache, commitLocalStroke, drawBrushFromEvent, flushStrokeNet, getActiveLayer, getPoint, invalidateMixPrefetch, markChanged, markMixDirty, paintGate, pushHistory, recordReplay, refreshActiveThumbnail, renderDisplay, roomRefusesPaint, sampleMix, shouldRejectPointer, showToast, updateHistoryCounts],
   );
 
   const continueStroke = useCallback(
@@ -4630,20 +4881,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         /* pointer already inactive (interrupted pen sequence), never strand the stroke */
       }
 
+      // A plain tap with Line, Rectangle or Ellipse: no pixels, no undo step,
+      // no op, and nothing for the replay, Drops or the streak to count.
+      let paintedNothing = false;
       if (shapeStartRef.current) {
         const tool = shapeToolRef.current;
         const start = shapeStartRef.current;
         const active = getActiveLayer();
-        if (start && active) {
-          const end = getPoint(event.nativeEvent);
+        const end = start && active ? getPoint(event.nativeEvent) : null;
+        if (end && isZeroLengthShape(start, end, viewRef.current.scale, activePointerTypeRef.current)) {
+          paintedNothing = true;
+        } else if (start && active) {
           pushHistory();
-          const shapeOpts = {
-            color: settingsRef.current.color,
-            size: settingsRef.current.size,
-            opacity: settingsRef.current.opacity,
-            fillShape: settingsRef.current.fillShape,
-          };
-          drawShape(active.canvas.getContext("2d"), tool, start, end, shapeOpts);
+          // The room's symmetry travels in the op's opts (like a draw op's
+          // settings), so peers, late joiners and every replay draw the copies.
+          const shapeOpts = shapeOptsFor(settingsRef.current, roomSymmetryRef.current);
+          drawShapeSymmetric(active.canvas.getContext("2d"), tool, start, end, shapeOpts, CANVAS_WIDTH, CANVAS_HEIGHT);
           invalidateMixPrefetch(active); // direct, unmarked layer write
           if (roomAnimationRef.current || activeFrameIndexRef.current === 0) {
             const shapeOp = {
@@ -4694,6 +4947,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       updateHistoryCounts();
       refreshActiveThumbnail();
       restorePenEraserOverride();
+      if (paintedNothing) {
+        return;
+      }
       // Stroke-batch end: mark the recorder dirty so a timed keyframe is taken.
       recordReplay(false);
       // Play-money reward: a finished stroke earns a Drop (throttled internally).
@@ -4899,6 +5155,14 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     };
   };
 
+  // Fill and Text act on a single click. On touch they wait for the finger to
+  // lift (idleTouchRef), so a second finger landing first makes a pinch
+  // instead of a second fill or a text prompt.
+  const tapToolSelected = () => {
+    const tool = settingsRef.current?.tool;
+    return tool === "fill" || tool === "text";
+  };
+
   const cancelHeldTouch = () => {
     const held = heldTouchRef.current;
     if (!held) {
@@ -4919,6 +5183,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
     heldTouchRef.current = null;
     window.clearTimeout(held.timer);
+    if (!up && tapToolSelected()) {
+      // A Fill or Text tap still waits for its lift, like any finger tap.
+      idleTouchRef.current = { pointerId: held.pointerId, tap: held.down };
+      return;
+    }
     updateBrushCursor(held.down.clientX, held.down.clientY);
     startStroke(held.down);
     for (const move of held.moves) {
@@ -4928,6 +5197,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (up) {
       hideBrushCursor();
       finishStroke(up);
+    } else if (activePointerRef.current !== held.pointerId) {
+      idleTouchRef.current = { pointerId: held.pointerId, tap: null }; // refused: still a pinch candidate
     }
   };
 
@@ -4941,11 +5212,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     };
   };
 
-  // A pen landed while a FINGER stroke was live: that finger is the hand.
-  // Drop the stroke instead of committing it, the buffer is thrown away and
-  // the undo entry it pushed is popped, so nothing of the palm is left
-  // behind. Whatever already streamed to the room gets its end marker (peers
-  // keep the fragment, there is no retraction op), so this is local hygiene.
+  // A FINGER stroke that was not paint after all: a pen landed (the finger is
+  // the hand), or a second finger made it the start of a pinch. Drop it
+  // instead of committing it: the buffer is thrown away, and the undo entry
+  // it pushed is popped with the redo steps and oldest entry that push had
+  // displaced put back, so nothing of it is left behind. A stroke still
+  // tentative (startStroke) never reached the room. One that already streamed
+  // gets its end marker (peers keep the fragment, there is no retraction op).
   const discardTouchStroke = () => {
     if (activePointerRef.current == null || activePointerTypeRef.current !== "touch") {
       return false;
@@ -4968,12 +5241,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       return true;
     }
     flushStrokeFrame();
-    if (strokeNetRef.current?.sentSettings) {
+    const net = strokeNetRef.current;
+    if (net?.sentSettings) {
       flushStrokeNet(true);
     }
     strokeNetRef.current = null;
     const stroke = localStrokeRef.current;
     localStrokeRef.current = null;
+    // Only the eraser (no buffer) and a stroke big enough to bank an overflow
+    // chunk have put pixels on the layer itself; any other stroke lives in
+    // its buffer until pen-up, so the layer is untouched.
+    const inkedLayer = !stroke || stroke.banked;
     if (stroke?.copies) {
       for (const copy of stroke.copies) {
         copy.buf.dispose();
@@ -4987,10 +5265,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     lastPointRef.current = null;
     activeStrokeLayerIdRef.current = null;
     restorePenEraserOverride();
-    // Restoring the stroke's own undo snapshot covers the eraser too (it
-    // inks the layer directly, with no buffer to throw away).
     const previous = historyRef.current.pop();
-    if (previous) {
+    if (net?.undo) {
+      if (net.undo.dropped) {
+        historyRef.current.unshift(net.undo.dropped);
+      }
+      redoRef.current = net.undo.redo;
+    }
+    if (previous && inkedLayer) {
+      // The stroke's own undo snapshot puts the layer back as it was.
       applySnapshot(previous);
     } else {
       invalidateCompositeCache();
@@ -5206,14 +5489,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       setStatus("Loading this frame…"); // its ops are still replaying in
       return;
     }
-    // A LOCKED layer refuses local ink (the server drops it too, belt and
-    // braces for a stale/hacked client). Tell the artist why nothing happens.
-    const activeLayer = layersRef.current.find((layer) => layer.id === activeLayerIdRef.current);
-    if (activeLayer?.locked && !isRoomHostRef.current) {
-      setStatus("This layer is locked, ask the host to unlock it");
-      showToast("🔒 This layer is locked");
-      return;
-    }
     // Capture EVERY pointer, draw, pan, AND pinch fingers, so the browser
     // guarantees its pointerup/pointercancel comes back here even if the finger
     // slides off-canvas or a system gesture interrupts. Without this, a lost
@@ -5257,7 +5532,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // EXCEPT inside the pen-priority window: there, a tracked finger with no
     // stroke is a live GESTURE CANDIDATE (it deliberately doesn't paint), the
     // second finger landing next to it is exactly how a pinch starts. Pen only
-    // mode makes EVERY finger such a candidate, so it never prunes either.
+    // mode makes EVERY finger such a candidate, so it never prunes either. So
+    // is a finger that started nothing (a Fill or Text tap waiting for its
+    // lift, a guest in a locked room, a locked layer: idleTouchRef) and a
+    // finger on hold in a pen session. Either is consumed by the pinch it
+    // starts, so a lost up can mislead at most one gesture.
     if (
       activePointerRef.current == null &&
       gestureRef.current == null &&
@@ -5265,6 +5544,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       pointersRef.current.size > 0 &&
       !penOnlyTouch() &&
       !penRef.current.drag && // a finger placing a pen point is live, not stale
+      heldTouchRef.current == null &&
+      !(idleTouchRef.current && pointersRef.current.has(idleTouchRef.current.pointerId)) &&
       (event.timeStamp || performance.now()) - lastPenAtRef.current >= PEN_PRIORITY_MS
     ) {
       pointersRef.current.clear();
@@ -5277,7 +5558,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // twist + pan; three or more pan. Baselined here and on every finger change.
     if (pointersRef.current.size >= 2 && event.pointerType === "touch") {
       cancelHeldTouch(); // a held first finger becomes a pinch finger, cleanly
-      abortActiveStroke();
+      idleTouchRef.current = null; // so does a waiting tap: no fill, no text prompt
+      // The first finger's stroke is still tentative: it was this pinch's
+      // first finger, not paint. Wipe it (nothing of it ever left this
+      // screen). A stroke already under way is kept, as before.
+      if (!(strokeNetRef.current?.tentative && discardTouchStroke())) {
+        abortActiveStroke();
+      }
       if (penRef.current.drag) {
         // The first finger of this pinch had just placed a pen point: take it
         // back, the person is moving the page, not drawing.
@@ -5327,14 +5614,46 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
     }
 
+    // From here on, a finger that starts nothing stays a pinch candidate.
+    const idleFinger = (tap = null) => {
+      if (event.pointerType === "touch") {
+        idleTouchRef.current = { pointerId: event.pointerId, tap };
+      }
+    };
+
+    // A LOCKED layer refuses local ink (the server drops it too, belt and
+    // braces for a stale/hacked client). Tell the artist why nothing happens.
+    // Checked only now, so pans and pinches still move the view.
+    const activeLayer = layersRef.current.find((layer) => layer.id === activeLayerIdRef.current);
+    if (activeLayer?.locked && !isRoomHostRef.current) {
+      setStatus("This layer is locked, ask the host to unlock it");
+      showToast("🔒 This layer is locked");
+      idleFinger();
+      return;
+    }
+
+    // Fill and Text on touch: wait for the lift (handleCanvasPointerUp).
+    if (event.pointerType === "touch" && tapToolSelected()) {
+      event.preventDefault();
+      hideBrushCursor();
+      idleFinger(snapshotPointerEvent(event));
+      return;
+    }
+
     if (penToolLive()) {
       hideBrushCursor();
       penPointerDown(event);
+      if (!penRef.current.drag) {
+        idleFinger(); // a tap that finished or closed the path
+      }
       return;
     }
 
     updateBrushCursor(event.clientX, event.clientY);
     startStroke(event);
+    if (activePointerRef.current !== event.pointerId) {
+      idleFinger(); // refused: a locked room, a watcher, a tool this room does not allow…
+    }
   };
 
   const handleCanvasPointerMove = (event) => {
@@ -5455,6 +5774,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
     pointersRef.current.delete(event.pointerId);
 
+    const idle = idleTouchRef.current;
+    if (idle && idle.pointerId === event.pointerId) {
+      // A lone finger that started nothing lifts without having become a
+      // pinch: a waiting Fill or Text tap lands now (never on a cancel).
+      idleTouchRef.current = null;
+      hideBrushCursor();
+      if (idle.tap && event.type !== "pointercancel") {
+        startStroke(idle.tap);
+      }
+      return;
+    }
+
     if (gestureRef.current) {
       if (pointersRef.current.size < 2) {
         gestureRef.current = null;
@@ -5491,6 +5822,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const handleCanvasLostPointerCapture = (event) => {
     if (heldTouchRef.current?.pointerId === event.pointerId) {
       cancelHeldTouch();
+    }
+    if (idleTouchRef.current?.pointerId === event.pointerId) {
+      idleTouchRef.current = null;
     }
     pointersRef.current.delete(event.pointerId);
     if (gestureRef.current && pointersRef.current.size < 2) {
@@ -5547,6 +5881,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         window.clearTimeout(heldTouchRef.current.timer);
         heldTouchRef.current = null;
       }
+      idleTouchRef.current = null; // a Fill / Text tap still waiting never lands
       pointersRef.current.clear();
       gestureRef.current = null;
       panPointerRef.current = null;
@@ -5575,6 +5910,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // it can never linger as a phantom finger. Idempotent with the element handler.
     const onWindowPointerEnd = (event) => {
       pointersRef.current.delete(event.pointerId);
+      if (idleTouchRef.current?.pointerId === event.pointerId) {
+        idleTouchRef.current = null;
+      }
       if (gestureRef.current && pointersRef.current.size < 2) {
         gestureRef.current = null;
       }
@@ -7443,7 +7781,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       canvas.width = SNAPSHOT_WIDTH;
       canvas.height = SNAPSHOT_HEIGHT;
       const context = canvas.getContext("2d");
-      context.drawImage(image, 0, 0, SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT);
+      // 8:5 box: a series saved at the old 4:3 size is un-stretched here.
+      drawDocImage(context, image, SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT);
       const imageData = context.getImageData(0, 0, SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT);
       // ~10 fps timelapse; the last frame lingers a moment.
       imageFrames.push({ data: imageData, delayMs: 110 });
@@ -7651,7 +7990,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const saveStickerToSpace = useCallback(async () => {
     commitLayersToFrame();
     const stickerCanvas = await composeCanvas({ transparent: true });
-    const thumbCanvas = await composeCanvas({ width: 200, height: 150, transparent: true });
+    const thumbCanvas = await composeCanvas({ width: SPACE_THUMB_WIDTH, height: SPACE_THUMB_HEIGHT, transparent: true });
     const asset = createAsset({
       kind: "sticker",
       title: `Sticker ${todayName()}`,
@@ -7666,7 +8005,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const saveTemplateToSpace = useCallback(async () => {
     commitLayersToFrame();
     const fullCanvas = await composeCanvas();
-    const thumbCanvas = await composeCanvas({ width: 200, height: 150 });
+    const thumbCanvas = await composeCanvas({ width: SPACE_THUMB_WIDTH, height: SPACE_THUMB_HEIGHT });
     const asset = createAsset({
       kind: "template",
       title: `Template ${todayName()}`,
@@ -7706,9 +8045,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     for (const frame of framesRef.current) {
       // 200x125 keeps the canvas's 8:5 ratio (200x150 squashed the art).
       const canvas = document.createElement("canvas");
-      canvas.width = 200;
-      canvas.height = 125;
-      await paintFrameInto(canvas.getContext("2d"), frame, 200, 125);
+      canvas.width = SPACE_THUMB_WIDTH;
+      canvas.height = SPACE_THUMB_HEIGHT;
+      await paintFrameInto(canvas.getContext("2d"), frame, SPACE_THUMB_WIDTH, SPACE_THUMB_HEIGHT);
       loopFrames.push({ image: canvas.toDataURL("image/png"), durationMs: frame.durationMs });
     }
     const asset = createAsset({
@@ -7751,9 +8090,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       let thumbUrl = "";
       if (thumb) {
         const tCanvas = document.createElement("canvas");
-        tCanvas.width = 200;
-        tCanvas.height = 150;
-        tCanvas.getContext("2d").drawImage(thumb, 0, 0, 200, 150);
+        tCanvas.width = SPACE_THUMB_WIDTH;
+        tCanvas.height = SPACE_THUMB_HEIGHT;
+        drawDocImage(tCanvas.getContext("2d"), thumb, SPACE_THUMB_WIDTH, SPACE_THUMB_HEIGHT);
         thumbUrl = tCanvas.toDataURL("image/png");
       }
       const asset = createAsset({
@@ -7786,6 +8125,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         return;
       }
       if (paintGate("remix")) return;
+      if (roomRefusesPaint()) return; // locked room / finished story page (see restoreDraft)
       if (inkOnlyRef.current) {
         setStatus("Remix is paused in the Ink & Pencil room, keep drawing in ink ✒️");
         return;
@@ -7812,7 +8152,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       setShowReplay(false);
       markChanged("Remixed from replay");
     },
-    [adoptRoomFrameId, markChanged, paintGate, pushHistory, renderDisplay, syncFrameState, syncLayerState],
+    [adoptRoomFrameId, markChanged, paintGate, roomRefusesPaint, pushHistory, renderDisplay, syncFrameState, syncLayerState],
   );
 
   // ---- AI Assist handlers (local helpers; consent-gated) ----
@@ -8328,6 +8668,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     async (file) => {
       if (!file || !file.type.startsWith("image/")) return;
       if (paintGate("trace-a-photo")) { setTraceBusy(false); return; }
+      if (roomRefusesPaint()) { setTraceBusy(false); return; } // the room refuses a guest's photo while locked
       setTraceBusy(true);
       try {
         // Downscale to a sane max so the WS payload + everyone's decode stay light.
@@ -8359,7 +8700,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         setTraceBusy(false);
       }
     },
-    [paintGate, showToast],
+    [paintGate, roomRefusesPaint, showToast],
   );
 
   // Remote ops land on the frame AND LAYER they were drawn on (op.frameId +
@@ -8650,9 +8991,30 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           lastMap.set(op.strokeId, last);
         }
       } else if (op.kind === "shape") {
-        drawShape(ctx, op.tool, op.start, op.end, op.opts || {});
+        drawShapeSymmetric(ctx, op.tool, op.start, op.end, op.opts || {}, CANVAS_WIDTH, CANVAS_HEIGHT);
         invalidateMixPrefetch(targetLayer); // direct, unmarked write to that layer
         touchFrame(frame.id);
+      } else if (op.kind === "fill") {
+        // A friend's fill: flood THIS screen's raster of that layer from the
+        // same point with the same numbers (utils/fill.js). Open remote strokes
+        // are still in their buffers, exactly as in every other replay of the
+        // room, so they land on top of the fill here too. A fill this version
+        // cannot read is skipped, like an unknown kind.
+        // The flood never leaves the op's box (applyFillOp clips to it).
+        const fill = normalizeFillOp(op);
+        if (!fill) return undefined;
+        const box = applyFillOp(targetLayer.canvas, op, 1, 1, { keepMask: true });
+        // Remembered so this painter's next fill can be a recolour of it, but
+        // only when this screen filled exactly what the friend's did.
+        lastFillRef.current = box && box.n === fill.n && box.x0 === fill.box[0] && box.y0 === fill.box[1] && box.w === fill.box[2] && box.h === fill.box[3]
+          ? { canvas: targetLayer.canvas, box: fill.box, n: fill.n, result: box }
+          : null;
+        if (box) {
+          if (isActiveFrame(frame)) {
+            markMixDirty(targetLayer, box); // a marked write, like the painter's own
+          }
+          touchFrame(frame.id);
+        }
       } else if (op.kind === "text") {
         drawText(ctx, op.point, op.text, op.opts || {});
         invalidateMixPrefetch(targetLayer); // direct, unmarked write to that layer
@@ -8702,20 +9064,29 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const replayHistoryChunked = useCallback(
     (ops, liveLocalStrokeId, epoch) => {
       const isCurrent = () => historyReplayEpochRef.current === epoch;
+      // A run of recolours (chained fills, utils/fill.js) is filled once, in
+      // its last colour: a joiner pays for one flood, not one per colour tried.
+      const plan = fillReplayPlan(ops, (op) => {
+        const frame = op.frameId ? framesRef.current.find((item) => item.id === op.frameId) || null : framesRef.current[0] || null;
+        const layer = frameLayerTarget(frame, op.layerId);
+        return frame && layer ? `${frame.id}|${layer.id}` : null;
+      });
       return replayInSlices(ops, async (op) => {
         // Decode a stamp before applying later operations, just like images.
         const dab = op?.kind === "draw" && op.settings?.v >= 3 ? getStrokeDab(op.settings) : null;
         if (dab?.shape === "stamp" && !isBrushStampReady(dab)) await preloadBrushStamp(dab);
         if (!isCurrent()) return;
-        if (!(op?.kind === "draw" && liveLocalStrokeId && op.strokeId === liveLocalStrokeId)) {
-          await applyRemoteOp(op);
+        if (plan.skip.has(op)) {
+          // Painted by the first fill of its run (the substitute below).
+        } else if (!(op?.kind === "draw" && liveLocalStrokeId && op.strokeId === liveLocalStrokeId)) {
+          await applyRemoteOp(plan.substitute.get(op) || op);
         }
         if (isCurrent() && typeof op?.opId === "number" && op.opId > lastOpIdRef.current) {
           lastOpIdRef.current = op.opId;
         }
       }, { isCurrent, onSlice: renderDisplay });
     },
-    [applyRemoteOp, renderDisplay],
+    [applyRemoteOp, frameLayerTarget, renderDisplay],
   );
 
   // Buffers are transient: drop the idle sweep and every open stroke buffer
@@ -8750,6 +9121,113 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     [],
   );
 
+  // The room refused one of this painter's fills (fill_denied: the frame
+  // holds as many fill boxes as every join can afford, utils/fill.js). Take
+  // exactly that fill back off this screen, so it keeps showing what everyone
+  // else sees. The reply names the fill (`ref`); an older server's reply does
+  // not, and then it is the latest fill sent. Fills sent after it on the same
+  // layer (accepted ones) are put back on top, as the room has them.
+  const takeBackRefusedFill = useCallback(
+    (data) => {
+      lastFillRef.current = null; // the next fill is no recolour of anything here
+      const full = data.reason === "fill_full";
+      // Hidden fills count against the budget too (the room says when some do).
+      const hiddenNote = data.hidden === true ? " Hidden fills count too: a host can remove them." : "";
+      const list = sentFillsRef.current;
+      const index = typeof data.ref === "number" ? list.findIndex((sent) => sent.ref === data.ref) : list.length - 1;
+      const refused = index >= 0 ? list[index] : null;
+      if (index >= 0) list.splice(index, 1);
+      const stayedHere = () => showToast((full
+        ? "🪣 That fill stayed on your screen only: this picture is full of fills."
+        : "🪣 That fill stayed on your screen only: this picture already has lots of big fills.") + hiddenNote);
+      const history = historyRef.current;
+      const at = refused?.entry && Date.now() - refused.at < 20000 ? history.indexOf(refused.entry) : -1;
+      if (at < 0) {
+        stayedHere();
+        return;
+      }
+      // Every undo step above it must be a later fill of ours on the same
+      // layer (still the active one), or this screen cannot rebuild them.
+      const later = history.slice(at + 1).map((entry) => list.find((sent) => sent.entry === entry) || null);
+      const sameLayer = (sent) => sent && sent.layerId === refused.layerId;
+      if (later.some((sent) => !sameLayer(sent)) || (later.length && activeLayerIdRef.current !== refused.layerId)) {
+        stayedHere();
+        return;
+      }
+      history.length = at; // the refused step and the ones above it
+      // One step fewer now: the newest step a push pushed off the bottom fits back.
+      const dropped = [refused, ...later].map((sent) => sent.pushed?.dropped).filter(Boolean).pop();
+      if (dropped) history.unshift(dropped);
+      applySnapshot(refused.entry); // also re-applies friends' ops since (see replaySharedOpsSince)
+      if (!later.length) {
+        redoRef.current = refused.pushed?.redo || [];
+      } else {
+        const layer = layersRef.current.find((item) => item.id === refused.layerId);
+        for (const sent of later) {
+          historyRef.current.push(Object.assign(snapshotActiveLayer(layersRef.current, activeLayerIdRef.current), { sharedMark: sharedOpLogRef.current.mark() }));
+          sent.entry = historyRef.current[historyRef.current.length - 1];
+          sent.pushed = null;
+          const box = layer ? applyFillOp(layer.canvas, sent.op) : false;
+          if (box) markMixDirty(layer, box);
+        }
+        bumpFrameStamp(framesRef.current[activeFrameIndexRef.current]?.id);
+        invalidateCompositeCache();
+        renderDisplay();
+      }
+      updateHistoryCounts();
+      refreshActiveThumbnail();
+      showToast((full
+        ? "🪣 This picture is full of fills, so that one didn't stick. Use the brush, or clear the page to fill again."
+        : "🪣 This picture already has lots of big fills, so that one didn't stick. Small fills still work, or use the brush.") + hiddenNote);
+    },
+    [applySnapshot, bumpFrameStamp, invalidateCompositeCache, markMixDirty, refreshActiveThumbnail, renderDisplay, showToast, updateHistoryCounts],
+  );
+
+  // Friends' fills, gathered while they arrive back to back (pendingFillRef).
+  // A fill marked `chain` on the same frame and layer with the same box and
+  // pixel count as the one waiting covers exactly its pixels (the room checked
+  // the claim), and a fill SETS every pixel it covers, so the run floods once:
+  // the first fill, in the last one's colour and opacity (forced, as in
+  // fillReplayPlan, whose replays give the same pixels as the whole run).
+  const flushRemoteFills = useCallback(() => {
+    const pending = pendingFillRef.current;
+    if (!pending) return;
+    pendingFillRef.current = null;
+    window.clearTimeout(pending.timer);
+    pending.msgs.forEach((msg, index) => {
+      handleMpMessageRef.current?.({
+        ...msg,
+        fillFlush: true,
+        fillApply: index === 0 && pending.msgs.length > 1 ? pending.apply : undefined,
+        fillSkip: index > 0,
+      });
+    });
+  }, []);
+  flushRemoteFillsRef.current = flushRemoteFills;
+
+  const queueRemoteFill = useCallback((data) => {
+    const op = data.op;
+    const pending = pendingFillRef.current;
+    const last = pending?.last;
+    const firstFrameId = framesRef.current[0]?.id;
+    if (
+      last
+      && op.chain === 1
+      && (op.frameId || firstFrameId) === (last.frameId || firstFrameId)
+      && (op.layerId || null) === (last.layerId || null)
+      && Array.isArray(op.box) && Array.isArray(last.box)
+      && op.n === last.n
+      && op.box.every((value, index) => value === last.box[index])
+    ) {
+      pending.msgs.push(data);
+      pending.last = op;
+      pending.apply = { ...pending.msgs[0].op, color: op.color, opacity: op.opacity, force: true };
+      return;
+    }
+    if (pending) flushRemoteFills();
+    pendingFillRef.current = { msgs: [data], last: op, apply: op, timer: window.setTimeout(flushRemoteFills, 0) };
+  }, [flushRemoteFills]);
+
   const handleMpMessage = useCallback(
     (data) => {
       const film = filmPlaybackRef.current;
@@ -8763,6 +9241,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         // Histories explicitly fetched by the walker are the only exception.
         stopPlayback();
       }
+      // A friend's fill waits a moment (pendingFillRef); anything else that
+      // arrives puts it on the canvas first, so it keeps its place in the room's order.
+      const freshFill = data.type === "op" && data.op?.kind === "fill" && !data.fillFlush;
+      if (pendingFillRef.current && !freshFill) flushRemoteFillsRef.current?.();
       // While a catch-up history frame is still applying in slices, defer the
       // canvas-mutating types so they land after it (stream order). They drain
       // when the replay settles, see replayHistoryChunked's completion.
@@ -8777,7 +9259,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // We're IN. A sign-in gate raised by an earlier (guest) attempt is
           // stale now, it used to stay up over a room we'd already joined.
           setSigninGate(null);
-          // A fresh connection supersedes work from the previous socket.
+          // A fresh connection supersedes work from the previous socket
+          // (including an unanswered name change: its reply died with it).
+          pendingRenameRef.current = null;
           historyReplayEpochRef.current += 1;
           historyReplayActiveRef.current = false;
           deferredMpMessagesRef.current = [];
@@ -9480,6 +9964,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
         }
         case "op": {
+          if (freshFill) {
+            queueRemoteFill(data);
+            break;
+          }
           if (roomOrchestra && data.op?.kind === "draw" && data.op.points?.length) {
             const point = data.op.points[data.op.points.length - 1];
             orchestraRef.current?.playStroke({
@@ -9495,7 +9983,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // …and the undo log, so our own undo can put this friend's stroke
           // back after it restores our layer (see replaySharedOpsSince).
           sharedOpLogRef.current.note(data.op);
-          applyRemoteOp(data.op);
+          // A recolour run arrives as one flush: the first fill floods in the
+          // run's last colour (fillApply), the rest only get noted (fillSkip).
+          if (!data.fillSkip) applyRemoteOp(data.fillApply || data.op);
           if (typeof data.op?.opId === "number" && data.op.opId > lastOpIdRef.current) {
             lastOpIdRef.current = data.op.opId;
           }
@@ -9873,6 +10363,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "frame_full":
           setStatus("🎞️ This frame is full, start the next one!");
           break;
+        case "fill_denied":
+          takeBackRefusedFill(data);
+          break;
         case "frame_denied":
           setStatus(data.reason || "Can't add more frames here");
           break;
@@ -10124,7 +10617,36 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           if (data.room && data.name && data.key) {
             recordRecentRoom(data.room, null, Date.now(), { name: data.name, key: data.key });
           }
+          // The server only sends this for an accepted name.
+          if (pendingRenameRef.current && typeof data.name === "string") {
+            if (data.name === pendingRenameRef.current.proposed) pendingRenameRef.current = null;
+            else pendingRenameRef.current.previous = { ...(pendingRenameRef.current.previous || {}), name: data.name };
+          }
           break;
+        case "rename_rejected": {
+          // The server refused the new name (unkind, sounds like a grown-up, a
+          // paint bot's, or already used here) and kept the old one, which the
+          // hook has put back on our badge. Say why, and stop saving the refused
+          // name so it is not re-sent on every join.
+          const pending = pendingRenameRef.current;
+          pendingRenameRef.current = null;
+          if (pending && profileRef.current?.name === pending.proposed) {
+            const color = profileRef.current.color;
+            profileRef.current = pending.previous?.name ? { ...pending.previous, color: color || pending.previous.color } : null;
+            try {
+              if (profileRef.current) window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profileRef.current));
+              else window.localStorage.removeItem(PROFILE_STORAGE_KEY);
+            } catch {
+              // Non-fatal: the in-memory profile is already restored.
+            }
+          }
+          const reason = typeof data.reason === "string" ? data.reason.trim().slice(0, 120) : "";
+          const kept = typeof data.name === "string" && data.name ? data.name : "your old name";
+          setNameDraft(typeof data.name === "string" ? data.name : "");
+          showToast(reason ? `🏷️ Name not changed: ${reason}. You're still ${kept}.` : `🏷️ Name not changed. You're still ${kept}.`, 5200);
+          setStatus("Name not changed");
+          break;
+        }
         case "mod_alert":
           // Host-only, the server only sends these to a room's hosts.
           setModAlerts((list) => [{ ...data, id: `ma_${Date.now()}_${list.length}`, ts: Date.now() }, ...list].slice(0, 50));
@@ -10229,7 +10751,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
       }
     },
-    [abortActiveStroke, activateFrame, announcePresence, applyInkOnlyTools, applyRemoteOp, applySoundtrack, commitAllRemoteStrokes, commitLayersToFrame, dropRemoteStrokes, ensureMixMap, isActiveFrame, loadSheetImage, publishCrewPresence, reconcileFrameLayers, reconcileFrames, refreshActiveThumbnail, renderDisplay, replayHistoryChunked, resetReplay, roomId, roomOrchestra, scheduleRemoteRender, scheduleStrokeFrame, showBeacon, showClearBanner, showToast, stopPlayback, switchScene, syncFrameState, syncLayerState, touchFrame],
+    [abortActiveStroke, activateFrame, announcePresence, applyInkOnlyTools, applyRemoteOp, applySoundtrack, commitAllRemoteStrokes, commitLayersToFrame, dropRemoteStrokes, ensureMixMap, isActiveFrame, loadSheetImage, publishCrewPresence, reconcileFrameLayers, reconcileFrames, refreshActiveThumbnail, renderDisplay, replayHistoryChunked, resetReplay, roomId, roomOrchestra, scheduleRemoteRender, scheduleStrokeFrame, showBeacon, showClearBanner, showToast, stopPlayback, switchScene, syncFrameState, syncLayerState, takeBackRefusedFill, queueRemoteFill, touchFrame],
   );
 
   // Deferred messages drain by re-entering handleMpMessage, so it needs a
@@ -10729,6 +11251,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     (name, color) => {
       const clean = (name || "").trim().slice(0, 20) || mp.self?.name || "Artist";
       const nextColor = color || mp.self?.color;
+      // Remember the profile from before this change (or before an earlier change
+      // the server has not answered yet) so a refusal can put it back.
+      pendingRenameRef.current = {
+        previous: pendingRenameRef.current ? pendingRenameRef.current.previous : profileRef.current,
+        proposed: clean,
+      };
       mp.sendRename(clean, nextColor);
       profileRef.current = { name: clean, color: nextColor };
       try {

@@ -50,7 +50,10 @@
 //    same seed, how the apps actually stream a stroke) are preserved;
 //  - text ops (system font) and non-inline rasters are excluded: the first
 //    ineligible op ends the prefix for good, matching "retain source history,
-//    fall back to full replay".
+//    fall back to full replay". A fill op is eligible when the renderer can
+//    read it (src/utils/fill.js normalizeFillOp, the check every client makes
+//    before it fills); it reads and writes the whole layer, so it counts
+//    FILL_REPLAY_POINT_WEIGHT points against the job's point budget.
 //
 // Review hardening (phase-3 independent review, folded into phase 4):
 //  - the prefix scan is SLICED (yields on a time budget) and runs off the op
@@ -75,6 +78,7 @@ import {
   checkpointLayersKey,
 } from '../src/utils/checkpointFormat.js';
 import { isInlineRaster } from '../src/utils/safeImage.js';
+import { FILL_REPLAY_POINT_WEIGHT, normalizeFillOp } from '../src/utils/fill.js';
 
 const SHA_RE = /^[a-f0-9]{64}$/;
 const B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -251,6 +255,12 @@ export function createCheckpointService(deps) {
       }
       case 'shape':
         return true;
+      case 'fill':
+        // One flood fill on the op's own layer, in op order, the same call
+        // every client makes (opReplay.applyOp). Unreadable: skipped by every
+        // client, so a cut past it would be safe too, but nothing stored is
+        // unreadable (the op handler keeps only canonical fills).
+        return normalizeFillOp(op) !== null;
       case 'image':
         return isInlineRaster(op.dataUrl);
       default:
@@ -283,12 +293,14 @@ export function createCheckpointService(deps) {
     for (let i = 0; i < ops.length && i < jobMaxOps; i += 1) {
       const op = ops[i];
       if (!opEligibility(op, open, openIds)) { brokeIneligible = true; break; }
-      if (op.kind === 'draw') {
-        points += Array.isArray(op.points) ? op.points.length : 0;
+      if (op.kind === 'draw' || op.kind === 'fill') {
+        points += op.kind === 'fill' ? FILL_REPLAY_POINT_WEIGHT : (Array.isArray(op.points) ? op.points.length : 0);
         // Over the point budget: the prefix ends here. If no closed boundary
         // exists yet this verdict is content-stable (ops never shrink), so it
         // classifies as ineligible for retry purposes.
         if (points > jobMaxPoints) { brokeIneligible = true; break; }
+      }
+      if (op.kind === 'draw') {
         if (op.end) {
           const authorKey = `${op.userId || ''}:${op.strokeId}`;
           open.delete(authorKey);

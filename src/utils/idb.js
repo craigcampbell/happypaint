@@ -185,3 +185,17 @@ export function idbDeleteKV(key) {
     KV_STORE_NAME,
   );
 }
+
+// Delete every "kv" key that starts with `prefix` (string keys only), e.g. all
+// per-room timelapse series on account deletion. One ranged delete, so keys
+// whose names are not known up front (room codes) are still removed.
+export function idbDeleteKVPrefix(prefix) {
+  return runTransaction(
+    "readwrite",
+    (store, setResult, fail) => {
+      const request = store.delete(IDBKeyRange.bound(prefix, `${prefix}￿`));
+      request.onerror = () => fail(request.error || new Error("IndexedDB delete failed"));
+    },
+    KV_STORE_NAME,
+  );
+}
