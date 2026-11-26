@@ -509,3 +509,10 @@ test('plurals of the severe words are refused like the words, spaced out too; or
     assert.equal(gate(text).ok, true, text);
   }
 });
+
+test('chat focus round 2: an @name given in words, the @ set apart, is refused; other talk about an @ is not', () => {
+  for (const text of ['my @ is lilyxdraws', 'my at is lilyxdraws', 'my @ = lily22', 'ur @ is bobdraws', 'whats ur @?', 'what is your @']) {
+    refused(text, 'contact_details', { rule: 'swap' });
+  }
+  for (const text of ['my @ is broken', 'my @ key is stuck', 'your @ is cool', 'we are at my house', 'look at my art', 'see you at 4']) sent(text);
+});

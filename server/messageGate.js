@@ -349,6 +349,8 @@ const SWAP = [
   // "my roblox is bob", "snap: bob"; a game named before a common word is not an account ("my roblox is not loading").
   g(`\\b(?:my|ur|your)\\s+(?:${APP}|${SHORT_APP}|ig)\\s+(?:is|=)|\\b(?:my|ur|your)\\s+(?:${MAIL})\\s+(?:is|=)\\s*(?!${NOT_A_NAME})\\S|\\b(?:${APP}|${SHORT_APP}|ig|${MAIL})\\s*[:=]\\s*\\S`),
   GAME_IS_NAME,
+  // An @name given in words, the @ set apart (chat focus round 2): "my @ is lilyxdraws", "my at is lilyxdraws", "ur @?".
+  g(`\\b(?:my|ur|your)\\s+(?:@|at)\\s*(?:is|=|:)\\s*(?!${NOT_A_NAME})\\S|\\b(?:whats|what is|wats|wat is|send me|give me|tell me|gimme)\\s+(?:ur|your)\\s+@(?![\\p{L}\\p{N}_])`),
   // The ghost emoji is Snapchat's logo: "my 👻 is bobdraws22", "👻 bobdraws22".
   /\b(?:my|ur|your)\s+\u{1F47B}\s*(?:is|=|:)|\u{1F47B}\s*(?:is\s+|[:=]\s*)?[\p{L}\p{N}._]*[\p{N}_][\p{L}\p{N}._]*/gu,
   // A name word after an app or game: "whats ur roblox name", "roblox user bobdraws22", "youtube channel: bob draws".

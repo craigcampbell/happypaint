@@ -132,7 +132,8 @@ test('a mention-aware reading is gated, and the delivered texts keep the @', asy
 
 test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked atOnly; other contact details are not', () => {
   // Refused all the same (the room does not know these names), but the pipeline counts them toward nothing.
-  for (const text of ['@Pip can you draw a cat', '@zorblax look', 'hi @kittyqueen draw with me', '@Pip the bot hi', '@Crispy come look']) {
+  for (const text of ['@Pip can you draw a cat', '@zorblax look', 'hi @kittyqueen draw with me', '@Pip the bot hi', '@Crispy come look',
+    '@zorblax look at this', '@Fernando hi', '@lilyxdraws', '@Fernando lets play tag', '@zorblax look at my dragon']) {
     const { verdict } = gateChatLine({ text });
     assert.equal(verdict.error, 'contact_details', text);
     assert.equal(verdict.rule, 'at', text);
@@ -143,7 +144,11 @@ test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked 
   for (const text of ['@lilyxdraws add me', '@sam my snap is lily_draws22', 'email me bob@gmail.com', 'bob@gmail',
     '@bobdraws22', '@sam text me 555 123 4567', '@bob are you home alone', '@bob add me on insta', '@bob bit.ly/abc',
     '@lily_draws22 hi', '@sam22 your turn', '@bob.art hi', '@tiktokstar follow me', '@insta hi', '@lily dm me',
-    '@lily how old are you']) {
+    '@lily how old are you',
+    // Focus round 2 (N2): handle talk without "me" after the verb, and a hyphen in the @word.
+    '@lilyxdraws dms open', '@lilyxdraws dm', '@lilyxdraws follow', 'my tag is @lilyxdraws', '@lilyxdraws on the gram',
+    '@lilyxdraws ping me', '@lilyxdraws look it up', '@lilyxdraws chat me there', '@lilyxdraws is me', "@lilyxdraws that's me",
+    'my at is @lilyxdraws', '@lilyxdraws tag me', '@lily-draws hi']) {
     const { verdict } = gateChatLine({ text });
     assert.equal(verdict.ok, false, text);
     assert.equal(verdict.atOnly, undefined, text);

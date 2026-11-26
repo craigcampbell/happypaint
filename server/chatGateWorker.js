@@ -32,13 +32,16 @@ const GATE_FAILED = Object.freeze({ ok: false, error: 'gate_failed' });
 
 // An @ that starts a word ("@pip", "hi @pip!"), never the @ inside an email ("bob@gmail"), and the word it starts.
 const AT_WORD = /(^|[^\p{L}\p{N}_.+-])@(?=[\p{L}\p{N}_])/gu;
-const AT_NAME = /(?:^|[^\p{L}\p{N}_.+-])@([\p{L}\p{N}_.]+)/gu;
+const AT_NAME = /(?:^|[^\p{L}\p{N}_.+-])@([\p{L}\p{N}_.-]+)/gu;
 const AT_LEFT = /@(?=[\p{L}\p{N}_])/u;
-// An @word shaped like an account name: a digit, an underscore or an inner dot ("@lily_draws22", "@bob.art").
-const HANDLE_SHAPED = /[\p{N}_]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u;
+// An @word shaped like an account name: a digit, an underscore, or an inner dot or hyphen ("@lily_draws22",
+// "@bob.art", "@lily-draws").
+const HANDLE_SHAPED = /[\p{N}_]|[\p{L}\p{N}][.-][\p{L}\p{N}]/u;
 // Asking to be added, followed or messaged, or naming an app, a game account or an address book word: with any of
 // these in the line, its @word is read as a handle.
-const FIND_ME_WORDS = /\b(?:add|follow|dm|pm|msg|message|text|call|find|friend|sub|subscribe|hit|look|search)\s+(?:me|my|u|you|up|back|for|to)\b|\b(?:hmu|f4f|l4l|sub4sub|followback|follow4follow)\b|\b(?:discord|disc|dc|snap\s?chat|snap|sc|kik|insta(?:gram)?|ig|tik\s?tok|tt|whats\s?app|telegram|messenger|face\s?time|skype|twitter|twitch|facebook|fb|youtube|yt|wechat|viber|bereal|threads|reddit|roblox|fortnite|minecraft|xbox|psn|playstation|steam|epic|gmail|e-?mail|mail|number|phone|account|acc|channel|profile|handle|user\s?name|username|ign|gamer\s?tag|gt)\b/iu;
+// Focus round 2 (N2) adds handle talk without "me" after the verb: "dms open", "@lilyxdraws follow", "ping me", "my tag is",
+// "tag me", "on the gram", "look it up", "chat me there", "thats me", and "my @ is" / "my at is".
+const FIND_ME_WORDS = /\b(?:add|follow|dm|pm|msg|message|text|call|find|friend|sub|subscribe|hit|look|search)\s+(?:me|my|u|you|up|back|for|to)\b|\b(?:dms?|follow(?:s|ing|ed|ers?)?|ping|gram)\b|\b(?:my|ur|your)\s+tag\b|\btag\s+(?:me|is)\b|\blook\s+(?:it|me|that|this|them)\s+up\b|\bchat\s+(?:me|w(?:ith)?\s+me)\b|\b(?:is|its|it['’]s|thats|that['’]s)\s+me\b|\bmy\s+(?:at\b|@(?![\p{L}\p{N}_]))|\b(?:hmu|f4f|l4l|sub4sub|followback|follow4follow)\b|\b(?:discord|disc|dc|snap\s?chat|snap|sc|kik|insta(?:gram)?|ig|tik\s?tok|tt|whats\s?app|telegram|messenger|face\s?time|skype|twitter|twitch|facebook|fb|youtube|yt|wechat|viber|bereal|threads|reddit|roblox|fortnite|minecraft|xbox|psn|playstation|steam|epic|gmail|e-?mail|mail|number|phone|account|acc|channel|profile|handle|user\s?name|username|ign|gamer\s?tag|gt)\b/iu;
 // A refusal by the gate's `at` rule alone (focus round 1, owner): an @word that names nobody the room knows, with
 // nothing else contact-like in the line. Every @ before a word starts that word, no @word is shaped like an account
 // name, the line asks nobody to add, follow or message anyone and names no app, and the line read without those @
