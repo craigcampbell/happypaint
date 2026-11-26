@@ -1029,7 +1029,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   //   hoverClient      that pointer in client px (remapped each paint)
   //   past / future    the path's own edit history (snapshots)
   //   reEdit           a reopened line being edited (local drawings)
-  //   restored         Undo brought a thrown-away path back
   //   curved           a handle was pulled this pen session (tips)
   //   inking           Done is feeding the stroke in slices
   //   chipAt           where the Done / Cancel chip was last placed
@@ -1044,7 +1043,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     past: [],
     future: [],
     reEdit: null,
-    restored: false,
     curved: false,
     inking: null,
     chipAt: null,
@@ -5603,21 +5601,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     pen.past = [];
     pen.future = [];
     pen.reEdit = null;
-    pen.restored = false;
     pen.chipAt = null;
     penTouched();
   };
 
   // Throw the path away (Cancel, Esc, P, another tool). A path of 2+ points
-  // leaves a note so Undo can bring it back, unless Undo had already brought
-  // it back once. A reopened line closes with the line left off (its undo
-  // stands; Redo brings the line back), with no note.
+  // leaves a note so Undo can bring it back, every time, also when Undo had
+  // brought it back before (the toast promises it). Only Undo stepping back
+  // past a path's first change drops it with no note (penAwareUndo). A
+  // reopened line closes with the line left off (its undo stands; Redo
+  // brings the line back), with no note.
   const cancelPenPath = () => {
     const pen = penRef.current;
     if (pen.inking) {
       return; // already on its way to the layer
     }
-    if (!pen.reEdit && !pen.restored && pen.nodes.length >= 2) {
+    if (!pen.reEdit && pen.nodes.length >= 2) {
       penMemoRef.current = { kind: "cancelled", path: penPathCopy(pen), taper: penTaperRef.current, ...penHistoryMark() };
       showToast("Path thrown away. Undo brings it back.");
     }
@@ -5646,7 +5645,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   // Open `path` again as the path being edited (nothing chosen, a fresh edit
   // history), with the taper it was made with.
-  const penOpen = (path, taper, { restored = false, reEdit = null } = {}) => {
+  const penOpen = (path, taper, { reEdit = null } = {}) => {
     const pen = penRef.current;
     pen.nodes = path.nodes.map((node) => ({ ...node }));
     pen.closed = path.closed;
@@ -5656,7 +5655,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     pen.hover = { type: "none" };
     pen.past = [];
     pen.future = [];
-    pen.restored = restored;
     pen.reEdit = reEdit;
     pen.chipAt = null;
     penTaperRef.current = taper;
@@ -6128,7 +6126,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         if (!penModeRef.current) {
           penModeOn();
         }
-        penOpen(memo.path, memo.taper, { restored: true });
+        penOpen(memo.path, memo.taper);
         penTouched();
         return;
       }

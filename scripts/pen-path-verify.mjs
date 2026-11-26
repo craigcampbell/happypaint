@@ -1185,8 +1185,11 @@ async function undoItems(server) {
       hInk.inked > hBefore.inked && hUndo.hash === hBefore.hash && st.nodes.length === 0 && !(await T(page, () => window.__T.toasts())).includes('Path back. Change it, then press Done.'),
       `inked ${hBefore.inked} -> ${hInk.inked} -> ${hUndo.inked}, ${st.nodes.length} points`);
     // A path thrown away by P, or by choosing another tool, comes back on
-    // Undo with pen mode (and the brush) back on, as the toast promised. A
-    // path Undo brought back is thrown away again with no note (spec 2.8).
+    // Undo with pen mode (and the brush) back on, as the toast promised.
+    // Thrown away again, also after more points, it leaves the note and the
+    // toast again (fix round 1, D2: it used to vanish without a word, and the
+    // next Undo took an older stroke off). Only Undo stepping back past the
+    // brought-back path's first change drops it with no note (spec 2.8).
     const penOnNow = () => T(page, () => ({ n: window.__T.state().nodes.length, pen: document.querySelector('.overlay-canvas').classList.contains('is-pen'), toasts: window.__T.toasts().length, toast: window.__T.toasts().at(-1) }));
     await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
     await key(page, 'p');
@@ -1194,14 +1197,27 @@ async function undoItems(server) {
     await key(page, 'Control+z');
     const backP = await penOnNow();
     await toastGone(page);
+    await threePoints(page, [at(0.7, 0.5), at(0.6, 0.6)], false); // two more points: 5 in all
+    const grown = await penOnNow();
     await page.locator('.tool-section .brush-chip', { hasText: 'Line' }).first().click(); await blur(page); await sleep(300);
     const again = await penOnNow();
-    await key(page, 'Control+z'); // no note: nothing comes back (and the canvas history is empty here)
-    const stillGone = await penOnNow();
-    check(11, 'P throws the path away with the toast; Undo brings it back with pen mode on; thrown away again (the Line tool) it leaves no note and no toast',
+    await key(page, 'Control+z');
+    const backAgain = await penOnNow();
+    check(11, 'P throws the path away with the toast; Undo brings it back with pen mode on; with 2 more points, the Line tool throws it away with the toast again and Undo brings all 5 back',
       offP.n === 0 && !offP.pen && offP.toast === 'Path thrown away. Undo brings it back.' && backP.n === 3 && backP.pen
-        && again.n === 0 && !again.pen && again.toasts === backP.toasts && stillGone.n === 0 && !stillGone.pen,
-      `P ${JSON.stringify(offP)} -> ${JSON.stringify(backP)} -> Line ${JSON.stringify(again)} -> Undo ${JSON.stringify(stillGone)}`);
+        && grown.n === 5 && again.n === 0 && !again.pen && again.toasts === grown.toasts + 1 && again.toast === 'Path thrown away. Undo brings it back.'
+        && backAgain.n === 5 && backAgain.pen,
+      `P ${JSON.stringify(offP)} -> ${JSON.stringify(backP)} -> +2 ${JSON.stringify(grown)} -> Line ${JSON.stringify(again)} -> Undo ${JSON.stringify(backAgain)}`);
+    await toastGone(page);
+    const hBeforeSteps = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+z'); // a brought-back path has no edits of its own: it goes, with no note
+    const gone = await penOnNow();
+    await key(page, 'Control+z'); // nothing comes back (and the canvas history is empty here)
+    const stillGone = await penOnNow();
+    const hAfterSteps = await T(page, () => window.__T.layerHash());
+    check(11, 'Undo past a brought-back path\'s first change drops it with no toast and no note; the next Undo brings nothing back',
+      gone.n === 0 && gone.toasts === backAgain.toasts && stillGone.n === 0 && stillGone.toasts === gone.toasts && hAfterSteps.hash === hBeforeSteps.hash,
+      `${JSON.stringify(gone)} -> ${JSON.stringify(stillGone)}`);
     await penOn(page);
     await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
     await page.locator('.tool-section .brush-chip', { hasText: 'Line' }).first().click(); await blur(page); await sleep(300);
