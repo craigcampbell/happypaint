@@ -245,7 +245,7 @@ export default function AdminEvents({ onNavigate }) {
   const update = (patch) => setEdits((current) => ({ ...current, [selectedId]: { ...draft, ...patch } }));
   const select = (id) => {
     setSelectedId(id); setMessage(""); setError("");
-    requestAnimationFrame(() => document.getElementById("admin-events-panel")?.scrollIntoView({ block: "start", behavior: "smooth" }));
+    requestAnimationFrame(() => document.getElementById("admin-events-panel")?.scrollIntoView({ block: "start", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
   };
   const dropEdit = (id) => {
     setEdits((current) => { const next = { ...current }; delete next[id]; return next; });

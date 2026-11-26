@@ -326,9 +326,9 @@ export default function EventsPage({ onNavigate }) {
             ? <MonthGrid occurrences={occurrences} plans={plans} month={month} months={months} today={today} onMonth={(m) => show("month", m)} onNavigate={onNavigate} />
             : <ListView occurrences={occurrences} plans={plans} firstDay={`${thisMonth}-01`} onNavigate={onNavigate} />}
         </section>
-        {planningOn ? <PlanYourOwn session={session} items={plans} status={mineStatus} onPlan={() => setPlanning(true)} /> : null}
       </> : null}
       <section aria-labelledby="events-anytime-title"><h2 id="events-anytime-title">Anytime invitations</h2><EventInvitations onNavigate={onNavigate} /></section>
+      {status === "ready" && planningOn ? <PlanYourOwn session={session} items={plans} status={mineStatus} onPlan={() => setPlanning(true)} /> : null}
       <p className="events-subscribe">Put Drawesome’s drawing days in your calendar: <a href={`webcal://${feedHost}/api/calendar/feed.ics`}>Subscribe</a> · <a href="/api/calendar/feed.ics" download="drawesome-drawing-days.ics">Download</a></p>
     </main>
     {planning && token ? <PlanEventSheet token={token} onClose={() => { setPlanning(false); setMineAttempt((n) => n + 1); }} /> : null}

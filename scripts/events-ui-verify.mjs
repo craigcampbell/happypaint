@@ -526,6 +526,9 @@ async function planningChecks() {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: PBASE });
     await page.goto(`${PBASE}/events`);
     await page.getByRole('heading', { name: 'Plan your own' }).waitFor();
+    const headingY = async (name) => (await page.getByRole('heading', { name, exact: true }).boundingBox())?.y ?? -1;
+    const [anytimeY, planOwnY] = [await headingY('Anytime invitations'), await headingY('Plan your own')];
+    check('10: "Plan your own" comes after "Anytime invitations" (spec 5.7.1)', anytimeY >= 0 && planOwnY > anytimeY, `${anytimeY} / ${planOwnY}`);
     await page.getByRole('button', { name: 'Plan an event →' }).click();
     const sheet = page.getByRole('dialog', { name: 'Plan an event' });
     await sheet.waitFor();
