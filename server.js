@@ -48,6 +48,7 @@ import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
 import { maskFriendCodes } from './server/messageGate.js';
+import { createEventCalendar, clockFromFile } from './server/eventCalendar.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
@@ -396,6 +397,18 @@ let featuredRooms = null;
 // needs exists, so every call site uses `roomBots?.`: rooms are already being
 // made while this file is still loading.
 let roomBots = null;
+// The events calendar (server/eventCalendar.js): Drawesome's public drawing days, the
+// owner's schedule in DATA_DIR/.event-calendar.json, and the /api/calendar routes. Its
+// clock can be moved only in tests (NODE_ENV=test with EVENTS_CLOCK_FILE). The callbacks
+// run only after boot, once the featured-room tables and SITE_ORIGIN further down exist.
+const eventsNow = process.env.NODE_ENV === 'test' && process.env.EVENTS_CLOCK_FILE ? clockFromFile(process.env.EVENTS_CLOCK_FILE) : Date.now;
+const eventCalendar = createEventCalendar({
+  dataDir: DATA_DIR,
+  now: eventsNow,
+  roomTitle: (code) => FEATURED_ROOMS[FEATURED_INDEX.get(code)]?.title || null,
+  roomAvailable: (code) => FEATURED_CODES.has(code),
+  siteOrigin: () => SITE_ORIGIN,
+});
 
 // ---- Health instrumentation -----------------------------------------------
 // Event-loop delay (how late the loop is firing, the best "is the server
@@ -7587,6 +7600,9 @@ async function resolveArtOwner(req) {
   return key;
 }
 
+// Public calendar and admin schedule routes; their own small JSON parser, above the 16 MB one.
+// Planning is not built yet, so the calendar reports it as off.
+eventCalendar.registerRoutes(app, { adminGuard, rateOk, clientIp, planning: () => false });
 const curator = createCurator({ dataDir: DATA_DIR });
 curator.registerRoutes(app, adminGuard);
 featuredRooms = createFeaturedRooms({ dataDir: DATA_DIR, getRoomEligibility: featuredSource });
