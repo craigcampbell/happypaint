@@ -41,6 +41,8 @@ const PlanetPage = lazy(() => import("./components/PlanetPage"));
 const ArtistGalleryRoute = lazy(() => import("./components/ArtistGalleryRoute"));
 const DiscoveryPage = lazy(() => import("./components/DiscoveryPage"));
 const CommunityEventPage = lazy(() => import("./components/CommunityEventPage"));
+const EventsPage = lazy(() => import("./components/EventsPage"));
+const CalendarEventPage = lazy(() => import("./components/CalendarEventPage"));
 const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
 
 class RouteErrorBoundary extends Component {
@@ -191,9 +193,13 @@ export default function Router() {
   } else if (path.startsWith("/gallery")) {
     page = <DiscoveryPage onNavigate={navigate} />;
   } else if (path === "/events") {
-    page = <DiscoveryPage onNavigate={navigate} initialTab="events" />;
+    page = <EventsPage onNavigate={navigate} />;
   } else if (path.startsWith("/events/")) {
-    page = <CommunityEventPage onNavigate={navigate} eventId={path.split("/")[2] || ""} />;
+    // Community invitations keep their own pages; every other id is a calendar event.
+    const eventId = path.split("/")[2] || "";
+    page = getCommunityEvent(eventId)
+      ? <CommunityEventPage onNavigate={navigate} eventId={eventId} />
+      : <CalendarEventPage onNavigate={navigate} eventId={eventId} />;
   } else if (path.startsWith("/wall")) {
     page = <WallPage onNavigate={navigate} initialPostId={(path.split("/")[2] || "").slice(0, 64)} />;
   } else if (path.startsWith("/sketchbook/invite/")) {

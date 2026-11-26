@@ -4,12 +4,11 @@
 // services, and the calendar clock moved through EVENTS_CLOCK_FILE (NODE_ENV=test).
 //   npm run build && node scripts/events-ui-verify.mjs
 //
-// Items covered so far (the spec's numbering): 3, 4 and 6, and the /wall half of 5;
-// also the Event Jam card on /rooms (spec step 4's check).
-// Not yet (the pages arrive with spec step 7 onwards): the event page's "sharing opens"
-// line in 3, the sharing receipt on the event page in 4, the event gallery in 5, and
-// items 1, 2 and 7 to 16. Phone widths (375, 390) run items 3 and 4; item 6 uses the
-// desktop studio menu, where the Wall button lives.
+// Items covered (the spec's numbering): 1 to 8; also the Event Jam card on /rooms (spec
+// step 4's check). Not yet (planning arrives with spec steps 10 and 11): items 10 to 16.
+// Phone widths (375, 390) run items 1 to 5, 7 and 8; item 6 uses the desktop studio
+// menu, where the Wall button lives. The calendar pages use the viewer's own date, so
+// their browser contexts get a fixed clock that matches the server's EVENTS_CLOCK_FILE.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +21,8 @@ import { chromium } from 'playwright';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VALENTINES = "Valentine's Day";
 const VALENTINES_PROMPT = 'Draw a kindness card for someone.';
+const ADMIN_KEY = 'events-ui-admin-key-0123456789';
+const FAN_DISCLAIMER_START = "An independent fan week. Drawesome isn't connected to or endorsed by";
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
 let passed = 0;
 const check = (name, condition, detail = '') => {
@@ -51,7 +52,7 @@ const child = spawn(process.execPath, ['server.js'], {
   env: {
     ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, NODE_ENV: 'test', AUTO_CLOSE: 'off',
     PB_URL: '', POCKETBASE_URL: '', AI_COLORING_ENABLED: '', OPENROUTER_API_KEY: '', STRIPE_SECRET_KEY: '', STRIPE_CHECKOUT_ENABLED: '',
-    EVENTS_CLOCK_FILE: clockFile, EVENTS_TICK_MS: '500',
+    EVENTS_CLOCK_FILE: clockFile, EVENTS_TICK_MS: '500', ADMIN_KEY,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -77,6 +78,19 @@ async function drawStroke(page) {
   await page.mouse.up();
   await delay(600);
 }
+// A context for the calendar pages: the browser's own date is the server's calendar date.
+async function calendarContext(viewport, time) {
+  const context = await browser.newContext({ viewport, serviceWorkers: 'block', timezoneId: 'UTC', isMobile: viewport.width < 500, hasTouch: viewport.width < 500 });
+  await context.clock.setFixedTime(new Date(time));
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  return { context, page, errors };
+}
+const adminApi = async (path, options = {}) => {
+  const res = await fetch(`${BASE}${path}`, { ...options, headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY } });
+  return { status: res.status, body: await res.json().catch(() => null) };
+};
 const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
 try {
@@ -121,6 +135,12 @@ try {
     check(`${tag} 4: the browser goes to the event page with the receipt id`, response.ok() && /^wp_[a-z0-9]+$/.test(postId));
     const stored = await (await fetch(`${BASE}/api/wall/${postId}`)).json();
     check(`${tag} 4: the server stamped it`, (stored.post || stored).calendarEvent?.href === '/events/valentines-day');
+    await page.getByRole('heading', { name: 'Your sharing receipt' }).waitFor({ timeout: 8000 });
+    check(`${tag} 4: the event page shows the sharing receipt`, await page.getByRole('link', { name: 'View shared drawing →' }).getAttribute('href') === `/wall/${postId}`);
+    // Item 5 (the gallery half): the post is in "Drawings shared for Valentine's Day".
+    await page.locator(`.discovery-art-card img[src="/api/wall/${postId}/frame/0"]`).waitFor({ timeout: 8000 });
+    check(`${tag} 5: the event gallery shows the post`, await page.getByRole('heading', { name: `Drawings shared for ${VALENTINES}` }).isVisible());
+    check(`${tag} 4: no horizontal scroll on the event page`, await noSideScroll(page));
 
     // Item 5 (the /wall half): the card links to the event.
     await page.goto(`${BASE}/wall`);
@@ -148,11 +168,79 @@ try {
     await page.waitForSelector('.wall-post-modal');
     check(`${tag} 3: sharing closed: no event checkbox in the dialog`, await page.getByLabel(`Add it to ${VALENTINES}`).count() === 0);
     await page.getByRole('button', { name: 'Close', exact: true }).last().click();
+    // The event page says when sharing opens (anywhere start - 7 days: February 6).
+    await page.goto(`${BASE}/events/valentines-day`);
+    await page.locator('.event-page-hero').waitFor();
+    const hero = await page.locator('.event-page-hero').innerText();
+    check(`${tag} 3: the event page says when sharing opens`, hero.includes(`You can share drawings to ${VALENTINES} from February 6.`), hero);
     // An unknown or draft id says so and offers a blank canvas.
     await page.goto(`${BASE}/draw?event=superhero-week`);
     await page.getByRole('heading', { name: "This event isn't on the calendar." }).waitFor();
     check(`${tag} 3: a draft event is not offered`, await page.getByRole('link', { name: 'Open a blank canvas' }).isVisible());
     check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+
+  // Item 8 setup: the owner publishes a film week (verified date) through the admin API.
+  {
+    const doc = await adminApi('/api/admin/event-calendar');
+    const put = await adminApi('/api/admin/event-calendar/series/ogre-week', { method: 'PUT', body: JSON.stringify({ revision: doc.body.revision, series: { published: true, verifySource: 'https://example.org/checked-release-date' } }) });
+    check('8: the admin API publishes a verified film week', put.status === 200, JSON.stringify(put.body));
+  }
+
+  for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }]) {
+    const tag = `${viewport.width}px`;
+    setClock('2027-02-14T18:00:00Z');
+    const { context, page, errors } = await calendarContext(viewport, '2027-02-14T18:00:00Z');
+    // Item 1: /events on Valentine's Day.
+    await page.goto(`${BASE}/events`);
+    const now = page.locator('.events-now');
+    await now.waitFor();
+    const nowText = await now.textContent(); // the poster title is uppercased by CSS
+    check(`${tag} 1: Happening now shows ${VALENTINES}`, /Happening now/.test(nowText) && nowText.includes(VALENTINES) && nowText.includes(VALENTINES_PROMPT), nowText);
+    check(`${tag} 1: three buttons`, await now.getByRole('link', { name: 'Draw my own →' }).getAttribute('href') === '/draw?event=valentines-day'
+      && await now.getByRole('link', { name: 'Join the room' }).getAttribute('href') === '/join/EVENTS'
+      && await now.getByRole('link', { name: 'See the drawings' }).getAttribute('href') === '/events/valentines-day');
+    check(`${tag} 1: the list view is the default`, await page.getByRole('link', { name: 'List', exact: true }).getAttribute('aria-current') === 'page');
+    const row = await page.locator('.events-row').first().boundingBox();
+    check(`${tag} 1: a list row is at least 44 px tall`, row && row.height >= 44, JSON.stringify(row));
+    check(`${tag} 1: the list starts in February 2027`, (await page.locator('.events-month-heading').first().innerText()).toUpperCase().includes('FEBRUARY 2027'));
+    check(`${tag} 1: no horizontal scroll`, await noSideScroll(page));
+    // Item 2: the month view.
+    await page.getByRole('link', { name: 'Month', exact: true }).click();
+    await page.locator('.events-grid caption').waitFor();
+    check(`${tag} 2: the URL says ?view=month`, new URL(page.url()).searchParams.get('view') === 'month');
+    check(`${tag} 2: the table has a caption`, (await page.locator('.events-grid caption').innerText()).toUpperCase() === 'FEBRUARY 2027');
+    const day14 = page.getByRole('button', { name: /^February 14: .*Valentine's Day/ });
+    check(`${tag} 2: day 14's name includes ${VALENTINES}`, await day14.count() === 1);
+    const cell = await day14.boundingBox();
+    check(`${tag} 2: day cells are at least 44 px`, cell && cell.width >= 44 && cell.height >= 44, JSON.stringify(cell));
+    await day14.click();
+    await page.locator('.events-day-list .events-row', { hasText: VALENTINES }).waitFor();
+    check(`${tag} 2: tapping the day lists its event`, await day14.getAttribute('aria-pressed') === 'true');
+    check(`${tag} 2: no horizontal scroll in the month view`, await noSideScroll(page));
+    check(`${tag} 2: the viewer's own month cannot go back`, await page.getByRole('button', { name: '‹ January' }).isDisabled());
+    await page.getByRole('button', { name: 'March ›' }).click();
+    await page.locator('.events-grid caption', { hasText: /march 2027/i }).waitFor();
+    check(`${tag} 2: "March ›" changes month`, new URL(page.url()).searchParams.get('m') === '2027-03');
+    check(`${tag} 2: from March, "‹ February" goes back`, await page.getByRole('button', { name: '‹ February' }).isEnabled()
+      && await page.getByRole('button', { name: 'April ›' }).isEnabled());
+    // Item 7: a draft is not on the calendar.
+    await page.goto(`${BASE}/events/superhero-week`);
+    await page.getByRole('heading', { name: "This event isn't on the calendar." }).waitFor();
+    check(`${tag} 7: a draft event page says it isn't on the calendar`, await page.getByRole('link', { name: 'Browse the events calendar →' }).isVisible());
+    // Item 8: a published film week shows the disclaimer and no outbound link.
+    await page.goto(`${BASE}/events/ogre-week`);
+    await page.locator('.event-page-hero').waitFor();
+    check(`${tag} 8: the film week shows the disclaimer box`, (await page.locator('.event-page-disclaimer').innerText()).startsWith(FAN_DISCLAIMER_START));
+    const heroLinks = await page.locator('.event-page-hero a').evaluateAll((links) => links.map((a) => a.getAttribute('href')));
+    check(`${tag} 8: the film week has no outbound link`, heroLinks.length > 0 && heroLinks.every((href) => href.startsWith('/')), heroLinks.join(' '));
+    check(`${tag} 8: no horizontal scroll on the film week`, await noSideScroll(page));
+    await page.goto(`${BASE}/events/oz-day`);
+    const book = page.getByRole('link', { name: 'Read the original book ↗' });
+    await book.waitFor();
+    check(`${tag} 8: the book day links to the original book`, (await book.getAttribute('href')).startsWith('https://www.gutenberg.org/') && await book.getAttribute('rel') === 'noopener noreferrer');
+    check(`${tag}: no page errors on the calendar pages`, errors.length === 0, errors.join(' | '));
     await context.close();
   }
 

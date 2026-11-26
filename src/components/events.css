@@ -1,0 +1,145 @@
+/* The events calendar: /events, /events/<calendar id> and /admin/events. Phone first;
+   tokens come from discovery.css (.site-page.discovery-page). Scoped under
+   .events-page, .event-page and .admin-events only. */
+
+.site-page.discovery-page .events-sr,
+.admin-events .events-sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+
+/* ---- Happening now: an ink-black poster block --------------------------------- */
+.site-page.events-page .events-now { margin: 28px 0 0; padding: 22px clamp(16px, 3vw, 36px); background: var(--discovery-ink); color: var(--discovery-paper); }
+.site-page.events-page .events-now-item + .events-now-item { margin-top: 22px; padding-top: 22px; border-top: 1px solid #f3efdf55; }
+.site-page.events-page .events-now-kicker { margin: 0; color: var(--discovery-yellow); font-family: var(--scribble-font); font-size: 1.25rem; line-height: 1.3; }
+.site-page.events-page .discovery-main .events-now h2 { margin: 4px 0 8px; padding: 0; border: 0; color: var(--discovery-paper); font-size: clamp(2.2rem, 7vw, 3.6rem); line-height: 1.02; text-transform: uppercase; }
+.site-page.events-page .events-now p:not(.events-now-kicker) { margin: 0 0 16px; max-width: 60ch; font-size: 1.08rem; }
+.site-page.events-page .events-now-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.site-page.events-page .discovery-main .events-now-actions .primary-action { border-color: var(--discovery-yellow); box-shadow: 4px 4px 0 var(--discovery-accent); }
+.site-page.events-page .discovery-main .events-now-actions .primary-action:hover { background: var(--discovery-paper); color: var(--discovery-ink); }
+.site-page.events-page .discovery-main .events-now-button {
+  display: inline-flex; align-items: center; min-height: 48px; padding: 10px 16px;
+  border: 2px solid var(--discovery-paper); color: var(--discovery-paper); font-weight: 800; text-decoration: none;
+}
+.site-page.events-page .discovery-main .events-now-button:hover { background: var(--discovery-paper); color: var(--discovery-ink); }
+.site-page.events-page .events-now :is(a, button):focus-visible { outline-color: var(--discovery-yellow); }
+
+/* ---- List / Month switch -------------------------------------------------------- */
+.site-page.events-page .events-calendar { margin-top: 40px; }
+.site-page.events-page .events-switch { display: inline-flex; margin: 0 0 8px; border: 2px solid var(--discovery-ink); }
+.site-page.events-page .discovery-main .events-switch a {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 92px; min-height: 44px; padding: 0 16px;
+  color: var(--discovery-ink); font-weight: 900; text-decoration: none;
+}
+.site-page.events-page .discovery-main .events-switch a[aria-current=page] { background: var(--discovery-ink); color: var(--discovery-paper); }
+
+/* ---- List ------------------------------------------------------------------------ */
+.site-page.events-page .discovery-main .events-month-heading {
+  margin: 28px 0 4px; padding: 0 0 4px; border: 0; border-bottom: 3px solid var(--discovery-ink);
+  font-size: clamp(1.9rem, 6vw, 2.6rem); line-height: 1; text-transform: uppercase;
+}
+.site-page.discovery-page .events-list { margin: 0; padding: 0; list-style: none; }
+.site-page.discovery-page .discovery-main .events-row {
+  display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 12px; align-items: start;
+  min-height: 60px; padding: 10px 0; border-bottom: 1px solid var(--discovery-border);
+  color: var(--discovery-ink); text-decoration: none;
+}
+.site-page.discovery-page .discovery-main .events-row:hover { background: #e9f35a66; }
+.site-page.discovery-page .events-date { font-family: var(--poster-font); font-size: 1.1rem; line-height: 1; text-align: center; text-transform: uppercase; padding-top: 2px; }
+.site-page.discovery-page .events-date b { display: block; font-size: 1.7rem; font-weight: 780; letter-spacing: -.02em; }
+.site-page.discovery-page .events-row-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.site-page.discovery-page .events-row-title { font-size: 1.12rem; font-weight: 800; line-height: 1.25; }
+.site-page.discovery-page .events-tag { color: var(--discovery-muted); font-size: .76rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.site-page.discovery-page .events-row-prompt { display: none; color: var(--discovery-muted); font-size: .95rem; }
+@media (min-width: 701px) {
+  .site-page.discovery-page .events-row-prompt { display: block; }
+}
+
+/* ---- Month grid ------------------------------------------------------------------ */
+.site-page.events-page .events-month-nav { display: flex; justify-content: space-between; gap: 12px; margin: 16px 0 10px; }
+.site-page.events-page .discovery-main .events-month-nav button { min-width: 0; font-weight: 800; }
+.site-page.events-page .events-grid { width: 100%; table-layout: fixed; border-collapse: collapse; border-top: 3px solid var(--discovery-ink); }
+.site-page.events-page .events-grid caption { padding: 0 0 6px; caption-side: top; text-align: left; font-family: var(--poster-font); font-size: clamp(1.9rem, 6vw, 2.6rem); font-weight: 780; line-height: 1; text-transform: uppercase; }
+.site-page.events-page .events-grid th { padding: 6px 0; border: 1px solid var(--discovery-border); font-size: .8rem; font-weight: 900; }
+.site-page.events-page .events-grid abbr { text-decoration: none; }
+.site-page.events-page .events-grid td { height: 52px; padding: 0; border: 1px solid var(--discovery-border); vertical-align: top; }
+.site-page.events-page .events-grid td.events-blank { background: transparent; }
+.site-page.events-page .discovery-main .events-grid td > button {
+  position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  width: 100%; min-width: 0; height: 100%; min-height: 52px; padding: 3px 4px; margin: 0;
+  border: 0; background: var(--discovery-surface); color: var(--discovery-ink); font-size: .82rem; line-height: 1.1; text-align: left; overflow: hidden;
+}
+.site-page.events-page .discovery-main .events-grid td > button:hover { background: #e9f35a99; }
+.site-page.events-page .discovery-main .events-grid td > button.is-today { outline: 3px solid var(--discovery-accent); outline-offset: -3px; }
+.site-page.events-page .discovery-main .events-grid td > button[aria-pressed=true] { background: var(--discovery-yellow); }
+.site-page.events-page .discovery-main .events-grid td > button:focus-visible { outline: 3px solid #23566c; outline-offset: -3px; }
+.site-page.events-page .events-day-number { font-weight: 700; }
+.site-page.events-page .events-day-emoji { max-width: 100%; font-size: .95rem; letter-spacing: -2px; white-space: nowrap; overflow: hidden; }
+.site-page.events-page .events-day-bar { display: block; width: 100%; height: 3px; margin-top: auto; background: var(--discovery-accent); }
+.site-page.events-page .events-day-list { min-height: 1px; margin-top: 14px; }
+.site-page.events-page .discovery-main .events-day-list h3 { margin: 0 0 6px; font-size: 1.4rem; }
+
+.site-page.events-page .events-subscribe { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--discovery-ink); }
+.site-page.events-page .events-subscribe a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 800; }
+
+/* ---- One event's page ------------------------------------------------------------ */
+.site-page.event-page .event-page-date { margin: -6px 0 12px; font-weight: 800; font-size: 1.05rem; }
+.site-page.event-page .discovery-main .event-page-hero h1,
+.admin-events .event-page-hero h1 { overflow-wrap: anywhere; }
+.site-page.discovery-page .event-page-disclaimer { margin: 18px 0 0; padding: 14px 16px; border: 2px solid var(--discovery-ink); background: var(--discovery-sky); font-size: .95rem; line-height: 1.5; }
+.site-page.discovery-page .event-page-inert { display: inline-flex; align-items: center; min-height: 44px; font-weight: 800; color: var(--discovery-link); text-decoration: underline; cursor: default; }
+.site-page.discovery-page .discovery-main .event-page-inert.primary-action { color: var(--discovery-ink); text-decoration: none; }
+.site-page.event-page .event-page-more { margin: 0; padding-left: 1.2em; font-size: 1.1rem; line-height: 1.7; }
+.site-page.event-page .event-page-missing { margin-top: 24px; }
+
+@media (max-width: 560px) {
+  .site-page.events-page .events-now { margin-inline: -16px; padding-inline: 16px; }
+  .site-page.events-page .discovery-main .events-now h2 { font-size: 2.4rem; }
+  .site-page.events-page .events-now-actions > a { flex: 1 1 auto; justify-content: center; }
+  .site-page.events-page .discovery-main .events-month-nav button { padding-inline: 10px; font-size: .92rem; }
+  .site-page.event-page .discovery-main .event-page-hero h1 { font-size: clamp(2.4rem, 12vw, 3.6rem); }
+}
+
+/* ---- /admin/events ---------------------------------------------------------------- */
+.admin-events { max-width: 1500px; margin: auto; padding: 24px; color: #181916; background: #f3efdf; min-height: 100vh; box-sizing: border-box; }
+.admin-events *, .admin-events *::before, .admin-events *::after { box-sizing: border-box; }
+.admin-events h1 { flex: 1; margin: 0; }
+.admin-events h2 { margin: 28px 0 10px; }
+.admin-events-toolbar, .admin-events-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.admin-events button { min-height: 44px; padding: 8px 14px; cursor: pointer; font: inherit; }
+.admin-events button:disabled { opacity: .5; cursor: not-allowed; }
+.admin-events :is(input:not([type=checkbox]), select, textarea) { width: 100%; max-width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; font: inherit; color: #181916; background: #fffdf5; border: 1px solid #777469; border-radius: 0; }
+.admin-events input[type=checkbox] { width: 22px; height: 22px; margin: 0 8px 0 0; vertical-align: middle; }
+.admin-events textarea { resize: vertical; }
+.admin-events label { display: block; margin: 10px 0; font-weight: 800; }
+.admin-events label small, .admin-events-hint { display: block; font-weight: 400; color: #55564d; }
+.admin-events .admin-events-check { display: flex; align-items: center; min-height: 44px; }
+.admin-events-error { border-left: 4px solid #9a2919; padding: 12px; background: #ffe1d4; }
+.admin-events-ok { border-left: 4px solid #2f6b3a; padding: 12px; background: #e3f1e0; }
+.admin-events :focus-visible { outline: 3px solid #235f85; outline-offset: 3px; }
+.admin-events-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
+@media (min-width: 1100px) {
+  .admin-events-layout.has-panel { grid-template-columns: minmax(0, 1fr) minmax(380px, 520px); }
+  .admin-events-panel { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+}
+.admin-events-scroll { max-width: 100%; overflow-x: auto; }
+.admin-events table { width: 100%; border-collapse: collapse; background: #fffdf5; }
+.admin-events :is(th, td) { padding: 6px 8px; border-bottom: 1px solid #b4b1a0; text-align: left; vertical-align: middle; }
+.admin-events th { font-size: .82rem; text-transform: uppercase; letter-spacing: .04em; }
+.admin-events tr.is-selected td { background: #e9f35a; }
+.admin-events-flag { display: inline-block; margin-left: 6px; padding: 1px 6px; color: #fff; background: #b3261e; font-size: .75rem; font-weight: 800; }
+.admin-events-status[data-status=Draft] { color: #8a4b00; font-weight: 800; }
+.admin-events-status[data-status=Hidden] { color: #55564d; font-style: italic; }
+.admin-events-panel { min-width: 0; padding: 16px; border: 2px solid #181916; background: #fffdf5; }
+.admin-events-panel h2 { margin-top: 0; }
+.admin-events-panel fieldset { margin: 12px 0; padding: 10px 12px; border: 1px solid #b4b1a0; min-width: 0; }
+.admin-events-panel legend { font-weight: 900; }
+.admin-events-row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0 12px; }
+.admin-events-fan { margin: 12px 0; padding: 12px; border: 2px solid #181916; background: #c3dce5; }
+.admin-events-fan ul { margin: 6px 0 0; padding-left: 1.2em; }
+.admin-events-field-error { display: block; margin-top: 4px; color: #9a2919; font-weight: 800; }
+.admin-events-preview { margin-top: 18px; }
+.admin-events-preview > .site-page { min-height: 0; display: block; }
+.admin-events-preview .discovery-main { width: 100%; padding: 12px 0; }
+.admin-events-add { max-width: 640px; padding: 12px 16px; border: 1px solid #b4b1a0; background: #fffdf5; }
+@media (max-width: 500px) { .admin-events { padding: 16px; } }
