@@ -391,8 +391,9 @@ test("big fills use part of a frame's fill budget; small fills keep working afte
   const smallRoom = (FILL_PAGES_PER_FRAME - FILL_BIG_PAGES_PER_FRAME) / fillPageWeight(petal);
   const full = fillFrameCost([...pages(FILL_BIG_PAGES_PER_FRAME, page), ...pages(Math.floor(smallRoom), petal)]);
   assert.deepEqual(fillBudgetVerdict(full, [petal]), { ok: false, reason: "fill_full" }, "when nothing fits, the reply says so");
-  // Small fills alone may use the whole budget.
-  assert.equal(fillBudgetVerdict(fillFrameCost([]), pages(FILL_PAGES_PER_FRAME * 200, { box: [0, 0, 100, 100] })).ok, true);
+  // Small fills alone may use the whole budget (800 boxes of 0.01 pages: under
+  // FILL_OPS_PER_FRAME fill ops, which fix round 4 added).
+  assert.equal(fillBudgetVerdict(fillFrameCost([]), pages(FILL_PAGES_PER_FRAME * 100, { box: [0, 0, 400, 250] })).ok, true);
   // Copies (a duplicated layer) are counted together.
   assert.equal(fillBudgetVerdict(fillFrameCost(pages(4, page)), pages(4, page)).ok, false);
 });

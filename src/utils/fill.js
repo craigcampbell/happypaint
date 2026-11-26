@@ -132,6 +132,13 @@ function normalizeFillBox(box, px, py) {
 export const FILL_PAGES_PER_FRAME = 8;
 export const FILL_BIG_PAGES_PER_FRAME = 6;
 export const SMALL_FILL_PAGES = 0.05; // a box of about 700 x 700 world px
+// And a frame holds at most this many fill ops, recolours and hidden fills
+// included, however small: each one is a flood on every join, and the room's
+// history cap looks among a layer's fills for the ones poured into each
+// stroke it trims (fix round 4, N1: ten thousand 1 px fills cost next to no
+// pages but made every trim slow). A child colouring in a busy picture with
+// a few tries per shape stays well under it.
+export const FILL_OPS_PER_FRAME = 1000;
 const PAGE_AREA = CANVAS_WIDTH * CANVAS_HEIGHT;
 const EPSILON = 1e-9;
 
@@ -153,12 +160,16 @@ export function fillFrameCost(fills) {
 }
 
 /**
- * Whether a frame whose fills cost `cost` ({ total, big }, fillFrameCost) can
- * take `more` fills too. When it cannot, `reason` says what still works:
- * "fill_cap" (big fills are used up; a small fill still fits) or "fill_full"
- * (not even a small fill fits until the page is cleared or fills go).
+ * Whether a frame whose fills cost `cost` ({ total, big }, fillFrameCost; with
+ * `fills`, the fill ops it holds) can take `more` fills too (`adding` fill ops
+ * in all: `more`, the fills that cost pages, plus any recolours). When it
+ * cannot, `reason` says what still works: "fill_cap" (big fills are used up;
+ * a small fill still fits) or "fill_full" (not even a small fill fits until
+ * the page is cleared or fills go: out of pages, or FILL_OPS_PER_FRAME fills).
  */
-export function fillBudgetVerdict(cost, more) {
+export function fillBudgetVerdict(cost, more, adding = more.length) {
+  if ((cost.fills || 0) + adding > FILL_OPS_PER_FRAME) return { ok: false, reason: "fill_full" };
+  if (!more.length) return { ok: true, reason: null }; // recolours only: they cost no pages
   const add = fillFrameCost(more);
   const total = cost.total + add.total;
   const big = cost.big + add.big;

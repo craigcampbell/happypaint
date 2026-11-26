@@ -82,7 +82,39 @@ export function scanFills(history, layers, layerKeyOf) {
  * Returns Map<fill opId, Set<opId of the gone op(s) it leans on>>.
  */
 export function fillDependents(opLists, gone, layerKeyOf) {
+  return walkDependents(opLists, gone, layerKeyOf).dependents;
+}
+
+/**
+ * fillDependents for lists followed by fills that are not listed (fix round
+ * 4, N1): the history cap's trim walks the ops it cut off and the rest of
+ * their strokes, and then asks `fillsInside(layerKey, boxes)` (the room's fill
+ * ledger, server/fillLedger.js) for the later fills on that layer whose box
+ * lies inside one of `boxes`, instead of walking every fill on the layer.
+ * Those fills come after every listed op, so the answer is fillDependents'
+ * for [...opLists, every such fill]. A fill the lists hold is judged there
+ * (where it stands in the walk), never again here.
+ */
+export function fillDependentsAfter(opLists, gone, layerKeyOf, fillsInside) {
+  const { dependents, roots, walkedFills } = walkDependents(opLists, gone, layerKeyOf);
+  for (const [layer, entries] of roots) {
+    for (const entry of entries) {
+      if (!entry.roots.size || !entry.boxes.length) continue;
+      for (const op of fillsInside(layer, entry.boxes)) {
+        if (!isObject(op) || op.kind !== 'fill' || walkedFills.has(op) || gone(op)) continue;
+        let leansOn = dependents.get(op.opId);
+        if (!leansOn) dependents.set(op.opId, (leansOn = new Set()));
+        for (const root of entry.roots) leansOn.add(root);
+      }
+    }
+  }
+  return dependents;
+}
+
+function walkDependents(opLists, gone, layerKeyOf) {
   const dependents = new Map();
+  const walkedFills = new Set();
+  const roots = new Map(); // layer key -> [{ boxes, roots: Set }]
   const lists = Array.isArray(opLists[0]) || opLists.length === 0 ? opLists : [opLists];
   // First: which strokes have a gone op (only their ops need reading).
   const goneStrokeIds = new Set();
@@ -98,8 +130,7 @@ export function fillDependents(opLists, gone, layerKeyOf) {
       }
     }
   }
-  if (!anyGone) return dependents;
-  const roots = new Map(); // layer key -> [{ boxes, roots: Set }]
+  if (!anyGone) return { dependents, roots, walkedFills };
   const strokes = new Map(); // stroke key -> { entry, settings, last }
   const addEntry = (layer, entry) => {
     if (!roots.has(layer)) roots.set(layer, []);
@@ -136,6 +167,7 @@ export function fillDependents(opLists, gone, layerKeyOf) {
         if (layer != null && boxes) addEntry(layer, { boxes, roots: new Set([op.opId]) });
         continue;
       }
+      walkedFills.add(op);
       if (gone(op)) continue;
       const here = roots.get(layerKeyOf(op));
       if (!here) continue;
@@ -150,5 +182,5 @@ export function fillDependents(opLists, gone, layerKeyOf) {
       if (leansOn) dependents.set(op.opId, leansOn);
     }
   }
-  return dependents;
+  return { dependents, roots, walkedFills };
 }

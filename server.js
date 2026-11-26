@@ -70,7 +70,7 @@ import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropC
 import { createSiteSettings } from './server/siteSettings.js';
 import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
 import { FILL_RATE_SERVER, createFillBudget, fillBudgetVerdict, normalizeFillOp } from './src/utils/fill.js';
-import { fillDependents } from './server/fillDeps.js';
+import { fillDependents, fillDependentsAfter } from './server/fillDeps.js';
 import { createFillLedger } from './server/fillLedger.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -2650,15 +2650,15 @@ function noteFillTrim(room, ledger, removed) {
 }
 
 // Whether a new fill fits its frame's fill budget (big fills and small fills,
-// src/utils/fill.js fillBudgetVerdict; recolours free), and whether it really
-// is a recolour of the fill before it on its layer. Read off the room's fill
+// src/utils/fill.js fillBudgetVerdict; recolours cost no pages but count
+// against FILL_OPS_PER_FRAME like any fill), and whether it really is a
+// recolour of the fill before it on its layer. Read off the room's fill
 // ledger: no walk of the history, however long it is. Hidden fills count too
 // (server/fillLedger.js says why).
 function fillFitsFrame(room, fill, frameId) {
   const ledger = fillLedgerFor(room);
-  const { counted, chained } = ledger.plan([fill]);
-  if (chained) return { ok: true, chain: true, reason: null };
-  const verdict = { ...fillBudgetVerdict(ledger.cost(frameId), counted), chain: false };
+  const { counted, chained, fills } = ledger.plan([fill]);
+  const verdict = { ...fillBudgetVerdict(ledger.cost(frameId), counted, fills), chain: chained > 0 };
   // Refused while the frame holds hidden fills: say they count too (a host
   // can remove them for good to make room).
   if (!verdict.ok && room.hiddenOpIds.size) {
@@ -2680,9 +2680,9 @@ function clearedFillsThatFit(room, frameId, ops) {
   const dropped = [];
   for (const op of ops) {
     if (op && op.kind === 'fill') {
-      const { counted } = back.plan([op]);
+      const { counted, fills } = back.plan([op]);
       const now = back.cost(frameId);
-      if (counted.length && !fillBudgetVerdict({ total: base.total + now.total, big: base.big + now.big }, counted).ok) {
+      if (fills && !fillBudgetVerdict({ total: base.total + now.total, big: base.big + now.big, fills: base.fills + now.fills }, counted, fills).ok) {
         dropped.push(op);
         continue;
       }
@@ -2707,9 +2707,13 @@ function clearedFillsThatFit(room, frameId, ops) {
 // history is replaced or a fill arrives); a stroke is looked at when its
 // first op is trimmed, and again at a later op only if a fill has arrived
 // since (room.trimRoots: a fill poured after the stroke's first ops went);
-// and it reads only the fills on the trimmed ops' layers (the fill ledger)
-// and the rest of a trimmed stroke that is still stored (it follows soon
-// after; at most TRIM_STROKE_WINDOW ops are read for it), never the history.
+// and it reads the rest of a trimmed stroke that is still stored (it follows
+// soon after; at most TRIM_STROKE_WINDOW ops are read for it) and, from the
+// fill ledger's grid, only the fills whose box lies inside a trimmed op's box
+// (fix round 4, N1: reading every fill on the layer for each trimmed stroke
+// let a room of ten thousand tiny fills stall the server), never the history.
+// The fills it does drop leave the ledger in step (no rebuild), and a fill
+// can be dropped only once, so drops happen no faster than fills arrive.
 const TRIM_ROOTS_REMEMBERED = 1024;
 const TRIM_STROKE_WINDOW = 4000;
 function roomMayHoldFills(room) {
@@ -2741,8 +2745,7 @@ function dropFillsLeaningOn(room, removed) {
   }
   const layerKeyOf = opLayerKeyFn(room);
   const layers = new Set(gone.map(layerKeyOf));
-  const fills = ledger.fillsOn(layers);
-  if (!fills.length) return; // the per-op common case: no fill on that layer
+  if (!ledger.hasFillsOn(layers)) return; // the per-op common case: no fill on that layer
   // The rest of each trimmed stroke that has not ended yet (in order, with
   // the fills on those layers among them, as fillDependents reads them).
   const goneStrokes = new Set();
@@ -2756,7 +2759,7 @@ function dropFillsLeaningOn(room, removed) {
     else open.add(key);
   }
   const near = [];
-  const inNear = new Set();
+  const byId = new Map(); // fill opId -> the stored fill op, for every fill that may lean
   if (open.size) {
     const history = room.history;
     const limit = Math.min(history.length, TRIM_STROKE_WINDOW);
@@ -2766,7 +2769,7 @@ function dropFillsLeaningOn(room, removed) {
       if (op.kind === 'fill') {
         if (layers.has(layerKeyOf(op))) {
           near.push(op);
-          inNear.add(op);
+          byId.set(op.opId, op);
         }
         continue;
       }
@@ -2777,20 +2780,54 @@ function dropFillsLeaningOn(room, removed) {
       if (op.end) open.delete(key);
     }
   }
-  const later = inNear.size ? fills.filter((op) => !inNear.has(op)) : fills;
   const goneSet = new Set(gone);
-  const leaning = fillDependents([removed, near, later], (op) => goneSet.has(op), layerKeyOf);
+  // The later fills come from the ledger's grid: only those inside a trimmed
+  // op's box (one box per symmetry copy) can lean on it.
+  const fillsInside = (layer, boxes) => {
+    const found = ledger.fillsInside(layer, boxes);
+    for (const op of found) byId.set(op.opId, op);
+    return found;
+  };
+  const leaning = fillDependentsAfter([removed, near], (op) => goneSet.has(op), layerKeyOf, fillsInside);
   if (!leaning.size) return;
-  const history = room.history;
-  for (const op of history) {
-    if (!leaning.has(op.opId)) continue;
+  const dropped = new Set();
+  for (const opId of leaning.keys()) {
+    const op = byId.get(opId);
+    if (op) dropped.add(op);
+  }
+  if (!dropped.size) return;
+  for (const op of dropped) {
     const frameId = opFrameId(room, op);
     room.frameOpCounts.set(frameId, Math.max(0, (room.frameOpCounts.get(frameId) || 0) - 1));
   }
-  room.history = history.filter((op) => !leaning.has(op.opId)); // a new history generation: the next save rewrites the base
-  for (const opId of leaning.keys()) {
-    room.hiddenOpIds.delete(opId);
-    room.hiddenWith?.delete(opId);
+  // A copy without them: a new history generation, and the next save
+  // rewrites the base. A few (the usual case: the fills poured into a trimmed
+  // outline, near the front) are cut out of a plain copy; many are filtered.
+  let next;
+  if (dropped.size <= 8) {
+    next = room.history.slice();
+    for (const op of dropped) {
+      const at = next.indexOf(op);
+      if (at >= 0) next.splice(at, 1);
+    }
+  } else {
+    next = room.history.filter((op) => !dropped.has(op));
+  }
+  room.history = next;
+  // Keep the ledger in step with the new generation instead of rebuilding it
+  // from the whole history on the next use.
+  const entry = room.fillLedger;
+  if (entry && entry.ledger === ledger) {
+    ledger.remove(dropped);
+    const history = room.history;
+    entry.gen = room.historyGen;
+    entry.size = history.length;
+    entry.head = history.length ? history[0] : null;
+    entry.tail = history.length ? history[history.length - 1] : null;
+  }
+  for (const op of dropped) {
+    room.hiddenOpIds.delete(op.opId);
+    room.hiddenWith?.delete(op.opId);
   }
   room.hiddenGen = (room.hiddenGen || 0) + 1;
 }
@@ -7331,8 +7368,9 @@ wss.on('connection', async (ws, req) => {
         // (every join replays them all; src/utils/fill.js).
         if (copies.some((op) => op.kind === 'fill')) {
           const ledger = fillLedgerFor(room);
-          if (!fillBudgetVerdict(ledger.cost(target.id), ledger.plan(copies).counted).ok) {
-            ws.send(JSON.stringify({ type: 'layer_denied', reason: 'That layer has too many big fills to copy' }));
+          const { counted, fills } = ledger.plan(copies);
+          if (!fillBudgetVerdict(ledger.cost(target.id), counted, fills).ok) {
+            ws.send(JSON.stringify({ type: 'layer_denied', reason: 'That layer has too many fills to copy' }));
             break;
           }
         }
@@ -8614,7 +8652,7 @@ function moderateUndoClear(room, actor) {
             room.hiddenWith?.delete(op.opId);
           }
           room.hiddenGen = (room.hiddenGen || 0) + 1;
-          const notice = `${back.dropped.length === 1 ? 'One fill' : `${back.dropped.length} fills`} stayed cleared: this frame has as many big fills as it can hold.`;
+          const notice = `${back.dropped.length === 1 ? 'One fill' : `${back.dropped.length} fills`} stayed cleared: this frame has as many fills as it can hold.`;
           if (actor.user?.ws?.readyState === 1) actor.user.ws.send(JSON.stringify({ type: 'layer_denied', reason: notice }));
         }
       }
