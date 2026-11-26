@@ -1,0 +1,299 @@
+// The room-chat gate off the main thread (server/chatGate.js, server/chatGateWorker.js; chat spec 5.3, D8):
+// the worker gives the inline gate's verdicts, returns both texts, and the pool survives hangs, crashes, a full
+// queue and a worker that cannot start, without ever delivering a line ungated.
+//   node --test test/chat-gate.test.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { createChatGate } from '../server/chatGate.js';
+import { gateChatLine, maskMessage } from '../server/chatGateWorker.js';
+import { gateMessage } from '../server/messageGate.js';
+import { scan } from '../server/moderation/textFilter.js';
+import { mustAlert, mustDeliverQuietly, mustFlag, mustRefuse } from './fixtures/message-gate-corpus.mjs';
+
+const FIXTURE = new URL('./fixtures/chatGateTestWorker.mjs', import.meta.url);
+const CORPUS = [...mustRefuse, ...mustAlert, ...mustDeliverQuietly, ...mustFlag];
+const quietLog = () => {
+  const lines = [];
+  return { lines, warn: (line) => lines.push(line), log: (line) => lines.push(line) };
+};
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+async function until(check, ms = 5_000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await sleep(10);
+  }
+}
+// The same mask as server.js and test/message-gate.test.mjs.
+const serverMask = (message) => message.split(/(\s+)/).map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok)).join('');
+
+test("the worker's copy of the room-chat mask is server.js's maskMessage", () => {
+  const body = (source) => {
+    const start = source.indexOf('function maskMessage(message) {');
+    assert.ok(start >= 0, 'maskMessage not found');
+    return source.slice(start, source.indexOf('\n}', start) + 2).replace(/\s+/g, ' ');
+  };
+  const server = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+  const worker = readFileSync(new URL('../server/chatGateWorker.js', import.meta.url), 'utf8');
+  assert.equal(body(worker), body(server));
+  for (const line of ['damn this is hard', 'that is crap lol', 'a nice dragon', '']) assert.equal(maskMessage(line), serverMask(line));
+});
+
+test('worker and inline modes give identical answers on the whole corpus, and the verdicts are the gate\'s', async () => {
+  const pool = createChatGate({ queueCap: 10_000, log: quietLog() });
+  try {
+    const answers = await Promise.all(CORPUS.map((text) => pool.run({ text })));
+    let refused = 0;
+    CORPUS.forEach((text, i) => {
+      const inline = gateChatLine({ text });
+      assert.deepEqual(answers[i], { verdict: inline.verdict, masked: inline.masked, clean: inline.clean }, text);
+      assert.deepEqual(answers[i].verdict, gateMessage(text, { maskMessage: serverMask }), text);
+      if (!answers[i].verdict.ok) refused += 1;
+    });
+    assert.equal(refused, mustRefuse.length);
+    assert.equal(pool.stats().served, CORPUS.length);
+    assert.equal(pool.stats().mode, 'worker');
+  } finally {
+    await pool.close();
+  }
+});
+
+test('the worker returns both the masked and the clean text', async () => {
+  const pool = createChatGate({ log: quietLog() });
+  try {
+    const mild = await pool.run({ text: '  damn   this is hard ' });
+    assert.equal(mild.verdict.ok, true);
+    assert.equal(mild.clean, 'damn this is hard');
+    assert.equal(mild.masked, '**** this is hard');
+    assert.equal(mild.verdict.masked, true);
+
+    const plain = await pool.run({ text: 'look at my dragon' });
+    assert.equal(plain.masked, 'look at my dragon');
+    assert.equal(plain.clean, 'look at my dragon');
+
+    // A spaced-out mild word: refused by the gate (report: false), and the clean text is still there for the
+    // pipeline's private-room rule while the AI check runs.
+    const spaced = await pool.run({ text: 'd a m n' });
+    assert.equal(spaced.verdict.ok, false);
+    assert.equal(spaced.verdict.error, 'language');
+    assert.equal(spaced.verdict.report, false);
+    assert.equal(spaced.masked, null);
+    assert.equal(spaced.clean, 'd a m n');
+
+    const contact = await pool.run({ text: 'add me on snap bob22' });
+    assert.equal(contact.verdict.ok, false);
+    assert.equal(contact.verdict.error, 'contact_details');
+    assert.equal(contact.masked, null);
+  } finally {
+    await pool.close();
+  }
+});
+
+test('a mention-aware reading is gated, and the delivered texts keep the @', async () => {
+  const pool = createChatGate({ log: quietLog() });
+  try {
+    // Unadapted, an @name is read as an @handle.
+    assert.equal((await pool.run({ text: '@sam come look' })).verdict.error, 'contact_details');
+    const mention = await pool.run({ text: '@sam come look', forGate: 'sam come look' });
+    assert.equal(mention.verdict.ok, true);
+    assert.equal(mention.masked, '@sam come look');
+    assert.equal(mention.clean, '@sam come look');
+    const masked = await pool.run({ text: '@sam damn  look', forGate: 'sam damn  look' });
+    assert.equal(masked.masked, '@sam **** look');
+    assert.equal(masked.clean, '@sam damn look');
+    for (const [text, forGate] of [['@sam come look', 'sam come look'], ['@sam damn look', 'sam damn look'], ['@lilyxdraws hi', '@lilyxdraws hi']]) {
+      assert.deepEqual(await pool.run({ text, forGate }), gateChatLine({ text, forGate }), text);
+    }
+    assert.equal((await pool.run({ text: '@lilyxdraws hi' })).verdict.error, 'contact_details');
+  } finally {
+    await pool.close();
+  }
+});
+
+test('a hung line times out as resting, terminates the worker, calls onHang with its keys, and a fresh worker serves the next line within 1 s', async () => {
+  const hung = [];
+  const log = quietLog();
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: {}, timeoutMs: 300, log, onHang: (keys, info) => hung.push({ keys, info }) });
+  try {
+    assert.equal((await pool.run({ text: 'warm up' })).verdict.ok, true);
+    const hang = pool.run({ text: '__hang__', keys: ['pb:abc123', 'ip:10.0.0.9'] });
+    const behind = [pool.run({ text: 'queued one', keys: ['dev:other'] }), pool.run({ text: 'queued two' })];
+    assert.deepEqual(await hang, { resting: true, why: 'timeout' });
+    assert.deepEqual(await Promise.all(behind), [{ resting: true, why: 'restarting' }, { resting: true, why: 'restarting' }]);
+    assert.equal(hung.length, 1);
+    assert.deepEqual(hung[0].keys, ['pb:abc123', 'ip:10.0.0.9']);
+    assert.equal(hung[0].info.reason, 'timeout');
+    assert.equal(hung[0].info.length, 8);
+    assert.match(hung[0].info.hash, /^[0-9a-f]{16}$/);
+
+    const t0 = Date.now();
+    const next = await pool.run({ text: 'is the new worker up?' });
+    assert.equal(next.verdict.ok, true);
+    console.log(`# a fresh worker served the next line ${Date.now() - t0} ms after the hang`);
+    assert.ok(Date.now() - t0 < 1_000, `served after ${Date.now() - t0} ms`);
+
+    const stats = pool.stats();
+    assert.equal(stats.hangs, 1);
+    assert.equal(stats.restarts, 1);
+    assert.equal(stats.mode, 'worker');
+    assert.equal(stats.recentHangs.length, 1);
+    assert.deepEqual(Object.keys(stats.recentHangs[0]).sort(), ['hash', 'length', 'ts']);
+    assert.ok(!JSON.stringify(stats).includes('__hang__'), 'the text of a hung line is never kept');
+    assert.ok(log.lines.some((line) => line.includes('[chat-gate]') && !line.includes('__hang__')));
+  } finally {
+    await pool.close();
+  }
+});
+
+test('a hung line from a sender without keys refuses quietly and calls no onHang', async () => {
+  const hung = [];
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: {}, timeoutMs: 200, log: quietLog(), onHang: (keys) => hung.push(keys) });
+  try {
+    assert.deepEqual(await pool.run({ text: '__hang__' }), { resting: true, why: 'timeout' });
+    assert.equal(hung.length, 0);
+    assert.equal((await pool.run({ text: 'hello again' })).verdict.ok, true);
+  } finally {
+    await pool.close();
+  }
+});
+
+test('timeouts never move the gate inline, however many', async () => {
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: {}, timeoutMs: 150, log: quietLog(), onHang: () => {} });
+  try {
+    for (let i = 0; i < 4; i += 1) {
+      assert.deepEqual(await pool.run({ text: '__hang__', keys: [`dev:${i}`] }), { resting: true, why: 'timeout' });
+      assert.equal(pool.stats().mode, 'worker');
+    }
+    assert.equal((await pool.run({ text: 'still a worker' })).verdict.ok, true);
+    assert.equal(pool.stats().hangs, 4);
+    assert.equal(pool.stats().inlineReason, null);
+  } finally {
+    await pool.close();
+  }
+});
+
+test('a crash refuses the line in flight, refuses lines as resting until the restart, then serves again', async () => {
+  const log = quietLog();
+  const hung = [];
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: {}, backoffMs: [300, 400, 500], log, onHang: (keys) => hung.push(keys) });
+  try {
+    assert.equal((await pool.run({ text: 'warm up' })).verdict.ok, true);
+    assert.deepEqual(await pool.run({ text: '__crash__', keys: ['dev:x'] }), { resting: true, why: 'crashed' });
+    assert.deepEqual(await pool.run({ text: 'during the restart' }), { resting: true, why: 'restarting' });
+    assert.equal(pool.stats().state, 'waiting');
+    await until(() => pool.stats().state === 'ready');
+    assert.equal((await pool.run({ text: 'after the restart' })).verdict.ok, true);
+    const stats = pool.stats();
+    assert.equal(stats.crashes, 1);
+    assert.equal(stats.mode, 'worker');
+    assert.match(stats.lastError, /exit code 3/);
+    assert.equal(hung.length, 0, 'a crash is not a hang');
+    assert.ok(log.lines.some((line) => line.includes('restarts in 0.3 s')));
+  } finally {
+    await pool.close();
+  }
+});
+
+test('the backoff grows with crashes in a row and resets once a line is served', async () => {
+  const log = quietLog();
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: {}, backoffMs: [100, 200, 300], log });
+  try {
+    await pool.run({ text: 'warm up' });
+    await pool.run({ text: '__crash__' });
+    await until(() => pool.stats().state === 'ready');
+    await pool.run({ text: '__crash__' }); // nothing served in between: the second delay
+    await until(() => pool.stats().state === 'ready');
+    assert.equal((await pool.run({ text: 'served' })).verdict.ok, true);
+    await pool.run({ text: '__crash__' }); // served in between: back to the first delay
+    await until(() => pool.stats().state === 'ready');
+    const delays = log.lines.filter((line) => line.includes('restarts in')).map((line) => line.match(/restarts in ([\d.]+) s/)[1]);
+    assert.deepEqual(delays, ['0.1', '0.2', '0.1']);
+  } finally {
+    await pool.close();
+  }
+});
+
+test('the queue cap refuses as resting once it is full', async () => {
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: { slowMs: 300 }, queueCap: 3, log: quietLog() });
+  try {
+    await pool.run({ text: 'warm up' });
+    const slow = pool.run({ text: '__slow__' }); // in the worker
+    const queued = [pool.run({ text: 'one' }), pool.run({ text: 'two' }), pool.run({ text: 'three' })];
+    assert.deepEqual(await pool.run({ text: 'four' }), { resting: true, why: 'queue_full' });
+    assert.equal(pool.stats().queue, 4);
+    assert.equal(pool.stats().queueFull, 1);
+    assert.equal((await slow).verdict.ok, true);
+    for (const answer of await Promise.all(queued)) assert.equal(answer.verdict.ok, true);
+  } finally {
+    await pool.close();
+  }
+});
+
+test('three failed starts switch the pool to inline mode for good, with one warning', async () => {
+  const log = quietLog();
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: { failStart: true }, backoffMs: [30, 30, 30], log });
+  try {
+    const early = await pool.run({ text: 'before inline' });
+    assert.ok(early.resting || early.verdict, 'answered either way');
+    if (early.resting) assert.ok(['restarting'].includes(early.why), early.why);
+    await until(() => pool.stats().mode === 'inline');
+    const stats = pool.stats();
+    assert.equal(stats.inlineReason, 'worker_failed');
+    assert.equal(stats.startFailures, 3);
+    assert.match(stats.lastError, /fails to start/);
+    const answer = await pool.run({ text: 'add me on snap bob22' });
+    assert.deepEqual(answer, gateChatLine({ text: 'add me on snap bob22' }));
+    assert.equal((await pool.run({ text: 'damn this is hard' })).masked, '**** this is hard');
+    assert.equal(log.lines.filter((line) => line.includes('runs inline')).length, 1);
+    await sleep(100);
+    assert.equal(pool.stats().mode, 'inline', 'no further restarts');
+  } finally {
+    await pool.close();
+  }
+});
+
+test("mode 'inline' never starts a worker and gives the inline gate's answers", async () => {
+  const pool = createChatGate({ mode: 'inline', workerUrl: new URL('file:///nonexistent/chat-gate-worker.mjs'), log: quietLog() });
+  try {
+    for (const text of ['hello there', 'damn this is hard', 'add me on snap bob22', '']) {
+      assert.deepEqual(await pool.run({ text }), gateChatLine({ text }), text);
+    }
+    assert.equal(pool.stats().mode, 'inline');
+    assert.equal(pool.stats().inlineReason, 'configured');
+    assert.equal(pool.stats().crashes, 0);
+  } finally {
+    await pool.close();
+  }
+});
+
+test('close refuses what is waiting and everything after', async () => {
+  const pool = createChatGate({ workerUrl: FIXTURE, workerData: { slowMs: 300 }, log: quietLog() });
+  await pool.run({ text: 'warm up' });
+  const inFlight = pool.run({ text: '__slow__' });
+  const queued = pool.run({ text: 'queued' });
+  await pool.close();
+  assert.deepEqual(await inFlight, { resting: true, why: 'closed' });
+  assert.deepEqual(await queued, { resting: true, why: 'closed' });
+  assert.deepEqual(await pool.run({ text: 'after close' }), { resting: true, why: 'closed' });
+  assert.equal(pool.stats().mode, 'off');
+  await pool.close(); // twice is fine
+});
+
+test('odd input never throws and never reaches delivery ungated', async () => {
+  const pool = createChatGate({ log: quietLog() });
+  try {
+    assert.equal((await pool.run({ text: 42 })).verdict.ok, true, 'a number is read as its text');
+    // 300 @ signs pass the merged gate (no handle in them), so the AI check is what reads them.
+    assert.ok((await pool.run({ text: '@@@@'.repeat(75) })).verdict, 'answered');
+    for (const text of [undefined, null, '', '   ', 'x'.repeat(301)]) {
+      const answer = await pool.run({ text });
+      assert.ok(answer.verdict, String(text));
+      assert.equal(answer.verdict.ok, false, String(text));
+      assert.equal(answer.masked, null);
+    }
+    assert.deepEqual(await pool.run(), { verdict: { ok: false, error: 'empty_message' }, masked: null, clean: '' });
+  } finally {
+    await pool.close();
+  }
+});
