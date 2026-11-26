@@ -398,3 +398,35 @@ test('2b. renamed to a name the room uses, a member is still mentionable after l
   const s = await settledFor(b, id);
   assert.equal(s.outcome, 'sent');
 });
+
+test('10. Draw Phone guesses: as today with every flag off; with the gate on, contact details are refused and codes masked', async () => {
+  const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
+  // Three players draw round 0, send the round-1 guesses (the first player's two in turn), and read the round-2 prompts.
+  async function play(server, guesses) {
+    const players = [];
+    for (let i = 0; i < 3; i += 1) players.push(await join(server, 'PHONE', { userKey: `phonegate${i}${seq}` }));
+    const taskOf = (c, phase, round) => c.waitFor((m) => m.type === 'phone_task' && m.phase === phase && m.round === round, { timeoutMs: 30_000, label: `phone ${phase} ${round}` });
+    await Promise.all(players.map((c) => taskOf(c, 'drawing', 0)));
+    for (const c of players) c.send({ type: 'phone_submit', round: 0, image: page });
+    await Promise.all(players.map((c) => taskOf(c, 'guessing', 1)));
+    const rejections = [];
+    for (let i = 0; i < 3; i += 1) {
+      for (const text of [].concat(guesses[i])) {
+        const before = players[i].all('phone_rejected').length;
+        players[i].send({ type: 'phone_submit', round: 1, text });
+        await sleep(800);
+        const got = players[i].all('phone_rejected').slice(before);
+        for (const m of got) rejections.push([text, m.reason]);
+      }
+    }
+    const next = await Promise.all(players.map((c) => taskOf(c, 'drawing', 2)));
+    for (const c of players) await c.close();
+    return { prompts: next.map((t) => t.prompt).sort(), rejections };
+  }
+  const legacy = await play(await boot(GATE_OFF), ['add me on snap bob22', 'a red kite', 'a cat on a hat']);
+  assert.deepEqual(legacy.rejections, []);
+  assert.deepEqual(legacy.prompts, ['a cat on a hat', 'a red kite', 'add me on snap bob22'], 'the old word scan only, as today');
+  const gated = await play(await boot(GATE_ON), [['add me on snap bob22', 'a sleepy dog'], 'come to KTZ7QP', 'a cat on a hat']);
+  assert.deepEqual(gated.rejections, [['add me on snap bob22', 'text']]);
+  assert.deepEqual(gated.prompts, ['a cat on a hat', 'a sleepy dog', 'come to ******']);
+});
