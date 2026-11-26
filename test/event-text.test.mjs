@@ -7,7 +7,7 @@
 // invitation lure rule) guards planned-event names and ideas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, lurePattern, foldForLure, unmaskForLure, benignNumbers } from '../server/eventText.js';
+import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, lurePattern, foldForLure, unmaskForLure, benignNumbers, benignAnimals } from '../server/eventText.js';
 import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY, FIX2_PLAN_RISKY, FIX2_TITLE_BENIGN } from './fixtures/event-text-corpus.mjs';
 
 const check = (text) => checkEventText(text, { max: 60 });
@@ -190,3 +190,33 @@ test('fix round 2: pi, countdowns, years and animal names post as calendar title
   assert.equal(benignNumbers('07 08 09'), '07 08 09'); // leading zeros read like a number
 });
 
+
+test('fix round 3: with the stronger gate, animal names and counting runs still post, and nothing else gets through with them (D23)', () => {
+  // The stronger message gate reads "Blue-footed" as one word, misses its own bird
+  // exemption, and refused these as severe language (report: true): the Wall then filed an
+  // automatic report on a child's bird drawing. A lone "contact" flag on a counting run
+  // refused "Counting 1 2 3 ... 10" as flagged.
+  for (const title of [
+    'Blue-footed boobies', 'Red-footed boobies', 'Masked boobies', 'Nazca boobies', 'Brown boobies', 'Peruvian boobies',
+    'Marsh tits', 'Willow tits', 'Crested tits', 'Long-tailed tits', 'Naked mole-rat', 'Naked mole rats', 'Horny toads',
+    'Counting 1 2 3 4 5 6 7 8 9 10', '1 2 3 4 5 6 7 8 9 10 11 12', '2026 2027 2028 2029',
+  ]) {
+    assert.deepEqual(check(title), { ok: true, text: title }, title);
+    assert.equal(plan(title).ok, true, title);
+  }
+  // Only those names are neutral: the words alone, after another word, misspelled, or
+  // next to another body word or a way to reach someone, are still refused.
+  for (const [title, reason] of [
+    ['boobies', 'language'], ['nice boobies', 'language'], ['show me your boobies', 'language'], ['big tits', 'language'],
+    ['horny teens', 'language'], ['naked people', 'language'], ['sexy blue-footed boobies', 'language'],
+    ['Blue-footed boobies and nudes', 'language'], ['Blue-footed b00bies', 'language'], ['blue tits porn', 'language'],
+    ['Counting 1 2 3 4 5 6 7 8 9 10 call 555 123 4567', 'contact_details'],
+    ['Counting 1 2 3 4 5 6 7 8 9 10 snap me', 'contact_details'],
+    ['1 2 3 4 5 6 7 8 9 10 11 12 4155550100', 'contact_details'],
+  ]) {
+    assert.equal(check(title).ok, false, title);
+    assert.equal(check(title).reason, reason, title);
+  }
+  assert.equal(benignAnimals('Blue-footed boobies and great tits'), 'Blue-animals and animals');
+  assert.equal(benignAnimals('boobies, tits'), 'boobies, tits');
+});

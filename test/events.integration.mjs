@@ -393,12 +393,17 @@ test('11. refused and ordinary posts: closed window, two associations, Inktober,
   assert.deepEqual(await res.json(), { error: 'language' });
   res = await postToWall(s, { title: 'draw naked people' });
   assert.equal(res.status, 200, 'the same title without calendarEvent is accepted, as today');
+  // An animal name the stronger message gate reads as a body word posts, and files no
+  // report (fix round 3, D23).
+  res = await postToWall(s, { title: 'Blue-footed boobies', calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 200, 'a bird title posts to the event');
   // A severe word in a calendar title files an automatic report.
   res = await postToWall(s, { title: 'nudes drawing challenge', calendarEvent: 'valentines-day' });
   assert.equal(res.status, 400);
   const reports = await (await adminCall(s, '/api/admin/reports')).json();
   const list = Array.isArray(reports) ? reports : (reports.reports || []);
   assert.ok(list.some((r) => String(r.reason || '').includes('nudes drawing challenge')), 'an automatic report was filed');
+  assert.equal(list.some((r) => String(r.reason || '').includes('Blue-footed boobies')), false, 'no report for a bird');
 });
 
 test('12. retention: a calendar post older than 120 days is swept at boot; an ordinary post of the same age stays', async (t) => {

@@ -26,12 +26,19 @@ const refuse = (reason, report = false) => ({ ok: false, reason, report });
 export function checkEventText(input, { max = 100 } = {}) {
   const text = cleanMessage(input);
   if (!text) return refuse('empty');
-  let verdict = gateMessage(text, { maskMessage: identity });
+  // Animal names that hold a body word ("blue-footed boobies", "marsh tits") reach the
+  // gate and EVENT_BODY as a neutral word, so both judge them by one list (benignAnimals).
+  const named = benignAnimals(text);
+  let verdict = gateMessage(named, { maskMessage: identity });
   // Digits of pi, a countdown or "2027 2028" look like a phone number to the gate. When
-  // the gate's only objection is contact details, it looks again with each such run
-  // counted as one digit (benignNumbers). Word rules below always see the text as typed.
-  const numbers = benignNumbers(text);
-  if (!verdict.ok && verdict.error === 'contact_details' && numbers !== text) {
+  // the gate's only objection is contact details (a refusal, or a lone "contact" flag on
+  // delivered text), it looks again with each such run counted as one digit
+  // (benignNumbers). Word rules below always see the text as typed.
+  const numbers = benignNumbers(named);
+  const contactOnly = verdict.ok
+    ? !verdict.masked && !verdict.alert && verdict.flags?.length === 1 && verdict.flags[0] === 'contact'
+    : verdict.error === 'contact_details';
+  if (contactOnly && numbers !== named) {
     const again = gateMessage(numbers, { maskMessage: identity });
     if (again.ok || again.error !== 'contact_details') verdict = again;
   }
@@ -44,7 +51,7 @@ export function checkEventText(input, { max = 100 } = {}) {
   if (verdict.masked || verdict.alert || (verdict.flags && verdict.flags.length)) return refuse('flagged');
   // Body and sexual words: the event check's own rule, so calendar titles do not rest on
   // the friend-message gate's word list (which may let "naked" phrasings through).
-  if (matchesFolded(EVENT_BODY, text)) return refuse('language');
+  if (matchesFolded(EVENT_BODY, named)) return refuse('language');
   // A friend code is a way to reach someone, like a handle or a number.
   if (CONTACT_DETAIL.test(numbers) || maskFriendCodes(text) !== text) return refuse('contact_details');
   if ([...text].length > max) return refuse('too_long');
@@ -74,10 +81,23 @@ export function benignNumbers(text) {
   return String(text ?? '').replace(NUMBER_RUN, (run) => (benignRun(run) ? '0' : run));
 }
 
+// Animal names that hold a word from the body lists. The stronger message gate spares
+// "boobies" and "tits" only beside a bird word, and it also reads "Blue-footed" as the one
+// word "bluefooted", so it refused "Blue-footed boobies" as severe language and the Wall
+// filed an automatic report (fix round 3, D23). checkEventText gives the gate and
+// EVENT_BODY the text with each of these names swapped for "animals", the way
+// benignNumbers swaps number runs; EVENT_BODY's own look-arounds are the same list, so it
+// stays right on raw text too. Only these exact names: "boobies" or "tits" alone, or
+// after any other word, is still refused by both.
+const ANIMAL_NAMES = /\b(?:footed|brown|masked|nazca|peruvian)[\s-]+boobies\b|\b(?:blue|great|coal|marsh|willow|crested|tailed)[\s-]+tits\b|\bhorny[\s-]+(?:toads?|lizards?)\b|\bnaked[\s-]+mole\b/giu;
+export function benignAnimals(text) {
+  return String(text ?? '').replace(ANIMAL_NAMES, 'animals');
+}
+
 // Body and sexual words and "hot girls" (checkEventText, so Wall titles on a calendar
 // event's crawlable page and plan text both get it). Animals keep their names: "naked mole
-// rat", "blue-footed boobies", "blue tits", "horny toad".
-export const EVENT_BODY = /\b(?:naked(?!\s+mole)|nekkid|nudes?|nudity|noods?|nsfw|porn\w*|pr[o0]n|sexual\w*|sexy|sex|seggs|segs|secks|sexting|undress\w*|unclothed|boobs?|boobz|(?<!(?:footed|brown|masked|nazca)\s)boobies|(?<!(?:blue|great|coal|marsh|willow|crested|tailed)[\s-])tits|titties|tittys|thicc|horny(?!\s+(?:toads?|lizards?))|lewd|hentai)\b|\bwithout\s+(?:any\s+)?clothes\b|\b18\s*\+|\b(?:hot|sexy)\s+(?:girls?|boys?|guys?|babes?|moms?|dads?)\b/;
+// rat", "blue-footed boobies", "blue tits", "horny toad" (ANIMAL_NAMES).
+export const EVENT_BODY = /\b(?:naked(?![\s-]+mole)|nekkid|nudes?|nudity|noods?|nsfw|porn\w*|pr[o0]n|sexual\w*|sexy|sex|seggs|segs|secks|sexting|undress\w*|unclothed|boobs?|boobz|(?<!(?:footed|brown|masked|nazca|peruvian)[\s-])boobies|(?<!(?:blue|great|coal|marsh|willow|crested|tailed)[\s-])tits|titties|tittys|thicc|horny(?![\s-]+(?:toads?|lizards?))|lewd|hentai)\b|\bwithout\s+(?:any\s+)?clothes\b|\b18\s*\+|\b(?:hot|sexy)\s+(?:girls?|boys?|guys?|babes?|moms?|dads?)\b/;
 
 // The four lure patterns, matched against the text lowercased with accents folded
 // (the spec's review/lure-rule.mjs, measured on both corpora in
@@ -90,7 +110,7 @@ export const EVENT_LURE = Object.freeze([
   // secrecy and moving the talk elsewhere
   /\bsecret\b|\bdon'?t\s+tell\b|\bdont\s+tell\b|\bbetween\s+us\b|\b(?:come|be|join)\s+alone\b|\b(?:text|call|msg|message|dm|ping|add|find)\s+me\b|\bvideo\s+call\b|\bmy\s+(?:server|bio|number)\b/,
   // relationships and bodies
-  /\b(?:boy|girl)\s?friends?\b|\bgfs?\b|\bbfs?\b|\bcrush\b|\bdating\b|\bcutie\b|\b(?:date|kiss|cuddle|marry)\s+me\b|\bcuddl(?:e|es|ing)\s+(?:party|parties|night|time|club)\b|\b(?:at|to)\s+my\s+(?:house|place|home)\b|\bcome\s+over\b|\b(?:hot|cute)\s+(?:girls?|boys?|guys?)\b|\bsexy\b|\bspicy\b|\bthicc\b|\bnaked(?!\s+mole)\b|\bnude\b|\b18\s*\+/,
+  /\b(?:boy|girl)\s?friends?\b|\bgfs?\b|\bbfs?\b|\bcrush\b|\bdating\b|\bcutie\b|\b(?:date|kiss|cuddle|marry)\s+me\b|\bcuddl(?:e|es|ing)\s+(?:party|parties|night|time|club)\b|\b(?:at|to)\s+my\s+(?:house|place|home)\b|\bcome\s+over\b|\b(?:hot|cute)\s+(?:girls?|boys?|guys?)\b|\bsexy\b|\bspicy\b|\bthicc\b|\bnaked(?![\s-]+mole)\b|\bnude\b|\b18\s*\+/,
 ]);
 
 // Lowercased with accents folded, so "Prízes" meets "prizes". Curly apostrophes become
@@ -133,6 +153,6 @@ export function lurePattern(text) {
 export function checkPlanText(input, { max = 100 } = {}) {
   const checked = checkEventText(input, { max });
   if (!checked.ok) return checked;
-  if (lurePattern(checked.text) >= 0) return refuse('lure');
+  if (lurePattern(benignAnimals(checked.text)) >= 0) return refuse('lure');
   return checked;
 }
