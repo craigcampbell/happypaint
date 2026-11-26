@@ -166,6 +166,7 @@ import DrawPhonePanel from "./components/DrawPhonePanel";
 import { useRoomBots } from "./hooks/useRoomBots";
 import RoomBotsLayer, { BotRosterRows } from "./components/RoomBotsLayer";
 import CanvasChat from "./components/CanvasChat";
+import { CHAT_BLOCKED_REASONS, CHAT_REFUSED_COPY } from "./data/chatCheck.js";
 import { HYPES } from "./utils/hypes";
 import { evictPageImage } from "./utils/pageImageCache";
 import WallPostModal from "./components/WallPostModal";
@@ -10657,6 +10658,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // the safety filter caught them.
           if (data.reason === "slow_down") showToast("Whoa, slow down a little, try again in a moment! 🐢");
           else if (data.reason === "doodle") showToast("That doodle couldn't be sent, try drawing it again!");
+          // Chat checks (chat spec 4.2): contact details, the gate restarting,
+          // and the sender's own limits and pauses each say what happened.
+          else if (CHAT_BLOCKED_REASONS.includes(data.reason)) showToast(CHAT_REFUSED_COPY[data.reason]);
           else showToast("That message was blocked by the room's safety filter.");
           break;
         case "wipe_state":
@@ -13551,6 +13555,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             onReact={mp.sendChatReact}
             onHype={mp.sendHype}
             onNameTap={focusChatUser}
+            notice={mp.chatNotice}
+            pending={mp.chatPending}
+            notes={mp.chatNotes}
             panelExtras={
               <>
                 <div className="mp-chat-room">

@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PageImage from "./PageImage";
 import DoodlePad from "./DoodlePad";
+import { CHAT_NOTICE, CHAT_NOTICE_HREF } from "../data/chatCheck.js";
+import "./chat-check.css";
 
 // Canvas Chat: Twitch × iMessage, ON the canvas.
 //
@@ -20,6 +22,12 @@ import DoodlePad from "./DoodlePad";
 // onHype(kind), onNameTap(userId). `messages` is useMultiplayer's chat list
 // ({ msgId, user, message, ts, system?, replyTo?, reactions?, myReacts?,
 // arrivedAt? }). `panelExtras` hosts the vote card / participants / room row.
+//
+// Chat checks (useMultiplayer): `notice` ('checked' or null) shows the one-line
+// strip under the header; `pending` are the sender's own messages still being
+// checked (shown at once, at full strength, with a small grey dot); `notes` say
+// why one was not sent or could not be checked. A note's text goes back into an
+// empty composer by itself, and tapping the note puts it back at any time.
 
 import { HYPES } from "../utils/hypes";
 
@@ -119,6 +127,9 @@ export default function CanvasChat({
   onHype,
   onNameTap,
   panelExtras,
+  notice = null,
+  pending = [],
+  notes = [],
 }) {
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState(null); // { msgId, name, message }
@@ -134,6 +145,29 @@ export default function CanvasChat({
   const lastSeenRef = useRef(0); // highest msgId seen while open
 
   const myId = self?.id;
+
+  // A refused or handed-back message: its text goes back into the composer
+  // when that is empty, never over something new the person started typing
+  // (then tapping the note puts it back).
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const restoredRef = useRef(new Set());
+  const restoreText = useCallback((text) => {
+    if (!text) return;
+    setDraft(String(text).slice(0, 300));
+    inputRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    for (const n of notes) {
+      if (restoredRef.current.has(n.clientId)) continue;
+      restoredRef.current.add(n.clientId);
+      if (n.text && !draftRef.current.trim()) {
+        setDraft(String(n.text).slice(0, 300));
+        draftRef.current = n.text;
+      }
+    }
+    if (restoredRef.current.size > 50) restoredRef.current = new Set(notes.map((n) => n.clientId));
+  }, [notes]);
 
   // ---- Ambient stream: recent arrivals only, fading out -------------------
   // fadeTick is a real dependency: each 1s tick recomputes the filter so
@@ -194,6 +228,10 @@ export default function CanvasChat({
     lastPinnedRef.current = lastId;
     logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [open, messages]);
+  // Our own pending line, or a note about it, is the newest thing: keep it in view.
+  useEffect(() => {
+    if (open && logRef.current && (pending.length || notes.length)) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [open, pending.length, notes.length]);
 
   const submit = (e) => {
     e.preventDefault();
@@ -271,10 +309,16 @@ export default function CanvasChat({
             </button>
           </header>
 
+          {notice ? (
+            <a className="cc-notice" href={CHAT_NOTICE_HREF} target="_blank" rel="noopener noreferrer">
+              {CHAT_NOTICE}
+            </a>
+          ) : null}
+
           {panelExtras}
 
           <div className="cc-log" ref={logRef} onClick={() => setPickerFor(null)}>
-            {visible.length === 0 ? (
+            {visible.length === 0 && !pending.length && !notes.length ? (
               <p className="cc-empty">Say hi to your friends! 👋</p>
             ) : (
               visible.map((m, i) => (
@@ -293,6 +337,32 @@ export default function CanvasChat({
                 </div>
               ))
             )}
+            {pending.map((p) => (
+              <div key={p.clientId} className="cc-row is-mine cc-solo cc-pending">
+                <div className="cc-bubble-wrap">
+                  <span className="cc-bubble">
+                    {p.doodle ? <span className="cc-pending-doodle" aria-hidden="true">🎨 </span> : null}
+                    {p.message ? <span className="cc-text">{p.message}</span> : null}
+                    <span className="cc-pending-dot" role="img" aria-label="sending" />
+                  </span>
+                </div>
+              </div>
+            ))}
+            {notes.map((n) => (
+              <div
+                key={`note_${n.clientId}_${n.ts}`}
+                className={`cc-note${n.outcome === "given_back" ? " is-given-back" : ""}`}
+                role="button"
+                tabIndex={0}
+                aria-label={n.text ? `${n.note} Tap to put your message back in the box.` : n.note}
+                onClick={(e) => { e.stopPropagation(); restoreText(n.text); }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); restoreText(n.text); }
+                }}
+              >
+                {n.note}
+              </div>
+            ))}
           </div>
 
           {hypeOpen ? (

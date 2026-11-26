@@ -1,0 +1,71 @@
+/* Chat checks in the canvas chat panel (CanvasChat.jsx, chat spec 2.4): the
+   one-line notice strip, the sender's own line while it is being checked, and
+   the notes that say why a message was not sent. Dark-panel colours, like the
+   rest of .cc-panel (App.css). */
+
+/* The strip: one line at 375 and 390 px and in the 340 px desktop panel (it
+   wraps rather than hides words on anything narrower). The whole line links to
+   the Safety page's chat section. */
+.cc-notice {
+  display: block;
+  flex: none;
+  margin: -2px 12px 6px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: #a5b4c8;
+  text-decoration: none;
+}
+.cc-notice:hover,
+.cc-notice:focus-visible { color: #e2e8f0; text-decoration: underline; }
+.cc-notice:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; border-radius: 4px; }
+
+/* The sender's own line before it settles: full strength, a small grey dot
+   after the text, no "checking…" word. */
+.cc-pending .cc-bubble { cursor: default; }
+.cc-pending-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  opacity: 0.75;
+  vertical-align: middle;
+}
+
+/* A note about one of the sender's messages: system-styled, on the sender's
+   side. The note itself is the tap target that puts the text back. */
+.cc-note {
+  align-self: flex-end;
+  max-width: 86%;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-left-width: 3px;
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.cc-note.is-given-back {
+  border-color: rgba(148, 163, 184, 0.5);
+  background: rgba(148, 163, 184, 0.12);
+  color: #e2e8f0;
+}
+.cc-note:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+
+/* A short phone or tablet screen (the on-screen keyboard is open): the panel
+   keeps the strip, the conversation and the composer, and drops the room rows,
+   as it does while the doodle pad is open (App.css), so the input and Send
+   never sit below the panel's clipped edge. Doubled class: this file loads
+   before App.css, whose room-row rule is also !important. */
+@media (max-height: 600px) and (max-width: 1024px), (max-height: 600px) and (pointer: coarse) {
+  .cc-panel.cc-panel .cc-log { min-height: 0; flex: 1 1 auto; }
+  .cc-panel.cc-panel .mp-chat-room,
+  .cc-panel.cc-panel .mp-participants,
+  .cc-panel.cc-panel .vote-card { display: none !important; }
+}
