@@ -60,6 +60,13 @@
 // renderer) and a <= 1-unit pixel wobble after a readback is tolerated in
 // mixPrefetch when the sample sequences match.
 //
+// brushmix gates (full run): the vivid scenario (red over blue, scrub, many,
+// vivid carry recovery, a hostile rgb() color, the pinned cross-engine digest
+// of the vivid chain computed in the page), the vivid determinism pair (oil,
+// paint; dry and wet) and the vivid CPU walk under the same KM budget, all on
+// an explicit { mixModel: "vivid" } dab override, so they run before and
+// after the presets write "vivid".
+//
 // Stage 4 gates (full run): the smudge scenario's checks, v3 drag / blend
 // feathered vs the legacy square (no hard edge across the motion, no
 // corner signature), the drag carry (color travels, then thins out; blend
@@ -648,6 +655,7 @@ try {
     ? [
       { kind: "strokes" },
       { kind: "mixing" },
+      { kind: "vivid" },
       { kind: "smudge" },
       { kind: "goo" },
       { kind: "determinism" },
@@ -692,7 +700,7 @@ try {
     if (spec.kind === "determinism" && result.ok === false) {
       failures.push({ scenario: spec.kind, error: "determinism mismatch, see report.scenarios.determinism" });
     }
-    if (spec.kind === "mixing" && result.ok === false) {
+    if ((spec.kind === "mixing" || spec.kind === "vivid") && result.ok === false) {
       for (const c of (result.checks || []).filter((c) => !c.pass)) {
         failures.push({ scenario: spec.kind, error: `${c.brush} ${c.name}: ${c.detail}` });
       }
@@ -708,6 +716,10 @@ try {
         for (const [size, t] of Object.entries(sizes)) {
           if (t.km && t.km.cpuDeltaPer100Dabs != null && t.km.cpuDeltaPer100Dabs > kmBudget) {
             failures.push({ scenario: spec.kind, error: `${brush} ${size}: km path adds ${t.km.cpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer)` });
+          }
+          // brushmix: the vivid path (explicit override), same budget.
+          if (t.km && t.km.vividCpuDeltaPer100Dabs != null && t.km.vividCpuDeltaPer100Dabs > kmBudget) {
+            failures.push({ scenario: spec.kind, error: `${brush} ${size}: vivid path adds ${t.km.vividCpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer)` });
           }
         }
       }
@@ -774,11 +786,12 @@ if (Object.keys(timing).length) {
     console.log("\nKM PATH (Stage 3; cpu = the dab walk against a no-op ctx, with vs without a sampling mix map, the pigment math + bucket bookkeeping alone, best-of-N;");
     console.log(`  Δcpu per 100 dabs is what the budget gates: ${KM_BUDGET} ms on the GPU renderer, ${KM_BUDGET_SOFTWARE} ms on the software one (its ring re-tints); this run: ${kmBudget}.`);
     console.log("  raster = the same stroke rasterised over blank paper / solid / gradient under-paint (best-of-N, prefetched map): context only)");
-    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
+    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
     for (const [brush, size, t] of kmRows) {
       const k = t.km;
-      const flag = k.cpuDeltaPer100Dabs != null && k.cpuDeltaPer100Dabs > kmBudget ? "  OVER BUDGET" : "";
-      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
+      const over = (v) => v != null && v > kmBudget;
+      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) ? "  OVER BUDGET" : "";
+      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.vividCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
     }
   }
 }
@@ -801,16 +814,18 @@ if (Object.keys(determinism).length) {
   console.log("  growCopy = per-point-grow flow vs pre-sized buffer, informational: a buffer grow's drawImage copy is not pixel-lossless)");
   for (const [brush, d] of Object.entries(determinism)) {
     const kmOk = !d.km || (d.km.rerunIdentical && d.km.batchIdentical);
-    const flag = d.rerunIdentical && d.batchIdentical && kmOk ? "ok  " : "FAIL";
+    const vividOk = !d.vivid || Object.values(d.vivid).every((v) => v.rerunIdentical && v.batchIdentical);
+    const flag = d.rerunIdentical && d.batchIdentical && kmOk && vividOk ? "ok  " : "FAIL";
     const batchNote = d.batchIdentical ? "" : ` (diff ${d.batching.differingPixels}px, max delta ${d.batching.maxChannelDelta})`;
     const grow = d.growCopy.lossless ? "lossless" : `${d.growCopy.differingPixels}px raw<=${d.growCopy.maxChannelDelta} visible<=${d.growCopy.maxVisibleDelta}`;
     const km = d.km ? ` km(${d.km.wet ? "wet" : "dry"}): rerun=${d.km.rerunIdentical} batch=${d.km.batchIdentical}${d.km.batchIdentical ? "" : ` (diff ${d.km.batching.differingPixels}px)`}` : "";
-    console.log(`  ${flag} ${pad(brush, 11)} rerun=${d.rerunIdentical} batch=${d.batchIdentical}${batchNote} painted=${d.paintedPixels} growCopy=${grow}${km}`);
+    const vivid = d.vivid ? Object.entries(d.vivid).map(([w, v]) => ` vivid(${w}): rerun=${v.rerunIdentical} batch=${v.batchIdentical}${v.batchIdentical ? "" : ` (diff ${v.batching.differingPixels}px)`}`).join("") : "";
+    console.log(`  ${flag} ${pad(brush, 11)} rerun=${d.rerunIdentical} batch=${d.batchIdentical}${batchNote} painted=${d.paintedPixels} growCopy=${grow}${km}${vivid}`);
   }
 }
 const mixing = report.scenarios.mixing?.report || {};
 if (Object.keys(mixing).length) {
-  console.log("\nMIXING overlap mean RGB on white (yellow #f9d423 × blue #1e88e5, size 40) with HSL hue° / saturation; gate = yellow over blue hue 70..170, sat >= 0.2 (watercolor: dry only, sat >= 0.08)");
+  console.log("\nMIXING overlap mean RGB on white (yellow #f9d423 × blue #1e88e5, size 40) with HSL hue° / saturation; gate = yellow over blue hue 70..170, sat >= 0.2 (watercolor, Wet Wash: dry only, sat >= 0.08)");
   console.log(`${pad("brush", 11)} ${pad("dry yellow/blue", 30)} ${pad("dry blue/yellow", 30)} ${pad("wet yellow/blue", 30)} ${pad("wet blue/yellow", 30)}`);
   const cellText = (v) => (v ? `[${v.overlapMeanRgb}] h${v.hue} s${v.sat}` : "-");
   for (const [brush, cells] of Object.entries(mixing)) {
@@ -833,6 +848,24 @@ if (Object.keys(mixing).length) {
   }
   const failed = (report.scenarios.mixing?.checks || []).filter((c) => !c.pass);
   console.log(failed.length ? `  ${failed.length} mixing check(s) FAILED` : `  all ${(report.scenarios.mixing?.checks || []).length} mixing checks passed`);
+}
+const vividRun = report.scenarios.vivid;
+if (vividRun) {
+  const v = vividRun.report || {};
+  console.log("\nVIVID (brushmix; mixModel \"vivid\" through an explicit dab override; OKLab on white: median pixel chroma C, gray = painted px with C < 0.04;");
+  console.log("  gates: red over blue median C >= 0.08 and gray <= 5%; scrub gray <= 5% after strokes 2, 4, 10; oil many median C >= 0.08; km shown for contrast)");
+  const cell = (st) => (st ? `C ${st.medianC} gray ${Math.round(st.gray * 100)}%` : "-");
+  for (const [brush, cells] of Object.entries(v.redOverBlue || {})) {
+    console.log(`  ${pad(brush, 15)} red/blue dry: km ${pad(cell(cells.dry_km), 18)} vivid ${pad(cell(cells.dry_vivid), 18)}  wet: km ${pad(cell(cells.wet_km), 18)} vivid ${cell(cells.wet_vivid)}`);
+  }
+  for (const [brush, sets] of Object.entries(v.scrub || {})) {
+    const row = Object.entries(sets).map(([k, series]) => `${k} ${series.map((st) => `${st.strokes}:${Math.round(st.gray * 100)}%`).join(" ")}`).join("  ");
+    console.log(`  ${pad(brush, 15)} scrub gray after 2/4/10: ${row}`);
+  }
+  for (const [k, st] of Object.entries(v.many || {})) console.log(`  ${pad(k, 15)} many: ${cell(st)}`);
+  if (v.digest) console.log(`  digest ${v.digest.same ? "matches" : "DIFFERS from"} the pinned constants (${v.digest.userAgent})`);
+  const failedV = (vividRun.checks || []).filter((c) => !c.pass);
+  console.log(failedV.length ? `  ${failedV.length} vivid check(s) FAILED` : `  all ${(vividRun.checks || []).length} vivid checks passed`);
 }
 const mixPrefetch = report.scenarios.mixPrefetch?.report || {};
 if (Object.keys(mixPrefetch).length) {

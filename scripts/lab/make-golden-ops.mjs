@@ -45,6 +45,11 @@ const STAGE2_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-stage2-da
 // never rewrite those ops or move their hashes. Never refresh this file; a
 // new preset gets a new appended group with its own frozen literal.
 const NOV_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-2026-11-dabs.json"), "utf8"));
+// brushmix: the seven mixing presets' normalized authoring dabs as they stood
+// in November 2026 (all "km" then) with mixModel "vivid" written in place:
+// frozen literals for the v3-vivid group, captured once before any preset
+// wrote "vivid". Never refresh this file either.
+const VIVID_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-2026-11-vivid-dabs.json"), "utf8"));
 
 const FIXTURE_SEED = 0x5eed0001;
 // The shared world canvas (layers.js CANVAS_WIDTH/HEIGHT). Hard-coded rather
@@ -685,6 +690,52 @@ const v3GooGroup = () => {
 // ---- Assemble ------------------------------------------------------------------------
 // Group notes are fixture text: golden-ops.json embeds them and golden.json
 // pins that file's hash, so a note is frozen once its group is recorded. Two
+// ---- brushmix group -------------------------------------------------------------
+// (v) Vivid pigment mixing (mixModel "vivid", paintMix.js), every dab from the
+// frozen VIVID_DABS literals. For each of the seven mixing presets: a DRY red
+// stroke over a blue v3 gouache under-layer, the same WET, and a wet CARRY
+// RECOVERY, red through a fill-rect blue patch onto blank paper (the lift
+// and the relax-and-snap back to the exact brush color). Plus an oil SCRUB:
+// six alternating red and blue strokes back and forth over one band, the
+// owner's case (km went 100% gray there after two strokes).
+const VIVID_BRUSHES = ["paint", "gouache", "watercolor", "watercolor-wet", "oil", "knife", "acrylic"];
+const VIVID_RED = "#e53935";
+const VIVID_BLUE = "#1e88e5";
+const v3VividGroup = () => {
+  const ops = [];
+  const cell = grid(4, VIVID_BRUSHES.length, 24);
+  VIVID_BRUSHES.forEach((brush, row) => {
+    const dry = cell(row * 4);
+    const wet = cell(row * 4 + 1);
+    const recover = cell(row * 4 + 2);
+    ops.push(...strokeOps(`vv${brush}Under`, v3Settings("gouache", { color: VIVID_BLUE, size: 56, frozen: VIVID_DABS }), wavePath(dry, true)));
+    ops.push(...strokeOps(`vv${brush}Dry`, v3Settings(brush, { color: VIVID_RED, size: 40, frozen: VIVID_DABS }), wavePath(dry, false)));
+    ops.push(...strokeOps(`vv${brush}WetUnder`, v3Settings("gouache", { color: VIVID_BLUE, size: 56, frozen: VIVID_DABS }), wavePath(wet, true)));
+    ops.push(...strokeOps(`vv${brush}Wet`, v3Settings(brush, { color: VIVID_RED, size: 40, wet: true, frozen: VIVID_DABS }), wavePath(wet, false)));
+    const patch = { x0: recover.x0 + recover.w * 0.05, x1: recover.x0 + recover.w * 0.4 };
+    const y = recover.y0 + recover.h / 2;
+    ops.push({ kind: "shape", tool: "rect", start: { x: Math.round(patch.x0), y: Math.round(y - 90) }, end: { x: Math.round(patch.x1), y: Math.round(y + 90) }, opts: { color: VIVID_BLUE, size: 8, opacity: 1, fillShape: true } });
+    ops.push(...strokeOps(`vv${brush}Recover`, v3Settings(brush, { color: VIVID_RED, size: 40, wet: true, frozen: VIVID_DABS }), flatLine(recover, y, { count: 160, pressure: 0.75 })));
+  });
+  // Oil scrub in the oil row's fourth cell.
+  const scrub = cell(VIVID_BRUSHES.indexOf("oil") * 4 + 3);
+  for (let k = 0; k < 6; k += 1) {
+    const points = [];
+    for (let i = 0; i < 150; i += 1) {
+      const t = i / 149;
+      const u = (t * 3) % 2;
+      const xx = u < 1 ? u : 2 - u;
+      points.push({
+        x: scrub.x0 + scrub.w * (0.1 + 0.8 * (k % 2 ? 1 - xx : xx)),
+        y: scrub.y0 + scrub.h * 0.5 + 8 * Math.sin(t * 17 + k),
+        pressure: 0.8,
+      });
+    }
+    ops.push(...strokeOps(`vvScrub${k}`, v3Settings("oil", { color: k % 2 ? VIVID_BLUE : VIVID_RED, size: 40, frozen: VIVID_DABS }), points));
+  }
+  return ops;
+};
+
 // notes keep the dash the committed fixture carries (written as \u2014),
 // because the 2026-10-02 dash pass edited them here without regenerating
 // the fixture, which left --check failing.
@@ -720,6 +771,8 @@ const groups = [
   { name: "v3-physics", deterministic: true, note: "Stage 5/6: pen tilt (lean ramp + twist) on oil/acrylic, splay under pressure, the wash reservoir draining over a long stroke (charge), wet-into-wet spread over under-paint (diffuse), and the leaned-mop pools-downhill shift (pool)", ops: v3PhysicsGroup() },
   // Stage 6 goo (appended).
   { name: "v3-goo", deterministic: true, note: "Stage 6: gooey finger paint (displacement + pigment) \u2014 thick and runny passes over a red|blue field plus a carry stroke that leaves the field", ops: v3GooGroup() },
+  // brushmix (appended).
+  { name: "v3-vivid", deterministic: true, note: "brushmix: mixModel vivid (frozen November 2026 dabs of paint/gouache/watercolor/Wet Wash/oil/knife/acrylic): dry and wet red over a v3 gouache blue under-layer, a wet red carry-recovery through a fill-rect blue patch onto blank paper, and an oil scrub of six alternating red and blue strokes", ops: v3VividGroup() },
 ];
 
 const fixture = {

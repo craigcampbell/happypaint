@@ -17,7 +17,7 @@ register("../scripts/lab/node-esm-hooks.mjs", import.meta.url);
 const pm = await import("../src/utils/paintMix.js");
 const km = await import("../src/utils/pigment.js");
 const { SRGB_TO_LINEAR, LINEAR_MIDPOINTS } = await import("../src/utils/srgbTables.js");
-const { paletteCatalog } = await import("../src/utils/brushes.js");
+const { paletteCatalog, normalizeInlineDab, getAuthoringDab, getStrokeDab } = await import("../src/utils/brushes.js");
 const { paintMixProbe, PAINT_MIX_PROBE_DIGEST, PAINT_MIX_PROBE_N } = await import("../scripts/lab/paint-mix-probe.mjs");
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -355,6 +355,34 @@ test("hostile channels clamp like K-M: 999 reads as 255, negatives and NaN as 0"
   // A K-M latent built from a hostile color equals the shipped path's clamp.
   const ref = km.rgbToLatent(999, 0, 0, new Float64Array(km.LATENT_SIZE));
   for (let i = 0; i < km.LATENT_SIZE; i++) assert.ok(Math.abs(a[i] - ref[i]) <= 1e-12 * Math.max(1, Math.abs(ref[i])), `band ${i}`);
+});
+
+// --- 9. normalization (the one wire change) -----------------------------------------------------
+
+test("normalizeInlineDab keeps \"vivid\" and \"km\", and blanks anything else", () => {
+  const base = getAuthoringDab("oil").dab;
+  assert.equal(normalizeInlineDab({ ...base, mixModel: "vivid" }).mixModel, "vivid");
+  assert.equal(normalizeInlineDab({ ...base, mixModel: "km" }).mixModel, "km");
+  for (const bad of ["VIVID", "km2", 42, "", null, undefined, ["vivid"], { toString: () => "vivid" }]) {
+    assert.equal(normalizeInlineDab({ ...base, mixModel: bad }).mixModel, "", `mixModel ${String(bad)}`);
+  }
+  // A v3 op carries its own dab: a vivid op stays vivid on replay, a km op km.
+  assert.equal(getStrokeDab({ v: 3, brush: "oil", dab: { ...base, mixModel: "vivid" } }).mixModel, "vivid");
+  assert.equal(getStrokeDab({ v: 3, brush: "oil", dab: { ...base, mixModel: "km" } }).mixModel, "km");
+  // Only mixModel differs: the rest of the dab normalizes the same.
+  const a = normalizeInlineDab({ ...base, mixModel: "vivid" });
+  const b = normalizeInlineDab({ ...base, mixModel: "km" });
+  assert.deepEqual({ ...a, mixModel: "" }, { ...b, mixModel: "" });
+});
+
+// Deploy A (brushmix spec 11, steps 3-4): the engine understands "vivid", but
+// no preset writes it yet, so a stroke made in the studio still carries "km".
+// Step 6 (deploy B, at least 48 hours after deploy A) flips these seven to
+// "vivid" and replaces this test with 10.1 item 10.
+test("deploy A: the seven mixing presets still write \"km\"", () => {
+  for (const id of ["paint", "gouache", "watercolor", "watercolor-wet", "oil", "knife", "acrylic"]) {
+    assert.equal(getAuthoringDab(id).dab.mixModel, "km", id);
+  }
 });
 
 // --- 12. palette continuity --------------------------------------------------------------------
