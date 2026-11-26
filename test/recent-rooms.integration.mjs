@@ -529,3 +529,39 @@ test("11. A dormant room file over 1 MB that is not cached is never parsed for a
     await server.stop();
   }
 });
+
+// ---- Fix round 1 -----------------------------------------------------------------------
+
+test("12. Dormant rooms an account owns that are not boards (an unlisted studio, a public room it made) stay listed with no visit on record", async () => {
+  const accounts = await startMockPocketbase();
+  const env = { PB_URL: accounts.url };
+  const server0 = await startServer(env);
+  const { dataDir } = server0;
+  await server0.stop({ keep: true });
+  const board = freshCode("BE");
+  const studio = freshCode("AE");
+  const pub = freshCode("PE");
+  const theirs = freshCode("TE");
+  writeRoomFiles(dataDir, board, { meta: { audience: "friends", ownerProfileId: "evicted1", title: "My board", opCount: 2 } });
+  writeRoomFiles(dataDir, studio, { meta: { audience: "artist_public", ownerProfileId: "evicted1", title: "My unlisted studio", gallery: { listed: false } } });
+  writeRoomFiles(dataDir, pub, { meta: { audience: "kid_safe", ownerProfileId: "evicted1", title: "My public room" } });
+  writeRoomFiles(dataDir, theirs, { meta: { audience: "kid_safe", ownerProfileId: "someoneelse", title: "Not mine" } });
+  // No analytics record and no recent-rooms store for evicted1 (the import marker
+  // is written so the boot does not look for one).
+  mkdirSync(joinPath(dataDir, ".recent-rooms"), { recursive: true });
+  writeFileSync(joinPath(dataDir, ".recent-rooms", ".imported"), "test\n");
+  const server = await startServer(env, { dataDir });
+  try {
+    const list = await myRooms(server, "tok_evicted1");
+    assert.deepEqual(codesOf(list).sort(), [board, studio, pub].sort());
+    assert.deepEqual([roomOf(list, board).role, roomOf(list, board).board], ["owner", true]);
+    assert.deepEqual([roomOf(list, studio).role, roomOf(list, studio).board, roomOf(list, studio).title], ["owner", false, "My unlisted studio"]);
+    assert.deepEqual([roomOf(list, pub).role, roomOf(list, pub).board, roomOf(list, pub).thumb], ["owner", false, false]);
+    assert.deepEqual(await myRooms(server, "tok_someoneelse").then(codesOf), [theirs]);
+    // Removing an owned room from the list is still refused (it is deleted, not hidden).
+    assert.equal((await api(server, `/api/me/rooms/${studio}`, { token: "tok_evicted1", method: "DELETE" })).body.error, "owned");
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});

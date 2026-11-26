@@ -8533,6 +8533,7 @@ app.post('/api/account/scrub-chat', async (req, res) => {
     // still credits it with, so the move of the list out of analytics never
     // narrows what this erasure reaches.
     for (const [code] of recentRooms.list(pid)) related.add(code);
+    for (const code of boards.ownedRooms(pid)) related.add(code); // the list above stops at 30
     for (const code of Object.keys(analytics.users[`pb:${pid}`]?.rooms || {})) related.add(code);
     for (const [code, room] of rooms) if (room.ownerProfileId === pid || (room.painters || []).includes(pid) || room.featuredContributors?.has(pid)) related.add(code);
     featuredScrubbed = featuredRooms.scrubProfile(pid, related);
@@ -10662,8 +10663,10 @@ function myRoomFacts(code, pid, now) {
   };
 }
 // v2 (docs/specs/site.md 5.3): only the candidate codes are looked at, never
-// every room file: the boards this account owns (the board index), live rooms
-// it owns or co-hosts, and the rooms it joined (server/recentRooms.js). Solo
+// every room file: the boards this account owns (the board index), every other
+// room it owns (the index's any-kind half: artist studios, public rooms it
+// made), live rooms it owns or co-hosts, and the rooms it joined
+// (server/recentRooms.js). Solo
 // Messy Bots rooms, sketchbook pages it cannot read and rooms it is under a
 // live host kick from are left out. A picture is offered only for a private
 // room (audience 'friends'): room pictures are baked by one member's browser
@@ -10677,6 +10680,7 @@ function computeMyRooms(pid) {
     owned.set(code, usesSlot);
     candidates.set(code, null);
   }
+  for (const code of boards.ownedRooms(pid)) candidates.set(code, null);
   rooms.forEach((room, code) => {
     if (String(room.ownerProfileId || '') === pid || (room.coHosts || []).map(String).includes(pid)) candidates.set(code, null);
   });

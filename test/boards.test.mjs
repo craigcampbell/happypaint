@@ -189,6 +189,37 @@ test('add indexes only a board owned by that account; drop forgets it', () => {
   assert.equal(boards.drop('ADD001'), false);
 });
 
+test('ownedRooms lists every room an account owns, any kind, verified on read; boards stay boards only', () => {
+  const live = new Map([['LIVEPUB', liveRoom({ audience: 'kid_safe' })]]);
+  const files = [
+    dormant('BOARD01'),
+    dormant('STUDIO1', { audience: 'artist_public' }), // an unlisted artist studio
+    dormant('PUBLIC1', { audience: 'kid_safe' }), // a public room it made
+    dormant('GAME001', { gameRoom: true }),
+    dormant('BOBS001', { ownerProfileId: 'bob' }),
+    dormant('NOBODY1', { ownerProfileId: null }),
+  ];
+  const { boards, state } = setup({ live, files });
+  boards.rebuild();
+  assert.deepEqual(boards.ownedRooms('alice').sort(), ['BOARD01', 'GAME001', 'LIVEPUB', 'PUBLIC1', 'STUDIO1']);
+  assert.deepEqual(boards.owned('alice').map((entry) => entry.code), ['BOARD01'], 'only the board is a board');
+  assert.deepEqual(boards.ownedRooms('bob'), ['BOBS001']);
+  assert.deepEqual(boards.ownedRooms(''), []);
+  // add() files a non-board owned room too (and still answers false for it).
+  const studio = liveRoom({ audience: 'artist_public' });
+  live.set('STUDIO2', studio);
+  assert.equal(boards.add('alice', 'STUDIO2', studio), false);
+  assert.ok(boards.ownedRooms('alice').includes('STUDIO2'));
+  // drop() and a vanished file both forget the code.
+  boards.drop('STUDIO2');
+  live.delete('STUDIO2');
+  state.files = files.filter((meta) => meta.id !== 'PUBLIC1');
+  assert.deepEqual(boards.ownedRooms('alice').sort(), ['BOARD01', 'GAME001', 'LIVEPUB', 'STUDIO1']);
+  // A changed owner is not re-filed under the old one.
+  live.get('LIVEPUB').ownerProfileId = 'carol';
+  assert.deepEqual(boards.ownedRooms('alice').sort(), ['BOARD01', 'GAME001', 'STUDIO1']);
+});
+
 test('quota: free, Jam Pass, Jam Pass with no cap, and not enforced', () => {
   const files = [
     dormant('A1'), dormant('A2'), dormant('A3'),

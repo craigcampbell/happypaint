@@ -9,6 +9,10 @@
 // It holds nothing but codes and the opaque owner ids already stamped in those
 // files, so there is nothing new to erase on account deletion.
 //
+// A second index, from the same passes, holds EVERY room an account owns
+// (boards, artist studios, public rooms it made, game rooms...), so "Your
+// rooms" can list a dormant owned room without scanning every room file.
+//
 // The limit only ever stops the CREATION of a new board. Nothing here deletes,
 // hides or locks a board: boards above the limit all stay and keep working.
 //
@@ -50,6 +54,9 @@ export function createBoards({
 }) {
   const byOwner = new Map(); // pid -> Set<code>
   const ownerOf = new Map(); // code -> pid (so drop(code) needs no scan)
+  // Every owned room, any kind (see the top): pid -> Set<code>, code -> pid.
+  const anyByOwner = new Map();
+  const anyOwnerOf = new Map();
 
   // A friend-pair room is never a board. The friends directory can be
   // unavailable (its ready() throws): read that as a pair, so a friendship
@@ -135,30 +142,35 @@ export function createBoards({
     return at - (Number(facts.createdAt) || 0) < DAY_MS;
   }
 
-  function insert(pid, code) {
-    const was = ownerOf.get(code);
+  function insertInto(byPid, ofCode, pid, code) {
+    const was = ofCode.get(code);
     if (was === pid) return;
-    if (was) remove(code);
-    let set = byOwner.get(pid);
+    if (was) removeFrom(byPid, ofCode, code);
+    let set = byPid.get(pid);
     if (!set) {
       set = new Set();
-      byOwner.set(pid, set);
+      byPid.set(pid, set);
     }
     set.add(code);
-    ownerOf.set(code, pid);
+    ofCode.set(code, pid);
   }
 
-  function remove(code) {
-    const pid = ownerOf.get(code);
+  function removeFrom(byPid, ofCode, code) {
+    const pid = ofCode.get(code);
     if (!pid) return false;
-    ownerOf.delete(code);
-    const set = byOwner.get(pid);
+    ofCode.delete(code);
+    const set = byPid.get(pid);
     if (set) {
       set.delete(code);
-      if (!set.size) byOwner.delete(pid);
+      if (!set.size) byPid.delete(pid);
     }
     return true;
   }
+
+  const insert = (pid, code) => insertInto(byOwner, ownerOf, pid, code);
+  const remove = (code) => removeFrom(byOwner, ownerOf, code);
+  const insertAny = (pid, code) => insertInto(anyByOwner, anyOwnerOf, pid, code);
+  const removeAny = (code) => removeFrom(anyByOwner, anyOwnerOf, code);
 
   // Rebuild the whole index from live rooms plus parsed room-file facts. A live
   // room shadows its file. Returns the milliseconds it took.
@@ -166,11 +178,14 @@ export function createBoards({
     const started = performance.now();
     byOwner.clear();
     ownerOf.clear();
+    anyByOwner.clear();
+    anyOwnerOf.clear();
     const seen = new Set();
     if (live) {
       for (const [code, room] of live) {
         seen.add(code);
         const facts = liveFacts(room);
+        if (facts.ownerProfileId) insertAny(pidOf(facts.ownerProfileId), code);
         if (isBoardFacts(code, facts)) insert(pidOf(facts.ownerProfileId), code);
       }
     }
@@ -178,6 +193,7 @@ export function createBoards({
       if (!meta || !meta.id || seen.has(meta.id)) continue;
       seen.add(meta.id);
       const facts = metaFacts(meta);
+      if (facts.ownerProfileId) insertAny(pidOf(facts.ownerProfileId), meta.id);
       if (isBoardFacts(meta.id, facts)) insert(pidOf(facts.ownerProfileId), meta.id);
     }
     return performance.now() - started;
@@ -193,13 +209,16 @@ export function createBoards({
     const owner = pidOf(pid);
     if (!owner || !code || !room) return false;
     const facts = liveFacts(room);
-    if (pidOf(facts.ownerProfileId) !== owner || !isBoardFacts(code, facts)) return false;
+    if (pidOf(facts.ownerProfileId) !== owner) return false;
+    insertAny(owner, code);
+    if (!isBoardFacts(code, facts)) return false;
     insert(owner, code);
     return true;
   }
 
   // A room went away (closed, deleted, swept): forget it.
   function drop(code) {
+    removeAny(code);
     return remove(code);
   }
 
@@ -228,6 +247,24 @@ export function createBoards({
         continue;
       }
       out.push({ code, usesSlot: usesSlot(facts, at) });
+    }
+    return out;
+  }
+
+  // Every room this account owns, any kind, checked on read the same way
+  // (a code that is gone or now someone else's is dropped). [code]
+  function ownedRooms(pid) {
+    const owner = pidOf(pid);
+    const set = owner ? anyByOwner.get(owner) : null;
+    if (!set || !set.size) return [];
+    const out = [];
+    for (const code of [...set]) {
+      const facts = factsFor(code);
+      if (!facts || pidOf(facts.ownerProfileId) !== owner) {
+        removeAny(code);
+        continue;
+      }
+      out.push(code);
     }
     return out;
   }
@@ -275,6 +312,7 @@ export function createBoards({
     add,
     drop,
     owned,
+    ownedRooms,
     quota,
     limitFor,
     factsFor,
