@@ -39,6 +39,24 @@ test('both artists see the same room only after acceptance, including after a re
   assert.equal(restored.memberName('FRND2345', 'unrelated'), null);
 });
 
+test('a request link records when it was sent; the view shows it only when asked (the inbox)', t => {
+  const { dir, store, a, b } = directory(t);
+  const before = Date.now();
+  store.contact('artist-a', b.code, 'request', { isBlocked: unblocked, mintRoom: () => 'FRND2345' });
+  // The default view is unchanged.
+  assert.deepEqual(store.view('artist-b', unblocked).incoming, [a]);
+  const [incoming] = store.view('artist-b', unblocked, { at: true }).incoming;
+  assert.equal(incoming.code, a.code);
+  assert.ok(incoming.at >= before && incoming.at <= Date.now());
+  assert.equal(store.view('artist-a', unblocked, { at: true }).outgoing[0].at, incoming.at);
+  // A link written before the field existed sorts as 0.
+  const file = join(dir, '.friends.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  for (const [, row] of data.profiles) for (const link of Object.values(row.links)) delete link.at;
+  writeFileSync(file, JSON.stringify(data));
+  assert.equal(createFriends(dir).view('artist-b', unblocked, { at: true }).incoming[0].at, 0);
+});
+
 test('declines suppress repeat requests and erasure cleans both sides', t => {
   const { dir, store, a, b } = directory(t);
   const options = { isBlocked: unblocked, mintRoom: () => 'FRND2345' };

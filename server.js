@@ -54,6 +54,7 @@ import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern,
 import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
 import { createChatCheck, chatCheckAuditField } from './server/chatCheck.js';
 import { createLegalHolds, registerLegalHolds } from './server/legalHolds.js';
+import { createInbox, registerInbox } from './server/inbox.js';
 import { sweepChatLogDir } from './server/chatLogRetention.js';
 import { CHAT_NOTICE_ON, CHAT_CAPS, CHAT_PERSONAL_LIMITS, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_OLD_BUNDLE_GIVEN_BACK_LINE, CHAT_REFUSED_COPY, CHAT_SUPPORT_NOTE, CHAT_SUPPORT_LINK, chatHostLabel, chatPausedReason, isChatClientId } from './src/data/chatCheck.js';
 import { registerWallCard } from './server/wallCard.js';
@@ -190,6 +191,8 @@ const ACCOUNTS_CONFIGURED = pocketbaseConfigured();
 // off unless the deployment sets them to exactly "true" (.env.example).
 const FRIEND_MESSAGES_ENABLED = ACCOUNTS_CONFIGURED && process.env.FRIEND_MESSAGES_ENABLED === 'true';
 const SOCIAL_HANDLES_ENABLED = ACCOUNTS_CONFIGURED && process.env.SOCIAL_HANDLES_ENABLED === 'true';
+// The account inbox at /inbox (chat spec 5.10): needs accounts, off unless exactly "true".
+const INBOX_ENABLED = ACCOUNTS_CONFIGURED && process.env.INBOX_ENABLED === 'true';
 // Chat checks (docs/specs/chat.md 5.4). The chat gate runs in every room when
 // CHAT_GATE_ENABLED is exactly "true" (the strict filters); otherwise today's word
 // filter, unchanged (the `legacy` state). Works without accounts. The AI check
@@ -323,6 +326,13 @@ const DATA_DIR = resolveDataDir();
 try { mkdirSync(DATA_DIR, { recursive: true }); } catch { /* already exists */ }
 
 const friendDirectory = createFriends(DATA_DIR);
+// The inbox store (server/inbox.js): construction does no I/O; with the inbox off its
+// room hooks do nothing, and only account erasure may touch an existing .inbox folder.
+const inbox = createInbox(DATA_DIR, {
+  enabled: INBOX_ENABLED, rateOk: (...args) => rateOk(...args), nameMentioned: (lower, name) => nameMentioned(lower, name),
+  hint: (profileId) => sendInboxHint(profileId), log: console,
+});
+inbox.start();
 const app = express();
 // Nothing here is ever served from behind another Express-aware proxy we want
 // to believe blindly: client IPs come from clientIp(), which checks the peer.
@@ -5566,6 +5576,7 @@ wss.on('connection', async (ws, req) => {
   refreshSharedColoringAccess(room);
   catchup.beginGate(ws);
   room.users.set(id, user);
+  inbox.noteJoined(room, user); // back in the room: no longer away there (server/inbox.js)
   room.lastActivity = Date.now();
   room.everJoined = true; // no longer a phantom (see sweepPhantomRooms)
   // Artist studios: whether THIS member may draw (verified owner or approved
@@ -7916,6 +7927,7 @@ wss.on('connection', async (ws, req) => {
     room.userSeconds = (room.userSeconds || 0) + Math.max(0, (Date.now() - user.connectedAt) / 1000);
     analyticsEndSession(user);
     room.users.delete(id);
+    inbox.noteLeft(room, user); // a private room's away roster, for inbox mentions (server/inbox.js)
     if (room.snapshotRequest?.userId === id) room.snapshotRequest = null;
     // The asker leaving calls their wipe off; anyone else leaving may settle a vote.
     if (room.wipeReq) {
@@ -8688,6 +8700,8 @@ function deliverChat(room, roomId, user, message, data, extra = {}) {
   analyticsRecordChat(roomId, sender);
   // Ping cross-room watchers who are @mentioned here (see notifyMentions).
   notifyMentions(room, roomId, sender.name, message, chatTs);
+  // ...and, in a private room, inbox items for mentioned members who are away (server/inbox.js).
+  inbox.noteMentions(room, entry, sender);
   persistRoom(roomId);
   return { entry, sender };
 }
@@ -8844,6 +8858,7 @@ const roomChatHooks = {
     const names = new Set();
     for (const u of room.users.values()) names.add(u.name);
     for (const c of room.chat || []) if (!c.system && c.user) names.add(c.user.name);
+    for (const name of inbox.awayNames(room.code)) names.add(name); // away members (the inbox)
     return [...names];
   },
   isPublic: chatPublicRoom,
@@ -8956,6 +8971,71 @@ const legalHolds = createLegalHolds(DATA_DIR, {
   log: console,
 });
 registerLegalHolds(app, { holds: legalHolds, adminGuard, findReport: (id) => reports.find((r) => r.id === id) || null, log: console });
+// The inbox's reads of live state (chat spec 5.10). Nothing here sends content to
+// anyone but the reader: inbox_hint carries no fields.
+function sendInboxHint(profileId) {
+  const pid = String(profileId);
+  const frame = JSON.stringify({ type: 'inbox_hint' });
+  for (const room of rooms.values()) {
+    for (const u of room.users.values()) if (u.profileId && String(u.profileId) === pid && u.ws.readyState === 1) u.ws.send(frame);
+  }
+}
+// Friends with unread friend messages, or null while friend messages are off.
+function inboxMessageThreads(pid) {
+  if (!FRIEND_MESSAGES_ENABLED) return null;
+  const me = friendDirectory.profileOf(pid);
+  if (!me || me.messagesOff) return null;
+  return friendDirectory.friendsOf(pid, (id) => accountBlocked(id)).map((friend) => {
+    const meta = /^[A-HJ-NP-Z2-9]{8}$/.test(String(friend.roomCode || '')) ? messageStore.meta(friend.roomCode, pid, [pid, friend.id]) : null;
+    if (!meta?.unread) return null;
+    const preview = meta.lastKind === 'invite' ? (meta.lastMine ? 'You sent a draw invite' : 'Invited you to draw') : String(meta.preview || '');
+    return { code: friend.code, name: friend.name, unread: meta.unread, preview };
+  }).filter(Boolean);
+}
+// The mentioned line while it is in the room's recent chat (erased lines read
+// "[deleted]" and are hidden), never for a reader kicked from the room.
+function inboxMentionLine(code, msgId, pid) {
+  const room = rooms.get(code);
+  if (!room || !Number.isSafeInteger(msgId)) return null;
+  const kicked = room.kickedProfiles?.get(pid);
+  if (kicked && kicked > Date.now()) return null;
+  const line = (room.chat || []).find((c) => c.id === msgId);
+  if (!line || line.system || typeof line.message !== 'string' || line.message === '[deleted]') return null;
+  return line.message.slice(0, 300);
+}
+// An invitation names a room the inviter is in right now (never a solo practice room).
+function inboxInviteRoom(pid, code) {
+  const room = rooms.get(code);
+  if (!room || ![...room.users.values()].some((u) => u.profileId && String(u.profileId) === pid)) return { error: 'not_in_room' };
+  if (room.botPrefs?.soloKey) return { error: 'solo_room' };
+  return { title: room.title || null };
+}
+// A mention reported from the inbox: a `kind: 'chat'` user report with the room's
+// chat up to the mentioned line. The sender key is known only while they are in the room.
+function inboxReportMention(pid, item, reporterName) {
+  const room = rooms.get(item.room);
+  const lines = room?.chat || [];
+  const at = lines.findIndex((c) => c.id === item.msgId);
+  const chatContext = (at >= 0 ? lines.slice(Math.max(0, at - 19), at + 1) : []).filter((c) => !c.system && c.user).map((c) => ({
+    name: c.user.name, message: c.message, ts: c.ts, ...(c.k ? { k: c.k } : {}),
+    ...(c.doodle ? { doodle: c.doodle, doodleImage: chatDoodles.get(c.doodle)?.image || null } : {}),
+  }));
+  const author = at >= 0 && room ? [...room.users.values()].find((u) => u.id === lines[at].user?.id) : null;
+  const key = author?.profileId ? `pb:${sanitizeKey(author.profileId)}` : author?.deviceKey ? `dev:${author.deviceKey}` : null;
+  return fileReport({
+    kind: 'chat', source: 'user', room: item.room, reporterName: reporterName || 'inbox',
+    reason: '[inbox] a mention reported from the inbox', chatContext,
+    chat: { mode: null, verdict: null, category: 'mention', model: null, sender: { key, name: item.fromName || 'someone' } },
+  });
+}
+// The inbox routes (chat spec 4.3): /api/inbox, 503 inbox_disabled unless accounts
+// are configured and INBOX_ENABLED=true.
+registerInbox(app, {
+  inbox, configured: ACCOUNTS_CONFIGURED, enabled: INBOX_ENABLED, friends: friendDirectory,
+  identity: (req) => verifyAccessToken(bearerToken(req)), ip: clientIp, isBlocked: accountBlocked, rateOk,
+  messageThreads: inboxMessageThreads, roomTitle: (code) => rooms.get(code)?.title || null,
+  mentionLine: inboxMentionLine, inviteRoom: inboxInviteRoom, reportMention: inboxReportMention, log: console,
+});
 setTimeout(() => {
   legalHolds.sweep().catch(() => {});
   setInterval(() => { legalHolds.sweep().catch(() => {}); }, 86_400_000).unref();
@@ -9369,6 +9449,10 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   } catch { /* a count only */ }
   try { friendDirectory.scrub(pid); }
   catch { return res.status(503).json({ error: 'friends_erasure_failed' }); }
+  // The inbox, after the friends row (no new invitation can arrive): the account's own
+  // file, its away rows, and its name in other people's items (chat spec 5.8).
+  try { await inbox.scrub(pid); }
+  catch { return res.status(503).json({ error: 'inbox_erasure_failed' }); }
   refreshStudioProfiles(pid); // the handles left the directory; live studio profiles drop them now
   // Resolve related sources BEFORE analytics/ACL erasure. Frozen metadata
   // also retains capture-time provenance, independent of later log retention.
@@ -14079,7 +14163,7 @@ app.get('/sitemap.xml', (_req, res) => {
 app.use((req, res, next) => {
   const path = req.path.replace(/\/+$/, '') || '/';
   const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path);
-  if (invalidEvent || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
+  if (invalidEvent || path === '/coloring-book' || path === '/me' || path === '/messages' || path === '/inbox' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
     res.set('X-Robots-Tag', 'noindex, nofollow');
     if (invalidEvent) res.status(404);
   }
@@ -14186,6 +14270,7 @@ async function shutdown() {
   clearInterval(dailyRolloverTimer);
   clearInterval(roomWipeTimer);
   aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)
+  inbox.stop(); // the away roster's last debounced write
   void roomChat.gate?.close(); // chat waiting for the gate is refused (`resting`) before the sockets close
   stopRoomTimers();
   try {

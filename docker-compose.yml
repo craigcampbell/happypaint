@@ -121,6 +121,7 @@ services:
       - CHAT_CHECK_DAILY_PER_IP=${CHAT_CHECK_DAILY_PER_IP:-5000}
       - CHAT_CHECK_MAX_CHECK_USD=${CHAT_CHECK_MAX_CHECK_USD:-0.001}
       - MOD_ALERT_WEBHOOK_URL=${MOD_ALERT_WEBHOOK_URL:-}
+      - INBOX_ENABLED=${INBOX_ENABLED:-false}
       # Google publisher ID for /ads.txt (pub- followed by 16 digits).
       # Empty = /ads.txt serves 404 and no inventory is claimed.
       - GAM_ADS_TXT_PUBLISHER_ID=${GAM_ADS_TXT_PUBLISHER_ID:-}
