@@ -335,6 +335,12 @@ async function partNews() {
     await sleep(600);
     const top = await page.evaluate((id) => document.getElementById(id).getBoundingClientRect().top, anchor);
     check(`3 ${w}: /news#${anchor} scrolls to the entry`, top >= 0 && top < 200, `top ${Math.round(top)}`);
+    for (const bad of ['%', '%E0%A4%A', `${anchor}%`]) {
+      await page.goto(`${server.base}/news#${bad}`, { waitUntil: 'networkidle' }).catch(() => {});
+      await page.waitForSelector('.news-body, .route-error, [role="alert"]', { timeout: 15_000 }).catch(() => {});
+      const n = await page.evaluate(() => document.querySelectorAll('article.news-entry[id]').length);
+      check(`3 ${w}: /news#${bad} (not valid percent-encoding) still shows the page`, n === NEWS_ENTRIES.length, `${n} articles`);
+    }
     for (const where of ['nav', 'footer']) {
       await page.goto(`${server.base}/about`, { waitUntil: 'networkidle' }).catch(() => {});
       await page.evaluate(() => { window.__noReload = true; });
@@ -483,6 +489,33 @@ async function partMe() {
     await page.waitForURL(/\/join\/[A-Z0-9]+/, { timeout: 10_000 });
     check('5 under the limit, Start a new board opens a new board', /\/join\/[A-Z0-9]+/.test(page.url()));
     check('5 no page errors (alice)', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  {
+    // Fix round 2 (D7): a full account whose boards are older than 31 rooms it visited since still sees
+    // both boards under My boards, each with Delete, and the card count equals the counter.
+    const crowdId = `crowd${Math.random().toString(36).slice(2, 6)}`;
+    const { page, context } = await phone({ id: crowdId });
+    await visit(page, server.base, freshCode('UX'));
+    await visit(page, server.base, freshCode('UY'));
+    const enterAs = async (room, id) => {
+      const client = new SimClient(server.ws, { room, name: id.slice(0, 20), token: jwt(id) });
+      await client.connect({ timeoutMs: 8000 });
+      await client.waitFor((m) => m.type === 'history', { timeoutMs: 8000, label: `history of ${room}` });
+      await client.close();
+    };
+    for (let i = 0; i < 31; i += 1) {
+      const room = freshCode('UV');
+      await enterAs(room, `maker${i}`); // another account's private board
+      await enterAs(room, crowdId);
+    }
+    await page.goto(`${server.base}/me`);
+    await page.waitForSelector('.studio-board-count', { timeout: 20_000 });
+    const counter = (await page.textContent('.studio-board-count')).trim();
+    const boardCards = await cards(page, boards);
+    check('5 (D7) 31 newer visits: the counter still reads "2 of 2 boards"', counter === '2 of 2 boards', counter);
+    check('5 (D7) My boards shows as many cards as the counter counts, each with Delete', boardCards.length === 2 && boardCards.every((c) => c.buttons.includes('Delete')), `${boardCards.length} cards`);
+    check('5 (D7) Rooms you\'ve been in shows the 30 newest visits', (await cards(page, visitedSection)).length === 30, String((await cards(page, visitedSection)).length));
     await context.close();
   }
   {
@@ -880,7 +913,14 @@ async function partHome() {
         check(`12 signed in, ${label}, ${width}: one row of ${shown} card(s), Pick a public canvas moves 4 px or less`, first && first.rows === 1 && last && last.rows === 1 && last.cards === shown && Math.abs(moved) <= 4, detail);
       } else {
         // Spec 2.5: "collapsed if nothing is confirmed". The one case that still moves, by the one reserved row.
-        check(`12 signed in, ${label}, ${width}: one reserved row, which collapses when nothing is confirmed`, first && first.rows === 1 && last && !last.row, `${detail} (moved ${moved} px)`);
+        check(`12 signed in, ${label}, ${width}: first visit on this device, one reserved row, which collapses when nothing is confirmed`, first && first.rows === 1 && last && !last.row, `${detail} (moved ${moved} px)`);
+        // The device now remembers the account had no rooms: the next visit reserves nothing, so nothing moves.
+        await page.close();
+        const again = await shiftOf(context, server.base, '**/api/me/rooms');
+        const tops = await again.page.evaluate(() => window.__shift);
+        const rels = tops.map((t) => t.rel);
+        check(`12 signed in, ${label}, ${width}: the next visit has no reserved row and Pick a public canvas moves 4 px or less`,
+          tops.length > 0 && tops.every((t) => !t.row) && Math.max(...rels) - Math.min(...rels) <= 4, `${tops.length} frames, rel ${Math.min(...rels)}..${Math.max(...rels)} px`);
       }
       if (width === W && codes.length === 4) await page.screenshot({ path: join(SHOTS, `home-jump-back-in-four-${W}.png`) });
       await context.close();

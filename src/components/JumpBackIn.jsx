@@ -14,6 +14,11 @@
 //   line of cards, so it is as tall with one confirmed room as with four, and
 //   the row arriving never pushes "Pick a public canvas" under a finger. If
 //   nothing is confirmed it goes (spec 2.5: "collapsed if nothing is confirmed").
+// - A signed-in account whose list was empty last time on this device gets no
+//   reserved row (the list is still asked for, and shows if rooms arrived), so
+//   an account with no rooms yet does not see the row collapse on every visit.
+//   The device remembers only "rooms" or "none" (JUMP_BACK_IN_HINT_KEY, in the
+//   wipe list of src/utils/accountDeletion.js).
 // - A picture only for a private room (its members are invited); every other
 //   room shows its emoji or a plain tile.
 // The live count is people only (room.users); bots are never counted.
@@ -26,6 +31,24 @@ import { DiscoveryLink } from "./DiscoveryPage";
 import "./jump-back-in.css";
 
 const SHOWN = 4;
+// Whether the signed-in account had any rooms on its last homepage visit here.
+const JUMP_BACK_IN_HINT_KEY = "happypaint:jump-back-in:v1";
+
+function readHint() {
+  try {
+    return window.localStorage.getItem(JUMP_BACK_IN_HINT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeHint(value) {
+  try {
+    if (readHint() !== value) window.localStorage.setItem(JUMP_BACK_IN_HINT_KEY, value);
+  } catch {
+    // best-effort: without it the row is reserved as before
+  }
+}
 
 function ago(ts) {
   const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -43,19 +66,22 @@ function metaLine(room) {
 }
 
 export default function JumpBackIn({ onNavigate }) {
-  // Known at once: how many rooms could this visitor see here? 0 = none, and
-  // then no section and no request.
-  const [expected] = useState(() => {
+  // Known at once: should the list be asked for (returning), and how many
+  // placeholder cards hold the row's height until it answers (expected)?
+  // Not returning = no section and no request.
+  const [{ returning, expected }] = useState(() => {
     try {
-      if (isCloudConfigured && hasStoredSession()) return SHOWN;
+      if (isCloudConfigured && hasStoredSession()) {
+        return { returning: true, expected: readHint() === "none" ? 0 : SHOWN };
+      }
       const checkable = getRecentRooms().filter((entry) => entry && entry.code && entry.watchName && entry.mentionKey
         && !(isCloudConfigured && entry.private === true));
-      return Math.min(SHOWN, checkable.length);
+      const count = Math.min(SHOWN, checkable.length);
+      return { returning: count > 0, expected: count };
     } catch {
-      return 0;
+      return { returning: false, expected: 0 };
     }
   });
-  const returning = expected > 0;
   // undefined while the stored session is being read.
   const [session, setSession] = useState(() => (returning && isCloudConfigured && hasStoredSession() ? undefined : null));
   useEffect(() => {
@@ -69,12 +95,15 @@ export default function JumpBackIn({ onNavigate }) {
 
   const token = session?.access_token || null;
   const data = useMyRooms({ token, limit: SHOWN, enabled: returning && session !== undefined });
-  if (!returning) return null;
-
   const loading = session === undefined || data.status === "loading";
   // Only rooms the server confirmed (a plain on-device fallback is not shown here).
   const rooms = loading ? [] : data.allRooms.filter((room) => room && room.code && !room.local).slice(0, SHOWN);
-  if (!loading && !rooms.length) return null;
+  const accountAnswer = !loading && token && data.source === "account" ? (rooms.length ? "rooms" : "none") : null;
+  useEffect(() => {
+    if (accountAnswer) writeHint(accountAnswer);
+  }, [accountAnswer]);
+  if (!returning) return null;
+  if (loading ? !expected : !rooms.length) return null;
 
   return (
     <section className="jump-back-in" aria-labelledby="jump-back-title" aria-busy={loading ? "true" : undefined}>
