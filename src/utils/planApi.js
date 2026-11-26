@@ -14,6 +14,7 @@ const ERRORS = {
   not_friends: "Some of those people aren't your friends on Drawesome any more. Untick them and try again.",
   too_many_invited: "You can invite up to 20 friends to an event.",
   too_many_plans: "You already have 10 events coming up. Cancel one to plan another.",
+  too_many_recent: "You've planned lots of events lately. Try again tomorrow.",
   not_host: "Only the room's host can plan an event for it.",
   bad_time: "Pick a time between five minutes and 90 days from now.",
   planning_full: "Event planning is full right now. Try again later.",

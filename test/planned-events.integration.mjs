@@ -40,9 +40,11 @@ async function planServer(t, { at = AT, env = {}, dataDir: given = null, account
     for (const c of clients) c.close();
     await server.stop({ keep: !cleanup });
   });
-  const api = async (path, { method = 'GET', as = null, body } = {}) => {
+  // `ip` is sent as cf-connecting-ip, which the server believes from a loopback peer.
+  const api = async (path, { method = 'GET', as = null, body, ip = null } = {}) => {
     const headers = {};
     if (as) headers.authorization = `Bearer tok_${as}`;
+    if (ip) headers['cf-connecting-ip'] = ip;
     if (body !== undefined) headers['content-type'] = 'application/json';
     const res = await fetch(`${server.base}${path}`, { method, headers, cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
     const type = res.headers.get('content-type') || '';
@@ -76,8 +78,10 @@ test('1. a host plans for their private room; others are refused; the room list 
   assert.match(made.body.plan.id, /^[A-Za-z0-9_-]{22}$/);
   assert.equal(made.headers.get('cache-control'), 'private, no-store');
   assert.equal(existsSync(planFile(s.dataDir, made.body.plan.id)), true);
-  assert.deepEqual((await s.plan('PL1', 'other')).body, { error: 'not_host' });
-  assert.equal((await s.plan('PL1', 'other')).status, 403);
+  // Someone else's private room answers like a code that does not exist (fix round 1, D1).
+  assert.deepEqual((await s.plan('PL1', 'other')).body, { error: 'bad_room' });
+  assert.equal((await s.plan('PL1', 'other')).status, 400);
+  assert.deepEqual((await s.plan('ZZ9QX7', 'other')).body, { error: 'bad_room' });
   assert.equal((await s.api('/api/plans', { method: 'POST', body: s.draft('PL1') })).status, 401);
   const pub = await s.api('/api/rooms', { method: 'POST', as: 'host', body: { audience: 'kid_safe', title: 'Open doodles' } });
   assert.equal(pub.status, 200);
@@ -277,11 +281,14 @@ test('9. reports: one leaves it; the owner never counts; a second reporter holds
   host.sendChat('a private line in the host room');
   await sleep(150);
   const { id } = (await s.plan('PL1')).body.plan;
-  await s.api(`/api/plans/${id}/report`, { method: 'POST', body: { reason: 'looks wrong' } });
+  await s.api(`/api/plans/${id}/report`, { method: 'POST', ip: '192.0.2.201', body: { reason: 'looks wrong' } });
   assert.equal((await s.api(`/api/plans/${id}`)).body.plan.status, 'scheduled');
   await s.api(`/api/plans/${id}/report`, { method: 'POST', as: 'host', body: {} });
   assert.equal((await s.api(`/api/plans/${id}`)).body.plan.status, 'scheduled');
-  await s.api(`/api/plans/${id}/report`, { method: 'POST', as: 'cousin', body: { reason: 'rude' } });
+  // The same person again, signed in from the same address, counts once (fix round 1, D6).
+  await s.api(`/api/plans/${id}/report`, { method: 'POST', as: 'rep1', ip: '192.0.2.201', body: {} });
+  assert.equal((await s.api(`/api/plans/${id}`)).body.plan.status, 'scheduled');
+  await s.api(`/api/plans/${id}/report`, { method: 'POST', as: 'cousin', ip: '198.51.100.7', body: { reason: 'rude' } });
   const held = (await s.api(`/api/plans/${id}`)).body.plan;
   assert.equal(held.status, 'held');
   assert.equal(held.title, null);
@@ -469,4 +476,24 @@ test('16. caps: the 11th upcoming plan is refused, and so is a plan past the fil
   const full = await s.plan('PL2', 'cousin', { startsAt: NOW + 4 * DAY });
   assert.equal(full.status, 503);
   assert.deepEqual(full.body, { error: 'planning_full' });
+  // Cancelled plans do not count toward the cap (fix round 1, D4).
+  const host = (await s.api('/api/me/plans', { as: 'host' })).body.created;
+  assert.equal((await s.api(`/api/plans/${host[0].id}`, { method: 'DELETE', as: 'host' })).status, 200);
+  assert.equal((await s.plan('PL2', 'cousin', { startsAt: NOW + 4 * DAY })).status, 201);
+});
+
+test('17. plan creation cannot be used to test room codes: one answer for every miss, and the join-miss budget', async (t) => {
+  const s = await planServer(t, { env: { JOIN_MISS_PER_MIN: '6' } });
+  const victim = await s.api('/api/rooms', { method: 'POST', as: 'victim', body: { audience: 'friends' } });
+  assert.equal(victim.status, 200);
+  const answers = [];
+  for (const room of [victim.body.code, 'QQ7XK2', victim.body.code, 'ZP4MWD', 'MAIN', 'HJ2K9P']) {
+    const res = await s.plan(room, 'attacker');
+    answers.push(`${res.status} ${JSON.stringify(res.body)}`);
+  }
+  assert.deepEqual([...new Set(answers)], ['400 {"error":"bad_room"}']);
+  assert.deepEqual((await s.plan(victim.body.code, 'attacker')).body, { error: 'slow_down' });
+  // A second account behind the same address shares the budget; another address does not.
+  assert.equal((await s.plan(victim.body.code, 'attacker2')).status, 429);
+  assert.equal((await s.api('/api/plans', { method: 'POST', as: 'attacker3', ip: '203.0.113.5', body: s.draft('QQ7XK2') })).status, 400);
 });

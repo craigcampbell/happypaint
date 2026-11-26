@@ -18,7 +18,7 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const START = Date.parse('2027-02-01T12:00:00Z');
 
-async function fixture(t, { enabled = true, accountsConfigured = true, maxFiles, dataDir = null, invitesEnabled = false } = {}) {
+async function fixture(t, { enabled = true, accountsConfigured = true, maxFiles, dataDir = null, invitesEnabled = false, rateOk = () => true } = {}) {
   const dir = dataDir || mkdtempSync(join(tmpdir(), 'drawesome-plans-store-'));
   const clock = { ms: START };
   const rooms = new Map([
@@ -52,7 +52,7 @@ async function fixture(t, { enabled = true, accountsConfigured = true, maxFiles,
     },
     isBlocked: (id) => blockedIds.has(id),
     ip: (req) => req.get('x-test-ip') || '10.0.0.1',
-    rateOk: () => true,
+    rateOk,
     fileReport: (report) => { reports.push(report); return report; },
     adminGuard: (req, res) => {
       if (req.get('x-admin-key') === ADMIN) return true;
@@ -92,7 +92,7 @@ async function fixture(t, { enabled = true, accountsConfigured = true, maxFiles,
     room: 'PL1', title: 'Dragon drawing party', theme: 'Dragons who bake cookies',
     startsAt: clock.ms + 2 * DAY, durationMin: 60, tz: 'America/Los_Angeles', ...extra,
   });
-  const create = async (as = 'host', extra = {}) => request('/api/plans', { method: 'POST', as, body: draft(extra) });
+  const create = async (as = 'host', extra = {}, ip = null) => request('/api/plans', { method: 'POST', as, ip, body: draft(extra) });
   // Make two accounts accepted friends (both rows, as the directory keeps them).
   const befriend = (a, b, { messagesOff = false } = {}) => {
     const code = (id) => id.toUpperCase().padEnd(12, 'Z').slice(0, 12);
@@ -154,8 +154,9 @@ test('create, read and the views: the id is the capability; guests never see the
 test('who may plan, and the refused inputs', async (t) => {
   const f = await fixture(t);
   assert.equal((await f.request('/api/plans', { method: 'POST', body: f.draft() })).status, 401);
-  assert.deepEqual((await f.create('cousin')).body, { error: 'not_host' });
-  assert.equal((await f.create('cousin')).status, 403);
+  // Someone else's room answers exactly like a room that does not exist (fix round 1, D1).
+  assert.deepEqual((await f.create('cousin')).body, { error: 'bad_room' });
+  assert.equal((await f.create('cousin')).status, 400);
   assert.equal((await f.create('cohost')).status, 201);
   assert.equal((await f.create('host', { room: 'ST1' })).body.plan.room.kind, 'studio');
   for (const room of ['PUB', 'NOPE', 'bad code!', '']) {
@@ -275,6 +276,82 @@ test('reports: the owner never counts; the second distinct reporter holds the pl
   assert.equal((await f.request(`/api/plans/${id}`)).status, 404);
   assert.equal((await f.request(`/api/plans/${id}`, { as: 'host' })).status, 404);
   assert.equal((await f.request('/api/me/plans', { as: 'host' })).body.created.length, 0);
+});
+
+test('room lookups are bounded per account and per address before the room is looked up, and misses all look alike', async (t) => {
+  // A counting limiter like server.js's rateOk.
+  const hits = new Map();
+  const rateOk = (key, max) => {
+    const n = (hits.get(key) || 0) + 1;
+    hits.set(key, n);
+    return n <= max;
+  };
+  const f = await fixture(t, { rateOk });
+  const answers = new Set();
+  for (let i = 0; i < PLAN_LIMITS.roomLookupsPerMin; i += 1) {
+    const res = await f.create('cousin', { room: i % 2 ? 'PL1' : `NO${i}` });
+    answers.add(`${res.status} ${JSON.stringify(res.body)}`);
+  }
+  assert.deepEqual([...answers], ['400 {"error":"bad_room"}'], 'a real room and a made-up code answer the same');
+  const limited = await f.create('cousin', { room: 'PL1' });
+  assert.deepEqual([limited.status, limited.body], [429, { error: 'slow_down' }]);
+  assert.equal(hits.get('plans-room:pb:cousin'), PLAN_LIMITS.roomLookupsPerMin + 1);
+  // The address budget is the WebSocket join-miss budget: another account behind it is limited too.
+  assert.equal((await f.create('host')).status, 429);
+  assert.ok(hits.get('joinmiss:10.0.0.1') > PLAN_LIMITS.roomLookupsPerMin);
+  assert.equal((await f.create('host', { room: 'PL1' }, '10.0.0.2')).status, 201);
+});
+
+test('one person reporting signed in and again signed out (or from a second account at the same address) counts once', async (t) => {
+  const f = await fixture(t);
+  const { id } = (await f.create()).body.plan;
+  await f.request(`/api/plans/${id}/report`, { method: 'POST', as: 'rep1', ip: '192.0.2.201', body: {} });
+  await f.request(`/api/plans/${id}/report`, { method: 'POST', ip: '192.0.2.201', body: {} });
+  await f.request(`/api/plans/${id}/report`, { method: 'POST', as: 'rep2', ip: '192.0.2.201', body: {} });
+  await f.request(`/api/plans/${id}/report`, { method: 'POST', as: 'rep1', ip: '192.0.2.202', body: {} });
+  assert.equal(f.plans.get(id).status, 'scheduled');
+  assert.equal(f.plans.get(id).reporters.length, 1);
+  assert.equal(f.reports.length, 1);
+  // Anonymous first, then signed in from the same address: still one.
+  const other = (await f.create('host', { room: 'PL2' })).body.plan;
+  await f.request(`/api/plans/${other.id}/report`, { method: 'POST', ip: '192.0.2.9', body: {} });
+  await f.request(`/api/plans/${other.id}/report`, { method: 'POST', as: 'rep3', ip: '192.0.2.9', body: {} });
+  assert.equal(f.plans.get(other.id).status, 'scheduled');
+  // A second person (another account at another address) holds it.
+  await f.request(`/api/plans/${id}/report`, { method: 'POST', as: 'rep4', ip: '198.51.100.4', body: {} });
+  assert.equal(f.plans.get(id).status, 'held');
+  assert.equal(f.plans.get(id).reporters.length, 2);
+  // Erasing rep1 takes their entry out (both keys went in together).
+  f.plans.scrub('rep1');
+  assert.equal(f.plans.get(id).reporters.length, 1);
+});
+
+test('cancelled plans: gone 24 hours after an unreported cancel, never counted toward planning_full; 20 files per owner', async (t) => {
+  const f = await fixture(t, { maxFiles: 3 });
+  // Cancel-and-plan-again cycling fills neither the global cap nor the disk for long.
+  for (let i = 0; i < 6; i += 1) {
+    const made = await f.create('owner0', { room: 'OW0' });
+    assert.equal(made.status, 201, `cycle ${i}`);
+    assert.equal((await f.request(`/api/plans/${made.body.plan.id}`, { method: 'DELETE', as: 'owner0' })).body.plan.status, 'cancelled');
+  }
+  assert.equal(f.plans.count(), 6);
+  assert.equal((await f.create('owner1', { room: 'OW1' })).status, 201, 'a newcomer is not locked out by cancelled plans');
+  // Every file the owner has counts toward their own 20, cancelled ones included.
+  for (let i = 6; i < PLAN_LIMITS.filesPerOwner; i += 1) {
+    const made = await f.create('owner0', { room: 'OW0' });
+    assert.equal(made.status, 201, `cycle ${i}`);
+    await f.request(`/api/plans/${made.body.plan.id}`, { method: 'DELETE', as: 'owner0' });
+  }
+  assert.deepEqual((await f.create('owner0', { room: 'OW0' })).body, { error: 'too_many_recent' });
+  // A reported cancelled plan is kept for the moderator; the rest go a day after cancelling.
+  const reported = (await f.create('owner2', { room: 'OW2' })).body.plan;
+  await f.request(`/api/plans/${reported.id}/report`, { method: 'POST', ip: '10.9.9.9', body: {} });
+  await f.request(`/api/plans/${reported.id}`, { method: 'DELETE', as: 'owner2' });
+  assert.equal(f.plans.sweep(f.clock.ms + 23 * HOUR), 0);
+  assert.equal(f.plans.sweep(f.clock.ms + 25 * HOUR), PLAN_LIMITS.filesPerOwner);
+  assert.notEqual(f.plans.get(reported.id), null);
+  f.clock.ms += 25 * HOUR;
+  assert.equal((await f.create('owner0', { room: 'OW0' })).status, 201);
 });
 
 test('caps: 10 upcoming per owner, 50 saved per account, the file cap; a blocked owner reads as removed and does not count', async (t) => {
@@ -412,7 +489,9 @@ test('erasure: scrub deletes owned plans and the saved list, and the account fro
   assert.equal(f.plans.get(theirs.id).reporters.length, 1);
   assert.ok(existsSync(join(dir, '.plans', 'saved', 'host.json')));
 
+  assert.deepEqual(f.plans.ownedIds('host').sort(), [mine.id, mine2.id].sort());
   const gone = f.plans.scrub('host');
+  assert.deepEqual(f.plans.ownedIds('host'), []);
   assert.deepEqual(gone.sort(), [mine.id, mine2.id].sort());
   assert.equal(existsSync(join(dir, '.plans', `${mine.id}.json`)), false);
   assert.equal(existsSync(join(dir, '.plans', `${mine2.id}.json`)), false);
@@ -435,6 +514,13 @@ test('erasure: scrub deletes owned plans and the saved list, and the account fro
   assert.ok(reports.some((r) => r.reason.includes('Keep me')));
   assert.ok(reports.some((r) => r.reason.includes('not a plan report')));
   assert.equal(f.plans.redactPlanReports(reports, []), 0);
+});
+
+test('erasure with planning unused writes nothing: no .plans folder, no reporter key', async (t) => {
+  const f = await fixture(t, { enabled: false });
+  assert.equal(existsSync(join(f.dir, '.plans')), false);
+  assert.deepEqual(f.plans.scrub('host'), []);
+  assert.equal(existsSync(join(f.dir, '.plans')), false);
 });
 
 test('loading: a corrupt plan file and a badly named one are skipped; plans survive a restart', async (t) => {

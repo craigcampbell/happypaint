@@ -7708,7 +7708,7 @@ async function resolveArtOwner(req) {
 eventCalendar.registerRoutes(app, { adminGuard, rateOk, clientIp, planning: () => plannedEvents.enabled });
 plannedEvents.registerRoutes(app, {
   identity: (req) => verifyAccessToken(bearerToken(req)), isBlocked: accountBlocked, ip: clientIp, rateOk, fileReport, adminGuard,
-  canPlanFor, roomInfo: planRoomInfo, myRooms: myRoomsFor,
+  canPlanFor, roomInfo: planRoomInfo, myRooms: myRoomsFor, roomLookupsPerMin: JOIN_MISS_PER_MIN,
   friends: { friend: (id, code) => friendDirectory.friend(id, code, accountBlocked), friendsOf: (id) => friendDirectory.friendsOf(id, accountBlocked) },
   calendarLabel: (id) => eventCalendar.postLabel(id),
 });
@@ -8669,10 +8669,12 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   try { aiBuddy.scrub(pid); }
   catch { return res.status(503).json({ error: 'buddy_erasure_failed' }); }
   // Planned events: the account's plans, saved list, invitations and report keys, and the
-  // plan titles quoted in @PLANS reports (server/plannedEvents.js).
+  // plan titles quoted in @PLANS reports (server/plannedEvents.js). The reports are
+  // redacted BEFORE the plan files go, so a retry after a partial failure still finds
+  // every plan whose words a report quotes.
   try {
-    const gone = plannedEvents.scrub(pid);
-    if (plannedEvents.redactPlanReports(reports, gone) > 0 && !persistReports()) throw new Error('reports not saved');
+    if (plannedEvents.redactPlanReports(reports, plannedEvents.ownedIds(pid)) > 0 && !persistReports()) throw new Error('reports not saved');
+    plannedEvents.scrub(pid);
   } catch { return res.status(503).json({ error: 'plans_erasure_failed' }); }
   // 5) ARTIST STUDIOS: unpublish every studio this account owns and cut the
   //    account from every painter/co-host ACL: INCLUDING persisted OFFLINE

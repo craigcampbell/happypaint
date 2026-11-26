@@ -11,7 +11,8 @@
 //   planning off never strands anyone's data.
 // - One file per plan, DATA_DIR/.plans/<id>.json, and one saved list per account,
 //   DATA_DIR/.plans/saved/<profileId>.json. Writes are temp + fsync + rename (0600);
-//   memory changes only after the rename. A plan file is deleted 7 days after it ends.
+//   memory changes only after the rename. A plan file is deleted 7 days after it ends,
+//   or 24 hours after it was cancelled when nobody reported it.
 //
 // A plan stays true to its room and its owner: whenever it is read, ticked or edited
 // it is cancelled ('host_left') once canPlanFor(room, owner) fails, and it reads as
@@ -37,6 +38,7 @@ export const PLAN_LIMITS = Object.freeze({
   durations: Object.freeze([30, 45, 60, 90, 120, 180, 240]),
   tzMax: 64,
   upcomingPerOwner: 10,
+  filesPerOwner: 20,
   maxFiles: 2000,
   savedPerAccount: 50,
   invitedPerPlan: 20,
@@ -45,6 +47,8 @@ export const PLAN_LIMITS = Object.freeze({
   liveBeforeMs: 30 * MINUTE,
   holdRoomAfterMs: DAY,
   pruneAfterMs: 7 * DAY,
+  cancelledKeepMs: DAY,
+  roomLookupsPerMin: 40,
   reportReasonMax: 300,
 });
 const PLAN_ID_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -59,6 +63,15 @@ const SWEEP_MS = HOUR;
 
 const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const endOf = (plan) => plan.startsAt + plan.durationMin * MINUTE;
+// When a plan file may be deleted: 7 days after the plan ends, or 24 hours after it was
+// cancelled (so cancelling and planning again cannot fill the file cap), unless someone
+// reported it (a moderator may still want to see it).
+const changedAt = (plan) => (Number.isSafeInteger(plan.updatedAt) ? plan.updatedAt : plan.startsAt);
+const prunable = (plan, ms) => endOf(plan) + PLAN_LIMITS.pruneAfterMs < ms
+  || (plan.status === 'cancelled' && !plan.reporters.length && changedAt(plan) + PLAN_LIMITS.cancelledKeepMs < ms);
+// A reporter is stored as one entry of hashed keys joined by '.': the account's and the
+// address's for a signed-in reporter, the address's alone otherwise.
+const entryKeys = (entry) => String(entry).split('.');
 
 function validStored(plan, id) {
   return plainObject(plan) && plan.version === 1 && plan.id === id
@@ -398,21 +411,30 @@ export function createPlannedEvents({
       gone.push(id);
     }
     if (PROFILE_RE.test(pid)) writeSaved(pid, []);
-    const key = reporterKey(`pb:${pid}`);
+    // The reporter key is only worked out when some plan has reporters, so erasure with
+    // planning unused writes nothing (the key file is created on first use).
+    const anyReporters = [...plans.values()].some((plan) => plan.reporters.length > 0);
+    const key = anyReporters ? reporterKey(`pb:${pid}`) : null;
     for (const plan of [...plans.values()]) {
       const invited = plan.invited.filter((p) => p !== pid);
-      const reporters = plan.reporters.filter((r) => r !== key);
+      const reporters = key ? plan.reporters.filter((r) => !entryKeys(r).includes(key)) : plan.reporters;
       if (invited.length !== plan.invited.length || reporters.length !== plan.reporters.length) {
         save({ ...plan, invited, reporters });
       }
     }
     return gone;
   }
-  // Delete plans 7 days after they end; every saved list drops ids whose plan is gone.
+  // The ids of the account's plans (erasure redacts the reports quoting them before
+  // scrub deletes the files, so a retry after a partial failure still finds them).
+  function ownedIds(profileId) {
+    return [...(byOwner.get(String(profileId || '')) || [])];
+  }
+  // Delete plans 7 days after they end (or 24 hours after an unreported cancel); every
+  // saved list drops ids whose plan is gone.
   function sweep(ms = now()) {
     let pruned = 0;
     for (const plan of [...plans.values()]) {
-      if (endOf(plan) + PLAN_LIMITS.pruneAfterMs < ms) {
+      if (prunable(plan, ms)) {
         try { drop(plan); pruned += 1; } catch { console.error('[plans] Could not delete an expired plan'); }
       }
     }
@@ -479,7 +501,13 @@ export function createPlannedEvents({
   const upcomingFor = (pid, ms) => [...(byOwner.get(pid) || [])]
     .map((id) => plans.get(id))
     .filter((p) => p && (p.status === 'scheduled' || p.status === 'held') && endOf(p) > ms).length;
-  const countedFiles = () => [...plans.values()].filter((p) => !blocked(p)).length;
+  // Every file the owner has (any status) that the sweep would not delete yet.
+  const filesFor = (pid, ms) => [...(byOwner.get(pid) || [])]
+    .map((id) => plans.get(id)).filter((p) => p && !prunable(p, ms)).length;
+  // The global cap counts live plans only (scheduled or held, owner not blocked), so
+  // cancelled plans waiting for the sweep never lock planning for everyone.
+  const countedFiles = (ms) => [...plans.values()]
+    .filter((p) => (p.status === 'scheduled' || p.status === 'held') && !prunable(p, ms) && !blocked(p)).length;
   function newId() {
     for (;;) {
       const id = randomBytes(16).toString('base64url');
@@ -491,6 +519,7 @@ export function createPlannedEvents({
   function registerRoutes(app, {
     identity, isBlocked = () => false, ip = () => '', rateOk = () => true, fileReport = () => null, adminGuard,
     canPlanFor, roomInfo: roomInfoHook, friends = null, calendarLabel: labelHook, myRooms = () => [],
+    roomLookupsPerMin = PLAN_LIMITS.roomLookupsPerMin,
   }) {
     hooks = { canPlanFor, isBlocked: (owner) => isBlocked(owner) };
     if (typeof roomInfoHook === 'function') roomInfo = roomInfoHook;
@@ -568,12 +597,16 @@ export function createPlannedEvents({
       if (!pid) return;
       const input = body(req);
       if (!onlyKeys(input, ['room', ...FIELDS])) return fail(res, 400, { error: 'invalid_request' });
+      // A private room's code is its only secret, so this route must not tell codes apart:
+      // room lookups share the WebSocket join-miss budget per address (and have their own
+      // per account), and "no such room" and "not a room you host" get the same answer.
+      if (!rateOk(`plans-room:pb:${pid}`, roomLookupsPerMin, MINUTE) || !rateOk(`joinmiss:${ip(req)}`, roomLookupsPerMin, MINUTE)) {
+        return fail(res, 429, { error: 'slow_down' });
+      }
       const room = typeof input.room === 'string' ? input.room.trim().toUpperCase() : '';
       if (!ROOM_RE.test(room)) return fail(res, 400, { error: 'bad_room' });
       const verdict = canPlanFor(room, pid);
-      if (!verdict || !verdict.ok) {
-        return verdict && verdict.reason === 'not_host' ? fail(res, 403, { error: 'not_host' }) : fail(res, 400, { error: 'bad_room' });
-      }
+      if (!verdict || !verdict.ok) return fail(res, 400, { error: 'bad_room' });
       const ms = now();
       const outcome = validateFields(input, { creating: true, ms });
       if (!outcome.fields) {
@@ -584,7 +617,8 @@ export function createPlannedEvents({
         return fail(res, outcome.status, outcome.body);
       }
       if (upcomingFor(pid, ms) >= PLAN_LIMITS.upcomingPerOwner) return fail(res, 409, { error: 'too_many_plans' });
-      if (countedFiles() >= maxFiles) return fail(res, 503, { error: 'planning_full' });
+      if (filesFor(pid, ms) >= PLAN_LIMITS.filesPerOwner) return fail(res, 409, { error: 'too_many_recent' });
+      if (countedFiles(ms) >= maxFiles) return fail(res, 503, { error: 'planning_full' });
       if (!writeOk(pid, req)) return fail(res, 429, { error: 'slow_down' });
       const plan = {
         version: 1,
@@ -743,8 +777,10 @@ export function createPlannedEvents({
     app.put('/api/plans/:id/save', (req, res) => setSaved(req, res, true));
     app.delete('/api/plans/:id/save', (req, res) => setSaved(req, res, false));
 
-    // Anyone with the link may report. The second distinct reporter (an account, else the
-    // address; never the owner) holds the plan until a moderator decides. Reports go to the
+    // Anyone with the link may report. The second distinct reporter (never the owner) holds
+    // the plan until a moderator decides. A signed-in reporter is keyed by the account AND
+    // the address, and a report repeats one already made when either key matches, so one
+    // person signed in and again signed out counts once. Reports go to the
     // fixed @PLANS label, never the room, so no private room's chat is copied into them.
     app.post('/api/plans/:id/report', limit('plans-report', 5, 10 * MINUTE), async (req, res) => {
       const plan = visiblePlan(req.params.id);
@@ -753,10 +789,11 @@ export function createPlannedEvents({
       const note = typeof input.reason === 'string' ? input.reason.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, PLAN_LIMITS.reportReasonMax) : '';
       const pid = await whoIs(req);
       if (pid && pid === plan.owner) return res.json({ ok: true });
-      const key = reporterKey(pid ? `pb:${pid}` : `ip:${ip(req)}`);
-      if (plan.reporters.includes(key)) return res.json({ ok: true });
-      const reporters = plan.reporters.length < PLAN_LIMITS.reportersPerPlan ? [...plan.reporters, key] : plan.reporters;
-      const hold = plan.status === 'scheduled' && new Set([...plan.reporters, key]).size >= PLAN_LIMITS.holdAtReporters;
+      const keys = [...(pid ? [reporterKey(`pb:${pid}`)] : []), reporterKey(`ip:${ip(req)}`)];
+      if (plan.reporters.some((entry) => entryKeys(entry).some((k) => keys.includes(k)))) return res.json({ ok: true });
+      const entry = keys.join('.');
+      const reporters = plan.reporters.length < PLAN_LIMITS.reportersPerPlan ? [...plan.reporters, entry] : plan.reporters;
+      const hold = plan.status === 'scheduled' && plan.reporters.length + 1 >= PLAN_LIMITS.holdAtReporters;
       const next = { ...plan, reporters, ...(hold ? { status: 'held', statusReason: 'reports' } : {}), updatedAt: now() };
       try { save(next); } catch { return persistFailed(res); }
       try {
@@ -818,6 +855,7 @@ export function createPlannedEvents({
     liveTheme,
     liveRooms,
     scrub,
+    ownedIds,
     redactPlanReports,
     sweep,
     stop,
