@@ -966,14 +966,18 @@ async function chooseWatercolor120(page, size) {
   return settings;
 }
 
-// A 6-point zigzag. On the phone it keeps to the top band of the canvas: the
-// pen bar and the zoom pill sit over the lower half of /draw's 375 x 667 canvas.
+// A 6-point zigzag on the desktop. On the phone, a gentle arc along the top
+// band of the canvas: the tips and the zoom pill sit over the lower part of
+// /draw's 375 x 667 canvas, and in what is left a zigzag's 4th tap lands on
+// the Done / Cancel chip (it has nowhere clear of the points and the
+// look-ahead, spec 8.2), which would ink a 3-point path.
 function polyline(rect, touch) {
   const cx = rect.x + rect.w / 2;
-  const cy = touch ? rect.y + 62 : rect.y + rect.h * 0.5;
-  const dx = touch ? 55 : 100;
-  const dy = touch ? 40 : 120;
-  return [0, 1, 2, 3, 4, 5].map((i) => ({ x: Math.round(cx - 2.5 * dx + i * dx), y: Math.round(cy + (i % 2 ? -dy : dy)) }));
+  if (touch) {
+    return [70, 50, 40, 40, 50, 70].map((dy, i) => ({ x: Math.round(cx - 2.5 * 55 + i * 55), y: Math.round(rect.y + dy) }));
+  }
+  const cy = rect.y + rect.h * 0.5;
+  return [0, 1, 2, 3, 4, 5].map((i) => ({ x: Math.round(cx - 250 + i * 100), y: Math.round(cy + (i % 2 ? -120 : 120)) }));
 }
 
 async function placePoints(page, poly, touch) {
