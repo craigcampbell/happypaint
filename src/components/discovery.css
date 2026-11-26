@@ -166,8 +166,6 @@
 .site-page.discovery-page .site-nav .sn-primary .sn-link { background: transparent; border-color: var(--discovery-border); }
 .site-page.discovery-page .site-nav :is(.site-nav-signin, .site-nav-account-cta, .site-nav-toggle) { background: transparent; color: var(--discovery-ink); border-color: var(--discovery-ink); }
 .site-page.discovery-page .site-nav .sn-save { background: var(--discovery-sky); color: var(--discovery-ink); }
-.site-page.discovery-page .site-footer { background: #e8e3d1; color: var(--discovery-muted); border-top: 1px solid var(--discovery-ink); }
-.site-page.discovery-page .site-footer :is(a, strong, .site-footer-title) { color: var(--discovery-ink); }
 /* Existing artist-gallery markup keeps every filter and publishing form. */
 .site-page.discovery-page .artist-gallery { max-width: 1360px; }
 .site-page.discovery-page .artist-gallery :is(.site-lead, .ag-status, .ag-count, .ag-card-desc, .ag-card-meta, .ag-active-filter) { color: var(--discovery-muted); }
