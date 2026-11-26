@@ -11,6 +11,41 @@
 
 export const NEWS_ENTRIES = [
   {
+    id: "shared-fill",
+    date: "2026-11-26",
+    title: "Fill that everyone in the room sees",
+    body: "When you pour paint with Fill, friends in the room see it too, and it stays after a reload.",
+    source: "3d7256d",
+  },
+  {
+    id: "symmetric-shapes",
+    date: "2026-11-26",
+    title: "Lines and shapes that follow symmetry",
+    body: "Lines, rectangles and ellipses now mirror like brush strokes do in a symmetry room.",
+    source: "3d7256d",
+  },
+  {
+    id: "clean-pinch",
+    date: "2026-11-26",
+    title: "Pinch to zoom without a stray dot",
+    body: "Zooming with two fingers no longer leaves a dot of paint where your first finger landed.",
+    source: "3d7256d",
+  },
+  {
+    id: "true-shape-replays",
+    date: "2026-11-26",
+    title: "Replays in the page's real shape",
+    body: "Replays, GIFs and videos keep the canvas's real proportions instead of looking stretched.",
+    source: "3d7256d",
+  },
+  {
+    id: "readable-footer",
+    date: "2026-11-26",
+    title: "A footer you can read everywhere",
+    body: "The links at the bottom of every page are easy to read again, including on the homepage and the gallery, and keyboard users can see where they are.",
+    source: ["2e30136", "75d3d2c"],
+  },
+  {
     id: "share-art",
     date: "2026-11-25",
     title: "Share a picture to X or Instagram",
@@ -113,32 +148,7 @@ export const NEWS_ENTRIES = [
   },
 ];
 
-export const COMING_NEXT = [
-  {
-    id: "shared-fill",
-    title: "Fill that everyone in the room sees",
-    body: "When you pour paint with Fill, friends in the room will see it too, and it stays after a reload.",
-    source: "wip/bugs",
-  },
-  {
-    id: "symmetric-shapes",
-    title: "Lines and shapes that follow symmetry",
-    body: "Lines, rectangles and ellipses will mirror like brush strokes do in a symmetry room.",
-    source: "wip/bugs",
-  },
-  {
-    id: "clean-pinch",
-    title: "Pinch to zoom without a stray dot",
-    body: "Zooming with two fingers will stop leaving a dot of paint where your first finger landed.",
-    source: "wip/bugs",
-  },
-  {
-    id: "true-shape-replays",
-    title: "Replays in the page's real shape",
-    body: "Replays, GIFs and videos will keep the canvas's real proportions instead of looking stretched.",
-    source: "wip/bugs",
-  },
-];
+export const COMING_NEXT = [];
 
 export const NEWS_META = {
   title: "What's New on Drawesome | Updates and What's Coming",

@@ -16,8 +16,13 @@ test('/news renders one h1, the coming-next list and an article with a time per 
     assert.ok(html.includes(`<article id="${e.id}"><time datetime="${e.date}">`), `${e.id} is rendered with its date`);
     if (e.link) assert.ok(html.includes(`<a href="${e.link.href}">`), `${e.id} links to ${e.link.href}`);
   }
-  assert.match(html, /<h2>Coming next<\/h2>/);
+  // The aside is there exactly when something is coming next (the list can be empty after a merge).
+  if (COMING_NEXT.length) assert.match(html, /<h2>Coming next<\/h2>/);
+  else assert.doesNotMatch(html, /Coming next/);
   for (const c of COMING_NEXT) assert.ok(html.includes(c.title.replace(/'/g, '&#39;')), `${c.id} is listed`);
+  const sample = renderNewsLanding('/news', { coming: [{ id: 'sample-next', title: "Something we're building", body: 'It will do a thing.', source: 'wip/x' }] });
+  assert.match(sample, /<h2>Coming next<\/h2>/);
+  assert.ok(sample.includes('<h3>Something we&#39;re building</h3>'), 'a coming-next item is listed');
   assert.match(html, /<h2>November 2026<\/h2>/);
   assert.match(html, /<a href="\/">Drawesome<\/a>/);
 });
