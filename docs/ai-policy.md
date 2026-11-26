@@ -36,6 +36,48 @@ stores approved outlines and saved coloring versions in the creator’s private 
 the submitted description. The free library and local AI Assist keep their
 existing access and consent rules. [Deployment and allowances](../MONETIZATION.md#custom-coloring-pages)
 
+## Chat checks
+
+When the operator sets the dedicated key (`CHAT_CHECK_OPENROUTER_API_KEY`), every
+typed chat message in every room that has chat is checked before anyone else
+sees it: first by the word-filter gate, then by a model. Guests and accounts, free
+and paying, are treated the same, and no host, member or moderator can turn the
+check off. The model only **classifies**: it answers one verdict (`ok`, `report`
+or `refuse`) and one category from a fixed list. Nothing it writes is shown to
+anyone and nothing is generated; open-ended generation is not involved.
+
+- **Model.** `anthropic/claude-haiku-5.5` (reasoning turned off), with
+  `openai/gpt-oss-safeguard-20b` asked once when the first returns an error.
+  Both are operator settings and are chosen by the eval below.
+- **What is sent.** The new message, whether its room is `public` or `private`,
+  and up to twelve earlier messages from the last half hour, with a letter for
+  each person and a host flag. No names, account ids, room codes, addresses or
+  pictures. The words typed are sent as typed, so a name or place a child types
+  does leave the server.
+- **Retention and training.** Requests go through OpenRouter with zero data
+  retention required (`zdr: true`) and data collection denied. The request flag
+  alone still allows "Safety Retention" endpoints, so the check uses its own
+  dedicated key whose OpenRouter guardrail is set to ZDR only; it never uses the
+  shared key. Inputs are not used for training.
+- **Cost.** A ledger caps the provider cost per UTC month (default $20), with a
+  daily share. When the check cannot run (the budget or the day's share is used
+  up, the provider is down, no key, the operator switched it off), chat falls
+  back to the strict word filters: never unchecked, never off for everyone.
+- **Stored.** Refused personal information is never stored. Other refused or
+  reported lines are kept in the moderators' report for 90 days, or longer under
+  a legal hold. The ledger keeps spend and per-account daily counts under hashed
+  ids.
+- **Eval before switch-on.** The owner runs `scripts/chat-check-eval.mjs` through
+  the dedicated key. A model is used only if it refuses at most 1% of ordinary
+  lines (and refuses or reports at most 5%), refuses at least 95% of the corpus's
+  must-refuse lines and 90% of the hate set, refuses or reports at least 90% of the
+  must-alert and hand-written risky lines (refusing at least 60% of the risky
+  ones), answers unclearly at most 0.5% of the time, never truncates, and has a
+  p95 latency of 1.5 s or less on the provider chosen first.
+
+The design and its limits are in `docs/specs/chat.md`; the moderator runbook is in
+[CONTENT_MODERATION.md](CONTENT_MODERATION.md) section 12.
+
 ## Principles
 
 1. **AI assists, it does not replace.** Every AI feature should make a human-made drawing easier, faster, or more fun to start. It must never produce a finished artwork that competes with the user's own creation as the default outcome. If a feature would make the human contribution optional, it does not ship in v1.

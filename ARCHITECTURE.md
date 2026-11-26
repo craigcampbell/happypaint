@@ -446,6 +446,26 @@ everything:
   webhook ids, pending cancellation retries, and adult-attestation version,
   keyed by the PocketBase profile id. Card data and billing email never enter
   this store.
+- `.chat-check.json` (0600), the AI chat check's spend ledger
+  (`server/chatCheckStore.js`): this and last UTC month's spend in micro-dollars,
+  the crash-safe block reservation, today's share, the 50/80/100% alerts already
+  sent, daily totals, and per-account daily check counts under
+  sha256(`chat-check:` + profile id). Account erasure removes the row. Created by
+  the first check; never without the dedicated key.
+- `.inbox/` (0700; files 0600), the account inbox (`server/inbox.js`, only with
+  `INBOX_ENABLED` and accounts): one file per account (first 32 hex of a hash of the
+  profile id) with mentions from private rooms and friends' room invitations, at
+  most 100 items, 30 days; `away.json`, the 14-day roster of who was in which
+  private room. Friend requests and messages are read live from their own stores.
+  Erasure removes the account's file and rows and renames it in others' items.
+- `.legal-holds/<reportId>.json` (0600, `server/legalHolds.js`), reports a
+  moderator preserved (with copies of their evidence and doodle images), the
+  reason, the expiry and any CyberTipline report number. Exempt from account
+  erasure by design; deleted by a daily sweep when they expire (a year for a
+  CyberTipline report).
+- `.chatlog/<CODE>.jsonl`, the moderation audit log of room chat, now trimmed to
+  the last 90 days per line in every room. A line refused for personal
+  information or contact details is written with `message: null`.
 
 Separate, large, read-only: **`coloring-library/`** (its own volume). PocketBase
 data: **`pb_data/`** (its own volume). All three folders are git-ignored.
@@ -462,6 +482,11 @@ sockets, devices seen in 5 min; what the host's hp* monitors read);
 `/api/billing/config|me|checkout|checkout/confirm|portal|webhook` (env-gated
 Stripe Jam Pass plan); `/api/admin/billing` (non-secret billing health and retry
 counts behind the admin key);
+`/api/admin/chat-check` (+ `/try`, `/cooloff/lift`; the chat check's state, spend,
+alerts, latency and one test check, `server/chatCheck.js`);
+`/api/admin/reports/:id/preserve` + `/api/admin/legal-holds[/:id]` (legal holds);
+`/api/inbox`, `/unread`, `/read`, `/items/:id` (+ `/report`), `/invite`, `/prefs`
+(the account inbox, 503 `inbox_disabled` when off);
 `/coloring-sheets/full|thumbs/*` (static). SPA fallback 404s on `/api/` +
 `/coloring-sheets/` misses.
 
