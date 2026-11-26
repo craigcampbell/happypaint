@@ -29,7 +29,17 @@ export default function PenPathHint({ stage, steps, touchUi, gone, onHide }) {
           {verb} a point to change it. {verb} the line to add one.
         </p>
       )}
-      <button type="button" onClick={onHide} aria-label="Hide tips">
+      <button
+        type="button"
+        onClick={(event) => {
+          // A pointer click hands the keyboard back to the path (Enter inks).
+          if (event.detail > 0) {
+            event.currentTarget.blur();
+          }
+          onHide();
+        }}
+        aria-label="Hide tips"
+      >
         ✕
       </button>
     </div>
