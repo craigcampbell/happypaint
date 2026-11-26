@@ -1750,16 +1750,17 @@
             // reported for context.
             const cpuNoMix = [];
             const cpuMix = [];
-            const walkCpu = (withMix, dab = null) => {
-              const work = makeCanvas(TILE_W, TILE_H);
-              const ctx = work.getContext("2d");
+            // `under` (optional): a ready under-paint canvas to sample
+            // instead of the solid fill; `color` the walked stroke's color.
+            const walkCpu = (withMix, dab = null, under = null, color = COLORS.blue) => {
+              const work = under || makeCanvas(TILE_W, TILE_H);
               let mix = null;
               if (withMix) {
-                fillSolid(ctx);
+                if (!under) fillSolid(work.getContext("2d"));
                 mix = createMixMap(() => work, work.width, work.height);
                 mix.flush();
               }
-              const { settings } = makeSettings(brushId, { color: COLORS.blue, size, seed: SEED_A, wet: withMix ? wet : false, dab });
+              const { settings } = makeSettings(brushId, { color, size, seed: SEED_A, wet: withMix ? wet : false, dab });
               const { buf, renderer, pad } = makeStrokeEntryCore(settings, mix ? mix.sample : undefined);
               for (const point of points) buf.ensure(point.x, point.y, pad);
               const base = buf.base();
@@ -1767,27 +1768,64 @@
               for (const point of points) renderer.addPoints(NOOP_CTX, [point], base);
               const ms = performance.now() - t0;
               buf.dispose();
-              work.width = 0;
+              if (!under) work.width = 0;
               return ms;
             };
             // brushmix: the same walk on the vivid path (explicit override),
             // gated by the same budget.
             const cpuNoMixVivid = [];
             const cpuMixVivid = [];
+            // brushmix (tester D1): a solid fill settles the carry in a few
+            // dabs, so the walk above barely changes color bucket and never
+            // measures the tint churn (ribbon strings, ring re-tints) a real
+            // scrub causes. The scrub case: six red / blue strokes back and
+            // forth along the walk's own path (offset, so every dab of the
+            // walk samples them), painted mixing, in the walk's model (a km
+            // walk over a km scrub, a vivid walk over a vivid scrub: what a
+            // canvas holds today and after deploy B), then a green walk
+            // across them, the hue that churns most (tester's worst case).
+            // The vivid delta is gated on the same budget; km's is reported.
+            const SCRUB_WALK_COLOR = VIVID_COLORS.green;
+            const paintScrub = (dab) => {
+              const work = makeCanvas(TILE_W, TILE_H);
+              const ctx = work.getContext("2d");
+              const scrubMix = createMixMap(() => work, TILE_W, TILE_H);
+              for (let k = 0; k < 6; k += 1) {
+                const path = makeStroke({ y0: Math.round((k - 2.5) * size * 0.12), pressure: 0.8 });
+                if (k % 2) path.reverse();
+                paintStroke(ctx, brushId, path, { color: k % 2 ? VIVID_COLORS.blue : VIVID_COLORS.red, size, seed: (0xabc00 + k * 104729) >>> 0, mix: scrubMix, dab });
+              }
+              return work;
+            };
+            const scrubKm = paintScrub({ mixModel: "km" });
+            const scrubVivid = paintScrub(VIVID_DAB);
+            const cpuNoMixScrub = [];
+            const cpuMixScrub = [];
+            const cpuNoMixScrubVivid = [];
+            const cpuMixScrubVivid = [];
             for (let run = 0; run < KM_RUNS; run += 1) {
               cpuNoMix.push(walkCpu(false));
               cpuMix.push(walkCpu(true));
               cpuNoMixVivid.push(walkCpu(false, VIVID_DAB));
               cpuMixVivid.push(walkCpu(true, VIVID_DAB));
+              cpuNoMixScrub.push(walkCpu(false, null, null, SCRUB_WALK_COLOR));
+              cpuMixScrub.push(walkCpu(true, { mixModel: "km" }, scrubKm, SCRUB_WALK_COLOR));
+              cpuNoMixScrubVivid.push(walkCpu(false, VIVID_DAB, null, SCRUB_WALK_COLOR));
+              cpuMixScrubVivid.push(walkCpu(true, VIVID_DAB, scrubVivid, SCRUB_WALK_COLOR));
             }
+            scrubKm.width = 0;
+            scrubVivid.width = 0;
             km = {
               wet,
+              model: params.model,
               runs: KM_RUNS,
               cpuMsNoMix: +Math.min(...cpuNoMix).toFixed(3),
               cpuMsMix: +Math.min(...cpuMix).toFixed(3),
               cpuDeltaPer100Dabs: per100(Math.min(...cpuMix) - Math.min(...cpuNoMix)),
               cpuMsMixVivid: +Math.min(...cpuMixVivid).toFixed(3),
               vividCpuDeltaPer100Dabs: per100(Math.min(...cpuMixVivid) - Math.min(...cpuNoMixVivid)),
+              scrubCpuDeltaPer100Dabs: per100(Math.min(...cpuMixScrub) - Math.min(...cpuNoMixScrub)),
+              vividScrubCpuDeltaPer100Dabs: per100(Math.min(...cpuMixScrubVivid) - Math.min(...cpuNoMixScrubVivid)),
               addMsMedianBlank: +median(blank).toFixed(2),
               addMsMedianSolid: +median(solid).toFixed(2),
               addMsMedianGradient: +median(gradient).toFixed(2),

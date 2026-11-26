@@ -65,7 +65,11 @@
 // of the vivid chain computed in the page), the vivid determinism pair (oil,
 // paint; dry and wet) and the vivid CPU walk under the same KM budget, all on
 // an explicit { mixModel: "vivid" } dab override, so they run before and
-// after the presets write "vivid".
+// after the presets write "vivid". The CPU walk also runs over a red / blue
+// scrub (km and vivid, each over a scrub painted in its own model), which a
+// solid fill hides: the tint churn of bucket changes. A vivid scrub overrun
+// is a DEPLOY-B BLOCKER (listed, exit 0) while the brush's preset writes
+// "km", and a failure once it writes "vivid".
 //
 // Stage 4 gates (full run): the smudge scenario's checks, v3 drag / blend
 // feathered vs the legacy square (no hard edge across the motion, no
@@ -592,6 +596,10 @@ function checkFixture() {
 
 // ---- Main -----------------------------------------------------------------------
 const failures = [];
+// brushmix: budget overruns that only matter once a preset writes "vivid"
+// (deploy B). While every authoring dab still says "km" they are listed,
+// not failed; on a brush whose preset says "vivid" the same overrun fails.
+const deployBBlockers = [];
 const guard = runGuard();
 if (!guard.ok) {
   failures.push({ scenario: "guard", error: `${guard.hits.length} forbidden call(s) on the dab path, see above` });
@@ -615,6 +623,7 @@ const report = {
   scenarios: {},
   images: {},
   failures,
+  deployBBlockers,
 };
 
 const base = externalBase || (await startVite());
@@ -721,6 +730,19 @@ try {
           if (t.km && t.km.vividCpuDeltaPer100Dabs != null && t.km.vividCpuDeltaPer100Dabs > kmBudget) {
             failures.push({ scenario: spec.kind, error: `${brush} ${size}: vivid path adds ${t.km.vividCpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer)` });
           }
+          // brushmix (tester D1): the same walk over a red / blue scrub (tint
+          // churn: ribbon strings and ring re-tints on bucket changes), vivid
+          // held to the same budget. km's scrub delta is reported only (the
+          // shipped engine; on the wet washes it is itself near or over the
+          // budget, from ring re-tints). A vivid overrun fails once this
+          // brush's preset writes "vivid" (deploy B, step 6); before that it
+          // is a deploy-B blocker: the owner either sees it fixed or accepts
+          // revised spec section 8 numbers and budget before flipping.
+          if (t.km && t.km.vividScrubCpuDeltaPer100Dabs != null && t.km.vividScrubCpuDeltaPer100Dabs > kmBudget) {
+            const error = `${brush} ${size}: vivid path over a scrub adds ${t.km.vividScrubCpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer; km over its own scrub: ${t.km.scrubCpuDeltaPer100Dabs})`;
+            if (t.km.model === "vivid") failures.push({ scenario: spec.kind, error });
+            else deployBBlockers.push({ scenario: spec.kind, error });
+          }
         }
       }
     }
@@ -786,12 +808,13 @@ if (Object.keys(timing).length) {
     console.log("\nKM PATH (Stage 3; cpu = the dab walk against a no-op ctx, with vs without a sampling mix map, the pigment math + bucket bookkeeping alone, best-of-N;");
     console.log(`  Δcpu per 100 dabs is what the budget gates: ${KM_BUDGET} ms on the GPU renderer, ${KM_BUDGET_SOFTWARE} ms on the software one (its ring re-tints); this run: ${kmBudget}.`);
     console.log("  raster = the same stroke rasterised over blank paper / solid / gradient under-paint (best-of-N, prefetched map): context only)");
-    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
+    console.log("  Δscrub / Δvscrub = the same walk (green) over a red / blue scrub painted in its own model, km / vivid: the tint churn a solid fill hides (vivid gated).");
+    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("Δscrub", 8, true)} ${pad("Δvscrub", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
     for (const [brush, size, t] of kmRows) {
       const k = t.km;
       const over = (v) => v != null && v > kmBudget;
-      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) ? "  OVER BUDGET" : "";
-      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.vividCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
+      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) || over(k.vividScrubCpuDeltaPer100Dabs) ? "  OVER BUDGET" : "";
+      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.vividCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.scrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.vividScrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
     }
   }
 }
@@ -936,6 +959,12 @@ for (const [name, info] of Object.entries(report.images)) {
 }
 console.log(`report: ${path.join(outDir, "lab-report.json")}`);
 
+if (deployBBlockers.length) {
+  console.error(`\nbrush-lab: ${deployBBlockers.length} DEPLOY-B BLOCKER(S) (not failures while every preset writes "km"; they fail once a preset writes "vivid"):`);
+  for (const f of deployBBlockers) {
+    console.error(`  [${f.scenario}] ${f.error}`);
+  }
+}
 if (failures.length) {
   console.error(`\nbrush-lab: ${failures.length} failure(s):`);
   for (const f of failures) {
@@ -943,5 +972,5 @@ if (failures.length) {
   }
   process.exit(1);
 }
-console.log("\nbrush-lab: all scenarios passed");
+console.log(`\nbrush-lab: all scenarios passed${deployBBlockers.length ? ` (${deployBBlockers.length} deploy-B blocker(s) listed above)` : ""}`);
 process.exit(0);
