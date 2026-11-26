@@ -180,7 +180,8 @@ test("floodFill answers with the box it filled, or false", () => {
   // A 20 x 10 sheet with an opaque black wall at x = 10.
   const canvas = fakeCanvas(20, 10, (x) => (x === 10 ? [0, 0, 0, 255] : null));
   const box = floodFill(canvas, 2.4, 2.6, "#ff8000", { tolerance: 0.16, opacity: 0.5 });
-  assert.deepEqual(box, { x0: 0, y0: 0, w: 10, h: 10, n: 100 });
+  // edge: the filled pixels on the box's four edges (corners once per edge).
+  assert.deepEqual(box, { x0: 0, y0: 0, w: 10, h: 10, n: 100, edge: 40 });
   assert.deepEqual(canvas.puts, [[0, 0, 10, 10]]);
   assert.deepEqual([...canvas.data.subarray(0, 4)], [255, 128, 0, 128]);
   assert.deepEqual([...canvas.data.subarray(10 * 4, 10 * 4 + 4)], [0, 0, 0, 255], "the wall is untouched");
@@ -197,13 +198,13 @@ test("a small fill reads and writes only a window around the tap, not the page",
   // A 3000 x 2000 sheet with a closed 41 x 41 box drawn around (1500, 1000).
   const wall = (x, y) => (Math.abs(x - 1500) === 20 && Math.abs(y - 1000) <= 20) || (Math.abs(y - 1000) === 20 && Math.abs(x - 1500) <= 20);
   const canvas = fakeCanvas(3000, 2000, (x, y) => (wall(x, y) ? [0, 0, 0, 255] : null));
-  assert.deepEqual(floodFill(canvas, 1500, 1000, "#3366cc", { tolerance: 0.16, opacity: 1 }), { x0: 1481, y0: 981, w: 39, h: 39, n: 39 * 39 });
+  assert.deepEqual(floodFill(canvas, 1500, 1000, "#3366cc", { tolerance: 0.16, opacity: 1 }), { x0: 1481, y0: 981, w: 39, h: 39, n: 39 * 39, edge: 4 * 39 });
   assert.deepEqual(canvas.reads, [[988, 488, 1025, 1025]], "one 1025 x 1025 window");
   assert.deepEqual(canvas.puts, [[1481, 981, 39, 39]]);
   // Outside the box the region reaches the window's edge: the fill starts
   // again on the whole canvas, and fills all of it but the box.
   const box = floodFill(canvas, 100, 100, "#cc6633", { tolerance: 0.16, opacity: 1 });
-  assert.deepEqual(box, { x0: 0, y0: 0, w: 3000, h: 2000, n: 3000 * 2000 - 41 * 41 });
+  assert.deepEqual(box, { x0: 0, y0: 0, w: 3000, h: 2000, n: 3000 * 2000 - 41 * 41, edge: 2 * (3000 + 2000) });
   assert.deepEqual(canvas.reads.slice(1), [[0, 0, 613, 613], [0, 0, 3000, 2000]]);
 });
 
@@ -244,7 +245,11 @@ function referenceFill(width, height, source, x, y, rgba, tolerance) {
       }
     }
   }
-  return { data, box: { x0: minX, y0: minY, w: maxX - minX + 1, h: maxY - minY + 1, n } };
+  // How many filled pixels lie on the box's four edges (a corner once per edge).
+  let edge = 0;
+  for (let px = minX; px <= maxX; px += 1) edge += seen[minY * width + px] + seen[maxY * width + px];
+  for (let py = minY; py <= maxY; py += 1) edge += seen[py * width + minX] + seen[py * width + maxX];
+  return { data, box: { x0: minX, y0: minY, w: maxX - minX + 1, h: maxY - minY + 1, n, edge } };
 }
 
 test("floodFill fills exactly the reference region, whatever its first window", () => {

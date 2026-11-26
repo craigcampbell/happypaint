@@ -2667,15 +2667,17 @@ function fillFitsFrame(room, fill, frameId) {
 // only those inside it, never a background fill around a doodle). Live
 // screens keep what they have, as for the trimmed ops themselves. An op that
 // was already hidden took its fills with it when it was hidden. (Every replay
-// still clips a fill to its own box, src/utils/fill.js applyFillOp.)
+// also paints nothing for a fill whose outline has gone, src/utils/fill.js
+// applyFillOp; this keeps such fills out of the stored history as well.)
 //
 // This runs on every op once a room is at its cap, so it stays cheap: nothing
 // at all while the room holds no fill (room.fillScan, re-read only when the
-// history is replaced or a fill arrives); a stroke is looked at once, at its
-// first trimmed op (room.trimRoots); and it reads only the fills on the
-// trimmed ops' layers (the fill ledger) and the rest of a trimmed stroke that
-// is still stored (it follows soon after; at most TRIM_STROKE_WINDOW ops are
-// read for it), never the history.
+// history is replaced or a fill arrives); a stroke is looked at when its
+// first op is trimmed, and again at a later op only if a fill has arrived
+// since (room.trimRoots: a fill poured after the stroke's first ops went);
+// and it reads only the fills on the trimmed ops' layers (the fill ledger)
+// and the rest of a trimmed stroke that is still stored (it follows soon
+// after; at most TRIM_STROKE_WINDOW ops are read for it), never the history.
 const TRIM_ROOTS_REMEMBERED = 1024;
 const TRIM_STROKE_WINDOW = 4000;
 function roomMayHoldFills(room) {
@@ -2684,16 +2686,18 @@ function roomMayHoldFills(room) {
 }
 function dropFillsLeaningOn(room, removed) {
   if (!roomMayHoldFills(room)) return;
-  if (!room.trimRoots) room.trimRoots = new Set();
+  if (!(room.trimRoots instanceof Map)) room.trimRoots = new Map();
   const seen = room.trimRoots;
+  const epoch = `${room.historyGen}:${room.fillAppends || 0}`;
   const gone = [];
   for (const op of removed) {
     if (!op || op.kind === 'fill' || room.hiddenOpIds.has(op.opId)) continue;
     if (op.kind === 'draw' && typeof op.strokeId === 'string') {
       const key = strokeHistoryKey(op);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (seen.size > TRIM_ROOTS_REMEMBERED) seen.delete(seen.values().next().value);
+      if (seen.get(key) === epoch) continue;
+      seen.delete(key);
+      seen.set(key, epoch);
+      if (seen.size > TRIM_ROOTS_REMEMBERED) seen.delete(seen.keys().next().value);
     }
     gone.push(op);
   }
@@ -2764,7 +2768,10 @@ function dropFillsLeaningOn(room, removed) {
 // (server/roomBots.js) both end here, so the two paths can never drift apart.
 function appendRoomOp(roomId, room, op, countKey, exceptId = null) {
   room.history.push(op);
-  if (op.kind === 'fill' && room.fillScan) room.fillScan.any = true; // see dropFillsLeaningOn
+  if (op.kind === 'fill') {
+    if (room.fillScan) room.fillScan.any = true; // see dropFillsLeaningOn
+    room.fillAppends = (room.fillAppends || 0) + 1;
+  }
   room.frameOpCounts.set(countKey, (room.frameOpCounts.get(countKey) || 0) + 1);
   // Multi-frame rooms (animation on, or a preserved flipbook with the toggle
   // off) live under per-frame caps, the global FIFO trim would silently rot

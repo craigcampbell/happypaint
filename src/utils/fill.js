@@ -2,12 +2,13 @@
 // the fill op that shares it with the room.
 //
 // A fill reaches the room as ONE small op in document space:
-//   { kind: "fill", v: 1, x, y, color, opacity, tolerance, box, n [, chain] }
+//   { kind: "fill", v: 1, x, y, color, opacity, tolerance, box, n [, e] [, chain] }
 //   (+ layerId, frameId)
 // x, y: the tapped pixel, integer world px inside the 4000 x 2500 page;
 // color: "#rrggbb"; opacity 0.05..1 and tolerance 0..1, 3 decimals;
 // box: [x0, y0, w, h], the box the painter's fill covered (world px, holds
-// x, y); n: how many pixels it filled; chain: 1 when the painter checked that
+// x, y); n: how many pixels it filled; e: how many of them lie on the box's
+// edges (the replay guard below); chain: 1 when the painter checked that
 // this fill covers exactly the pixels of the fill just before it on the same
 // layer (a recolour, see fillReplayPlan).
 // The server never rasterises: it checks the op with normalizeFillOp and
@@ -17,7 +18,11 @@
 // the same point in op order, so they all fill the same pixels, and NEVER
 // outside the op's box: a fill whose outline has gone (a moderator hid it, the
 // history cap trimmed it, the painter's own local Undo took it off one
-// screen) can only fill its own box, never flood the page.
+// screen) can only fill its own box, never flood the page. And not even its
+// box: a replay that would cover clearly more pixels than the painter's fill
+// did, reaching the box's edges where the painter's did not (its outline is
+// gone or broken), paints nothing (fillReplayGuard). Every consumer replays
+// the same raster, so they all agree.
 //
 // No imports but the page size: the server (validation, server/checkpoints.js)
 // and the checkpoint renderer load this file as it is (it is on the pinned
@@ -93,6 +98,11 @@ export function normalizeFillOp(op) {
     box,
     n,
   };
+  // How many filled pixels lie on the box's edges (floodFill's `edge`; corners
+  // count once per edge). Optional: a fill without it is guarded by its pixel
+  // count alone (fillReplayGuard). One that cannot be right is dropped.
+  const e = op.e;
+  if (Number.isInteger(e) && e >= 0 && e <= 2 * (box[2] + box[3])) fill.e = e;
   if (op.chain === 1 || op.chain === true) fill.chain = 1;
   return fill;
 }
@@ -201,11 +211,53 @@ function sameFillPixels(a, b) {
   return a.n === b.n && a.box[0] === b.box[0] && a.box[1] === b.box[1] && a.box[2] === b.box[2] && a.box[3] === b.box[3];
 }
 
+// ---- The replay guard ---------------------------------------------------------
+//
+// A replay floods the op's box on its own raster of the layer. With the same
+// ops under it that is exactly the painter's fill: n pixels, e of them on the
+// box's edges. When the outline the fill was poured into has gone (hidden,
+// trimmed by the history cap after or even before the fill was made, taken
+// off one screen by its painter's local Undo) or lost a piece, the flood
+// spills out through the gap and floods the box around it: a square of colour
+// nobody drew. Such a replay covers clearly MORE pixels than n AND clearly
+// more of the box's edges than e (the spill reaches the box's sides; the
+// painter's fill only touched them where its outline did), and then the fill
+// paints nothing. A fill whose region only grew INSIDE (a doodle the
+// background fill flowed around is gone) covers more pixels but not more of
+// the edges, and still paints, as the room decided in fix round 2. The slack
+// covers the few pixels two browsers may draw differently along an outline.
+// Every consumer replays the same raster with the same numbers, so every
+// screen, joiner, export and checkpoint agrees.
+// Measured on rings (test/fill-round3.test.mjs): an outline drawn half a pixel
+// wider or narrower moves n by under 2% (4% on a ring 40 px across) and e by
+// up to a third; a missing quarter of the ring adds 6% to n and doubles e or
+// more. Both limits must be passed, so noise in one never refuses a fill.
+const GUARD_AREA_SLACK = 0.02; // of n, plus GUARD_AREA_BOX of half the box's perimeter
+const GUARD_AREA_BOX = 0.5;
+const GUARD_EDGE_SLACK = 0.25; // of e, plus GUARD_EDGE_BOX of half the box's perimeter
+const GUARD_EDGE_BOX = 0.1;
+const GUARD_EDGE_PX = 8;
+
+/**
+ * The limits a replay of `fill` (canonical) on a canvas sx, sy times the page
+ * may reach before it is refused: { maxN, maxEdge } in canvas px. A replay
+ * over both paints nothing. maxEdge is -1 for a fill without `e` (its pixel
+ * count alone decides).
+ */
+export function fillReplayGuard(fill, sx = 1, sy = 1) {
+  const half = fill.box[2] * sx + fill.box[3] * sy;
+  return {
+    maxN: fill.n * sx * sy * (1 + GUARD_AREA_SLACK) + half * GUARD_AREA_BOX,
+    maxEdge: Number.isInteger(fill.e) ? fill.e * ((sx + sy) / 2) * (1 + GUARD_EDGE_SLACK) + half * GUARD_EDGE_BOX + GUARD_EDGE_PX : -1,
+  };
+}
+
 /**
  * Apply one fill op to a layer canvas whose size may differ from the page
- * (sx, sy: canvas px per world px). Floods only inside the op's box; an op
- * this version cannot read paints nothing. Returns the filled box in canvas
- * px (as floodFill), or false.
+ * (sx, sy: canvas px per world px). Floods only inside the op's box, and
+ * nothing at all when its outline is gone (fillReplayGuard); an op this
+ * version cannot read paints nothing. Returns the filled box in canvas px
+ * (as floodFill), or false.
  */
 export function applyFillOp(canvas, op, sx = 1, sy = 1, { keepMask = false } = {}) {
   const fill = normalizeFillOp(op);
@@ -220,6 +272,7 @@ export function applyFillOp(canvas, op, sx = 1, sy = 1, { keepMask = false } = {
     clip,
     force: op.force === true,
     keepMask,
+    guard: fillReplayGuard(fill, sx, sy),
   });
 }
 
@@ -300,9 +353,10 @@ const ESCAPED = 1; // the region reached an edge of the window that is not the c
 
 // Flood fill `canvas` starting at (startX, startY) with `hexColor`.
 // tolerance: 0..1 (mapped to a per-channel threshold). opacity: 0..1.
-// Returns the filled box { x0, y0, w, h, n } in canvas px (the wet-mix map's
-// dirty-rect shape, plus n, the number of pixels filled), or false when
-// nothing changed.
+// Returns the filled box { x0, y0, w, h, n, edge } in canvas px (the wet-mix
+// map's dirty-rect shape, plus n, the number of pixels filled, and edge, how
+// many of them lie on the edges of the filled box, or of the clip when there
+// is one; a corner counts once per edge), or false when nothing changed.
 //
 // What gets filled: the 4-connected run of pixels around the start whose
 // ORIGINAL colour is within the tolerance of the start pixel's (squared RGBA
@@ -321,8 +375,10 @@ const ESCAPED = 1; // the region reached an edge of the window that is not the c
 // `force` fills even when the tapped pixel already has the fill colour (a
 // replay of a recolour run, fillReplayPlan). `keepMask` adds `mask`
 // { x0, y0, w, bits } (canvas px; bits[i] = 1 for a filled pixel) to the
-// result. `firstWindowHalf` is only for tests.
-export function floodFill(canvas, startX, startY, hexColor, { tolerance = 0.12, opacity = 1, firstWindowHalf = FIRST_WINDOW_HALF, clip = null, force = false, keepMask = false } = {}) {
+// result. `guard` { maxN, maxEdge } (fillReplayGuard) refuses a region over
+// both limits: nothing is written and the answer is false. `firstWindowHalf`
+// is only for tests.
+export function floodFill(canvas, startX, startY, hexColor, { tolerance = 0.12, opacity = 1, firstWindowHalf = FIRST_WINDOW_HALF, clip = null, force = false, keepMask = false, guard = null } = {}) {
   const width = canvas.width;
   const height = canvas.height;
   const x = Math.round(startX);
@@ -356,14 +412,34 @@ export function floodFill(canvas, startX, startY, hexColor, { tolerance = 0.12, 
     if (result === ESCAPED) {
       continue;
     }
+    // The edges: the clip's (a replay: the op's box) or the region's own box
+    // (the painter: what the op will carry as `e`).
+    const edge = clip
+      ? edgeCount(result.filled, image.width, 0, 0, image.width - 1, image.height - 1)
+      : edgeCount(result.filled, image.width, result.minX, result.minY, result.minX + result.w - 1, result.minY + result.h - 1);
+    if (guard && result.n > guard.maxN && edge > guard.maxEdge) {
+      return false; // its outline is gone: nothing is written (the canvas is untouched)
+    }
     // putImageData's dirty-rect overload writes only the filled bounding box
     // back to the canvas, leaving the rest of the (unmodified) buffer alone.
     context.putImageData(image, x0, y0, result.minX, result.minY, result.w, result.h);
-    const box = { x0: x0 + result.minX, y0: y0 + result.minY, w: result.w, h: result.h, n: result.n };
+    const box = { x0: x0 + result.minX, y0: y0 + result.minY, w: result.w, h: result.h, n: result.n, edge };
     if (keepMask) box.mask = { x0, y0, w: x1 - x0, h: y1 - y0, bits: result.filled };
     return box;
   }
   return false; // unreachable: the last pass has no open edge
+}
+
+// How many marked pixels lie on the four edges of the rectangle (x0, y0) -
+// (x1, y1), inclusive, in a `width`-wide mark array (a corner counts once per
+// edge it is on).
+function edgeCount(marks, width, x0, y0, x1, y1) {
+  let count = 0;
+  const top = y0 * width;
+  const bottom = y1 * width;
+  for (let x = x0; x <= x1; x += 1) count += marks[top + x] + marks[bottom + x];
+  for (let row = top; row <= bottom; row += width) count += marks[row + x0] + marks[row + x1];
+  return count;
 }
 
 // The fill itself, on one ImageData (a window, or the whole canvas), in place.

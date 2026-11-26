@@ -4518,6 +4518,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // goes can never let it flood the page) and the bots know its area.
           fillOp.box = [box.x0, box.y0, box.w, box.h];
           fillOp.n = box.n;
+          // ...and how many of them lie on the box's edges: a replay that spills
+          // past both numbers (the outline is gone) paints nothing (utils/fill.js).
+          fillOp.e = box.edge;
           // A recolour: exactly the pixels of the last fill on this layer (the
           // mask says so), so a replay can fill them once, in the last colour.
           const lastFill = lastFillRef.current;
