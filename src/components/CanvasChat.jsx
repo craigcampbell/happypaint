@@ -280,6 +280,33 @@ export default function CanvasChat({
   // Render the FULL client buffer (80) so a reply-quote jump can always find
   // its target while the original is still held locally.
   const visible = messages.slice(-80);
+  // Notes sit in the log in time order, where the pending line was when it
+  // settled: after every line that had arrived by then, before every newer one
+  // (so a later line, such as the support note, is never stuck above a stale
+  // note). Both clocks are this device's: a note's `ts` and a live line's
+  // `arrivedAt`; history lines (no arrivedAt) arrived before any note.
+  const notesBefore = new Map(); // index in `visible` -> notes shown just before it
+  const notesAfter = [];
+  for (const n of notes) {
+    const at = visible.findIndex((m) => m.arrivedAt && m.arrivedAt > n.ts);
+    if (at < 0) notesAfter.push(n);
+    else notesBefore.set(at, [...(notesBefore.get(at) || []), n]);
+  }
+  const renderNote = (n) => (
+    <div
+      key={`note_${n.clientId}_${n.ts}`}
+      className={`cc-note${n.outcome === "given_back" ? " is-given-back" : ""}`}
+      role="button"
+      tabIndex={0}
+      aria-label={n.text ? `${n.note} Tap to put your message back in the box.` : n.note}
+      onClick={(e) => { e.stopPropagation(); restoreText(n.text); }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); restoreText(n.text); }
+      }}
+    >
+      {n.note}
+    </div>
+  );
 
   return (
     <>
@@ -333,7 +360,8 @@ export default function CanvasChat({
             {visible.length === 0 && !pending.length && !notes.length ? (
               <p className="cc-empty">Say hi to your friends! 👋</p>
             ) : (
-              visible.map((m, i) => (
+              visible.flatMap((m, i) => [
+                ...(notesBefore.get(i) || []).map(renderNote),
                 <div key={m.msgId || `${m.ts}_${i}`} data-mid={m.msgId}>
                   <Bubble
                     m={m}
@@ -346,9 +374,10 @@ export default function CanvasChat({
                     pickerOpen={pickerFor === m.msgId}
                     onTogglePicker={(id) => setPickerFor((cur) => (cur === id ? null : id))}
                   />
-                </div>
-              ))
+                </div>,
+              ])
             )}
+            {notesAfter.map(renderNote)}
             {pending.map((p) => (
               <div key={p.clientId} className="cc-row is-mine cc-solo cc-pending">
                 <div className="cc-bubble-wrap">
@@ -358,21 +387,6 @@ export default function CanvasChat({
                     <span className="cc-pending-dot" role="img" aria-label="sending" />
                   </span>
                 </div>
-              </div>
-            ))}
-            {notes.map((n) => (
-              <div
-                key={`note_${n.clientId}_${n.ts}`}
-                className={`cc-note${n.outcome === "given_back" ? " is-given-back" : ""}`}
-                role="button"
-                tabIndex={0}
-                aria-label={n.text ? `${n.note} Tap to put your message back in the box.` : n.note}
-                onClick={(e) => { e.stopPropagation(); restoreText(n.text); }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); restoreText(n.text); }
-                }}
-              >
-                {n.note}
               </div>
             ))}
           </div>

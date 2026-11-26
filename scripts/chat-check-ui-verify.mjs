@@ -275,6 +275,19 @@ async function stripAndOwnLine(gated, size) {
   check(`[${size.name}] tapping the note puts the text back`, (await composer(page).inputValue()) === second);
   const afterButtons = await controls();
   check(`[${size.name}] no new button in the panel`, JSON.stringify(afterButtons) === JSON.stringify(formButtons), `${formButtons.join('|')} vs ${afterButtons.join('|')}`);
+  // Notes sit in time order: a newer line goes below them, in view, while they are still shown.
+  const newer = `newer line ${size.name}`;
+  await sendKey(page, newer);
+  await until(async () => (await page.locator('.cc-row.is-mine:not(.cc-pending) .cc-text', { hasText: newer }).count()) === 1, 'the newer line', 5000);
+  await sleep(300);
+  const order = await page.evaluate((want) => {
+    const log = document.querySelector('.cc-log').getBoundingClientRect();
+    const notes = [...document.querySelectorAll('.cc-log .cc-note')];
+    const line = [...document.querySelectorAll('.cc-log .cc-row.is-mine .cc-text')].find((n) => n.textContent === want)?.getBoundingClientRect();
+    const lastNote = notes[notes.length - 1]?.getBoundingClientRect();
+    return { notes: notes.length, below: Boolean(line && lastNote && line.top >= lastNote.bottom), inLog: Boolean(line && line.top >= log.top && line.bottom <= log.bottom + 1) };
+  }, newer);
+  check(`[${size.name}] a newer line sits below the older notes and in view`, order.notes >= 2 && order.below && order.inLog, JSON.stringify(order));
 
   if (size.isMobile) {
     // The keyboard takes the lower half: the composer stays in view.
