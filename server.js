@@ -379,6 +379,8 @@ const billing = createBilling({
   dataDir: DATA_DIR,
   verifyAccessToken,
   onEntitlementChange: refreshFamilyRoomEntitlement,
+  // Read lazily: `boards` is created just below.
+  boardLimits: () => (boards.enforced() ? { free: FREE_BOARD_LIMIT, pass: JAM_PASS_BOARD_LIMIT } : null),
 });
 billing.registerWebhook(app);
 // Saved boards: the in-memory index of private boards each account owns
@@ -386,15 +388,25 @@ billing.registerWebhook(app);
 // friends directory are read through callbacks, so their later definitions
 // are fine; the index is built once before the server listens (see the end
 // of this file) and kept up to date where ownership changes or rooms go away.
+// The limit itself is enforced only with accounts, the Jam Pass catalog in the
+// environment and FREE_BOARD_LIMIT above 0. Two test-only knobs, read only
+// under NODE_ENV=test (never passed through docker-compose.yml):
+// BOARD_LIMIT_TEST_PLAN=1 stands in for the catalog, and
+// BOARDS_TEST_NOW_OFFSET_MS moves the board module's clock (the one-day rule
+// for empty boards).
+const BOARDS_TEST_MODE = process.env.NODE_ENV === 'test';
+const BOARD_LIMIT_ENFORCED = Boolean(ACCOUNTS_CONFIGURED && FREE_BOARD_LIMIT > 0
+  && (billing.planConfigured() || (BOARDS_TEST_MODE && process.env.BOARD_LIMIT_TEST_PLAN === '1')));
+const BOARDS_NOW_OFFSET_MS = BOARDS_TEST_MODE ? (Number(process.env.BOARDS_TEST_NOW_OFFSET_MS) || 0) : 0;
 const boards = createBoards({
   liveRooms: () => rooms,
   dormantMetas: () => dormantRoomMetas(),
   dormantMeta: (code) => dormantRoomMeta(code),
   peopleOps: (room) => peopleOpCount(room),
-  now: () => Date.now(),
+  now: () => Date.now() + BOARDS_NOW_OFFSET_MS,
   isPairRoom: (code) => friendDirectory.roomPair(code) !== null,
   isEntitled: (profileId) => billing.isProfileEntitled(profileId),
-  enforced: () => false,
+  enforced: () => BOARD_LIMIT_ENFORCED,
   freeLimit: FREE_BOARD_LIMIT,
   passLimit: JAM_PASS_BOARD_LIMIT,
 });
@@ -5177,6 +5189,27 @@ wss.on('connection', async (ws, req) => {
     return;
   }
 
+  // Saved boards (docs/specs/site.md 4.1): a signed-in account at its board
+  // limit cannot START a new board. Only a brand-new room is refused (nobody
+  // in it, nothing drawn, never joined, not on disk); a room that already has
+  // art or people in it is entered as today but not claimed, so nobody is
+  // locked out of a friend's canvas. Rooms that never count (game rooms,
+  // friend-pair rooms, sketchbook pages, film segments) are not touched. No
+  // await between here and the claim below, so two tabs cannot both pass.
+  let boardClaimAllowed = true;
+  if (identity && identity.profileId && !room.ownerProfileId && room.audience === 'friends'
+    && boards.enforced() && boards.wouldBeBoard(room, roomId)) {
+    const quota = boards.quota(identity.profileId);
+    if (quota.full) {
+      if (boards.isBrandNewBoard(room, roomId)) {
+        ws.send(JSON.stringify({ type: 'room_blocked', reason: 'board_limit', owned: quota.owned, limit: quota.limit, plan: quota.plan }));
+        ws.close(1008, 'board limit');
+        return;
+      }
+      boardClaimAllowed = false;
+    }
+  }
+
   // Re-check capacity AFTER the first-frame auth wait: the pre-wait check can
   // pass for many concurrent joiners who then all self-add, so the authoritative
   // gate is here, immediately before room.users grows.
@@ -5268,7 +5301,8 @@ wss.on('connection', async (ws, req) => {
     !room.ownerProfileId &&
     room.audience !== 'kid_safe' &&
     room.audience !== ARTIST_AUDIENCE &&
-    !FEATURED_CODES.has(roomId)
+    !FEATURED_CODES.has(roomId) &&
+    boardClaimAllowed // a full account enters a room with art without claiming it
   ) {
     room.ownerProfileId = user.profileId;
     boards.add(user.profileId, roomId, room); // counted only when it is a board (server/boards.js)
@@ -6466,6 +6500,9 @@ wss.on('connection', async (ws, req) => {
         if (!wipesOnCycle(room, roomId)) { denyFork(user, 'not_forkable'); break; }
         if (user.muted) { denyFork(user, 'muted'); break; }
         if (room.locked && !isHost(room, user)) { denyFork(user, 'locked'); break; }
+        // A private copy is a new board: refused at the board limit (before the
+        // rate limit, so a full account does not use up its fork budget).
+        if (user.profileId && boards.quota(user.profileId).full) { denyFork(user, 'board_limit'); break; }
         // Keyed on IP, not the per-socket user.id: reconnecting must not mint a
         // fresh budget. Each fork copies a full history and writes a room file
         // (a synchronous stringify), so this is a real amplifier.
@@ -10674,6 +10711,14 @@ app.post('/api/rooms', async (req, res) => {
   const rlKey = (identity && identity.profileId) || clientIp(req);
   if (!rateOk(`room:${rlKey}`)) {
     return res.status(429).json({ error: 'rate_limited' });
+  }
+  // A private room made here is a new board: refused at the board limit
+  // (docs/specs/site.md 4.2). Public rooms and artist studios are not boards.
+  if (audience === 'friends' && identity && identity.profileId) {
+    const quota = boards.quota(identity.profileId);
+    if (quota.full) {
+      return res.status(409).json({ error: 'board_limit', owned: quota.owned, limit: quota.limit, plan: quota.plan });
+    }
   }
   // Artist-studio text is gallery-bound: bounded plain text through the
   // moderation pipeline, and a per-account quota so storage stays bounded.

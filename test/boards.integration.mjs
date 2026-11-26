@@ -10,11 +10,11 @@
 //
 // The items are numbered as in the spec's test plan.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { adminFetch, freshCode, sleep, startServer } from "./harness/botsServer.mjs";
+import { adminFetch, freshCode, scratchDataDir, sleep, startServer, storedOp, writeRoomFiles } from "./harness/botsServer.mjs";
 import { SimClient } from "./harness/client.mjs";
 import { startMockPocketbase } from "./harness/mockPocketbase.mjs";
 import { makePngDataUrl } from "./harness/syntheticPng.mjs";
@@ -218,3 +218,296 @@ test("admin delete still drops a board's frozen evidence and forgets the board",
   }
 });
 
+// ---- The limit (step 5) ---------------------------------------------------------------------
+// FREE_BOARD_LIMIT=2, JAM_PASS_BOARD_LIMIT=3. BOARD_LIMIT_TEST_PLAN=1 (read only
+// under NODE_ENV=test) stands in for the Jam Pass catalog: a test must never set
+// real-looking Stripe keys, or billing maintenance would call Stripe.
+const LIMITS = { FREE_BOARD_LIMIT: "2", JAM_PASS_BOARD_LIMIT: "3", BOARD_LIMIT_TEST_PLAN: "1" };
+const HOUR = 60 * 60 * 1000;
+
+function assertBoardLimit(knocked, { owned, limit, plan }, label) {
+  assert.deepEqual(knocked.answer, { type: "room_blocked", reason: "board_limit", owned, limit, plan }, label);
+}
+
+async function closedWith(client) {
+  await until(() => client.closed, { label: "the refused socket to close" });
+  return client.closeInfo;
+}
+
+async function api(server, path, { token, method = "GET", body } = {}) {
+  const headers = {};
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const response = await fetch(`${server.base}${path}`, {
+    method,
+    cache: "no-store",
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  let json = null;
+  try { json = await response.json(); } catch { json = null; }
+  return { status: response.status, body: json };
+}
+
+async function withAccounts(env, run, options = {}) {
+  const accounts = await startMockPocketbase();
+  const fullEnv = { PB_URL: accounts.url, ...env };
+  const box = { server: await startServer(fullEnv, options) };
+  const clients = [];
+  try {
+    await run({ box, clients, env: fullEnv, accounts });
+  } finally {
+    await closeAll(clients);
+    await box.server.stop();
+    await accounts.close();
+  }
+}
+
+test("1. A free account mints 2 boards; its 3rd new code is refused with board_limit and nothing is saved", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    await newBoard(server, clients, "tok_alice");
+    await newBoard(server, clients, "tok_alice");
+    const code = freshCode("NO");
+    const third = await knock(server, clients, code, { token: "tok_alice" });
+    assertBoardLimit(third, { owned: 2, limit: 2, plan: "free" }, "the third board is refused");
+    assert.deepEqual(await closedWith(third.client), { code: 1008, reason: "board limit" });
+    assert.equal(third.client.all("history").length, 0, "no picture is sent");
+    await sleep(300);
+    assert.equal(existsSync(roomFileOf(server, code)), false, "a refused board writes no room file");
+    // Someone else's limit is their own.
+    await newBoard(server, clients, "tok_bob");
+    // A public room is never a board: a full account still paints in MAIN.
+    const hall = await knock(server, clients, "MAIN", { token: "tok_alice" });
+    assert.equal(hall.answer.type, "connected");
+  });
+});
+
+
+test("2. At the limit: a friend's board admits as a guest; an unowned room with art admits without claiming", async () => {
+  // An unowned private room with art in it, the way an older server left it.
+  const dataDir = scratchDataDir();
+  writeRoomFiles(dataDir, "ARTROOM1", {
+    meta: { audience: "friends", ownerProfileId: null, opCount: 1, title: "Old mural" },
+    base: [storedOp(1, "u_old", "old-stroke")],
+  });
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    await newBoard(server, clients, "tok_alice");
+    await newBoard(server, clients, "tok_alice");
+    const { code: bobsBoard } = await newBoard(server, clients, "tok_bob");
+    const visit = await knock(server, clients, bobsBoard, { token: "tok_alice" });
+    assert.equal(visit.answer.type, "connected", "a full account visits a friend's board");
+    assert.equal(visit.answer.isOwner, false);
+
+    const art = await knock(server, clients, "ARTROOM1", { token: "tok_alice" });
+    assert.equal(art.answer.type, "connected", "a room with art is never refused");
+    assert.equal(art.answer.isOwner, false, "but a full account does not claim it");
+    assert.equal(art.client.last("history").ops.length, 1);
+    await art.client.close();
+    await sleep(200);
+    assert.equal(readMeta(server, "ARTROOM1").ownerProfileId, null, "still unowned on disk");
+
+    // A later account under its limit claims it, as today.
+    const carol = await knock(server, clients, "ARTROOM1", { token: "tok_carol" });
+    assert.equal(carol.answer.isOwner, true);
+    // A full account trying a brand-new code is still refused (alice's count did not change).
+    assertBoardLimit(await knock(server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" });
+  }, { dataDir });
+});
+
+test("3. Two new codes opened at once at one under the limit: exactly one is minted", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    await newBoard(server, clients, "tok_alice");
+    const codes = [freshCode("RA"), freshCode("RB")];
+    const answers = await Promise.all(codes.map((code) => knock(server, clients, code, { token: "tok_alice" })));
+    const minted = answers.filter((entry) => entry.answer.type === "connected" && entry.answer.isOwner === true);
+    const refused = answers.filter((entry) => entry.answer.type === "room_blocked" && entry.answer.reason === "board_limit");
+    assert.equal(minted.length, 1, "one board minted");
+    assert.equal(refused.length, 1, "the other refused");
+    assert.deepEqual([refused[0].answer.owned, refused[0].answer.limit], [2, 2]);
+  });
+});
+
+test("5. POST /api/rooms {audience:'friends'}: owned and counted under the limit, 409 board_limit at it", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    const made = [];
+    for (let i = 0; i < 2; i += 1) {
+      const created = await api(server, "/api/rooms", { token: "tok_alice", method: "POST", body: { audience: "friends" } });
+      assert.equal(created.status, 200, `private room ${i + 1}`);
+      made.push(created.body.code);
+    }
+    const full = await api(server, "/api/rooms", { token: "tok_alice", method: "POST", body: { audience: "friends", mode: "storybook" } });
+    assert.deepEqual([full.status, full.body], [409, { error: "board_limit", owned: 2, limit: 2, plan: "free" }]);
+    // Both made rooms are alice's boards: the door agrees she is full.
+    assertBoardLimit(await knock(server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" });
+    const own = await knock(server, clients, made[0], { token: "tok_alice" });
+    assert.equal(own.answer.isOwner, true);
+    // A public room is not a board: a full account can still make one.
+    const open = await api(server, "/api/rooms", { token: "tok_alice", method: "POST", body: { audience: "kid_safe", listed: false } });
+    assert.equal(open.status, 200);
+    // Signed out: the existing answer.
+    const guest = await api(server, "/api/rooms", { method: "POST", body: { audience: "friends" } });
+    assert.equal(guest.status, 401);
+  });
+});
+
+test("6. fork_private from a public room: fork_ready and counted under the limit, fork_denied board_limit at it", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    await newBoard(server, clients, "tok_alice");
+    const hall = await knock(server, clients, "MAIN", { token: "tok_alice" });
+    assert.equal(hall.answer.type, "connected");
+    hall.client.sendOp(personOp());
+    await sleep(150);
+    hall.client.send({ type: "fork_private" });
+    const ready = await hall.client.waitFor((message) => message.type === "fork_ready" || message.type === "fork_denied", { label: "the first fork" });
+    assert.equal(ready.type, "fork_ready", JSON.stringify(ready));
+    const copy = await knock(server, clients, ready.code, { token: "tok_alice" });
+    assert.equal(copy.answer.isOwner, true, "the copy is alice's");
+    hall.client.send({ type: "fork_private" });
+    const denied = await hall.client.waitFor((message) => message.type === "fork_denied", { label: "the second fork" });
+    assert.equal(denied.reason, "board_limit");
+    assertBoardLimit(await knock(server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" });
+  });
+});
+
+// Become friends through /api/friends (Connect's messages and handles stay off) and return the pair room.
+async function makeFriends(server, a, b) {
+  for (const [token, name] of [[a, "Blue"], [b, "Peach"]]) {
+    const named = await api(server, "/api/friends/profile", { token, method: "POST", body: { name } });
+    assert.equal(named.status, 200, `${token} picks a friends name`);
+  }
+  const aCode = (await api(server, "/api/friends", { token: a })).body.self.code;
+  const bCode = (await api(server, "/api/friends", { token: b })).body.self.code;
+  assert.equal((await api(server, "/api/friends/request", { token: b, method: "POST", body: { code: aCode } })).status, 200);
+  const accepted = await api(server, "/api/friends/accept", { token: a, method: "POST", body: { code: bCode } });
+  assert.equal(accepted.status, 200);
+  return accepted.body.friends[0].roomCode;
+}
+
+test("7. A friend-pair room and a solo Messy Bots room never count and are never refused, even when full", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    await newBoard(server, clients, "tok_alice");
+    await newBoard(server, clients, "tok_alice");
+    const pairRoom = await makeFriends(server, "tok_alice", "tok_bob");
+    const pair = await knock(server, clients, pairRoom, { token: "tok_alice" });
+    assert.equal(pair.answer.type, "connected", "a full account opens the friend room");
+    assert.equal(pair.answer.isOwner, true, "and is its first-arrival owner, as today");
+    // The solo game room: the maker's device opens it, the maker joins signed in.
+    const game = await playMessyBots(server, clients, "tok_alice", "device-key-of-alice-0002");
+    assert.equal(typeof game, "string");
+    // Neither used a slot.
+    assertBoardLimit(await knock(server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" });
+  });
+});
+
+test("7a. Messy Bots under the limit: two games, then two real boards are still admitted, also after a restart", async () => {
+  await withAccounts(LIMITS, async ({ box, clients, env }) => {
+    const device = "device-key-of-alice-0003";
+    await playMessyBots(box.server, clients, "tok_alice", device);
+    await playMessyBots(box.server, clients, "tok_alice", device);
+    await closeAll(clients);
+    box.server = await restart(box.server, env);
+    assert.deepEqual(indexBuilds(box.server), [0]);
+    await newBoard(box.server, clients, "tok_alice");
+    await newBoard(box.server, clients, "tok_alice");
+    assertBoardLimit(await knock(box.server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" });
+  });
+});
+
+test("7b. Empty boards count at once, stop counting a day after they were made, and count again once drawn on", async () => {
+  await withAccounts(LIMITS, async ({ box, clients, env }) => {
+    const { code: empty1 } = await newBoard(box.server, clients, "tok_alice");
+    await newBoard(box.server, clients, "tok_alice");
+    assertBoardLimit(await knock(box.server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" },
+      "a second empty board fills a limit of 2");
+    await closeAll(clients);
+
+    // 25 hours later (the board module's clock only).
+    box.server = await restart(box.server, { ...env, BOARDS_TEST_NOW_OFFSET_MS: String(25 * HOUR) });
+    const fresh = await newBoard(box.server, clients, "tok_alice");
+    fresh.client.sendOp(personOp()); // a board with art always counts
+    await sleep(150);
+    const back = await knock(box.server, clients, empty1, { token: "tok_alice" });
+    assert.equal(back.answer.isOwner, true, "the old empty board is still alice's");
+    back.client.sendOp(personOp());
+    await sleep(150);
+    assertBoardLimit(await knock(box.server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" },
+      "one stroke in the old empty board makes it count again");
+  });
+});
+
+function seedJamPass(dataDir, profileIds) {
+  const paidThrough = Math.floor(Date.now() / 1000) + 86400;
+  const records = {};
+  for (const id of profileIds) {
+    records[id] = { profileId: id, status: "active", priceId: "price_test_monthly", quantity: 1, familyProductValid: true, paidThrough };
+  }
+  writeFileSync(join(dataDir, ".billing.json"), JSON.stringify({ version: 2, records }));
+}
+
+test("8. A Jam Pass holder keeps 3; after the pass lapses every board stays and works, and a 4th is refused", async () => {
+  const dataDir = scratchDataDir();
+  seedJamPass(dataDir, ["pass"]);
+  await withAccounts(LIMITS, async ({ box, clients, env }) => {
+    const boardsMade = [];
+    for (let i = 0; i < 3; i += 1) boardsMade.push((await newBoard(box.server, clients, "tok_pass")).code);
+    assertBoardLimit(await knock(box.server, clients, freshCode("NO"), { token: "tok_pass" }), { owned: 3, limit: 3, plan: "jam_pass" });
+    await closeAll(clients);
+
+    // The pass lapses: its record is gone.
+    await box.server.stop({ keep: true });
+    writeFileSync(join(dataDir, ".billing.json"), JSON.stringify({ version: 2, records: {} }));
+    box.server = await startServer(env, { dataDir });
+    assert.deepEqual(indexBuilds(box.server), [3], "all three boards are still there");
+    for (const code of boardsMade) {
+      const own = await knock(box.server, clients, code, { token: "tok_pass" });
+      assert.equal(own.answer.type, "connected", `${code} still opens`);
+      assert.equal(own.answer.isOwner, true);
+      own.client.sendOp(personOp());
+      await sleep(120);
+      const look = await knock(box.server, clients, code, { token: "tok_bob" });
+      assert.equal(look.client.last("history").ops.length >= 1, true, `${code}: the new stroke is on the board`);
+    }
+    assertBoardLimit(await knock(box.server, clients, freshCode("NO"), { token: "tok_pass" }), { owned: 3, limit: 2, plan: "free" },
+      "a lapsed holder over the free limit cannot start a 4th");
+  }, { dataDir });
+});
+
+test("9. Without accounts: no limit, no boards in the billing config; with accounts but no catalog: no limit either", async () => {
+  let server = await startServer({ PB_URL: "", ...LIMITS });
+  const clients = [];
+  try {
+    for (let i = 0; i < 3; i += 1) {
+      const room = await knock(server, clients, freshCode("GU"), {});
+      assert.equal(room.answer.type, "connected", `guest private room ${i + 1}`);
+      assert.equal(room.answer.isOwner, false);
+      const made = await api(server, "/api/rooms", { method: "POST", body: { audience: "friends" } });
+      assert.equal(made.status, 200);
+    }
+    const config = await api(server, "/api/billing/config");
+    assert.equal(config.status, 200);
+    assert.equal(config.body.boards, null);
+    assert.equal(config.body.configured, false);
+    assert.deepEqual(indexBuilds(server), [0]);
+  } finally {
+    await closeAll(clients);
+    await server.stop();
+  }
+
+  // Accounts, but no Jam Pass catalog (and no test stand-in): the limit is off.
+  await withAccounts({ FREE_BOARD_LIMIT: "2", JAM_PASS_BOARD_LIMIT: "3" }, async ({ box, clients: inner }) => {
+    for (let i = 0; i < 3; i += 1) await newBoard(box.server, inner, "tok_alice");
+    const created = await api(box.server, "/api/rooms", { token: "tok_alice", method: "POST", body: { audience: "friends" } });
+    assert.equal(created.status, 200);
+    assert.equal((await api(box.server, "/api/billing/config")).body.boards, null);
+  });
+  // The limit is on with the stand-in: the billing config names both numbers.
+  await withAccounts(LIMITS, async ({ box }) => {
+    assert.deepEqual((await api(box.server, "/api/billing/config")).body.boards, { free: 2, pass: 3 });
+  });
+});
