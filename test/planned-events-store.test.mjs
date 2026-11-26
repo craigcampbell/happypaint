@@ -30,6 +30,8 @@ async function fixture(t, { enabled = true, accountsConfigured = true, maxFiles,
   for (let i = 0; i < 8; i += 1) rooms.set(`OW${i}`, { audience: 'friends', owner: `owner${i}`, coHosts: [] });
   const blockedIds = new Set();
   const reports = [];
+  // The friends directory: owner profile id -> accepted friend rows ({ id, code, name, messagesOff }).
+  const friendRows = new Map();
   const canPlanFor = (code, pid) => {
     const room = rooms.get(code);
     if (!room) return { ok: false, reason: 'no_room' };
@@ -64,6 +66,10 @@ async function fixture(t, { enabled = true, accountsConfigured = true, maxFiles,
     },
     myRooms: () => [...rooms.keys()].map((code) => ({ code, title: rooms.get(code).title || null })),
     calendarLabel: (id) => (id === 'valentines-day' ? { id, title: "Valentine's Day", href: '/events/valentines-day' } : null),
+    friends: {
+      friend: (id, code) => (friendRows.get(id) || []).find((row) => row.code === code) || null,
+      friendsOf: (id) => friendRows.get(id) || [],
+    },
   });
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -87,7 +93,18 @@ async function fixture(t, { enabled = true, accountsConfigured = true, maxFiles,
     startsAt: clock.ms + 2 * DAY, durationMin: 60, tz: 'America/Los_Angeles', ...extra,
   });
   const create = async (as = 'host', extra = {}) => request('/api/plans', { method: 'POST', as, body: draft(extra) });
-  return { dir, clock, plans, rooms, blockedIds, reports, request, draft, create };
+  // Make two accounts accepted friends (both rows, as the directory keeps them).
+  const befriend = (a, b, { messagesOff = false } = {}) => {
+    const code = (id) => id.toUpperCase().padEnd(12, 'Z').slice(0, 12);
+    friendRows.set(a, [...(friendRows.get(a) || []).filter((r) => r.id !== b), { id: b, code: code(b), name: b, messagesOff }]);
+    friendRows.set(b, [...(friendRows.get(b) || []).filter((r) => r.id !== a), { id: a, code: code(a), name: a, messagesOff: false }]);
+    return code(b);
+  };
+  const unfriend = (a, b) => {
+    friendRows.set(a, (friendRows.get(a) || []).filter((r) => r.id !== b));
+    friendRows.set(b, (friendRows.get(b) || []).filter((r) => r.id !== a));
+  };
+  return { dir, clock, plans, rooms, blockedIds, reports, request, draft, create, friendRows, befriend, unfriend };
 }
 
 test('create, read and the views: the id is the capability; guests never see the owner or the time zone', async (t) => {
@@ -457,4 +474,79 @@ test('switched off: planning_disabled, or accounts_unconfigured except the publi
     assert.equal(res.status, 503, path);
     assert.deepEqual(res.body, { error: 'accounts_unconfigured' }, path);
   }
+});
+
+test('friend invites: accepted friends only, messages-off friends skipped, 20 at most; shown while still friends; off without friend messages', async (t) => {
+  const f = await fixture(t, { invitesEnabled: true });
+  const plan = (await f.create()).body.plan;
+  assert.deepEqual(plan.invitedFriends, []);
+  const cousin = f.befriend('host', 'cousin');
+  const quiet = f.befriend('host', 'quiet', { messagesOff: true });
+  let res = await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: { codes: [cousin.toLowerCase(), quiet] } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.skipped, [quiet]);
+  assert.deepEqual(res.body.plan.invitedFriends, [{ code: cousin, name: 'cousin' }]);
+  assert.equal(res.body.plan.sequence, 0, 'inviting changes no words');
+  assert.deepEqual(JSON.parse(readFileSync(join(f.dir, '.plans', `${plan.id}.json`), 'utf8')).invited, ['cousin']);
+  // The invitee sees it under "invited" and as invited on the page; nobody else does.
+  let me = (await f.request('/api/me/plans', { as: 'cousin' })).body;
+  assert.deepEqual(me.invited.map((p) => p.id), [plan.id]);
+  for (const key of ['tz', 'owner', 'invitedFriends']) assert.equal(Object.hasOwn(me.invited[0], key), false, key);
+  assert.equal((await f.request(`/api/plans/${plan.id}`, { as: 'cousin' })).body.plan.invited, true);
+  assert.equal((await f.request(`/api/plans/${plan.id}`, { as: 'stranger' })).body.plan.invited, false);
+  assert.deepEqual((await f.request('/api/me/plans', { as: 'quiet' })).body.invited, []);
+  // Not friends: the whole request is refused and the codes are named.
+  res = await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: { codes: [cousin, 'ABCDEFGHJKLM'] } });
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body, { error: 'not_friends', codes: ['ABCDEFGHJKLM'] });
+  // Only the owner may invite; others get 404, guests 401; bad bodies 400.
+  assert.equal((await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'cousin', body: { codes: [cousin] } })).status, 404);
+  assert.equal((await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', body: { codes: [cousin] } })).status, 401);
+  for (const bad of [{}, { codes: [] }, { codes: 'X' }, { codes: [1] }, { codes: [cousin], extra: 1 }, { codes: Array.from({ length: 21 }, (_, i) => `C${i}`) }]) {
+    assert.deepEqual((await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: bad })).body, { error: 'invalid_request' }, JSON.stringify(bad));
+  }
+  // The invitee turns messages off, or the two stop being friends: it leaves their list.
+  f.befriend('host', 'cousin', { messagesOff: true });
+  assert.deepEqual((await f.request('/api/me/plans', { as: 'cousin' })).body.invited, []);
+  assert.deepEqual((await f.request(`/api/plans/${plan.id}`, { as: 'host' })).body.plan.invitedFriends, []);
+  f.befriend('host', 'cousin');
+  assert.equal((await f.request('/api/me/plans', { as: 'cousin' })).body.invited.length, 1);
+  f.unfriend('host', 'cousin');
+  me = (await f.request('/api/me/plans', { as: 'cousin' })).body;
+  assert.deepEqual(me.invited, []);
+  assert.equal((await f.request(`/api/plans/${plan.id}`, { as: 'cousin' })).body.plan.invited, false);
+  // 20 invited at most (people who are no longer friends are dropped as the list changes).
+  const codes = [];
+  for (let i = 0; i < 20; i += 1) codes.push(f.befriend('host', `pal${String(i).padStart(2, '0')}`));
+  res = await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: { codes } });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.plan.invitedFriends.length, 20);
+  assert.equal(JSON.parse(readFileSync(join(f.dir, '.plans', `${plan.id}.json`), 'utf8')).invited.includes('cousin'), false);
+  const extra = f.befriend('host', 'pal20');
+  res = await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: { codes: [extra] } });
+  assert.equal(res.status, 409);
+  assert.deepEqual(res.body, { error: 'too_many_invited' });
+  // A cancelled plan takes no more invitations.
+  await f.request(`/api/plans/${plan.id}`, { method: 'DELETE', as: 'host' });
+  assert.deepEqual((await f.request(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: { codes: [codes[0]] } })).body, { error: 'not_editable' });
+});
+
+test('friend invites switched off: 503 invites_off, nobody is shown as invited, invitedFriends is empty', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'drawesome-plans-invites-off-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, '.plans'), { recursive: true });
+  const id = 'InvitedPlanBBBBBBBBBBB';
+  writeFileSync(join(dir, '.plans', `${id}.json`), JSON.stringify({
+    version: 1, id, owner: 'host', room: 'PL1', title: 'Cousins jam', theme: 'Robots', themeRef: null,
+    startsAt: START + DAY, durationMin: 60, tz: 'UTC', sequence: 0, status: 'scheduled', statusReason: null,
+    invited: ['cousin'], reporters: [], createdAt: START, updatedAt: START,
+  }));
+  const f = await fixture(t, { dataDir: dir, invitesEnabled: false });
+  const cousin = f.befriend('host', 'cousin');
+  const res = await f.request(`/api/plans/${id}/invite`, { method: 'POST', as: 'host', body: { codes: [cousin] } });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: 'invites_off' });
+  assert.deepEqual((await f.request('/api/me/plans', { as: 'cousin' })).body.invited, []);
+  assert.equal((await f.request(`/api/plans/${id}`, { as: 'cousin' })).body.plan.invited, false);
+  assert.deepEqual((await f.request(`/api/plans/${id}`, { as: 'host' })).body.plan.invitedFriends, []);
 });

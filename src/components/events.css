@@ -183,6 +183,22 @@
 .plan-sheet .plan-sheet-status { min-height: 1.4em; margin: 4px 0 0; }
 .plan-sheet :is(button, a, input, select, textarea):focus-visible { outline: 3px solid #235f85; outline-offset: 2px; }
 
+/* ---- Invite friends (the plan sheet's done step and the owner's plan page) ---------- */
+.plan-invite { margin: 14px 0 4px; color: inherit; }
+.plan-invite fieldset { margin: 0; padding: 8px 12px 4px; border: 1px solid #b4b1a0; border-radius: 6px; min-width: 0; }
+.plan-invite legend { padding: 0 4px; font-weight: 900; }
+.plan-invite .plan-invite-help { margin: 4px 0 6px; font-size: .92rem; line-height: 1.45; }
+.plan-invite ul { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; }
+.plan-invite li label { display: flex; align-items: center; gap: 10px; min-height: 44px; overflow-wrap: anywhere; }
+.plan-invite li input { width: 22px; height: 22px; flex: none; margin: 0; }
+.plan-invite .plan-invite-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+.plan-invite .plan-invite-actions > button, .plan-invite .plan-invite-open { min-height: 44px; }
+.plan-invite .plan-invite-actions button:not(.primary-action), .plan-invite .plan-invite-open {
+  padding: 8px 14px; border: 1px solid #777469; border-radius: 6px; background: #fffdf5; color: #181916; font: inherit; font-weight: 700; cursor: pointer;
+}
+.plan-invite .plan-invite-status { min-height: 1.4em; margin: 6px 0 0; }
+.plan-invite :is(button, input):focus-visible { outline: 3px solid #235f85; outline-offset: 2px; }
+
 /* ---- /plan/<id> -------------------------------------------------------------------- */
 .site-page.plan-page .plan-page-byline { margin: 24px 0 10px; padding: 10px 14px; border: 2px solid var(--discovery-ink); background: var(--discovery-sky); font-weight: 700; line-height: 1.45; }
 .site-page.plan-page .discovery-main .plan-page-card h1 { margin: 12px 0 8px; overflow-wrap: anywhere; font-size: clamp(2.2rem, 9vw, 3.6rem); line-height: 1.02; text-transform: uppercase; }

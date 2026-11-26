@@ -11,6 +11,8 @@ const ERRORS = {
   too_long: "That's a little long. Names fit 48 characters and ideas 100.",
   empty: "Give your event a name and an idea to draw.",
   invites_off: "Inviting friends isn't switched on for this site.",
+  not_friends: "Some of those people aren't your friends on Drawesome any more. Untick them and try again.",
+  too_many_invited: "You can invite up to 20 friends to an event.",
   too_many_plans: "You already have 10 events coming up. Cancel one to plan another.",
   not_host: "Only the room's host can plan an event for it.",
   bad_time: "Pick a time between five minutes and 90 days from now.",

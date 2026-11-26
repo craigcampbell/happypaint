@@ -5,6 +5,7 @@ import { addDays, localToday } from "../utils/eventDates";
 import {
   PLAN_DURATIONS, PLAN_THEME_MAX, PLAN_TITLE_MAX, clockLabel, planErrorText, planFetch, planHref, wallClockLabel, wallDayLabel, wallOf,
 } from "../utils/planApi";
+import PlanInviteFriends from "./PlanInviteFriends";
 import "./events.css";
 
 // Plan (or change) an event for one of your rooms (spec 5.7.4). From the studio the room
@@ -193,6 +194,7 @@ export default function PlanEventSheet({ room = null, plan = null, token = null,
             <a className="plan-sheet-link" href={planHref(made.id)}>Open the event page</a>
           </div>
           <p role="status" aria-live="polite" className="plan-sheet-status">{copied}</p>
+          <PlanInviteFriends plan={made} token={token} onInvited={setMade} />
         </div> : <form onSubmit={submit} noValidate>
           {roomFixed ? <p className="plan-sheet-room">In {roomFixed.title || roomFixed.code}</p>
             : rooms === "loading" ? <p role="status">Finding your rooms…</p>

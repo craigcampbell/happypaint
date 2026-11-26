@@ -107,8 +107,10 @@ export function createPlannedEvents({
   const plans = new Map(); // id -> stored plan
   const byRoom = new Map(); // room code -> Set(id)
   const byOwner = new Map(); // profile id -> Set(id)
-  // Hooks into server.js, set by registerRoutes (the room and block-list lookups).
+  // Hooks into server.js, set by registerRoutes (the room and block-list lookups, and
+  // the friends directory for invitations).
   let hooks = { canPlanFor: null, isBlocked: () => false };
+  let friendHooks = { friend: () => null, friendsOf: () => [] };
 
   const index = (map, key, id, add) => {
     if (add) {
@@ -236,6 +238,42 @@ export function createPlannedEvents({
     return settle(plan, ms);
   }
 
+  // ---- Friend invitations (spec 4.11, 5.3) -------------------------------------------
+  // An invitation shows the host's words to someone who opened no link, which is what a
+  // friend message does, so it follows the friend-message switch (`invitesEnabled`):
+  // while that is off nobody is shown as invited, and the invite route answers 503.
+  // `owner`'s accepted friends as a Map of profile id -> friend row; empty when the
+  // directory is unavailable. Rows carry the friend's code, name and messagesOff.
+  function friendsById(owner) {
+    try {
+      const rows = friendHooks.friendsOf(owner) || [];
+      return new Map(rows.filter((row) => row && typeof row.id === 'string').map((row) => [row.id, row]));
+    } catch {
+      return new Map();
+    }
+  }
+  // Whether `pid` sees `plan` as an invitation now: invites are on, the host invited them,
+  // the two are still accepted friends and `pid` has not turned messages off. `cache`
+  // (owner -> friendsById) saves lookups when many plans are checked at once.
+  function invitedNow(plan, pid, cache = null) {
+    if (!invitesEnabled || !pid || pid === plan.owner || !plan.invited.includes(pid)) return false;
+    let friends = cache?.get(plan.owner);
+    if (!friends) {
+      friends = friendsById(plan.owner);
+      cache?.set(plan.owner, friends);
+    }
+    const row = friends.get(pid);
+    return !!row && row.messagesOff !== true;
+  }
+  // The friends the owner invited who can see the invitation now, as { code, name }.
+  function invitedFriendsOf(plan) {
+    if (!invitesEnabled || !plan.invited.length) return [];
+    const friends = friendsById(plan.owner);
+    return plan.invited.map((id) => friends.get(id))
+      .filter((row) => row && row.messagesOff !== true)
+      .map((row) => ({ code: row.code, name: row.name }));
+  }
+
   // ---- Views -----------------------------------------------------------------------
   let roomInfo = () => null;
   let calendarLabel = () => null;
@@ -265,15 +303,14 @@ export function createPlannedEvents({
       sequence: plan.sequence,
       mine: !!pid && plan.owner === pid,
       saved: !!pid && readSaved(pid).includes(plan.id),
-      invited: !!pid && invitesEnabled && plan.invited.includes(pid),
+      invited: invitedNow(plan, pid),
     };
   }
   function ownerView(plan) {
     return {
       ...publicView(plan, plan.owner),
       tz: plan.tz,
-      // Filled in by the friend invites (spec step 12); [] while there are none.
-      invitedFriends: [],
+      invitedFriends: invitedFriendsOf(plan),
       reports: plan.status === 'held' ? plan.reporters.length : 0,
     };
   }
@@ -458,7 +495,7 @@ export function createPlannedEvents({
     hooks = { canPlanFor, isBlocked: (owner) => isBlocked(owner) };
     if (typeof roomInfoHook === 'function') roomInfo = roomInfoHook;
     if (typeof labelHook === 'function') calendarLabel = labelHook;
-    void friends; // the friend invites (spec step 12) use it
+    if (friends && typeof friends.friend === 'function' && typeof friends.friendsOf === 'function') friendHooks = friends;
 
     const noStore = (res) => res.set('Cache-Control', 'private, no-store').set('Vary', 'Authorization');
     const fail = (res, status, body) => res.status(status).json(body);
@@ -578,8 +615,16 @@ export function createPlannedEvents({
       const saved = readSaved(pid)
         .map((id) => visiblePlan(id, ms)).filter((plan) => recent(plan) && plan.owner !== pid).sort(byStart)
         .map((plan) => publicView(plan, pid));
-      // Invitations from friends (spec step 12) are dormant until that step ships.
-      res.json({ created, saved, invited: [] });
+      // Plans an accepted friend invited this person to, while invites are on (dormant
+      // otherwise: friend messages are off by default).
+      const cache = new Map();
+      const invited = !invitesEnabled ? [] : [...plans.values()]
+        .filter((plan) => plan.owner !== pid && plan.invited.includes(pid))
+        .map((plan) => visiblePlan(plan.id, ms))
+        .filter((plan) => recent(plan) && invitedNow(plan, pid, cache))
+        .sort(byStart)
+        .map((plan) => publicView(plan, pid));
+      res.json({ created, saved, invited });
     });
 
     app.get('/api/plans/:id', limit('plans-get', 120, MINUTE), async (req, res) => {
@@ -637,6 +682,48 @@ export function createPlannedEvents({
       const next = { ...plan, status: 'cancelled', statusReason: 'host', sequence: plan.sequence + 1, updatedAt: now() };
       try { save(next); } catch { return persistFailed(res); }
       res.json({ plan: ownerView(next) });
+    });
+
+    // Invite accepted friends by their friend codes (the owner only; at most 20 a plan).
+    // A code that is not an accepted friend refuses the whole request (400 not_friends,
+    // naming the codes); friends who turned messages off are skipped and named. Inviting
+    // changes no words, so the plan's sequence stays. Only while friend messages are on.
+    app.post('/api/plans/:id/invite', async (req, res) => {
+      if (!invitesEnabled) { noStore(res); return fail(res, 503, { error: 'invites_off' }); }
+      const own = await ownPlan(req, res);
+      if (!own) return;
+      const input = body(req);
+      const raw = input.codes;
+      if (!onlyKeys(input, ['codes']) || !Array.isArray(raw) || !raw.length || raw.length > PLAN_LIMITS.invitedPerPlan
+        || !raw.every((code) => typeof code === 'string' && code.length <= 32)) {
+        return fail(res, 400, { error: 'invalid_request' });
+      }
+      const ms = now();
+      const { pid, plan } = own;
+      if (plan.status !== 'scheduled' || ms >= endOf(plan)) return fail(res, 409, { error: 'not_editable' });
+      if (!rateOk(`plans-invite:pb:${pid}`, 30, HOUR)) return fail(res, 429, { error: 'slow_down' });
+      const codes = [...new Set(raw.map((code) => code.trim().toUpperCase()))];
+      const notFriends = [];
+      const skipped = [];
+      const adding = [];
+      for (const code of codes) {
+        let row = null;
+        try { row = friendHooks.friend(pid, code); } catch { row = null; }
+        if (!row || typeof row.id !== 'string' || row.id === pid) notFriends.push(code);
+        else if (row.messagesOff === true) skipped.push(code);
+        else adding.push(row.id);
+      }
+      if (notFriends.length) return fail(res, 400, { error: 'not_friends', codes: notFriends });
+      // Invitations of people who are no longer friends are dropped as the list changes.
+      const friends = friendsById(pid);
+      const invited = [...new Set([...plan.invited.filter((id) => friends.has(id)), ...adding])];
+      if (invited.length > PLAN_LIMITS.invitedPerPlan) return fail(res, 409, { error: 'too_many_invited' });
+      let next = plan;
+      if (invited.length !== plan.invited.length || invited.some((id, i) => id !== plan.invited[i])) {
+        next = { ...plan, invited, updatedAt: ms };
+        try { save(next); } catch { return persistFailed(res); }
+      }
+      res.json({ plan: ownerView(next), skipped });
     });
 
     async function setSaved(req, res, wanted) {

@@ -5,7 +5,9 @@
 //   npm run build && TMPDIR=/tmp/<short> node scripts/events-ui-verify.mjs [--planning-only]
 //
 // Items covered (the spec's numbering): 1 to 16; also the Event Jam card on /rooms (spec
-// step 4's check) and publishing a draft from /admin/events (spec step 8's check).
+// step 4's check), publishing a draft from /admin/events (spec step 8's check) and friend
+// invites (spec step 12's check: an invited friend sees the plan on /events while friend
+// messages are on; with them off there is no "Invite friends" and nothing shows).
 // Items 10 to 15 (planning) run against a second build with VITE_PB_URL pointing at a
 // mock account service started here (fake JWT-shaped tokens, never a real account) and a
 // second server with EVENT_PLANNING_ENABLED=true. Keep TMPDIR short (Chrome aborts with
@@ -639,6 +641,24 @@ async function planningChecks() {
     await context.close();
   }
 
+  // Step 12 (friend messages off on this server): the owner of a plan with an accepted
+  // friend gets no "Invite friends".
+  {
+    await api('/api/friends/profile', { method: 'POST', as: 'host', body: { name: 'Hosty' } });
+    const cousinCode = (await api('/api/friends/profile', { method: 'POST', as: 'cousin', body: { name: 'Cousin' } })).body.self.code;
+    await api('/api/friends/request', { method: 'POST', as: 'host', body: { code: cousinCode } });
+    const hostCode = (await api('/api/friends', { as: 'host' })).body.self.code;
+    const accepted = await api('/api/friends/accept', { method: 'POST', as: 'cousin', body: { code: hostCode } });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+    const { context, page, errors } = await personContext({ viewport: { width: 375, height: 812 }, timezoneId: 'America/Los_Angeles', as: 'host' });
+    await page.goto(`${PBASE}/plan/${planId}`);
+    await page.getByRole('button', { name: 'Change' }).waitFor();
+    await delay(600);
+    check('12 (invites): with friend messages off the owner gets no "Invite friends"', await page.getByRole('button', { name: 'Invite friends' }).count() === 0);
+    check('12 (invites): no page errors (messages off)', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+
   // Item 15: two reports from two people hold the plan; the page then says it is being checked.
   {
     const guest = await personContext({ viewport: { width: 375, height: 812 }, timezoneId: 'America/New_York' });
@@ -677,5 +697,118 @@ async function planningChecks() {
     check('15 (admin): Restore brings the plan back', (await api(`/api/plans/${planId}`)).body.plan.title === 'Cookie dragons party');
     check('15 (admin): no page errors', errors.length === 0, errors.join(' | '));
     await context.close();
+  }
+
+  await inviteChecks({ runtime, PB, AT, personContext });
+}
+
+// ---- Spec step 12: friend invites, on a server with FRIEND_MESSAGES_ENABLED=true -------------
+async function inviteChecks({ runtime, PB, AT, personContext }) {
+  const data = join(planning.tmp, 'invites-data');
+  mkdirSync(data);
+  const clock = join(data, 'events-clock.txt');
+  writeFileSync(clock, AT);
+  const invitePort = await freePort();
+  const IBASE = `http://127.0.0.1:${invitePort}`;
+  let server = null;
+  async function start(friendMessages) {
+    const proc = spawn(process.execPath, ['server.js'], {
+      cwd: runtime,
+      env: {
+        ...process.env, PORT: String(invitePort), HOST: '127.0.0.1', DATA_DIR: data, NODE_ENV: 'test', AUTO_CLOSE: 'off',
+        PB_URL: PB, POCKETBASE_URL: '', AI_COLORING_ENABLED: '', OPENROUTER_API_KEY: '', STRIPE_SECRET_KEY: '', STRIPE_CHECKOUT_ENABLED: '',
+        EVENTS_CLOCK_FILE: clock, EVENT_PLANNING_ENABLED: 'true', FRIEND_MESSAGES_ENABLED: friendMessages ? 'true' : '', ADMIN_KEY,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    proc.stdout.on('data', (d) => { out += d; });
+    proc.stderr.on('data', (d) => { out += d; });
+    for (let i = 0; i < 150; i += 1) {
+      if (proc.exitCode !== null) throw new Error(out);
+      try { if ((await fetch(`${IBASE}/healthz`)).ok) break; } catch { /* starting */ }
+      await delay(100);
+    }
+    server = proc;
+  }
+  async function stop() {
+    if (!server) return;
+    const proc = server;
+    server = null;
+    proc.kill('SIGTERM');
+    await new Promise((done) => { proc.once('exit', done); setTimeout(done, 9000); });
+  }
+  const api = async (path, { method = 'GET', as = null, body } = {}) => {
+    const res = await fetch(`${IBASE}${path}`, {
+      method, headers: { ...(as ? { Authorization: `Bearer ${jwt(as)}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  try {
+    await start(true);
+    const den = await api('/api/rooms', { method: 'POST', as: 'host', body: { audience: 'friends', title: 'Dragon den' } });
+    assert.equal(den.status, 200, JSON.stringify(den.body));
+    const hostCode = (await api('/api/friends/profile', { method: 'POST', as: 'host', body: { name: 'Hosty' } })).body.self.code;
+    const friendCode = (await api('/api/friends/profile', { method: 'POST', as: 'friend', body: { name: 'Frida' } })).body.self.code;
+    await api('/api/friends/request', { method: 'POST', as: 'host', body: { code: friendCode } });
+    assert.equal((await api('/api/friends/accept', { method: 'POST', as: 'friend', body: { code: hostCode } })).status, 200);
+    const made = await api('/api/plans', {
+      method: 'POST', as: 'host',
+      body: { room: den.body.code, title: 'Robot races', theme: 'Robots on bikes', startsAt: Date.parse('2027-03-07T00:00:00Z'), durationMin: 60, tz: 'America/Los_Angeles' },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    const id = made.body.plan.id;
+
+    // The host invites the friend from the plan page on a phone.
+    {
+      const { context, page, errors } = await personContext({ viewport: { width: 375, height: 812 }, timezoneId: 'America/Los_Angeles', as: 'host' });
+      await page.goto(`${IBASE}/plan/${id}`);
+      await page.getByRole('button', { name: 'Invite friends' }).click();
+      const group = page.getByRole('group', { name: 'Invite friends' });
+      await group.getByRole('checkbox', { name: 'Frida' }).check();
+      await page.getByRole('button', { name: 'Invite', exact: true }).click();
+      await page.getByText('Invited Frida.', { exact: false }).waitFor();
+      check('12 (invites): the owner invites an accepted friend from the plan page', (await api(`/api/plans/${id}`, { as: 'host' })).body.plan.invitedFriends.some((f) => f.name === 'Frida'));
+      check('12 (invites): an invited friend shows as invited and cannot be ticked again', await group.getByRole('checkbox', { name: /Frida/ }).isDisabled());
+      check('12 (invites): no horizontal scroll at 375 px', await noSideScroll(page));
+      await shot(page, 'plan-invite-375');
+      check('12 (invites): no page errors (owner)', errors.length === 0, errors.join(' | '));
+      await context.close();
+    }
+    // The friend sees it under My events on /events, in their own time.
+    {
+      const { context, page, errors } = await personContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/New_York', as: 'friend' });
+      await page.goto(`${IBASE}/events`);
+      const row = page.locator('.events-plan .events-plan-row', { hasText: 'Robot races' });
+      await row.waitFor();
+      check('12 (invites): the invited friend sees it on /events, in their own time', (await row.textContent()).includes('Invited · 7:00 PM'));
+      check('12 (invites): the row is a plain link to the plan', await row.getAttribute('href') === `/plan/${id}`);
+      check('12 (invites): no page errors (friend)', errors.length === 0, errors.join(' | '));
+      await context.close();
+    }
+    // Friend messages switched off: nothing shows, and the owner gets no "Invite friends".
+    await stop();
+    await start(false);
+    {
+      const { context, page, errors } = await personContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/New_York', as: 'friend' });
+      await page.goto(`${IBASE}/events`);
+      await page.getByRole('heading', { name: 'Plan your own' }).waitFor();
+      await delay(800);
+      check('12 (invites): with friend messages off the invitation no longer shows', await page.locator('.events-plan-row', { hasText: 'Robot races' }).count() === 0);
+      check('12 (invites): no page errors (friend, messages off)', errors.length === 0, errors.join(' | '));
+      await context.close();
+    }
+    {
+      const { context, page, errors } = await personContext({ viewport: { width: 375, height: 812 }, timezoneId: 'America/Los_Angeles', as: 'host' });
+      await page.goto(`${IBASE}/plan/${id}`);
+      await page.getByRole('button', { name: 'Change' }).waitFor();
+      await delay(600);
+      check('12 (invites): with friend messages off the owner gets no "Invite friends"', await page.getByRole('button', { name: 'Invite friends' }).count() === 0);
+      check('12 (invites): no page errors (owner, messages off)', errors.length === 0, errors.join(' | '));
+      await context.close();
+    }
+  } finally {
+    await stop();
   }
 }

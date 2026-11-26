@@ -3,6 +3,7 @@ import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import { DiscoveryLink } from "./DiscoveryPage";
 import PlanEventSheet from "./PlanEventSheet";
+import PlanInviteFriends from "./PlanInviteFriends";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { browserTimeZone, formatPlanTime } from "../utils/zonedTime";
 import { planErrorText, planFetch, relativeLine } from "../utils/planApi";
@@ -154,6 +155,7 @@ export default function PlannedEventPage({ planId, onNavigate }) {
           <button type="button" onClick={() => setConfirmCancel(false)}>Keep it</button>
         </> : <button type="button" onClick={() => setConfirmCancel(true)}>Cancel this event</button>}
       </div> : null}
+      {plan.mine && !cancelled && !ended ? <PlanInviteFriends plan={plan} token={token} onInvited={setPlan} /> : null}
       {notice ? <p role="status" className="plan-page-notice">{notice}</p> : null}
     </article>;
   }

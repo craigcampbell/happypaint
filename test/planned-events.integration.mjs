@@ -6,9 +6,9 @@
 // plans is read from EVENTS_CLOCK_FILE in the data folder.
 //   node --test test/planned-events.integration.mjs
 //
-// Items (the spec's numbering): 1 to 7 and 9 to 16. Item 8 (friend invites) arrives with
-// spec step 12. Item 11's spectator half cannot run: a private room cannot be watched
-// (the spectator handshake refuses every audience but public and studio rooms).
+// Items (the spec's numbering): 1 to 16. Item 8 (friend invites) also sets
+// FRIEND_MESSAGES_ENABLED=true. Item 11's spectator half cannot run: a private room cannot
+// be watched (the spectator handshake refuses every audience but public and studio rooms).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -23,7 +23,7 @@ const DAY = 24 * HOUR;
 const AT = '2027-02-01T12:00:00Z';
 const NOW = Date.parse(AT);
 
-async function planServer(t, { at = AT, env = {}, dataDir: given = null, accounts = true } = {}) {
+async function planServer(t, { at = AT, env = {}, dataDir: given = null, accounts = true, cleanup = true } = {}) {
   const pb = accounts ? await startMockPocketbase() : null;
   if (pb) t.after(() => pb.close());
   const dataDir = given || scratchDataDir();
@@ -38,7 +38,7 @@ async function planServer(t, { at = AT, env = {}, dataDir: given = null, account
   const clients = [];
   t.after(async () => {
     for (const c of clients) c.close();
-    await server.stop();
+    await server.stop({ keep: !cleanup });
   });
   const api = async (path, { method = 'GET', as = null, body } = {}) => {
     const headers = {};
@@ -204,6 +204,71 @@ test('7. save and unsave as a third account; it shows under saved; the 51st save
   const res = await s.api(`/api/plans/${seeded[50]}/save`, { method: 'PUT', as: 'cousin' });
   assert.equal(res.status, 409);
   assert.deepEqual(res.body, { error: 'too_many_saved' });
+});
+
+test('8. friend invites: accepted friends only; gone when messages go off or the friendship ends; dormant without friend messages', async (t) => {
+  const dataDir = scratchDataDir();
+  // This first server leaves the data folder for the restart below; the second removes it.
+  const s = await planServer(t, { dataDir, env: { FRIEND_MESSAGES_ENABLED: 'true' }, cleanup: false });
+  await ownRoom(s, 'PL1');
+  const plan = (await s.plan('PL1')).body.plan;
+  const profile = async (as, name) => (await s.api('/api/friends/profile', { method: 'POST', as, body: { name } })).body.self;
+  const befriend = async (from, to) => {
+    assert.equal((await s.api('/api/friends/request', { method: 'POST', as: from.as, body: { code: to.code } })).status, 200);
+    const accepted = await s.api('/api/friends/accept', { method: 'POST', as: to.as, body: { code: from.code } });
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.body.features.messages, true);
+  };
+  const host = { as: 'host', ...(await profile('host', 'Hosty')) };
+  const friend = { as: 'friend', ...(await profile('friend', 'Frida')) };
+  const pal = { as: 'pal', ...(await profile('pal', 'Pally')) };
+  const stranger = { as: 'stranger', ...(await profile('stranger', 'Stan')) };
+  await befriend(host, friend);
+  await befriend(pal, host);
+  const invite = (codes) => s.api(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: { codes } });
+  const invitedTo = async (as) => (await s.api('/api/me/plans', { as })).body.invited.map((p) => p.id);
+
+  let res = await invite([friend.code, pal.code]);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.skipped, []);
+  assert.deepEqual(res.body.plan.invitedFriends.map((f) => f.name).sort(), ['Frida', 'Pally']);
+  const me = (await s.api('/api/me/plans', { as: 'friend' })).body;
+  assert.deepEqual(me.invited.map((p) => p.id), [plan.id]);
+  assert.equal(me.invited[0].invited, true);
+  for (const key of ['tz', 'owner', 'invitedFriends']) assert.equal(Object.hasOwn(me.invited[0], key), false, key);
+  assert.equal(JSON.stringify(me).includes('Los_Angeles'), false);
+  assert.deepEqual(await invitedTo('stranger'), []);
+
+  // A code that is not an accepted friend: refused, and named.
+  res = await invite([stranger.code]);
+  assert.equal(res.status, 400);
+  assert.deepEqual(res.body, { error: 'not_friends', codes: [stranger.code] });
+
+  // The friend turns messages off: gone from their list, and a new invite skips them.
+  assert.equal((await s.api('/api/friends/prefs', { method: 'POST', as: 'friend', body: { messagesOff: true } })).status, 200);
+  assert.deepEqual(await invitedTo('friend'), []);
+  res = await invite([friend.code]);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.skipped, [friend.code]);
+  assert.deepEqual(res.body.plan.invitedFriends.map((f) => f.name), ['Pally']);
+  await s.api('/api/friends/prefs', { method: 'POST', as: 'friend', body: { messagesOff: false } });
+  assert.deepEqual(await invitedTo('friend'), [plan.id]);
+
+  // Unfriending: gone.
+  assert.equal((await s.api(`/api/friends/contact/${host.code}`, { method: 'DELETE', as: 'friend' })).status, 200);
+  assert.deepEqual(await invitedTo('friend'), []);
+  assert.equal((await s.api(`/api/plans/${plan.id}`, { as: 'friend' })).body.plan.invited, false);
+  assert.deepEqual(await invitedTo('pal'), [plan.id]);
+
+  // Restarted without FRIEND_MESSAGES_ENABLED: the route is off and nobody is shown as invited.
+  await s.stop({ keep: true });
+  const s2 = await planServer(t, { dataDir });
+  res = await s2.api(`/api/plans/${plan.id}/invite`, { method: 'POST', as: 'host', body: { codes: [pal.code] } });
+  assert.equal(res.status, 503);
+  assert.deepEqual(res.body, { error: 'invites_off' });
+  assert.deepEqual((await s2.api('/api/me/plans', { as: 'pal' })).body.invited, []);
+  assert.equal((await s2.api(`/api/plans/${plan.id}`, { as: 'pal' })).body.plan.invited, false);
+  assert.deepEqual((await s2.api(`/api/plans/${plan.id}`, { as: 'host' })).body.plan.invitedFriends, []);
 });
 
 test('9. reports: one leaves it; the owner never counts; a second reporter holds it; @PLANS reports carry no room chat', async (t) => {
