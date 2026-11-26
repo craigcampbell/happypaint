@@ -503,8 +503,13 @@ async function planningChecks() {
   assert.equal(den.status, 200, JSON.stringify(den.body));
   assert.equal(open.status, 200, JSON.stringify(open.body));
 
-  async function personContext({ viewport, timezoneId, as = null, fixed = AT }) {
-    const context = await browser.newContext({ viewport, serviceWorkers: 'block', timezoneId, isMobile: viewport.width < 500, hasTouch: viewport.width < 500 });
+  // `ip`: the address the server sees (cf-connecting-ip, believed from a loopback peer), so
+  // two people can report from two addresses (one person counts once, fix round 1 D6).
+  async function personContext({ viewport, timezoneId, as = null, fixed = AT, ip = null }) {
+    const context = await browser.newContext({
+      viewport, serviceWorkers: 'block', timezoneId, isMobile: viewport.width < 500, hasTouch: viewport.width < 500,
+      ...(ip ? { extraHTTPHeaders: { 'cf-connecting-ip': ip } } : {}),
+    });
     if (fixed) await context.clock.setFixedTime(new Date(fixed));
     await context.addInitScript(() => { localStorage.setItem('happypaint:welcomed:v1', '1'); });
     if (as) {
@@ -675,7 +680,7 @@ async function planningChecks() {
     await guest.page.getByRole('button', { name: 'Send report' }).click();
     await guest.page.getByText('Thanks. Drawesome will check it.').waitFor();
     check('15: a first report is received', (await api(`/api/plans/${planId}`)).body.plan.status === 'scheduled');
-    const cousin = await personContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/Chicago', as: 'cousin' });
+    const cousin = await personContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/Chicago', as: 'cousin', ip: '198.51.100.7' });
     await cousin.page.goto(`${PBASE}/plan/${planId}`);
     await cousin.page.getByRole('button', { name: 'Report this event' }).click();
     await cousin.page.getByRole('button', { name: 'Send report' }).click();
