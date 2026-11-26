@@ -173,11 +173,14 @@ export function createEventCalendar({
     const holding = roomOccurrence(code, ms);
     if (holding) return `${holding.emoji} ${holding.title}: ${holding.prompt}`;
     if (code !== 'EVENTS') return null;
-    // Nothing on in Event Jam: point at the next event there within three weeks.
+    // Nothing on in Event Jam: point at the next event there within three weeks
+    // (memoized per day like the rest, so a lobby request stays a map lookup).
     const today = isoOf(ms);
-    const next = occurrencesBetween(visibleSeries(), addDays(today, 1), addDays(today, NEXT_UP_DAYS))
-      .find((o) => o.room === 'EVENTS' && o.start > today);
-    return next ? `📅 Next up: ${next.title}, ${shortDate.format(new Date(msOf(next.start)))}. Warm up: ${next.prompt}` : null;
+    return memo(`next|${today}`, () => {
+      const next = occurrencesBetween(visibleSeries(), addDays(today, 1), addDays(today, NEXT_UP_DAYS))
+        .find((o) => o.room === 'EVENTS' && o.start > today);
+      return next ? `📅 Next up: ${next.title}, ${shortDate.format(new Date(msOf(next.start)))}. Warm up: ${next.prompt}` : null;
+    });
   }
   function roomEvent(code, ms = now()) {
     const o = roomOccurrence(code, ms);
