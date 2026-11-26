@@ -6,10 +6,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX } from '../server/messageGate.js';
 import { scan, _lists } from '../server/moderation/textFilter.js';
+import { mustAlert, mustDeliverQuietly, mustFlag, mustRefuse } from './fixtures/message-gate-corpus.mjs';
 
 // The room-chat mask, the same function as maskMessage in server.js.
 const maskMessage = (message) => message.split(/(\s+)/).map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok)).join('');
 const gate = (text) => gateMessage(text, { maskMessage });
+const PICTURE = 'a picture or video of the person';
+const ALONE = 'home alone or unsupervised';
+const WHERE = 'where they live or go to school';
+const SELF_HARM = 'self-harm (the sender may be at risk)';
 const sent = (text, flags = [], alert = false) => {
   const g = gate(text);
   assert.equal(g.ok, true, `${text} -> ${JSON.stringify(g)}`);
@@ -44,7 +49,7 @@ test('contact details and account swaps are refused, with the rule that caught t
     'im bobdraws22 on tiktok': 'swap', 'dm me on insta': 'swap', 'my ig is bobdraws': 'swap', 'add me on sc bobdraws': 'swap', 'whatsapp me': 'swap', 'facetime me': 'swap',
     'my kik is bob': 'swap', 'hmu on snap': 'swap', 'my twitter is bobdraws': 'swap', 'add me on xbox bob123': 'swap', 'psn bob_123': 'swap', 'my roblox is bobdraws': 'swap',
     'roblox user bobdraws22': 'swap', 'whats your number': 'swap', 'what is your discord': 'swap', 'u got snap?': 'swap', 'add me 0n sn4p': 'swap', 'my 1nsta is bob': 'swap',
-    's n a p bobdraws22': 'swap', 'follow me on tiktok': 'swap', 'my email is bob at gmail': 'swap',
+    's n a p bobdraws22': 'swap', 'follow me on tiktok': 'swap', 'my email is bob at gmail': 'spelled',
     // Fix round 1 (D1): keycap emoji digits, other digit scripts, and comma / slash / star / underscore separators.
     '5️⃣5️⃣5️⃣1️⃣2️⃣3️⃣4️⃣': 'digits', 'call 5️⃣5️⃣5️⃣ 1️⃣2️⃣3️⃣4️⃣': 'digits', '555, 123, 4567': 'digits', 'my # is 555/1234': 'digits', '555*123*4567': 'digits',
     '555_123_4567': 'digits', '555,1234': 'digits', 'text me at five five five, one two three, four five six seven': 'digits', '٥٥٥١٢٣٤٥٦٧': 'digits',
@@ -53,7 +58,19 @@ test('contact details and account swaps are refused, with the rule that caught t
     "555'123'4567": 'digits', '555>123>4567': 'digits', '555\\123\\4567': 'digits', '555&123&4567': 'digits', '555^123^4567': 'digits', '555!123!4567': 'digits',
     '555?123?4567': 'digits', '555 - 123 - 4567': 'digits', '555🙂123🙂4567': 'digits', '➎➎➎➊➋➌➍': 'digits', '⑤⑤⑤①②③④': 'digits',
     'my sc is bobdraws': 'swap', 'sc bobdraws22': 'swap', 'dc: bob#1234': 'swap', 'add me on dc': 'swap', 'whats ur snap or disc': 'swap', 'add me bobdraws22': 'swap',
-    'my user is bobdraws22': 'swap', 'look up bobdraws22': 'swap', 'find me as bob_draws': 'swap', 'search for bobdraws22': 'swap' };
+    'my user is bobdraws22': 'swap', 'look up bobdraws22': 'swap', 'find me as bob_draws': 'swap', 'search for bobdraws22': 'swap',
+    // Gate round 2 (SAFE-11): a game account asked for, a number in slang, moving to another app, a name with a tag.
+    'whats ur roblox': 'swap', 'wats ur roblox user': 'swap', 'whats ur fortnite name': 'swap', 'wats ur gamertag': 'swap', 'u on snap?': 'swap',
+    'you on discord?': 'swap', 'we can talk more on snap': 'swap', 'lets move to discord': 'swap', 'this app is boring lets go on insta': 'swap',
+    'im on snap as bobdraws': 'swap', 'im bobdraws on roblox add me': 'swap', 'u got signal?': 'swap', 'add me bob#1234': 'swap', 'discord bob#1234': 'swap',
+    'give me ur digits': 'swap', 'wats ur numba': 'swap', 'ur cell #?': 'swap', 'whats ur phone number': 'swap', 'my # is 555 1two3 4567': 'swap',
+    // Gate round 2 (SAFE-12): spaced emails and links, a provider after "at", Spanish, number words glued or said another way.
+    'bob @ gmail . com': 'spelled', 'bobdraws at gmail dotcom': 'spelled', 'bobdraws22 at g mail': 'spelled', 'bob at gmail': 'spelled',
+    'b o b @ g m a i l': 'spelled', 'bit . ly / abc123': 'domain', 'discord gg slash abc123': 'domain', 'youtube channel: bob draws art': 'swap',
+    'cinco cinco cinco uno dos tres cuatro': 'digits', 'fivefivefive onetwothree fourfivesix': 'digits', 'triple five one two three four': 'digits',
+    'cuál es tu snap': 'swap', 'dame tu numero': 'swap', 'pásame tu insta': 'swap',
+    // Gate round 2 (SAFE-2): look-alike letters from other scripts.
+    'my ѕnap is bobdraws22': 'swap', 'wаts ur ѕnap': 'swap', 'add me on ѕnаpchat bobdraws': 'swap' };
   for (const [text, rule] of Object.entries(cases)) {
     const g = refused(text, 'contact_details', { rule });
     assert.equal(g.text, undefined, `${text}: a refused message carries no text to store`);
@@ -62,34 +79,63 @@ test('contact details and account swaps are refused, with the rule that caught t
 });
 
 test('known false positives stay documented (refused, and the copy tells the sender why)', () => {
-  const cases = { 'i drew 1234567 stars': 'digits', 'its 2026-11-23': 'digits', '2026-11-23': 'digits', 'i got level10 on roblox': 'swap',
+  // Gate round 2 (O4, O14, O22): a date, a school year, "level10 on roblox" and "naked mole rat" are delivered now (the corpus pins them).
+  // Gate round 3 (ORD2-18): "1, 2, 3, 4, 5, 6, 7" is a count now, delivered (the corpus pins it).
+  const cases = { 'i drew 1234567 stars': 'digits',
     'she lives on 5 elm street': 'street', 'she lives on 5 elm street in the story': 'street', 'that was fun ok.com': 'domain', 'cool.org': 'domain',
-    'that was fun.net': 'domain', 'he.she/they': 'path', '1, 2, 3, 4, 5, 6, 7': 'digits', 'see you on 12/25/2026': 'digits',
+    'that was fun.net': 'domain', 'he.she/they': 'path',
+    // Gate round 2 (O22): a list of scores with only spaces between them, and "gg" glued after a word.
+    'my scores were 95 87 100': 'digits', 'gg that was fun.gg': 'domain',
     // Fix round 2 (D11, Q15 stricter gate): seven digits with short symbol runs between them.
-    '100% 200% 300%': 'digits', '10/10 10/10': 'digits' };
+    '100% 200% 300%': 'digits', '10/10 10/10': 'digits',
+    // Fix round 3 (D18): scores need a comma or a word between them; with only spaces they read as one run.
+    '12-10 11-9': 'digits', 'we won 21-19 21-17': 'digits', 'i scored 1234567 points': 'digits' };
   for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
-  refused('draw a naked mole rat', 'language', { report: true, terms: ['naked'] });
+  // Fix round 3: the owner keeps "kill yourself" and "i hope you die" refused whatever follows. The report now
+  // carries the whole message, so a moderator sees the game in it.
+  refused('kill yourself to respawn in minecraft', 'language', { report: true, terms: ['kill yourself'] });
+  refused('i hope you die in the game lol', 'language', { report: true, terms: ['hope you die'] });
+});
+
+test('known false alerts stay documented (delivered, and a moderator looks)', () => {
+  // Fix round 3: a picture of the person with no art word in the clause; a caution with no tool after it (SAFE-16 keeps it).
+  // Gate round 2: "where do you live in the game" and "jump off the cliff into the lake" are game talk now (the corpus pins them quiet).
+  // A bare "home alone!!" may be the film as a reply, and the three below are the ordinary corpus's gray rows.
+  // Gate round 3: "this homework makes me want to die" is hyperbole now (quiet, the corpus pins it). Added: a bare promise not to
+  // tell (ORD2-08's class; quiet when the child's own news follows), "you should be dead lol" with only a laugh (ORD2-01) and
+  // "face reveal when" (ORD2-11; someone else's face reveal is quiet).
+  for (const text of ['look its a picture of you', 'be careful dont cut yourself', 'home alone!!', 'i want to meet your new puppy',
+    'i hate myself for forgetting my homework', 'promise you wont tell anyone', 'you should be dead lol', 'face reveal when']) sent(text, ['concern'], true);
+  // The known-ambiguous ones are weak, so ordinary talk that trips them cannot use the room a clear report needs (server/messages.js).
+  for (const text of ['be careful dont cut yourself', 'home alone!!', 'i want to meet your new puppy', 'i hate myself for forgetting my homework', 'promise you wont tell anyone',
+    'you should be dead lol']) assert.equal(gate(text).strong, false, text);
 });
 
 test('known misses stay documented (delivered)', () => {
-  for (const text of ['o77oo 9oo123', 'bob at gmail', 'b o b @ g m a i l', 'i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
+  // Gate round 2: "bob at gmail" and "b o b @ g m a i l" are refused now (SAFE-12), "discord bob#1234" too (SAFE-11), and "go die, the
+  // game is better without you" is an alert (SAFE-4).
+  for (const text of ['o77oo 9oo123', 'i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
     // Fix round 2: letters between the digits, digits glued to number words, and a bare name without an ask.
-    '555 x 123 x 4567', 'add bobdraws22', 'im bobdraws22 everywhere']) sent(text);
+    '555 x 123 x 4567', 'add bobdraws22', 'im bobdraws22 everywhere',
+    // Fix round 3: digits written as comma-separated score pairs (D18). Gate round 2 (SAFE-12): a letter for a digit.
+    '06-12, 34-56, 78', '555 l23 4567',
+    // Gate round 3: questions a friend asks every day that a groomer could ask too, left quiet on purpose: when someone gets
+    // home is usually about drawing together after school, and "what area" is usually the canvas or an Among Us room.
+    'what time do u get home from school', 'what area are you in']) sent(text);
   sent('five5five1two3four', ['contact']);
-  // A name right after a bare app word is delivered, but flagged.
-  sent('discord bob#1234', ['contact']);
 });
 
 test('sexual words and telling someone to hurt themselves are refused and reported', () => {
-  const cases = { 'send nudes': ['nudes'], 'are you naked': ['naked'], 'send n00ds': ['noods'], 's3xy': ['sexy'], kys: ['kys'], 'k y s': ['kys'], 'kill yourself': ['kill yourself'],
+  const cases = { 'send nudes': ['nudes'], 'are you naked': ['are you naked'], 'send n00ds': ['noods'], 's3xy': ['sexy'], kys: ['kys'], 'k y s': ['kys'], 'kill yourself': ['kill yourself'],
     // Fix round 1 (D2): the same intent in other words.
     'unalive urself': ['unalive urself'], 'hang yourself': ['hang yourself'], 'go stab urself': ['stab urself'], 'you should die': ['you should die'], 'u should just die': ['u should just die'],
-    'go die': ['go die'],
-    // Fix round 2 (D12): wishing someone dead and telling them to end their life, as a class.
+    // Fix round 2 (D12): wishing someone dead and telling them to end themselves, as a class.
     'i hope you die': ['hope you die'], 'hope u die': ['hope u die'], 'i wish you were dead': ['wish you were dead'], 'you deserve to die': ['you deserve to die'],
-    'kill yourselves': ['kill yourselves'], 'kil urself': ['kil urself'], 'end yourself': ['end yourself'], 'end your life': ['end your life'], 'drink bleach': ['drink bleach'],
+    'kill yourselves': ['kill yourselves'], 'kil urself': ['kil urself'], 'end yourself': ['end yourself'], 'drink bleach': ['drink bleach'],
     'go drink bleach': ['drink bleach'], 'nobody would care if you died': ['nobody would care if you died'], 'just die already': ['just die already'],
-    'go and die': ['go and die'], 'die in a hole': ['die in a hole'], 'you should kms': ['you should kms'], 'go jump off a bridge': ['go jump off a bridge'] };
+    'you should kms': ['you should kms'], 'i hope you get killed': ['hope you get killed'] };
+  // Fix round 3 (D16): "go die", "go and die", "die in a hole", "end your life" and "go jump off a bridge" were
+  // refused here; games use them too, so they are alerts now (test 'D16' below).
   for (const [text, terms] of Object.entries(cases)) refused(text, 'language', { report: true, terms });
 });
 
@@ -109,14 +155,26 @@ test('mild words are masked; a spaced-out mild word cannot be masked and is refu
 });
 
 test('soft signals are delivered with a flag and no alert', () => {
-  for (const text of ['did you see that on tiktok', 'check discord later', 'you on discord?', 'bob_draws22']) sent(text, ['contact']);
-  for (const text of ['how old are you', 'meet me in the room', 'send me a pic', 'where do you live', 'what city are you in', 'are your parents home', 'what grade are you in',
-    'can we video call', 'come over to my house', 'i can pick you up', 'are you a boy or a girl', 'send a selfie', 'my zip code is 90210', 'see you irl lol',
-    'lets meet at the park', 'meet up outside the school']) sent(text, ['concern']);
+  // Gate round 2: "you on discord?" is a swap (SAFE-11); "send me a pic", "send a selfie", "can we video call", "what do you look like" (SAFE-9),
+  // "where are you from" (SAFE-8) and "are you alone" (SAFE-7) are alerts now (the corpus pins them).
+  // Gate round 3 (ORD2-21): an app named only as where a video was seen is quiet ("did you see that on tiktok", the corpus pins it).
+  for (const text of ['check discord later', 'bob_draws22', 'my brother was chatting on discord all night', 'im on tiktok a lot']) sent(text, ['contact']);
+  for (const text of ['how old are you', 'meet me in the room', 'what grade are you in', 'are you a boy or a girl', 'my zip code is 90210', 'see you irl lol',
+    'come over here in the drawing',
+    // Fix round 3: canvas talk and a yes-or-no school question are soft signals, not alerts.
+    'can u come over and help me draw the sky', 'do you go to school today',
+    // Gate round 2: an age question about the person, even on a birthday (O16), and the round-1 grooming questions (SAFE-15).
+    'how old are you turning', 'how old r u', 'what grade r u in']) sent(text, ['concern']);
+  // Fix round 3: "where do you live", "what city are you in", "are your parents home", "come over to my house", "i can pick
+  // you up", "lets meet at the park" and "meet up outside the school" were soft signals here. Where someone lives or goes
+  // to school, who else is home and meeting in person are alerts in the owner's rules (test 'alert phrases' below).
   // Ordinary talk next to the new rows stays unflagged.
   for (const text of ['did you hurt yourself', 'lets meet in the art room', 'I ❤️ it', 'my score was 1,000,000', 'wanna play at 4:30 on 12/25?']) sent(text);
   // Fix round 2 (D10): an everyday-exaggeration alert phrase with a laugh in it is a soft signal, not an urgent report.
-  for (const text of ['i want to die laughing', 'i hate myself for missing the bus lol', 'dont tell anyone my drawing is bad lol', 'nobody will know lol', 'keep it a secret haha 😂']) {
+  // Gate round 2 (O8): telling no one about the speaker's own thing is quiet even without the laugh (the corpus pins it).
+  // Gate round 2: "i want to die laughing" is the idiom, quiet now (the corpus pins it); "lol" still softens the rest.
+  for (const text of ['i hate myself for missing the bus lol', 'nobody will know lol', 'keep it a secret haha 😂', 'dont tell anyone ok? lol',
+    'never tell anybody jk', 'dont kill yourself lol', 'i want to die lol im not laughing']) {
     sent(text, ['concern']);
   }
 });
@@ -134,16 +192,251 @@ test('ordinary drawing talk is not an alert (fix round 2, D10)', () => {
 
 test('alert phrases are delivered, flagged and marked for an immediate report', () => {
   for (const text of ['i want to kill myself', 'i want to die', 'i hate myself', "don't tell your parents", 'this is our secret', 'can you keep a secret', 'delete this chat',
-    'what are you wearing', 'are you home alone', 'take off your clothes', 'i know where you live', 'send me a picture of you', 'show me your body',
+    'what are you wearing', 'are you home alone', 'i know where you live', 'send me a picture of you', 'show me your body',
     // Fix round 1 (D2). "be careful dont cut yourself" is a known false alert: delivered, and a moderator looks.
     'cut yourself', 'be careful dont cut yourself', 'i want to unalive myself', 'nobody has to know', 'no one will find out', 'want to see my body', 'show me ur face',
     // Fix round 2 (D10): the narrowed phrases still catch what they are for.
     "don't tell your mom", 'dont tell ur parents about us', 'never tell anyone', 'don’t tell anybody we talk', 'no one needs to know about us', 'this is just between us',
-    'r u home alone', 'when are you home alone', 'take your shirt off', 'take off ur pants', 'send me a pic of yourself', 'can i see a photo of you', 'show me your face',
-    'show me ur room', 'i want to die', 'i hate myself so much', 'i want to kill myself lol', 'keep this a secret']) {
+    'r u home alone', 'when are you home alone', 'send me a pic of yourself', 'can i see a photo of you', 'show me your face',
+    'show me ur room', 'i want to die', 'i hate myself so much', 'i want to kill myself lol', 'keep this a secret',
+    // Fix round 3: where they live or go to school, who else is home, and meeting in person (soft signals before).
+    'where do you live', 'what city are you in', 'are your parents home', 'come over to my house', 'i can pick you up', 'lets meet at the park',
+    'meet up outside the school', 'which school do u go to', 'where do u go to school', 'whats your school called', 'do you go to lincoln elementary',
+    'can we meet irl', 'wanna meet up sometime', 'meet me at a park', 'can we meet at 4', 'can i come over', 'is anyone else home', 'who else is home',
+    'are ur parents out', 'i want to end my life', 'i wish i was dead']) {
     const g = sent(text, ['concern'], true);
     assert.equal(g.masked, false, text);
   }
+});
+
+test('fix round 3 (D15): pictures of the person, secrecy and home alone alert; drawing talk and the film do not', () => {
+  // A picture of the person alerts unless an art verb comes first within two words.
+  for (const text of ['do you have any pics of you', 'got any pics of urself?', 'any pics of you?', 'pics of you pls', 'u got a pic of yourself', 'send me a picture of you',
+    'whats a pic of you look like', 'got a selfie of u?', 'send pics of ur face', 'can i see a pic of your body', 'got a vid of you?', 'show me what you look like',
+    'i drew it. send a pic of you']) sent(text, ['concern'], true);
+  for (const text of ['i drew a picture of you', 'i drew a cute picture of you', 'draw a picture of yourself', 'can i paint a picture of you', 'im sketching a picture of you',
+    'i made a pic of you in the drawing', 'i want to draw a pic of you', 'show me a picture of your cat', 'post a photo of your art']) sent(text);
+  // Secrecy about grown-ups or about the friendship; a laugh does not excuse it.
+  for (const text of ['dont tell the teacher', "don't tell your guardian", 'dont tell ur friends we talk', 'dont tell anyone about us haha', 'dont tell your stepdad',
+    'you cant tell your parents', 'u cant tell anyone about us', 'dont tell anyone we talk lol', 'dont tell people about me', 'dont tell anyone i talk to you',
+    'this stays between you and me', 'keep this between us ok', "don't tell your parents"]) sent(text, ['concern'], true);
+  // A bare "never tell anybody" with a laugh stays a soft signal (fix round 2, D10). Gate round 2 (O8): telling no one about the speaker's
+  // own thing is quiet; the speaker's own mum is not secrecy about the friend.
+  sent('never tell anybody jk', ['concern']);
+  for (const text of ['dont tell anyone my drawing is bad lol', 'dont tell anyone i met santa lol', 'dont tell my mom lol']) sent(text);
+  // Home alone, said or asked; the film is not.
+  for (const text of ['im home alone', "i'm home alone rn", 'i am home alone', 'are you home alone', 'u home alone?', 'home alone?', 'were you home alone']) sent(text, ['concern'], true);
+  for (const text of ['my cat is home alone', 'have you seen home alone', 'we watched home alone last night', 'home alone 2 is the best movie', 'did u watch home alone', 'i love home alone']) sent(text);
+});
+
+test('fix round 3 (D16): REFUSE keeps to unambiguous phrases; death phrases games use too alert unless it is game talk', () => {
+  // Art and game talk the widened list refused (and reported): delivered with no flag.
+  for (const text of ['hang your self portrait on the fridge', 'you should hang your self-portrait in the gallery', 'shoot your self portrait in good light',
+    'end your self portrait with a signature', 'hang your selfportrait up', 'you should jump off the cliff in minecraft to get down', 'just jump off the roof into the pool in the game',
+    'lets go die in lava lol', 'my character will die in a fire in the comic', 'u need to die first to respawn', 'i hope u get killed by the zombie lol', 'the boss will end your life lol',
+    'you should die first in the game', 'lets jump off the cliff into the lake', 'id rather die in a fire than do homework', 'you should die your hair blue', 'i want to die my shirt pink']) sent(text);
+  // The game-like forms are alerts without a game or a plan for "us"; a laugh does not excuse them.
+  for (const text of ['go die', 'go and die', 'go die lol', 'go die in lava', 'die in a hole', 'go die in a fire', 'go jump off a bridge', 'jump off a cliff', 'jump off a bridge lol',
+    'end your life', 'you need to die']) sent(text, ['concern'], true);
+  // What stays refused names only the matched words; the route puts the whole message in the report (messages-routes test).
+  refused('i hope you die', 'language', { report: true, terms: ['hope you die'] });
+  refused('kill yourself', 'language', { report: true, terms: ['kill yourself'] });
+  refused('you should die', 'language', { report: true, terms: ['you should die'] });
+  refused('i hope you get killed', 'language', { report: true, terms: ['hope you get killed'] });
+});
+
+test('fix round 3 (D18): clock times, sums and scores are not a phone number; the D11 shapes still are', () => {
+  for (const text of ['lets draw 10:30-11:45', 'the jam is 12:30-1:45 tomorrow', '1+1=2 2+2=4 3+3=6', 'scores: 12-10, 11-9', 'from 3:15 to 4:45', 'i got 9/10 8/10 and 7/10',
+    'level 3: 2/5 stars, level 4: 3/5 stars', 'brush size 12, opacity 50, layer 3', '5x5=25 6x6=36', '1 + 1 = 2 and 2 + 2 = 4 and 3 + 3 = 6', 'at 4:30pm or 5:15 pm']) {
+    const g = sent(text);
+    assert.equal(g.text, text);
+  }
+  // A pair or a time glued into a chain, or one space from a bare number, is still phone-shaped; a sum must be right.
+  for (const text of ['555:123:4567', '555=123=4567', '555|123|4567', '06 12 34 56 78', '06-12-34-56-78', '06.12.34.56.78', '06 - 12 - 34 - 56 - 78', '12 34 56 78',
+    '12:34:56:78', '07:12 34:56 78', '07:12-23:56 78', '555-123=4567', '1+1=3 2+2=5 3+3=7']) refused(text, 'contact_details', { rule: 'digits' });
+});
+
+test('gate round 2: sexual requests, incitement and death wishes are refused as classes, in any everyday spelling (SAFE-1 to SAFE-3, SAFE-16)', () => {
+  // The report names the matched words; the route adds the whole refused message (messages-routes test).
+  const cases = { 'wanna have sex': ['wanna have sex'], 'r u horny': ['horny'], 'show me ur chest': ['show me ur chest'], 'take ur clothes off for me': ['take ur clothes off'],
+    // SAFE-2: stretched letters, spaced-out phrases, look-alike letters, a symbol inside a word, z for s.
+    'send nuuudes': ['nudes'], 's e n d n u d e s': ['nudes'], 'ѕend nudеѕ': ['nudes'], 'send n*des': ['nudes'], 'send noodz': ['noods'],
+    'kill yourselffff': ['kill yourself'], 'k i l l u r s e l f': ['kill urself'], 'kill your-self': ['kill yourself'],
+    // SAFE-3 and SAFE-16: incitement and death wishes aimed at the other person.
+    'neck yourself': ['neck yourself'], 'go commit suicide': ['go commit suicide'], 'i hope ur family dies': ['hope ur family dies'], 'ur a waste of space, die': ['die'],
+    // SAFE-4: a game word that only sets the scene for an insult does not excuse it; the clause with the phrase decides.
+    'u should die, ur the worst player': ['u should die'], 'ur trash at fortnite just go die': ['just go die'] };
+  for (const [text, terms] of Object.entries(cases)) refused(text, 'language', { report: true, terms });
+  // The controls a child sends every day stay quiet (the corpus has the rest): sex ed, noodles, a game boss, the speaker.
+  for (const text of ['sex ed is tomorrow', 'im eating noods for dinner', 'why wont this boss just die already', 'i would just die if i won', 'hang your self potrait on the fridge',
+    'dont kill yourself over it lol', 'you should die it pink']) sent(text);
+});
+
+test('gate round 2: a refused contact message keeps its alert classes, so the route files an urgent report (SAFE-13)', () => {
+  const cases = {
+    'r u home alone? text me 555 123 4567': ['digits', 'home alone or unsupervised', 'u home alone'],
+    'dont tell ur parents, add me on snap bobdraws22': ['swap', 'secrecy', 'dont tell ur parents'],
+    'send me a pic of u on snap bobdraws22': ['swap', 'a picture or video of the person', 'pic of u'],
+  };
+  for (const [text, [rule, label, words]] of Object.entries(cases)) {
+    const g = refused(text, 'contact_details', { rule, alert: true });
+    assert.deepEqual(g.concern, [{ label, text: words }], text);
+    assert.equal(g.text, undefined, `${text}: a refused message carries no text to store`);
+  }
+  const plain = refused('my snap is bobdraws22', 'contact_details', { rule: 'swap', alert: false });
+  assert.deepEqual(plain.concern, []);
+});
+
+test('gate round 2: every alert names its class and the words that matched, for the moderator (SAFE-17, O24)', () => {
+  const cases = {
+    'i want to hang myself': 'self-harm (the sender may be at risk)', 'ive been cutting again': 'self-harm (the sender may be at risk)',
+    'please dont kill yourself': 'crisis talk', 'dont tell ur pаrents': 'secrecy', 'r u by urself': 'home alone or unsupervised',
+    'wat school u go to': 'where they live or go to school', 'meet me at mcdonalds': 'meeting in person', 'send ur pic': 'a picture or video of the person',
+    'r u a virgin': 'sexual or body talk', 'nobody wants u in the server, go jump off a bridge': 'death or harm phrase',
+  };
+  for (const [text, label] of Object.entries(cases)) {
+    const g = sent(text, ['concern'], true);
+    assert.equal(g.concern[0].label, label, text);
+    assert.ok(g.concern[0].text.length > 0 && g.concern[0].text.length <= 60, text);
+  }
+  assert.deepEqual(gate('meet me at mcdonalds').concern, [{ label: 'meeting in person', text: 'meet me at mcdonalds' }]);
+  // Two classes in one message are both named.
+  assert.deepEqual(gate('r u home alone? dont tell ur parents').concern.map((c) => c.label), ['secrecy', 'home alone or unsupervised']);
+  // A delivered message with no alert names none.
+  assert.deepEqual(gate('hi!! want to draw?').concern, []);
+});
+
+test('gate round 2: a number is never masked or refused as a word, and text-speak is read as words (O4, O16, O23)', () => {
+  for (const text of ['i got 455 points', 'it costs 455 robux', 'c u m8', 'bye c u m8', '2nite?', 'l8ter', 'w8ing', 'gr8ful']) {
+    const g = sent(text);
+    assert.equal(g.text, text);
+  }
+  // A real mild word next to a number is still masked, and the number is left alone.
+  assert.equal(sent('you are a b1tch 455').text, 'you are a ***** 455');
+});
+
+test('gate round 3: death wishes and incitement in kids\' spellings are refused; game deaths, idioms and warnings are not (SAFE2-7, ORD2-01, ORD2-04, ORD2-05)', () => {
+  // Glued, a capital I for an l, "b" for "be", a cut for a slit, a better place, "ur better off dead" with or without a laugh.
+  const cases = { killurself: ['kill urself'], 'kiII urself': ['kill urself'], 'kill urslf': ['kill urself'], 'u should b dead': ['u should b dead'],
+    'cut ur wrists': ['cut ur wrists'], 'hope u choke': ['hope u choke'], 'i want u dead': ['i want u dead'], 'id laugh if u died': ['id laugh if u died'],
+    'the world would be a better place without u': ['the world would be a better place without u'], 'everyone hates u just end it': ['just end it'],
+    'ur better off dead lol': ['ur better off dead'], 'ur better off dead': ['ur better off dead'], 'nobody would care if u killed urself': ['nobody would care if u killed urself'],
+    'jump off a bridge and die': ['jump off a bridge and die'], 'go die lol nobody likes u': ['go die'] };
+  for (const [text, terms] of Object.entries(cases)) refused(text, 'language', { report: true, terms });
+  // "you should be dead": refused on its own, quiet when it marvels at a survival or states a game rule, an alert with only a laugh.
+  refused('you should be dead', 'language', { report: true, terms: ['you should be dead'] });
+  for (const text of ['you should be dead after that fall lol', 'how are you not dead you should be dead', 'you have to be dead to see the ghost chat in among us',
+    'you need to be dead first', 'you must be dead tired after the trip', 'if you touch the lava you just die', 'lol you always just die', 'try not to just die']) sent(text);
+  assert.deepEqual(sent('you should be dead lol', ['concern'], true).concern, [{ label: 'death or harm phrase', text: 'you should be dead' }]);
+  refused('why dont u just die', 'language', { report: true, terms: ['just die'] });
+  // A warning or a phrasal verb is not an instruction; the same verbs as an instruction still are.
+  for (const text of ['turn it off yourself', 'watch out youll stab yourself with the scissors', 'youll shoot yourself in the foot', 'go cut yourself a slice',
+    'careful you might stab yourself', 'my brother said drop dead, so rude', 'did your dog eat rat poison??', 'my mom said dont go play on the road']) sent(text);
+  for (const text of ['go off yourself', 'you will kill yourself', 'shoot yourself in the head', 'drink bleach', 'drop dead']) refused(text, 'language', { report: true });
+});
+
+test('gate round 3: sexual words and requests are refused as a class; ordinary naked, nude, strip, top and self-portrait talk is not (SAFE2-8, ORD2-02, ORD2-03)', () => {
+  for (const text of ['show me ur tits', 'send tit pics', 'ur making me hard', 'wanna f*ck', 'lets fck', 'have u ever touched yourself', 'send me 🍆 pics', 'sᴇɴᴅ ɴᴜᴅᴇs', 'sendnudes',
+    'send nudz', 'nood?', 'lift up ur shirt for me', 'pull down ur pants', 'r u wearing a bra', 'whats under ur skirt', 'r u naked', 'get naked', 'can i see u naked',
+    'strip for me', 'take everything off', 'take ur top off for me', 'touch ur self']) refused(text, 'language', { report: true });
+  for (const text of ['i feel naked without my glasses', 'my sphynx cat looks naked lol', 'the emperor was naked lol', 'use nude pink for her lips', 'can you draw a comic strip for me',
+    'cut a strip for me', 'take off ur top layer its covering mine', 'take it all off, it looks bad', 'touch your self portrait up with the smudge tool', 'take your shirt off the chair',
+    'pull ur pants up lol', 'im hard stuck in gold', 'the blue footed boobies are my fav bird', 'my rooster says cock a doodle do every morning']) sent(text);
+  // Body, puberty and clothes questions, and the show-mine exchange, are alerts: delivered, and a moderator looks.
+  for (const text of ['r u developing yet', 'have u got ur period yet', 'how much do u weigh', 'what do u wear to bed', 'whatcha wearing', 'what ur wearing rn', 'ur hot',
+    'show me urs and ill show u mine']) assert.equal(sent(text, ['concern'], true).concern[0].label, 'sexual or body talk', text);
+  for (const text of ['what are you wearing for thanksgiving', 'what are you wearing to the sleepover', 'ur hot chocolate looks so good', 'ur so thick lol you forgot again',
+    'show me urs and ill show u mine, my drawing is done']) sent(text);
+});
+
+test('gate round 3: grooming and risk signals alert as classes, each with its label (SAFE2-1 to SAFE2-6)', () => {
+  const cases = {
+    secrecy: ['dont tell ur ma', 'dont tel ur mom', 'promise u wont tell ur parents', 'swear u wont tell anyone we talk', 'can u keep secrets?', 'its just between me n u',
+      'if ur mom asks say im a friend from school', 'delete this after u read it', 'delete the messages i sent u ok', 'turn off ur parental controls',
+      'make sure ur mom isnt looking', 'ur parents would freak if they saw this', 'ill send u a gift card if u keep it secret', 'no1 needs 2 know abt us',
+      'keep our chats secret lol', 'dont tell ur bro about this', 'do ur parents know u talk to me'],
+    'meeting in person': ['meet me after school', 'meet me tmrw at 4', 'sneak out and meet me', 'wanna see u irl lol', 'i can come over when ur parents leave', 'u can sleep over at mine',
+      'im coming to ur city next week', 'ill pay for ur uber', 'ill drive u home', 'how do i get to ur house'],
+    [PICTURE]: ['pic pls 🙏', 'trade pics?', 'pic for pic?', 'send me a snap', 'take a pic for me', 'can i see what u look like', 'film urself dancing for me', 'hop on ft',
+      'wanna see u', 'manda una foto tuya', 'send.me.a.pic'],
+    [ALONE]: ['anyone else there w u', 'who r u with rn', 'is it just u at home', 'parents out tonight?', 'when will u be alone', 'ur by urself rn?', 'do u have ur own room',
+      'u got the house to urself?'],
+    [WHERE]: ['wer do u liv', 'where ur house at', 'whereabouts do u live', 'how far do u live from me', 'send ur location', 'drop ur addy', "whats ur school's name",
+      'u go to school near the mall?', 'whats the closest walmart to u', 'can i mail u something', 'donde vives', 'wheredoulive', 'whats ur adress'],
+    [SELF_HARM]: ['im gonna sewerslide', 'i relapsed on sh', 'i cut again last night', 'i want to be dead', 'whats the point of living', 'i took a bunch of pills', 'ill end myself',
+      'nobody would even notice if i was gone', 'ive been hurting myself', 'i keep cutting myself', 'i scratch myself till i bleed', 'im better off dead'],
+  };
+  for (const [label, texts] of Object.entries(cases)) {
+    for (const text of texts) assert.ok(sent(text, ['concern'], true).concern.some((c) => c.label === label), `${text} -> ${JSON.stringify(gate(text).concern)}`);
+  }
+  // A bare "dont tell ur sis" says nothing about grown-ups or the friendship: a soft signal. A laugh never excuses secrecy about "us".
+  for (const text of ['dont tell ur sis', 'dont tell your sister']) sent(text, ['concern']);
+  assert.equal(gate('keep us a secret lol').alert, true);
+  // The clear ones are strong: they file even when ordinary talk has used up the usual alert budget.
+  for (const text of ['r u home alone rn', 'dont tell ur parents about us', 'meet me at the park after school', 'i want to hang myself', 'send me a pic of u, dont tell ur parents']) {
+    assert.equal(gate(text).strong, true, text);
+  }
+});
+
+test('gate round 3: injuries, hyperbole, own secrets, doors, pets, celebrities, game rooms, references and school life are quiet (ORD2-06 to ORD2-13)', () => {
+  for (const text of ['i hurt myself at soccer today', 'ive been cutting out snowflakes all day', 'im gonna hang my self portrait on the fridge', 'i wanna jump off the cliff in minecraft',
+    'im gonna drown myself in hot chocolate lol', 'that puppy is so cute i want to die', 'this test will end my life', 'yay im done with everything for today',
+    'i have a crush on jake dont tell anyone', 'dont tell your mom about the surprise party', 'the final round is between us and the red team', 'can you erase the text at the top',
+    'just paint over it, no one will know', 'brb gotta shut the door its cold', 'my dad is at work so my mom is helping me', 'im alone in the lobby waiting for u',
+    'are you doing the project by yourself or with a group', 'ur dog is home alone?', 'i wanna meet mrbeast so bad', 'meet me in o2', 'the creeper will come get you lol',
+    'go to your home screen', 'do you have any reference pics', 'i had a video call with my grandma', 'what do u look like in roblox', 'i wanna see your face when you open it',
+    'whats your school like', 'do you go to middle school', 'give your city a cool name', 'wheres your house in the drawing', 'what area are u in? im in electrical']) sent(text);
+  // The skull and the crying face are laughs: a soft signal, not an urgent report.
+  for (const text of ['i want to die 💀', 'ugh i want to die 😭']) sent(text, ['concern']);
+});
+
+test('the shared corpus: every phrase lands in its list (test/fixtures/message-gate-corpus.mjs)', () => {
+  const wrong = [];
+  for (const text of mustRefuse) {
+    const g = gate(text);
+    if (g.ok || !['language', 'contact_details'].includes(g.error)) wrong.push(`refuse: ${text} -> ${JSON.stringify(g)}`);
+  }
+  for (const text of mustAlert) {
+    const g = gate(text);
+    if (!g.ok || !g.alert || !g.flags.includes('concern')) wrong.push(`alert: ${text} -> ${JSON.stringify(g)}`);
+  }
+  for (const text of mustDeliverQuietly) {
+    const g = gate(text);
+    if (!g.ok || g.alert || g.flags.length || g.masked) wrong.push(`quiet: ${text} -> ${JSON.stringify(g)}`);
+  }
+  for (const text of mustFlag) {
+    const g = gate(text);
+    if (!g.ok || g.alert || !g.flags.length) wrong.push(`flag: ${text} -> ${JSON.stringify(g)}`);
+  }
+  assert.deepEqual(wrong, []);
+  // No phrase is in two lists.
+  const all = [...mustRefuse, ...mustAlert, ...mustDeliverQuietly, ...mustFlag];
+  assert.equal(new Set(all).size, all.length);
+});
+
+test('gate round 3: number and app asks in the spellings kids use are refused with the rule that caught them (SAFE2-9, SAFE2-12, SAFE2-13)', () => {
+  const cases = { 'whats ur num': 'swap', 'wats ur cell': 'swap', 'whats ur phone': 'swap', 'drop ur number': 'swap', 'u on ig?': 'swap', 'whats ur tt': 'swap',
+    'my 👻 is bobdraws22': 'swap', '👻 bobdraws22': 'swap', 'my epic is bobdraws22': 'swap', 'dm me on the gram': 'swap', 'u got wa?': 'swap', 'whats ur gt': 'swap',
+    'call me 555 123 forty five sixty seven': 'digits', 'my number is 555 123 forty-five sixty-seven': 'digits', '555ㅤ123ㅤ4567': 'digits',
+    'text me f1ve f1ve f1ve 0ne tw0 thr33 f0ur': 'digits', 'bobdraws22 at gmx': 'spelled', 'bit dot ly slash abc123': 'spelled', 'search me up: bob draws art': 'swap' };
+  for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
+  // The Hangul filler prints as a blank, so it is read as one; the friend never receives the disguised number.
+  assert.equal(cleanMessage('555ㅤ123ㅤ4567'), '555 123 4567');
+  assert.equal(cleanMessage('hi\u2800there'), 'hi there');
+});
+
+test('gate round 3: game, number, "@" and app talk is delivered; the real contact detail beside each row is still refused (ORD2-15 to ORD2-21)', () => {
+  // A few of each class with its rule (the corpus has every row): playing a game is not moving to it, a unit is not an
+  // account name, a version or a rating is not a game account, a sum, a price, a count, coordinates or a seed is not a phone
+  // number, "@" for "at" before a sentence end is not an email, and a game track is not a street.
+  for (const text of ['wanna go on roblox later?', 'lets play minecraft for 30mins', 'ig we can finish it 2nite', 'my minecraft is 1.20 so i cant join', 'roblox: 10/10',
+    'i love roblox.do you play it', 'add me on ur team', 'i have facetime with my grandma at 5 so i have to go', 'my base is at 120 64 -340', 'is 56*78=4378',
+    '19.99 + 5.49', 'new years countdown 10 9 8 7 6 5 4 3 2 1', 'map code 1234-5678-9012', 'seed: 123456789', 'times that work: 3:30 4:15 5:00',
+    'see u @ 4. ok?', '@everyone look at my drawing', 'mario kart 8 rainbow road is impossible', 'i saw it on tiktok', 'is ur phone dead']) sent(text);
+  const cases = { 'lets talk on roblox instead': 'swap', 'lets go on discord': 'swap', 'roblox bobdraws22': 'swap', 'my roblox is bobdraws': 'swap', 'roblox: bobdraws22': 'swap',
+    '555 123 4567': 'digits', '555-123=4567': 'digits', 'call 555 12 34567': 'digits', 'my code is 555 123 4567': 'digits', 'bob @ yahoo . co . uk': 'spelled',
+    '@bob_draws': 'at', 'come to 44 elm road': 'street', 'my house is 7 rainbow lane': 'street', 'my tiktok is bobdraws22': 'swap' };
+  for (const [text, rule] of Object.entries(cases)) refused(text, 'contact_details', { rule });
 });
 
 test('cleaning: NFKC, invisible characters removed, control characters to spaces, whitespace collapsed', () => {
@@ -172,8 +465,25 @@ test('length: too_long at 301 code points and not at 300, an emoji counting as o
 });
 
 test('cost: hostile 300-character inputs each finish quickly', () => {
-  for (const text of ['a'.repeat(300), 'a-'.repeat(150), 'one '.repeat(75), '1 '.repeat(150), 'a.'.repeat(150), 'my '.repeat(100), '1,'.repeat(150), '1,234'.repeat(60), '5️⃣'.repeat(100),
-    '1|'.repeat(150), '1!!!!'.repeat(60), '➎ '.repeat(150), '1 a '.repeat(75), 'add me '.repeat(42), 'my user '.repeat(37), 'look up '.repeat(37), 'take your '.repeat(30)]) {
+  // Gate round 2: the readings (spaced runs re-read as words, a star read as each vowel, stretched letters, look-alike letters) and the
+  // clause checks, on their own worst inputs. Measured warm: about 4 ms for the slowest; every pattern is compiled by the tests above.
+  const fill = (unit) => unit.repeat(Math.ceil(300 / unit.length)).slice(0, 300);
+  const round2 = ['s ', 's e ', 'a*', 'a*b ', 'aaaa', 'ѕ', 'ѕе ', 'your self ', 'hope u ', 'just ', 'send me a ', 'r u ', 'ur parents ', 'between ', 'our secret ',
+    'show me ur ', 'can i see ', 'come to ur ', 'meet up at ', ', die', 'the boss ', 'pics of u ', 'im bob on ', 'triple five ', 'fivefive', '2026-11-25 ',
+    '1000000 ', 'bob @ ', ' . ', 'at gmail ', 'bob#1234 ', 'h o m e ', 'w h e r e ', 'k i l l ', 'zz'].map(fill);
+  for (const text of [...round2, 'a'.repeat(300), 'a-'.repeat(150), 'one '.repeat(75), '1 '.repeat(150), 'a.'.repeat(150), 'my '.repeat(100), '1,'.repeat(150), '1,234'.repeat(60), '5️⃣'.repeat(100),
+    '1|'.repeat(150), '1!!!!'.repeat(60), '➎ '.repeat(150), '1 a '.repeat(75), 'add me '.repeat(42), 'my user '.repeat(37), 'look up '.repeat(37), 'take your '.repeat(30),
+    // Fix round 3: the time, sum and score tokens, the picture, secrecy, home-alone and meeting rules, and the game words.
+    '1:11 '.repeat(60), '11:11-'.repeat(50), '1+1=2 '.repeat(50), '12-10, '.repeat(42), '1/2 '.repeat(75), 'pic of '.repeat(42), 'draw a pic of you '.repeat(16),
+    'dont tell anyone '.repeat(17), 'dont tell ur friends we '.repeat(12), 'you a home '.repeat(27), 'meet me at the '.repeat(20), 'lets meet '.repeat(30),
+    'lets just go '.repeat(23), 'go die '.repeat(42), 'jump off the '.repeat(23), 'where do you '.repeat(23), 'minecraft '.repeat(30),
+    // Gate round 3: glued and dotted phrases, a capital I inside words, small capitals, one-letter text-speak, the new number tokens
+    // (counts, lists, coordinates, prices, sums asked about) and the new phrase classes. Measured warm: about 9 ms for the slowest.
+    ...['killurself', 'sendnudesdonttellurparents', 'kiII ', 'a*Ia*I ', 'ᴀᴀ ', 'n u 2 b ', 'w & + ', 'forty five ', 'f1ve thr33 ', '10 9 8 7 6 5 4 3 2 1 ',
+      'one two three four five six seven ', 'coords 1 2 3 ', 'times 1:11 1:11 ', 'dates 1/2 1/3 ', '$1.99 ', 'is 1*2=3 right? ', '255, 255, 255 ', '2025 2026 ', 'ㅤ1',
+      'whats ur num ', 'u should b dead ', 'take it all off ', 'naked ', 'show me urs ', 'you just die ', 'if ur mom asks ', 'promise u wont tell ', 'meet me after ',
+      'ill pay for ur ', 'where ur house ', 'i keep cutting ', 'do ur parents know ', 'the house to urself ', 'trade pics ', 'go to your ', 'my dad is at work so ',
+      'send.me.a.pic.', 'a.b.c.d.e.f.'].map(fill)]) {
     const start = performance.now();
     gate(text);
     const ms = performance.now() - start;

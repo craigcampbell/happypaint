@@ -38,6 +38,18 @@ const { normalizeSymmetry } = await import("../../src/utils/symmetry.js");
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT_FILE = path.join(HERE, "golden-ops.json");
 const STAGE2_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-stage2-dabs.json"), "utf8"));
+// The normalized authoring dabs of watercolor, Wet Wash, oil, knife, acrylic
+// and gouache as they stood in November 2026 (main d2bcbcd), captured once and
+// frozen: the september-paint and physics groups embed these, so a later
+// preset change (brushmix moves the mixing presets to mixModel "vivid") can
+// never rewrite those ops or move their hashes. Never refresh this file; a
+// new preset gets a new appended group with its own frozen literal.
+const NOV_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-2026-11-dabs.json"), "utf8"));
+// brushmix: the seven mixing presets' normalized authoring dabs as they stood
+// in November 2026 (all "km" then) with mixModel "vivid" written in place:
+// frozen literals for the v3-vivid group, captured once before any preset
+// wrote "vivid". Never refresh this file either.
+const VIVID_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-2026-11-vivid-dabs.json"), "utf8"));
 
 const FIXTURE_SEED = 0x5eed0001;
 // The shared world canvas (layers.js CANVAS_WIDTH/HEIGHT). Hard-coded rather
@@ -228,9 +240,12 @@ const v2Settings = (brush, { color, size, opacity = 1, symmetry = null }) => {
   return settings;
 };
 
-const v3Settings = (brush, { color, size, opacity = 1, wet = false, symmetry = null, current = false }) => {
-  const authoring = current ? getAuthoringDab(brush) : { version: 3, dab: STAGE2_DABS[brush] };
-  if (!authoring?.dab || authoring.version !== 3) throw new Error(`${brush} is not a v3 (NATURAL_DABS) brush`);
+// `frozen` = which frozen snapshot the inline dab comes from (Stage 2 by
+// default). Never getAuthoringDab here: a group that follows the live presets
+// changes the fixture the day a preset changes.
+const v3Settings = (brush, { color, size, opacity = 1, wet = false, symmetry = null, frozen = STAGE2_DABS }) => {
+  const authoring = { version: 3, dab: frozen[brush] };
+  if (!authoring.dab) throw new Error(`${brush} has no frozen v3 dab in this snapshot`);
   const settings = { brush, color, size, opacity, variation: 0, seed: nextSeed() };
   if (symmetry && symmetry.copies > 1) settings.symmetry = symmetry;
   settings.v = 3;
@@ -493,7 +508,7 @@ const v3OverflowWashGroup = () =>
 // samples the mix map), the same WET (pickup + drag), and CARRY RECOVERY -
 // a wet stroke through a fill-rect blue patch that runs on over blank paper
 // (the carried color must fade back to the brush color). Dabs embedded
-// via getAuthoringDab at generation time, like every Stage-2 group.
+// from the frozen golden-stage2-dabs.json, like every Stage-2 group.
 const V3_KM_BRUSHES = ["oil", "acrylic", "paint", "gouache"];
 const v3PigmentGroup = () => {
   const ops = [];
@@ -582,21 +597,23 @@ const v3SmudgeGroup = () => {
 
 // New authoring presets are separate from persisted-history coverage. Append
 // after every old group so their deterministic seeds and stroke ids stay put.
+// (Recorded with the live presets; since November 2026 they read the frozen
+// NOV_DABS snapshot, byte-identical to what was recorded.)
 const v3SeptemberPaintGroup = () => {
   const brushes = ["watercolor", "watercolor-wet", "oil", "knife"];
   const cell = grid(SIZES.length, brushes.length);
   return brushes.flatMap((brush, row) => SIZES.flatMap((size, col) => {
     const box = cell(row * SIZES.length + col);
     return [
-      ...strokeOps(`${brush}${size}newDry`, v3Settings(brush, { color: COLORS.blue, size, current: true }), sCurve(box)),
-      ...strokeOps(`${brush}${size}newWet`, v3Settings(brush, { color: COLORS.yellow, size, wet: true, current: true }), sCurve(box, { flip: true })),
+      ...strokeOps(`${brush}${size}newDry`, v3Settings(brush, { color: COLORS.blue, size, frozen: NOV_DABS }), sCurve(box)),
+      ...strokeOps(`${brush}${size}newWet`, v3Settings(brush, { color: COLORS.yellow, size, wet: true, frozen: NOV_DABS }), sCurve(box, { flip: true })),
     ];
   }));
 };
 
 // ---- Stage 5 group --------------------------------------------------------------
-// Brush physics (all dabs embed the CURRENT authoring presets, like the
-// september group):
+// Brush physics (all dabs embed the November 2026 authoring presets, frozen
+// in NOV_DABS, like the september group):
 // - tilt: pen lean rides the wire as integer tx/ty, a lean ramp at a fixed
 //   azimuth (oil, dry then wet over gouache) and a full twist (acrylic);
 // - splay: the lab's pressure ramp works the bristle fan on the same strokes;
@@ -623,24 +640,24 @@ const v3PhysicsGroup = () => {
       return { ...p, tx: Math.round(lean * Math.cos(az)), ty: Math.round(lean * Math.sin(az)) };
     });
   // Oil: leaned flat brush, dry; then wet over a gouache wave (tilt + pickup).
-  ops.push(...strokeOps("oilLeanDry", v3Settings("oil", { color: COLORS.blue, size: 40, current: true }), leanStroke(sCurve(boxL0))));
-  ops.push(...strokeOps("oilLeanUnder", v3Settings("gouache", { color: COLORS.yellow, size: 56, current: true }), wavePath(boxR0, true)));
-  ops.push(...strokeOps("oilLeanWet", v3Settings("oil", { color: COLORS.mixBlue, size: 40, wet: true, current: true }), leanStroke(wavePath(boxR0, false))));
+  ops.push(...strokeOps("oilLeanDry", v3Settings("oil", { color: COLORS.blue, size: 40, frozen: NOV_DABS }), leanStroke(sCurve(boxL0))));
+  ops.push(...strokeOps("oilLeanUnder", v3Settings("gouache", { color: COLORS.yellow, size: 56, frozen: NOV_DABS }), wavePath(boxR0, true)));
+  ops.push(...strokeOps("oilLeanWet", v3Settings("oil", { color: COLORS.mixBlue, size: 40, wet: true, frozen: NOV_DABS }), leanStroke(wavePath(boxR0, false))));
   // Acrylic: the twist, constant lean, rotating azimuth (the splay follows
   // the pressure ramp of the S-curve too).
-  ops.push(...strokeOps("acrylicTwist", v3Settings("acrylic", { color: COLORS.red, size: 48, current: true }), twistStroke(sCurve(boxL1))));
+  ops.push(...strokeOps("acrylicTwist", v3Settings("acrylic", { color: COLORS.red, size: 48, frozen: NOV_DABS }), twistStroke(sCurve(boxL1))));
   // Watercolor, dry over a gouache wave: diffuse swells and blooms the dabs
   // that land on paint; off the wave the stroke stays tight. It is ALSO
   // leaned (a tilt ramp), so the wash pools downhill (Stage 6 `pool`).
-  ops.push(...strokeOps("washDiffuseUnder", v3Settings("gouache", { color: COLORS.yellow, size: 56, current: true }), wavePath(boxR1, true)));
-  ops.push(...strokeOps("washDiffuse", v3Settings("watercolor", { color: COLORS.mixBlue, size: 44, current: true }), leanStroke(wavePath(boxR1, false))));
+  ops.push(...strokeOps("washDiffuseUnder", v3Settings("gouache", { color: COLORS.yellow, size: 56, frozen: NOV_DABS }), wavePath(boxR1, true)));
+  ops.push(...strokeOps("washDiffuse", v3Settings("watercolor", { color: COLORS.mixBlue, size: 44, frozen: NOV_DABS }), leanStroke(wavePath(boxR1, false))));
   // A long watercolor stroke (past the 2048^2 buffer cap): the reservoir
   // drains to dry mid-stroke, and the banked chunks bleed by what was left.
-  ops.push(...strokeOps("washCharge", v3Settings("watercolor", { color: COLORS.mixBlue, size: 44, opacity: 0.9, current: true }), longWave({ x: 240, y: 1500 }, { x: 3760, y: 1980 }, { count: 280, amp: 110, lobes: 3 })));
+  ops.push(...strokeOps("washCharge", v3Settings("watercolor", { color: COLORS.mixBlue, size: 44, opacity: 0.9, frozen: NOV_DABS }), longWave({ x: 240, y: 1500 }, { x: 3760, y: 1980 }, { count: 280, amp: 110, lobes: 3 })));
   // Wet Wash through a paint patch onto blank paper: km pickup + diffuse +
   // the bigger reservoir all at once.
   ops.push({ kind: "shape", tool: "rect", start: { x: 1000, y: 2080 }, end: { x: 2000, y: 2400 }, opts: { color: COLORS.blue, size: 8, opacity: 1, fillShape: true } });
-  ops.push(...strokeOps("wetWashPatch", v3Settings("watercolor-wet", { color: COLORS.yellow, size: 56, wet: true, current: true }), flatLine({ x0: 300, y0: 2040, w: 3400, h: 420 }, 2240, { count: 200, pressure: 0.75 })));
+  ops.push(...strokeOps("wetWashPatch", v3Settings("watercolor-wet", { color: COLORS.yellow, size: 56, wet: true, frozen: NOV_DABS }), flatLine({ x0: 300, y0: 2040, w: 3400, h: 420 }, 2240, { count: 200, pressure: 0.75 })));
   return ops;
 };
 
@@ -670,7 +687,58 @@ const v3GooGroup = () => {
   return ops;
 };
 
+// ---- brushmix group -------------------------------------------------------------
+// (v) Vivid pigment mixing (mixModel "vivid", paintMix.js), every dab from the
+// frozen VIVID_DABS literals. For each of the seven mixing presets: a DRY red
+// stroke over a blue v3 gouache under-layer, the same WET, and a wet CARRY
+// RECOVERY, red through a fill-rect blue patch onto blank paper (the lift
+// and the relax-and-snap back to the exact brush color). Plus an oil SCRUB:
+// six alternating red and blue strokes back and forth over one band, the
+// owner's case (km went 100% gray there after two strokes).
+const VIVID_BRUSHES = ["paint", "gouache", "watercolor", "watercolor-wet", "oil", "knife", "acrylic"];
+const VIVID_RED = "#e53935";
+const VIVID_BLUE = "#1e88e5";
+const v3VividGroup = () => {
+  const ops = [];
+  const cell = grid(4, VIVID_BRUSHES.length, 24);
+  VIVID_BRUSHES.forEach((brush, row) => {
+    const dry = cell(row * 4);
+    const wet = cell(row * 4 + 1);
+    const recover = cell(row * 4 + 2);
+    ops.push(...strokeOps(`vv${brush}Under`, v3Settings("gouache", { color: VIVID_BLUE, size: 56, frozen: VIVID_DABS }), wavePath(dry, true)));
+    ops.push(...strokeOps(`vv${brush}Dry`, v3Settings(brush, { color: VIVID_RED, size: 40, frozen: VIVID_DABS }), wavePath(dry, false)));
+    ops.push(...strokeOps(`vv${brush}WetUnder`, v3Settings("gouache", { color: VIVID_BLUE, size: 56, frozen: VIVID_DABS }), wavePath(wet, true)));
+    ops.push(...strokeOps(`vv${brush}Wet`, v3Settings(brush, { color: VIVID_RED, size: 40, wet: true, frozen: VIVID_DABS }), wavePath(wet, false)));
+    const patch = { x0: recover.x0 + recover.w * 0.05, x1: recover.x0 + recover.w * 0.4 };
+    const y = recover.y0 + recover.h / 2;
+    ops.push({ kind: "shape", tool: "rect", start: { x: Math.round(patch.x0), y: Math.round(y - 90) }, end: { x: Math.round(patch.x1), y: Math.round(y + 90) }, opts: { color: VIVID_BLUE, size: 8, opacity: 1, fillShape: true } });
+    ops.push(...strokeOps(`vv${brush}Recover`, v3Settings(brush, { color: VIVID_RED, size: 40, wet: true, frozen: VIVID_DABS }), flatLine(recover, y, { count: 160, pressure: 0.75 })));
+  });
+  // Oil scrub in the oil row's fourth cell.
+  const scrub = cell(VIVID_BRUSHES.indexOf("oil") * 4 + 3);
+  for (let k = 0; k < 6; k += 1) {
+    const points = [];
+    for (let i = 0; i < 150; i += 1) {
+      const t = i / 149;
+      const u = (t * 3) % 2;
+      const xx = u < 1 ? u : 2 - u;
+      points.push({
+        x: scrub.x0 + scrub.w * (0.1 + 0.8 * (k % 2 ? 1 - xx : xx)),
+        y: scrub.y0 + scrub.h * 0.5 + 8 * Math.sin(t * 17 + k),
+        pressure: 0.8,
+      });
+    }
+    ops.push(...strokeOps(`vvScrub${k}`, v3Settings("oil", { color: k % 2 ? VIVID_BLUE : VIVID_RED, size: 40, frozen: VIVID_DABS }), points));
+  }
+  return ops;
+};
+
 // ---- Assemble ------------------------------------------------------------------------
+// Group notes are fixture text: golden-ops.json embeds them and golden.json
+// pins that file's hash, so a note is frozen once its group is recorded. Two
+// notes keep the dash the committed fixture carries (written as \u2014),
+// because the 2026-10-02 dash pass edited them here without regenerating
+// the fixture, which left --check failing.
 const groups = [
   {
     name: "legacy-unseeded",
@@ -687,7 +755,7 @@ const groups = [
   { name: "symmetry-radial8", deterministic: true, note: "radial 8 copies: pins the 4-buffer cap quirk (copies 5-8 replay on the legacy segment path)", ops: symmetryRadialGroup() },
   { name: "overflow", deterministic: true, note: "strokes spanning > 2200 px so the 2048² buffer cap banks mid-stroke chunks", ops: overflowGroup() },
   { name: "shapes", deterministic: true, note: "drawShape line / rect / ellipse, stroked and filled", ops: shapesGroup() },
-  { name: "text", deterministic: true, machineBound: true, note: "drawText with system-ui, stable per machine, differs across OS font stacks", ops: textGroup() },
+  { name: "text", deterministic: true, machineBound: true, note: "drawText with system-ui \u2014 stable per machine, differs across OS font stacks", ops: textGroup() },
   // Stage 2 (appended; Stage-0 groups above are untouched).
   { name: "v3-sprites", deterministic: true, note: "Stage 2: v:3 marker/pencil/crayon/paint/gouache/watercolor/oil/acrylic/glow with the inline dab embedded, sizes 12/40/90, blue @1 + red @0.7 crossing", ops: v3SpritesGroup() },
   { name: "v3-marker-multiply", deterministic: true, note: "v:3 marker (blend multiply): blue x yellow crossing, red @0.8 through both, white (luma guard → source-over)", ops: v3MarkerMultiplyGroup() },
@@ -702,7 +770,9 @@ const groups = [
   // Stage 5 (appended).
   { name: "v3-physics", deterministic: true, note: "Stage 5/6: pen tilt (lean ramp + twist) on oil/acrylic, splay under pressure, the wash reservoir draining over a long stroke (charge), wet-into-wet spread over under-paint (diffuse), and the leaned-mop pools-downhill shift (pool)", ops: v3PhysicsGroup() },
   // Stage 6 goo (appended).
-  { name: "v3-goo", deterministic: true, note: "Stage 6: gooey finger paint (displacement + pigment), thick and runny passes over a red|blue field plus a carry stroke that leaves the field", ops: v3GooGroup() },
+  { name: "v3-goo", deterministic: true, note: "Stage 6: gooey finger paint (displacement + pigment) \u2014 thick and runny passes over a red|blue field plus a carry stroke that leaves the field", ops: v3GooGroup() },
+  // brushmix (appended).
+  { name: "v3-vivid", deterministic: true, note: "brushmix: mixModel vivid (frozen November 2026 dabs of paint/gouache/watercolor/Wet Wash/oil/knife/acrylic): dry and wet red over a v3 gouache blue under-layer, a wet red carry-recovery through a fill-rect blue patch onto blank paper, and an oil scrub of six alternating red and blue strokes", ops: v3VividGroup() },
 ];
 
 const fixture = {

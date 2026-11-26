@@ -8,6 +8,8 @@
 // composite Blob, so playback is just blitting images in sequence.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SNAPSHOT_WIDTH, SNAPSHOT_HEIGHT } from "../utils/replay";
+import { drawDocImage } from "../utils/docFit";
 
 const SPEEDS = [
   { label: "0.5x", fps: 4 },
@@ -85,7 +87,8 @@ export default function ReplayPlayer({
       context.clearRect(0, 0, canvas.width, canvas.height);
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      // True 8:5 shape, also for a series saved at the old 4:3 size.
+      drawDocImage(context, image, canvas.width, canvas.height);
     },
     [images],
   );
@@ -170,7 +173,7 @@ export default function ReplayPlayer({
             </p>
 
             <div className="replay-stage">
-              <canvas ref={canvasRef} width={480} height={360} className="replay-canvas" aria-label="Replay frame" />
+              <canvas ref={canvasRef} width={SNAPSHOT_WIDTH} height={SNAPSHOT_HEIGHT} className="replay-canvas" aria-label="Replay frame" />
             </div>
 
             <div className="replay-controls">

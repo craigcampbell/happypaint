@@ -18,39 +18,45 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-26) 📍
-Production runs `main` at `06b3cfe` (deployed 2026-11-25). Design specs for
-shipped and upcoming work are in [docs/specs/](docs/specs/).
+Production runs `main` at `550facf`. Design specs for shipped and upcoming work
+are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
 view; labelled room paint bots (private rooms; public-room doodles off until an
 admin turns them on in `/admin`); the Messy Bots clean-up game and the
 `/play/messy-bots` practice room; the homepage poster painting the Mona Lisa and
 two coloring pages; sharing art to X and Instagram; Wall link preview cards;
-reserved bot/staff nicknames; friend codes masked in public chat.
+reserved bot/staff nicknames; friend codes masked in public chat; a readable
+footer on every page; "Drawesome" at the top of the Jam Pass checkout page; the
+drawing-bug batch (two-finger pinches leave no paint, fills shared with the
+room, 8:5 replays and thumbnails, the `/live` crop following new art, symmetric
+shapes, account-deletion wipe of every browser store). Paint mixing part A is live
+(2026-11-26 12:13 UTC): the engine understands the new vivid model, no brush
+uses it yet. Part B, switching the presets, may ship from 2026-11-28 12:13 UTC
+once its last speed finding is settled.
 
 **Built but switched off (env flags):** the AI paint buddy (`AI_BUDDY_ENABLED`,
 needs the owner's real-key trial first), social handles
 (`SOCIAL_HANDLES_ENABLED`), friend messages (`FRIEND_MESSAGES_ENABLED`; staying
-off: the word filter alone missed about half of realistic risky messages in
-testing).
+off: word filters alone missed about half of realistic risky messages in
+testing; the stronger filter is merged for the chat check to build on).
 
-**On branches, being verified:** `wip/bugs` (two-finger pinches leave no paint,
-fills shared with the room, 8:5 replays and thumbnails, the `/live` spectator
-crop, account-deletion wipe lists, symmetric shapes, smaller view fixes);
-`wip/gate` (stronger word filter for friend messages).
+**Being built (one branch each, deployed as each passes its checks):**
+`wip/site` (a "What's new" page, a free-plan limit of 10 saved boards, Your
+rooms and Jump back in), `wip/events` (an events calendar; people's own event
+planning ships off), `wip/credits` (coloring-page credits; buying ships off
+until the owner approves the AGENTS.md wording), `wip/pen` (an editable pen path with Done/Cancel and corner
+handles), `wip/chat` (every chat message in every room checked by the word gate
+and an AI model, no switch, a hard $20/month budget, strict filters as the
+fallback; plus an inbox). After those: an evaluation of turning on Google ads.
 
-**Being designed (specs in docs/specs/ once reviewed):** an editable pen path
-with Done/Cancel and corner handles; paint mixing that stays colourful (oil,
-palette knife); footer contrast, a "What's new" page, a free-plan saved-board
-limit and "Your rooms"; an events calendar; always-on AI-checked chat for every
-room (no switch, hard $20/month OpenRouter cap) plus an inbox; coloring-page
-credits (real-money purchase path off until the owner approves the AGENTS.md
-rule change). After those: an evaluation of turning on Google ads.
-
-**Waiting on the owner:** a separate Stripe account for Drawesome (checkout shows
-the other business's name); purging `https://drawesome.art/sw.js` in Cloudflare
-(an 85-day-old copy is cached at the edge); the buddy's real-key trial; whether
-to switch on social handles; a legal review before relying on chat moderation
+**Waiting on the owner:** a Drawesome Stripe account (receipts and card
+statements still name the other business); purging `https://drawesome.art/sw.js`
+in Cloudflare (an 85-day-old copy is cached at the edge); a dedicated OpenRouter
+key for chat checks (zero-data-retention only, $20 monthly limit) and the paid
+eval; the buddy's real-key trial; whether to switch on social handles;
+registering a DMCA designated agent (film fan weeks wait for it); approving the
+AGENTS.md wording for credit purchases; a legal review of chat checking
 (COPPA, UK Children's Code and Online Safety Act).
 
 ## Status, what's built ✅

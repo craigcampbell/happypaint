@@ -50,7 +50,7 @@ const PILLARS = [
 const CLASSROOM = [
   ["1", "Create a fresh room below. Try one brush stroke and check that the drawing tools work on the devices you plan to use."],
   ["2", "Choose Invite friends inside the studio and share the link or code with your group. On a site with accounts, participants sign in to enter an invite-only room. The one exception is a Messy Bots practice room, which is single-player and opens only on the device that created it. Check access on a student device first."],
-  ["3", "Check the Host controls before inviting your group: you can lock the canvas, mute or remove a painter, and clear the canvas. On sites without accounts, guest hosting can pass to another painter when the host leaves."],
+  ["3", "Check the Host controls before inviting your group: you can lock the canvas, mute or remove a painter, and clear the canvas. On sites without accounts, the first painter in the room is its guest host; if they leave, the role goes to the next painter who joins, so stay in the room while your group paints."],
   ["4", "Set a short timer, choose one activity below, and agree to add to one another's art kindly. At the end, use the studio's download/export tools to keep a copy. Posting to the public Wall is optional."],
 ];
 

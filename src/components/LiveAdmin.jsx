@@ -749,6 +749,7 @@ export default function LiveAdmin({ onNavigate }) {
                         <p key={i}>
                           <strong>{c.name}:</strong> {c.message}
                           {r.kind === "dm" && Array.isArray(c.flags) && c.flags.length ? <em className="admin-muted"> (flagged: {c.flags.join(", ")})</em> : null}
+                          {r.kind === "dm" && c.refused === true ? <em className="admin-muted"> (refused by the filter, never delivered)</em> : null}
                           {c.doodle ? (
                             <span className="admin-doodle">
                               {/* Snapshot rides IN the report so it's reviewable even

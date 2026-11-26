@@ -595,7 +595,6 @@ test("an op the grid cannot read makes it blind", () => {
     return grid.blind;
   };
   assert.equal(blindAfter({ kind: "x" }), true);
-  assert.equal(blindAfter({ kind: "fill", x: 1, y: 2 }), true);
   assert.equal(blindAfter(null), true);
   assert.equal(blindAfter({ kind: "shape", start: { x: 1, y: 1 }, end: { x: 5, y: 5 }, opts: { size: NaN } }), true);
   assert.equal(blindAfter({ kind: "shape", start: { x: 1, y: 1 }, end: { x: Infinity, y: 5 }, opts: {} }), true);
@@ -608,7 +607,9 @@ test("an op the grid cannot read makes it blind", () => {
   assert.equal(blindAfter({ kind: "draw", strokeId: "a", userId: "u", points: [{ x: 1, y: NaN }], settings: settingsFor("marker", 10) }), true);
   assert.equal(blindAfter({ kind: "draw", strokeId: "a", userId: "u", points: [{ x: 1e12, y: 5 }], settings: settingsFor("marker", 10) }), true);
   assert.equal(blindAfter({ kind: "draw", strokeId: "a", userId: "u", points: "many", settings: settingsFor("marker", 10) }), true);
-  // Readable ops do not.
+  // Readable ops do not. A fill is one: it can reach the whole page, so it
+  // marks every cell painted instead (test/fill-op.test.mjs).
+  assert.equal(blindAfter({ kind: "fill", x: 1, y: 2 }), false);
   assert.equal(blindAfter({ kind: "text", point: { x: 1, y: 1 }, text: "a".repeat(2000) }), false);
   assert.equal(blindAfter({ kind: "draw", strokeId: "a", userId: "u", points: [], settings: settingsFor("marker", 10), end: true }), false);
   // A blind grid has no free space, and no cell under a brush is anyone's.
