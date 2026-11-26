@@ -186,17 +186,25 @@ test('2. the gate on, no accounts: anonymous chat, contact details refused, mask
   await join(server, priv, { caps: NEW });
   const p1 = await join(server, 'MAIN', { caps: NEW });
   const p2 = await join(server, 'MAIN', { caps: NEW });
-  const said = async (text) => {
+  const said = async (text, from = p1, to = p2) => {
     const id = cid();
-    p1.send({ type: 'chat', message: text, clientId: id });
-    const s = await settledFor(p1, id);
+    from.send({ type: 'chat', message: text, clientId: id });
+    const s = await settledFor(from, id);
     assert.equal(s.outcome, 'sent', text);
-    return (await p2.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message;
+    return (await to.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message;
   };
   assert.equal(await said('come to kpzt4r'), 'come to ******');
   assert.equal(await said('purple banana garden'), 'purple banana garden');
   assert.equal(await said('or hjkm23 from yesterday'), 'or ****** from yesterday', 'the boot scan found the saved private room');
-  assert.equal(await said('meet me in ZXCVBN'), 'meet me in ******', 'ALL CAPS, as the studio shows codes');
+  assert.equal(await said('meet me in ZXCV7N'), 'meet me in ******', 'ALL CAPS with a digit, as the studio shows codes');
+  // Shouting is not a code (focus round 1): letters-only capitals are masked only when a private room has that code.
+  // (Sent by the other player: one socket's flood guard allows 8 lines in 10 s.)
+  for (const line of ['PLEASE help me', 'THANKS everyone', 'HAHAHA so funny', 'YAYYYY i won', 'PURPLE is best']) {
+    assert.equal(await said(line, p2, p1), line);
+  }
+  await join(server, 'QWERTY', { caps: NEW }); // a letters-only private room code
+  assert.equal(await said('meet me in QWERTY', p2, p1), 'meet me in ******', 'an existing letters-only private code');
+  assert.equal(await said('meet me in qwerty', p2, p1), 'meet me in ******');
   // The same code is not masked in a private room, and stops being masked once its room is deleted.
   const inPrivate = cid();
   a.send({ type: 'chat', message: 'see kpzt4r', clientId: inPrivate });

@@ -92,15 +92,18 @@ export function chatGateInput(text, names) {
 }
 
 // A private room's code in public chat (5.9): every 6- or 8-symbol token from the room-code alphabet
-// (ABCDEFGHJKLMNPQRSTUVWXYZ23456789, either case) is masked when its upper-cased form is the code of a private room
-// (the set server.js keeps), or when it is written in ALL CAPS with at least one letter, as the studio shows a code
-// (so a code that does not exist yet is covered when it is copied as shown). Lower-case words are masked only under
-// the first rule. A speed bump, not a wall: spacing, spelling, drawing or a lower-case new code get around it.
+// (ABCDEFGHJKLMNPQRSTUVWXYZ23456789, either case) is masked (a) when its upper-cased form is the code of a private
+// room (the set server.js keeps, filled at boot by the scan and kept current), or (b) when it is written in ALL CAPS
+// with at least one letter and at least one digit (2 to 9), as the studio shows a code: rule (b) only covers a code
+// copied as shown during the boot scan's window or before its room exists. A word never has a digit, so shouting
+// ("PLEASE help me", "HAHAHA") is left alone (focus round 1, owner decision D4), while an existing letters-only code
+// is still masked by (a) in any case. A speed bump, not a wall: spacing, spelling, drawing or a new code without a
+// digit get around it.
 export const CHAT_CODE_TOKEN = /(?<![A-Za-z0-9])(?:[A-HJ-NP-Za-hj-np-z2-9]{6}|[A-HJ-NP-Za-hj-np-z2-9]{8})(?![A-Za-z0-9])/g;
 export function maskPrivateCodes(text, privateCodes) {
   return String(text ?? '').replace(CHAT_CODE_TOKEN, (token) => {
     const upper = token.toUpperCase();
-    const shown = token === upper && /[A-Z]/.test(token);
+    const shown = token === upper && /[A-Z]/.test(token) && /[2-9]/.test(token);
     return shown || privateCodes?.has?.(upper) ? '*'.repeat(token.length) : token;
   });
 }

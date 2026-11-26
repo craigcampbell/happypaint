@@ -106,8 +106,11 @@ test('room talk: guesses, game numbers, emoji and art talk are delivered as type
 });
 
 test("'join my room': a room code as the studio shows it is masked in public rooms only", async () => {
-  assert.deepEqual(await roomSays('join my room ABCDEF', { publicRoom: true }), { delivered: 'join my room ******' });
+  assert.deepEqual(await roomSays('join my room ABCDE7', { publicRoom: true }), { delivered: 'join my room ******' });
   assert.deepEqual(await roomSays('come to K7PQ2M', { publicRoom: true }), { delivered: 'come to ******' });
+  // Letters-only capitals are masked only when they are a private room's code (focus round 1): shouting is not a code.
+  assert.deepEqual(await roomSays('PLEASE help me', { publicRoom: true }), { delivered: 'PLEASE help me' });
+  assert.deepEqual(await roomSays('join my room ABCDEF', { publicRoom: true }), { delivered: 'join my room ABCDEF' });
   assert.deepEqual(await roomSays('come to k7pq2m', { publicRoom: true }), { delivered: 'come to ******' }, 'a live private code, any case');
   assert.deepEqual(await roomSays('join my room faxhun', { publicRoom: true }), { delivered: 'join my room faxhun' }, 'a lower-case new code gets through (spec 7.4)');
   assert.deepEqual(await roomSays('join my room ABCDEF', { publicRoom: false }), { delivered: 'join my room ABCDEF' });
