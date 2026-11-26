@@ -260,3 +260,20 @@ test('fix round 3: lure words split into pieces are refused in plan text, and or
   // Wall titles do not get the lure rule.
   assert.equal(check('free rob ux').ok, true);
 });
+
+test('focused round 2: lure words in four or more uneven pieces, with 6 for b or emoji between letters, are refused (D26b)', () => {
+  for (const title of ['free r ob u x', 'd is co rd server', 'di s co rd server', 'gi r ls only', 'g ir ls only', 'no a du lts', 'no ad u lts',
+    'n o ad ults', 's e cr et club', 'free ro6ux', 'free rob u×', 'free r🙂o🙂b🙂u🙂x', 'free r❤️o❤️b❤️u❤️x', 'free r . o . b . u . x']) {
+    assert.equal(lurePattern(title) >= 0, true, title);
+    assert.deepEqual(plan(title), { ok: false, reason: 'lure', report: false }, title);
+  }
+  // Four or more pieces join only when at most one of them is longer than two letters, so
+  // ordinary words next to each other are never squashed together.
+  for (const title of ['Context menu doodles', 'Rose Cretaceous party', 'Robots and unicorns', "Rob's ux design doodles", 'Robin hood',
+    'Ux sketch jam', 'No adulting today', 'Secretary bird sketch', 'Draw a disco ball', 'Discovery day', 'Snap dragons', 'Go to a big dino day',
+    'I am 6 and I love art', 'Year 6 art show', 'A to Z animals', 'Me & my 🐶 doodles', 'X o x o hugs card', 'Draw 6 bunnies']) {
+    assert.equal(lurePattern(title), -1, title);
+  }
+  assert.equal(unmaskForLure('r🙂o🙂b🙂u🙂x'), 'robux');
+  assert.equal(unmaskForLure('ro6ux'), 'robux');
+});

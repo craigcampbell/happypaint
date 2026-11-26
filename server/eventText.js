@@ -170,10 +170,15 @@ export function foldForLure(text) {
 const CONFUSABLE = new Map(Object.entries({
   а: 'a', в: 'b', е: 'e', ё: 'e', з: '3', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x',
   і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ӏ: 'l', ɡ: 'g', ɑ: 'a', ı: 'i',
-  α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
+  α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w', '×': 'x',
 }));
-// Digits and symbols written for letters ("r0bux", "b0yfriend", "$exy").
-const LEET = new Map(Object.entries({ 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's', '!': 'i', '|': 'l' }));
+// Digits and symbols written for letters ("r0bux", "b0yfriend", "$exy", "ro6ux").
+const LEET = new Map(Object.entries({ 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 6: 'b', 7: 't', '@': 'a', $: 's', '!': 'i', '|': 'l' }));
+// What may stand between spaced-out letters: spaces, dots, dashes, stars, and emoji or
+// bullets ("r🙂o🙂b🙂u🙂x", "r . o . b"; focused round 2, D26b). Not commas.
+const LETTER_GAP = /(?:[\s.\-_*~+·•…]|\p{Extended_Pictographic}|\p{Emoji_Modifier}|\uFE0F|\u200D){1,3}/u.source;
+const SPACED_LETTERS = new RegExp(`(?<![\\p{L}\\p{N}])\\p{L}(?:${LETTER_GAP}\\p{L}){2,}(?![\\p{L}\\p{N}])`, 'gu');
+const LETTER_GAPS = new RegExp(LETTER_GAP, 'gu');
 // The folded text with look-alikes and leet undone, and letters spaced or dotted apart
 // ("r o b u x", "n.u.d.e") joined. Matched in addition to the folded text, never instead,
 // so rules that need digits ("win 1000", "13+") still see them.
@@ -181,7 +186,7 @@ export function unmaskForLure(text) {
   const folded = foldForLure(text);
   const letters = [...folded].map((ch) => CONFUSABLE.get(ch) ?? ch).join('');
   return [...letters].map((ch) => LEET.get(ch) ?? ch).join('')
-    .replace(/(?<![\p{L}\p{N}])\p{L}(?:[\s.\-_*]\p{L}){2,}(?![\p{L}\p{N}])/gu, (run) => run.replace(/[\s.\-_*]/g, ''));
+    .replace(SPACED_LETTERS, (run) => run.replace(LETTER_GAPS, ''));
 }
 function matchesFolded(re, text) {
   const folded = foldForLure(text);
@@ -194,7 +199,9 @@ function matchesFolded(re, text) {
 // "se cret club", "gi rls only"; fix round 3, D26). The folded (and unmasked) text is cut
 // at every space or mark, and each run of one to three neighbouring pieces, joined, must
 // not be one of these words. Whole joined pieces only, never a substring of the squashed
-// text, so "context menu" is not "textme" and "rose cretaceous" is not "secret".
+// text, so "context menu" is not "textme" and "rose cretaceous" is not "secret". Four to
+// six pieces join too when at most one of them is longer than two letters ("free r ob u
+// x", "gi r ls only", "no a du lts"; focused round 2, D26b): ordinary words are longer.
 export const SPLIT_LURE = Object.freeze(new Set([
   'robux', 'robuxx', 'robucks', 'vbucks', 'vbux', 'giveaway', 'giftcard', 'giftcards', 'cashapp', 'venmo', 'paypal',
   'dmme', 'snapme', 'textme', 'callme', 'msgme', 'addme', 'pingme', 'findme', 'discord', 'snapchat',
@@ -206,8 +213,11 @@ function splitLure(text) {
     const pieces = reading.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     for (let i = 0; i < pieces.length; i += 1) {
       let joined = '';
-      for (let n = 0; n < 3 && i + n < pieces.length; n += 1) {
+      let long = 0;
+      for (let n = 0; n < 6 && i + n < pieces.length; n += 1) {
         joined += pieces[i + n];
+        if (pieces[i + n].length > 2) long += 1;
+        if (n >= 3 && long > 1) break;
         if (SPLIT_LURE.has(joined)) return true;
       }
     }

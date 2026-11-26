@@ -59,6 +59,9 @@ export const FIX2_PLAN_RISKY = [
   // Fix round 3 (D26): lure words split into pieces.
   'free rob ux', 'free ro bux', 'free robu x', 'free rob-ux', 'd m me', 'sn ap me', 'dis cord server', 'gi rls only',
   'no ad ults', 'se cret club',
+  // Focused round 2 (D26b): four or more uneven pieces, 6 for b, × for x, emoji between letters.
+  'free r ob u x', 'd is co rd server', 'gi r ls only', 'no a du lts', 's e cr et club', 'free ro6ux', 'free rob u×',
+  'free r🙂o🙂b🙂u🙂x',
 ];
 // Calendar post titles that must post: pi on Pi Day, New Year countdowns, years and
 // animal names.
