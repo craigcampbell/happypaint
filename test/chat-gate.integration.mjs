@@ -453,6 +453,56 @@ test('11. paint bots and first names are mentionable; a bare @word is refused bu
   assert.equal(JSON.stringify(reports).includes('bob22') || JSON.stringify(reports).includes('zorblax'), false, 'contact details and bare @words are not kept');
 });
 
+test('11b. paint bots that just left stay mentionable: "@Pip that was fun" after doodle bots go home (focus round 2, N3)', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('BL');
+  const host = await join(server, room, { caps: NEW, userKey: 'botlefthost1' });
+  const kid = await join(server, room, { caps: NEW, userKey: 'botleftkid1' });
+  host.sendBots('doodle_on');
+  const state = await host.waitFor((m) => m.type === 'bots_state' && m.doodle === true && m.bots?.length >= 1, { timeoutMs: 8000, label: 'doodle bots' });
+  const names = state.bots.map((bot) => bot.name);
+  host.sendBots('doodle_off');
+  await host.waitFor((m) => m.type === 'bots_state' && m.doodle === false && m.bots.length === 0, { timeoutMs: 8000, label: 'bots gone' });
+  const say = async (client, text) => {
+    const id = cid();
+    client.send({ type: 'chat', message: text, clientId: id });
+    return settledFor(client, id);
+  };
+  for (const text of [`@${names[0].split(' ')[0]} that was fun`, `@${names[0]} bye`, `thanks @${names[names.length - 1].split(' ')[0]}!`]) {
+    const s = await say(kid, text);
+    assert.equal(s.outcome, 'sent', text);
+    assert.equal((await host.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message, text);
+  }
+  // A name no bot here had is still refused.
+  assert.equal((await say(kid, '@zorblax that was fun')).reason, 'contact_details');
+});
+
+test('12. an email address is refused even when someone here is named after its provider (focus round 2, N1)', async () => {
+  const server = await boot(GATE_ON);
+  for (const room of ['MAIN', freshCode('EM')]) {
+    const a = await join(server, room, { caps: NEW, userKey: `emaila${room}` });
+    const b = await join(server, room, { caps: NEW, userKey: `emailb${room}` });
+    const c = await join(server, room, { caps: NEW, userKey: `emailc${room}` });
+    const say = async (client, text) => {
+      const id = cid();
+      client.send({ type: 'chat', message: text, clientId: id });
+      return settledFor(client, id);
+    };
+    assert.equal((await rename(a, 'Hotmail Kid')).name, 'Hotmail Kid');
+    assert.equal((await say(a, 'write to sam@hotmail.co.uk')).reason, 'contact_details', room);
+    assert.equal((await say(c, 'my mail is lily.parker@hotmail.co.uk')).reason, 'contact_details', room);
+    assert.equal((await rename(c, 'proton')).name, 'proton');
+    assert.equal((await say(c, 'write to me at kid@proton.me')).reason, 'contact_details', room);
+    assert.equal((await say(b, 'sam @hotmail.co.uk')).reason, 'contact_details', room);
+    await sleep(200);
+    assert.equal(chats(b).some((m) => /hotmail|proton/i.test(m.message)), false, `nothing reached the room (${room})`);
+    // The names are still mentionable.
+    const s = await say(b, '@Hotmail come look');
+    assert.equal(s.outcome, 'sent', room);
+    for (const client of [a, b, c]) await client.close();
+  }
+});
+
 test('10. Draw Phone guesses: as today with every flag off; with the gate on, contact details are refused and codes masked', async () => {
   const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
   // Three players draw round 0, send the round-1 guesses (the first player's two in turn), and read the round-2 prompts.

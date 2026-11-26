@@ -69,6 +69,27 @@ test('the mention-aware reading drops only the @ of names the room has seen (the
   assert.deepEqual(await roomSays('@sam come look', { names: [] }), { refused: 'contact_details' });
 });
 
+test('an email address is refused even when a name in the room is its provider (focus round 2, N1)', async () => {
+  const rosters = [
+    ['Velvet Lynx', 'Hotmail Kid', 'Hotmail'], // what chatMentionNames gives for a "Hotmail Kid" present
+    ['Velvet Lynx', 'hotmail'], ['Velvet Lynx', 'proton'], ['Velvet Lynx', 'Proton Kid', 'Proton'],
+    ['Nova Seal', 'Nova'], ['Gmx Kid', 'Gmx'], ['Yandex Kid', 'Yandex'],
+  ];
+  const lines = ['write to sam@hotmail.co.uk', 'my mail is lily.parker@hotmail.co.uk', 'write to me at kid@proton.me', 'kid@proton.me',
+    'mail me lily@nova.ninja', 'write to sam@gmx.de', 'write to sam@yandex.ru', 'sam @hotmail.co.uk', 'sam @proton.me'];
+  for (const names of rosters) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        for (const line of lines) {
+          assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${line} with ${names.join(', ')} (${state.mode})`);
+        }
+      }
+    }
+  }
+  // The provider's name is still mentionable: "@Hotmail come look" is delivered with its @.
+  assert.deepEqual(await roomSays('@Hotmail come look', { names: rosters[0] }), { delivered: '@Hotmail come look' });
+});
+
 test('mild words: masked in public rooms in both states; unmasked in private rooms only while the AI check runs', async () => {
   const lines = [
     ['damn this is hard', '**** this is hard'],

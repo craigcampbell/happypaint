@@ -321,6 +321,20 @@ test('mention names: every name the room has seen, and the first word of a multi
   assert.equal(chatGateInput('@Crispy22 hi', names), '@Crispy22 hi', 'a longer word is not the name');
 });
 
+test('mention names never take the @ out of an email address or a domain (focus round 2, N1)', () => {
+  const names = chatMentionNames({ present: ['Hotmail Kid', 'proton', 'Nova Seal', 'Pip the bot'], seen: [] });
+  for (const text of ['write to sam@hotmail.co.uk', 'my mail is lily.parker@hotmail.co.uk', 'write to me at kid@proton.me',
+    'mail me lily@nova.ninja', 'sam @hotmail.co.uk', 'sam @proton.me', 'x@Pip', 'a.@Pip', 'sam+@proton']) {
+    assert.equal(chatGateInput(text, names), text, text);
+  }
+  // A mention is still a mention at the start of a word and before punctuation or a space.
+  assert.equal(chatGateInput('@Hotmail come look', names), 'Hotmail come look');
+  assert.equal(chatGateInput('thanks @Pip.', names), 'thanks Pip.');
+  assert.equal(chatGateInput('(@Pip) hi', names), '(Pip) hi');
+  assert.equal(chatGateInput("@Pip's cat", names), "Pip's cat");
+  assert.equal(chatGateInput('hi @proton, look', names), 'hi proton, look');
+});
+
 test("a correct Draw & Guess guess is scored while the sender's earlier wrong guess is still being checked", async () => {
   const held = deferred();
   const scored = [];

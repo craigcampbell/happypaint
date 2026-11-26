@@ -8425,7 +8425,8 @@ roomBots = createRoomBots({
   enabled: process.env.ROOM_BOTS !== 'off',
   env: process.env.NODE_ENV === 'test' ? process.env : {},
   settings: () => siteSettings.get(),
-  appendRoomOp, broadcast, catchup,
+  appendRoomOp, catchup,
+  broadcast: (roomId, message, exceptId) => { noteBotBroadcast(roomId, message); broadcast(roomId, message, exceptId); },
   visibleHistory, historyCapFor, recountFrameOps, invalidateRoomSnapshot, persistRoom,
   isHost, inkEnforcedFor, isFlagRoom, wipePersonKey, rateOk,
   isFeatured: (code) => FEATURED_CODES.has(code),
@@ -9391,16 +9392,44 @@ function roomChatDelivered(msg, entry, outcome) {
   try { roomChat.reports.retry(`chat:${roomId}`); } catch { /* the retry timer tries again */ }
 }
 
+// Paint bots that left a moment ago (a Messy Bots round over, doodle bots switched off) stay mentionable as if they
+// were here, first name too, for RECENT_BOT_MS (focus round 2, N3): bots never chat, so the chat buffer never learns
+// their names. room.recentBots (name -> last seen, in memory only, never saved) is fed by what the bot engine
+// broadcasts: bots_state lists the bots present, and cursor_leave goes out just before a bot leaves the roster.
+const RECENT_BOT_MS = 10 * 60_000;
+const RECENT_BOT_NAMES = 24;
+function noteRoomBot(room, name, now = Date.now()) {
+  if (!room || typeof name !== 'string' || !name.trim()) return;
+  if (!(room.recentBots instanceof Map)) room.recentBots = new Map();
+  room.recentBots.delete(name);
+  room.recentBots.set(name, now);
+  while (room.recentBots.size > RECENT_BOT_NAMES) room.recentBots.delete(room.recentBots.keys().next().value);
+}
+function noteBotBroadcast(roomId, message) {
+  const type = message?.type;
+  if (type !== 'bots_state' && type !== 'cursor_leave') return;
+  const room = rooms.get(roomId);
+  if (!room) return;
+  if (type === 'bots_state') {
+    if (Array.isArray(message.bots)) for (const bot of message.bots) noteRoomBot(room, bot?.name);
+  } else if (room.bots instanceof Map) {
+    noteRoomBot(room, room.bots.get(message.userId)?.name);
+  }
+}
+
 // The pipeline's hooks into this file (server/chatPipeline.js documents each).
 const roomChatHooks = {
   senderKeys: chatSenderKeys,
   // Who an @mention may name (chatMentionNames): the people here and the room's visible paint bots (room bots and
-  // Messy Bots players alike live in room.bots, "Pip the bot"), with the first word of a multi-word name, and the
-  // names the room has seen (earlier chat authors, the inbox's away members).
+  // Messy Bots players alike live in room.bots, "Pip the bot") with the bots that left in the last RECENT_BOT_MS, the
+  // first word of each multi-word name among them, and the names the room has seen (earlier chat authors, the
+  // inbox's away members).
   roomNames: (room) => {
     const present = [];
+    const now = Date.now();
     for (const u of room.users.values()) present.push(u.name);
-    if (room.bots instanceof Map) for (const bot of room.bots.values()) present.push(bot.name);
+    if (room.bots instanceof Map) for (const bot of room.bots.values()) { present.push(bot.name); noteRoomBot(room, bot.name, now); }
+    if (room.recentBots instanceof Map) for (const [name, at] of room.recentBots) if (now - at <= RECENT_BOT_MS) present.push(name);
     const seen = [];
     for (const c of room.chat || []) if (!c.system && c.user) seen.push(c.user.name);
     for (const name of inbox.awayNames(room.code)) seen.push(name); // away members (the inbox)

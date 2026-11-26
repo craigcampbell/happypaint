@@ -94,6 +94,11 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
 // someone the room has seen, so a mention is not read as an @handle (the gate's `at` contact rule). The match is the
 // whole-token rule of nameMentioned in server.js ("@sam" is not "@sam22"), longest names first ("@bob the builder"
 // before "@bob"). Every other @word still reaches the gate as typed, and is refused as a contact detail.
+// Only an @ that starts a word is dropped (the left edge of AT_WORD in server/chatGateWorker.js), and only before a name
+// that ends there: never the @ inside an email ("sam@hotmail.co.uk" while a "Hotmail Kid" is here) and never before a
+// name that runs on into a domain ("@proton.me"), so an address always reaches the gate with its @ (focus round 2, N1).
+const MENTION_BEFORE = '(?<![\\p{L}\\p{N}_.+\\-])';
+const MENTION_AFTER = '(?![\\p{L}\\p{N}_]|[.+\\-][\\p{L}\\p{N}])';
 export function chatGateInput(text, names) {
   const line = String(text ?? '');
   if (!line.includes('@')) return line;
@@ -103,7 +108,7 @@ export function chatGateInput(text, names) {
     .sort((a, b) => b.length - a.length);
   let out = line;
   for (const name of wanted) {
-    out = out.replace(new RegExp(`@(${escapeRe(name)})(?![a-z0-9_])`, 'giu'), (_, kept) => kept);
+    out = out.replace(new RegExp(`${MENTION_BEFORE}@(${escapeRe(name)})${MENTION_AFTER}`, 'giu'), (_, kept) => kept);
   }
   return out;
 }
