@@ -5,7 +5,7 @@ import CuratedHeader from "./CuratedHeader";
 import PlanEventSheet from "./PlanEventSheet";
 import useCuratorContent from "../hooks/useCuratorContent";
 import { ArtworkCards, DiscoveryLink, DiscoveryTabs, EventInvitations } from "./DiscoveryPage";
-import { KIND_LABELS, regionLabel } from "../data/eventCalendar";
+import { KIND_LABELS, byPrecedence, regionLabel } from "../data/eventCalendar";
 import {
   addDays, addMonths, dateLine, dayOfMonth, happeningLine, localToday, monthDay, monthName, monthTitle,
   nextUpLine, shortMonth, shortWeekday,
@@ -103,7 +103,10 @@ function PlanRow({ item }) {
 }
 
 function HappeningNow({ occurrences, today, onNavigate }) {
-  const now = occurrences.filter((o) => covers(o, today)).slice(0, 2);
+  // Overlapping events lead with the one that holds the shared room (priority, then the
+  // shorter event, then the later start), so New Year's Eve is not crowded out by two
+  // long festivals.
+  const now = occurrences.filter((o) => covers(o, today)).sort(byPrecedence).slice(0, 2);
   const shown = now.length ? now : occurrences.filter((o) => o.start > today).slice(0, 1);
   if (!shown.length) return null;
   return <section className="events-now" aria-label={now.length ? "Happening now" : "Next up"}>
@@ -302,7 +305,7 @@ export default function EventsPage({ onNavigate }) {
     setLocation({ view: nextView, month: nextMonth });
   };
   const occurrences = data?.occurrences || [];
-  const featured = occurrences.find((o) => covers(o, today) && o.href.startsWith("/events/"))
+  const featured = occurrences.filter((o) => covers(o, today) && o.href.startsWith("/events/")).sort(byPrecedence)[0]
     || [...occurrences].reverse().find((o) => o.end < today && o.href.startsWith("/events/"))
     || null;
   const feedHost = typeof window !== "undefined" ? window.location.host : "drawesome.art";

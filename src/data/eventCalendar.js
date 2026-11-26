@@ -177,8 +177,24 @@ export function pickForRoom(occurrences, code, nowMs) {
   let live = mine.filter((o) => holds(windowsOf(o).utc, nowMs));
   if (!live.length) live = mine.filter((o) => holds(windowsOf(o).anywhere, nowMs));
   if (!live.length) return null;
-  live.sort((a, b) => (b.priority - a.priority) || ((a.days || 1) - (b.days || 1)) || (a.start < b.start ? 1 : a.start > b.start ? -1 : 0));
+  live.sort(byPrecedence);
   return live[0];
+}
+
+// The order events that overlap are shown in: priority descending, then the shorter
+// event, then the later start (the order pickForRoom uses). Public occurrences carry no
+// priority (it is admin-only) and no days, so those fall back to the kind's default
+// priority and the length of [start, end]; the /events page uses this so "Happening now"
+// leads with the event Event Jam is showing.
+function precedenceOf(o) {
+  const priority = Number.isInteger(o.priority) ? o.priority : DEFAULT_PRIORITY[o.kind] ?? 0;
+  const days = o.days || (ISO_RE.test(o.start || '') && ISO_RE.test(o.end || '')
+    ? Math.round((msOf(o.end) - msOf(o.start)) / DAY) + 1 : 1);
+  return { priority, days };
+}
+export function byPrecedence(a, b) {
+  const pa = precedenceOf(a), pb = precedenceOf(b);
+  return (pb.priority - pa.priority) || (pa.days - pb.days) || (a.start < b.start ? 1 : a.start > b.start ? -1 : 0);
 }
 
 // ---- Validation -------------------------------------------------------------

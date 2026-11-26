@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
   CALENDAR_ROOMS, LINK_PATHS, RESERVED_IDS, TABLES, KIND_LABELS, EVENT_KINDS, FAN_DISCLAIMER,
   isoOf, msOf, nthWeekday, westernEaster, orthodoxEaster, startFor, occurrencesBetween,
-  windowsOf, pickForRoom, validateSeries, mergeSeries, regionLabel, tableEndsIn,
+  windowsOf, pickForRoom, byPrecedence, validateSeries, mergeSeries, regionLabel, tableEndsIn,
 } from '../src/data/eventCalendar.js';
 import { SEED_SERIES } from '../src/data/eventCalendarSeed.js';
 import { COMMUNITY_EVENTS } from '../src/data/communityEvents.js';
@@ -170,6 +170,24 @@ test('pickForRoom: the eight instants of Appendix A, then priority, length and s
   assert.equal(pickForRoom([o('week', '2027-07-19', 7, 1), o('day', '2027-07-21', 1, 1)], 'EVENTS', now).id, 'day');
   assert.equal(pickForRoom([o('early', '2027-07-19', 3, 1), o('late', '2027-07-20', 3, 1)], 'EVENTS', now).id, 'late');
   assert.equal(pickForRoom([{ ...o('draft', '2027-07-21', 1, 9), published: false }], 'EVENTS', now), null);
+});
+
+test('byPrecedence: /events "Happening now" leads with the event Event Jam shows (D15)', () => {
+  // The public shape: no priority, no days (both admin-only or derived), so the kind's
+  // default priority and the [start, end] length decide, as pickForRoom does.
+  const strip = ({ priority, days, published, ...rest }) => { void priority; void days; void published; return rest; };
+  const nowOn = (iso) => occurrencesBetween(SEED_SERIES.filter((s) => s.published !== false), iso, iso)
+    .map(strip).sort(byPrecedence).slice(0, 2).map((o) => o.id);
+  assert.equal(nowOn('2027-12-31')[0], 'new-years-eve');
+  assert.equal(nowOn('2028-01-01')[0], 'new-years-day');
+  for (const iso of ['2027-12-31', '2028-01-01']) {
+    const full = occurrencesBetween(SEED_SERIES, isoOf(msOf(iso) - 2 * DAY), isoOf(msOf(iso) + 2 * DAY));
+    assert.equal(nowOn(iso)[0], pickForRoom(full, 'EVENTS', Date.parse(`${iso}T15:00:00Z`))?.id);
+  }
+  // Same order with or without the admin-only fields.
+  const o = (id, start, days, kind) => ({ id, kind, start, end: isoOf(msOf(start) + (days - 1) * DAY) });
+  const list = [o('week', '2027-07-19', 7, 'fan'), o('faith', '2027-07-21', 1, 'faith'), o('holiday', '2027-07-21', 1, 'holiday'), o('late', '2027-07-20', 7, 'fan')];
+  assert.deepEqual([...list].sort(byPrecedence).map((x) => x.id), ['holiday', 'late', 'week', 'faith']);
 });
 
 test('validateSeries: every seed series passes, including the word list', () => {
