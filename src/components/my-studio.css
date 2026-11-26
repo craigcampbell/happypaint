@@ -40,6 +40,8 @@
 .my-studio .studio-main .studio-plan h2 { font-size: clamp(2.6rem, 7vw, 4.4rem); line-height: 1; }
 .my-studio .studio-main .studio-plan.has-pass h2 { color: #edf15a; }
 .studio-plan p:not(.studio-label) { max-width: 52ch; margin: 8px 0 0; font: 540 1rem/1.45 var(--body-font); }
+.studio-plan p.studio-credits { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; }
+.studio-credits strong { font-size: 1.15rem; }
 .studio-plan-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; }
 .studio-plan.has-pass .studio-link { color: #fffdf0; }
 .studio-plan.has-pass .studio-button { box-shadow: 4px 4px 0 #edf15a; }

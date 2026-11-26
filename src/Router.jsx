@@ -24,6 +24,7 @@ const SafetyPage = lazy(() => import("./components/SafetyPage"));
 const ParentsPage = lazy(() => import("./components/ParentsPage"));
 const FamilyPage = lazy(() => import("./components/FamilyPage"));
 const ColoringBookPage = lazy(() => import("./components/ColoringBookPage"));
+const CreditsPage = lazy(() => import("./components/CreditsPage"));
 const FaqPage = lazy(() => import("./components/FaqPage"));
 const LiveAdmin = lazy(() => import("./components/LiveAdmin"));
 const RoomRadar = lazy(() => import("./components/RoomRadar"));
@@ -94,7 +95,7 @@ export default function Router() {
     // Dynamic artwork pages keep their server-provided share metadata on a
     // direct load. On SPA navigation they still get their own canonical URL.
     if (!meta) {
-      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan)(?:\/|$)/.test(path);
+      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits)(?:\/|$)/.test(path);
       const canonical = document.querySelector('[data-seo="canonical"]');
       canonical?.setAttribute("href", `https://drawesome.art${privatePath ? "/" : path}`);
       return;
@@ -112,7 +113,7 @@ export default function Router() {
 
   let page;
   const drawing = path === "/draw" || (path.startsWith("/studio") && !path.startsWith("/studios")) || path.startsWith("/join");
-  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/contact", "/me", "/messages"].some(prefix => path.startsWith(prefix));
+  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages"].some(prefix => path.startsWith(prefix));
   if (path === "/draw") {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
@@ -172,6 +173,8 @@ export default function Router() {
     page = <ParentsPage onNavigate={navigate} />;
   } else if (path === "/coloring-book") {
     page = <ColoringBookPage onNavigate={navigate} />;
+  } else if (path === "/credits") {
+    page = <CreditsPage onNavigate={navigate} />;
   } else if (path === "/jam-pass" || path.startsWith("/family")) {
     page = <FamilyPage onNavigate={navigate} />;
   } else if (path.startsWith("/faq")) {

@@ -15,3 +15,8 @@ test('existing return destinations remain valid', () => {
 test('return allowlist rejects external URLs, traversal and injected queries', () => {
   for (const path of ['//evil.test', 'https://evil.test', '/sketchbook/../rooms', '/sketchbook/invite/', '/sketchbook/invite/abc?redirect=//evil.test', '/sketchbook/invite/abc#evil', '/sketchbook/invite/' + 'a'.repeat(97)]) assert.equal(accepts(path), false, path);
 });
+test('credits return keeps a known pack and rejects any other query', () => {
+  assert.equal(accepts('/credits'), true);
+  assert.equal(accepts('/credits?pack=pages_25'), true);
+  for (const path of ['/credits?pack=pages_99', '/credits?pack=pages_10&pack=pages_25', '/credits?return=//evil.test', '/credits?pack=PAGES_10']) assert.equal(accepts(path), false, path);
+});

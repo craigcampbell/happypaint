@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-26) 📍
-Production runs `main` at `550facf`. Design specs for shipped and upcoming work
+Production runs `main` at `eaf2916`. Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -33,7 +33,10 @@ room, 8:5 replays and thumbnails, the `/live` crop following new art, symmetric
 shapes, account-deletion wipe of every browser store). Paint mixing part A is live
 (2026-11-26 12:13 UTC): the engine understands the new vivid model, no brush
 uses it yet. Part B, switching the presets, may ship from 2026-11-28 12:13 UTC
-once its last speed finding is settled.
+once its last speed finding is settled. Coloring-page credits are deployed
+switched off (`COLORING_CREDITS_ENABLED`, `COLORING_CREDITS_PURCHASES_ENABLED`);
+their safety checks already protect Jam Pass AI pages (description check,
+franchise refusals, line-art check, a second image reviewer).
 
 **Built but switched off (env flags):** the AI paint buddy (`AI_BUDDY_ENABLED`,
 needs the owner's real-key trial first), social handles
@@ -44,8 +47,7 @@ testing; the stronger filter is merged for the chat check to build on).
 **Being built (one branch each, deployed as each passes its checks):**
 `wip/site` (a "What's new" page, a free-plan limit of 10 saved boards, Your
 rooms and Jump back in), `wip/events` (an events calendar; people's own event
-planning ships off), `wip/credits` (coloring-page credits; buying ships off
-until the owner approves the AGENTS.md wording), `wip/pen` (an editable pen path with Done/Cancel and corner
+planning ships off), `wip/pen` (an editable pen path with Done/Cancel and corner
 handles), `wip/chat` (every chat message in every room checked by the word gate
 and an AI model, no switch, a hard $20/month budget, strict filters as the
 fallback; plus an inbox). After those: an evaluation of turning on Google ads.

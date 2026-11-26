@@ -12261,8 +12261,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const inPrivateDrawingRoom = Boolean(session) && mp.connected && mp.canPaint
     && roomAudience === "friends" && joinStep >= 3 && !initialLocal;
   const postcardAvailable = inPrivateDrawingRoom && mp.familyRoom;
-  const canGenerateColoring = inPrivateDrawingRoom && mp.aiColoringPaid && isRoomOwner && !roomAnimation
+  const aiPageModes = inPrivateDrawingRoom && isRoomOwner && !roomAnimation
     && !inkOnly && !roomPhone && !roomGame && !storybook?.enabled && !mpSketchbookPage;
+  // Jam Pass pages, page credits, or credit pages the owner already holds: any opens the book,
+  // a requested outline and Keep this version. The generator tab follows the server's answer.
+  const canUseAiPages = aiPageModes && (mp.aiColoringPaid || mp.coloringCredits || mp.aiPages);
   const paintBuddy = usePaintBuddy({
     roomId,
     token: session?.access_token || "",
@@ -12289,13 +12292,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     const id = requestedOutline.current;
     requestedOutline.current = null;
     if (id || initialMakePage) window.history.replaceState({}, "", window.location.href);
-    if (id && canGenerateColoring && !historyCount) {
+    if (id && canUseAiPages && !historyCount) {
       setAwaitingBookSheet(id);
       mpRef.current?.sendSheet(id);
     } else {
       setShowSheetModal(true);
     }
-  }, [joinStep, canGenerateColoring, historyCount, initialMakePage]);
+  }, [joinStep, canUseAiPages, historyCount, initialMakePage]);
   useEffect(() => {
     if (!awaitingBookSheet) return;
     if (sheetId === awaitingBookSheet) { setAwaitingBookSheet(""); return; }
@@ -13961,7 +13964,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               🎨 {sheetId ? "Change coloring sheet" : "Browse 6,000+ coloring sheets"}
             </button>
           ) : null}
-          {canGenerateColoring && sheetId?.startsWith("ai_") && <KeepColoringVersion key={sheetId + session.access_token}
+          {canUseAiPages && sheetId?.startsWith("ai_") && <KeepColoringVersion key={sheetId + session.access_token}
             sheetId={sheetId} room={roomId} token={session.access_token} capture={captureColoringVersion} />}
           {/* Trace-a-photo: private rooms (friends) or the host of an owned
               public room. The hostless public drawing rooms never see it, a
@@ -14795,7 +14798,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
       {showSheetModal ? (
         <ColoringSheetModal onClose={() => { setShowSheetModal(false); setStartWithGenerator(false); }} onApply={applyColoringSheet} initialMakePage={startWithGenerator}
-          roomCode={roomId} ownerToken={canGenerateColoring ? session.access_token : null} removedAiSheets={removedAiSheets} />
+          roomCode={roomId} ownerToken={canUseAiPages ? session.access_token : null} removedAiSheets={removedAiSheets} />
       ) : null}
 
       {showPostcard && postcardAvailable && <ArtPostcard getArt={getInviteArt} onClose={() => setShowPostcard(false)} />}

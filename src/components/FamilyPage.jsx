@@ -184,6 +184,13 @@ export default function FamilyPage({ onNavigate }) {
                         : "Buddy the bot unlocks when Stripe confirms payment for your current billing period."}</p>
                 )}
                 {isCloudConfigured && billing.aiColoringPaid === true && <button type="button" className="family-manage" onClick={() => onNavigate("/coloring-book")}>My Coloring Book</button>}
+                {isCloudConfigured && billing.active && config?.coloringCredits?.purchases === true && (
+                  <a className="family-manage" href="/credits" onClick={(event) => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                    event.preventDefault();
+                    onNavigate("/credits");
+                  }}>Need more pages? Add page credits</a>
+                )}
                 <button type="button" className="family-manage" disabled={busy} onClick={() => callBilling("/api/billing/portal")}>Manage billing</button>
               </>
             ) : (
