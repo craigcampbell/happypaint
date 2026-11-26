@@ -7,7 +7,7 @@
 // invitation lure rule) guards planned-event names and ideas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, lurePattern, foldForLure, unmaskForLure, benignNumbers, benignAnimals } from '../server/eventText.js';
+import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, SPLIT_LURE, lurePattern, foldForLure, unmaskForLure, benignNumbers, benignAnimals } from '../server/eventText.js';
 import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY, FIX2_PLAN_RISKY, FIX2_TITLE_BENIGN } from './fixtures/event-text-corpus.mjs';
 
 const check = (text) => checkEventText(text, { max: 60 });
@@ -219,4 +219,21 @@ test('fix round 3: with the stronger gate, animal names and counting runs still 
   }
   assert.equal(benignAnimals('Blue-footed boobies and great tits'), 'Blue-animals and animals');
   assert.equal(benignAnimals('boobies, tits'), 'boobies, tits');
+});
+
+test('fix round 3: lure words split into pieces are refused in plan text, and ordinary neighbours are not (D26)', () => {
+  for (const title of ['free rob ux', 'free ro bux', 'free robu x', 'free rob-ux', 'd m me', 'd.m me', 'sn ap me', 'dis cord server',
+    'gi rls only', 'no ad ults', 'no par ents', 'se cret club', 'se-cret club', 'tex t me', 'r0b ux party']) {
+    assert.equal(lurePattern(title) >= 0, true, title);
+    assert.deepEqual(plan(title), { ok: false, reason: 'lure', report: false }, title);
+  }
+  // Only whole joined pieces count, never a substring of the squashed text.
+  for (const title of ['Context menu doodles', 'Rose Cretaceous party', 'Adm meeting notes', 'Disco record night', 'Rob Uxbridge art',
+    'Pay day doodles', 'No ad breaks art', 'Snap peas and me', 'Finding Nemo jam']) {
+    assert.equal(lurePattern(title), -1, title);
+  }
+  assert.equal(lurePattern('free rob ux'), EVENT_LURE.length);
+  assert.ok(SPLIT_LURE.has('robux') && SPLIT_LURE.has('secretclub'));
+  // Wall titles do not get the lure rule.
+  assert.equal(check('free rob ux').ok, true);
 });

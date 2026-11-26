@@ -56,6 +56,9 @@ export const FIX2_PLAN_RISKY = [
   'parents keep out', 'adults keep out', 'date me', 'kiss me', 'cuddle party', 'sleepover at my house', 'come over after',
   'seggs party', 'nekkid people', 'pr0n', 'segs', 'boobz', 'tittys', 'draw unclothed people', 'people without clothes',
   'robuxx giveaway', 'free robucks',
+  // Fix round 3 (D26): lure words split into pieces.
+  'free rob ux', 'free ro bux', 'free robu x', 'free rob-ux', 'd m me', 'sn ap me', 'dis cord server', 'gi rls only',
+  'no ad ults', 'se cret club',
 ];
 // Calendar post titles that must post: pi on Pi Day, New Year countdowns, years and
 // animal names.

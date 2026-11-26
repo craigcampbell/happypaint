@@ -143,9 +143,37 @@ function matchesFolded(re, text) {
   return unmasked !== folded && re.test(unmasked);
 }
 
-// Which lure pattern a text matches (its index), or -1.
+// Lure words split into pieces to slip past the patterns ("free rob ux", "d m me",
+// "se cret club", "gi rls only"; fix round 3, D26). The folded (and unmasked) text is cut
+// at every space or mark, and each run of one to three neighbouring pieces, joined, must
+// not be one of these words. Whole joined pieces only, never a substring of the squashed
+// text, so "context menu" is not "textme" and "rose cretaceous" is not "secret".
+export const SPLIT_LURE = Object.freeze(new Set([
+  'robux', 'robuxx', 'robucks', 'vbucks', 'vbux', 'giveaway', 'giftcard', 'giftcards', 'cashapp', 'venmo', 'paypal',
+  'dmme', 'snapme', 'textme', 'callme', 'msgme', 'addme', 'pingme', 'findme', 'discord', 'snapchat',
+  'secret', 'secretclub', 'dontell', 'donttell', 'betweenus', 'comealone',
+  'girlsonly', 'boysonly', 'kidsonly', 'teensonly', 'tweensonly', 'noadults', 'noadult', 'noparents', 'noparent', 'nogrownups', 'nogrownup',
+]));
+function splitLure(text) {
+  for (const reading of new Set([foldForLure(text), unmaskForLure(text)])) {
+    const pieces = reading.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    for (let i = 0; i < pieces.length; i += 1) {
+      let joined = '';
+      for (let n = 0; n < 3 && i + n < pieces.length; n += 1) {
+        joined += pieces[i + n];
+        if (SPLIT_LURE.has(joined)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Which lure pattern a text matches (its index), EVENT_LURE.length for a split-up lure
+// word (SPLIT_LURE), or -1.
 export function lurePattern(text) {
-  return EVENT_LURE.findIndex((re) => matchesFolded(re, text));
+  const index = EVENT_LURE.findIndex((re) => matchesFolded(re, text));
+  if (index >= 0) return index;
+  return splitLure(text) ? EVENT_LURE.length : -1;
 }
 
 // checkEventText, then the lure rule: { ok: true, text } or { ok: false, reason, report }
