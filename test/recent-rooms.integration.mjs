@@ -566,6 +566,39 @@ test("12. Dormant rooms an account owns that are not boards (an unlisted studio,
   }
 });
 
+test("13. Rate limits on the account routes are per account (list, board count and pictures each their own), under a per-address ceiling", async () => {
+  const accounts = await startMockPocketbase();
+  const server = await startServer({ PB_URL: accounts.url });
+  try {
+    // One account's 60 list requests a minute; the 61st is refused...
+    for (let i = 0; i < 60; i += 1) assert.equal((await api(server, "/api/me/rooms", { token: "tok_kid01" })).status, 200, `list #${i + 1}`);
+    assert.deepEqual(await api(server, "/api/me/rooms", { token: "tok_kid01" }).then((a) => [a.status, a.body]), [429, { error: "rate_limited" }]);
+    // ...but its board count, its pictures, and every other account behind the
+    // same address still answer.
+    assert.equal((await api(server, "/api/me/boards", { token: "tok_kid01" })).status, 200, "the board pre-check has its own budget");
+    for (let i = 0; i < 70; i += 1) {
+      assert.equal((await api(server, "/api/me/rooms/NOSUCH1/thumb", { token: "tok_kid01" })).status, 404, `picture #${i + 1}`);
+    }
+    for (let kid = 2; kid <= 14; kid += 1) {
+      const token = `tok_kid${String(kid).padStart(2, "0")}`;
+      for (let i = 0; i < 5; i += 1) {
+        const path = i === 0 ? "/api/me/rooms" : `/api/me/rooms/NOSUCH${i}/thumb`;
+        const answer = await api(server, path, { token });
+        assert.notEqual(answer.status, 429, `${token} ${path}: a class behind one address is not refused`);
+      }
+    }
+    // Tokens that do not verify: 60 a minute per address, then the address waits
+    // (the account service is not asked again).
+    for (let i = 0; i < 60; i += 1) assert.equal((await api(server, "/api/me/rooms", { token: `bad-${i}` })).status, 401);
+    assert.equal((await api(server, "/api/me/rooms", { token: "bad-last" })).status, 429);
+    assert.equal((await api(server, "/api/me/rooms", { token: "tok_kid20" })).status, 429, "the whole address, while it waits");
+    assert.equal((await api(server, "/api/me/rooms")).status, 401, "no token is still a plain sign-in answer");
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
+
 test("14. A dormant room's key pairs are read when a device asks (not kept from boot), and a changed file is read again", async () => {
   let server = await startServer({});
   try {

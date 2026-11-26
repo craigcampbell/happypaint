@@ -55,7 +55,11 @@ export default function useMyRooms({ token = null, roles = null, limit = THUMBS_
     };
     if (token) {
       fetch("/api/me/rooms", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" })
-        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
+        .then((res) => {
+          if (res.ok) return res.json();
+          res.text().catch(() => ""); // read the refusal so the connection is freed
+          return Promise.reject(new Error(String(res.status)));
+        })
         .then((data) => done({
           source: "account",
           rooms: Array.isArray(data.rooms) ? data.rooms : [],
@@ -115,6 +119,7 @@ export default function useMyRooms({ token = null, roles = null, limit = THUMBS_
               headers: { Authorization: `Bearer ${token}` },
             });
             if (res.ok) blob = await res.blob();
+            else await res.text().catch(() => "");
           }
           if (!blob || !alive) continue;
           const url = URL.createObjectURL(blob);

@@ -10630,13 +10630,34 @@ function bearerToken(req) {
 // it or has already been inside it. Expired rooms simply drop out (a stale
 // "Continue" would otherwise mint a fresh empty room under the same code).
 const MY_ROOMS_MAX = 30;
-async function myRoomsIdentity(req, res) {
+// Rate limits for these routes are per verified account, each kind of request
+// with its own budget, under a much higher ceiling per address: a class behind
+// one address, each child opening the homepage (one list plus up to four
+// pictures), My studio or a board pre-check, must not run out a budget they
+// all share. Tokens that fail to verify are limited per address before the
+// account service is asked again.
+const MY_ROOMS_BUDGETS = { list: 60, quota: 60, thumb: 240 }; // per account, per minute
+const MY_ROOMS_IP_CEILING = 900; // per address, per minute, all kinds together
+const MY_ROOMS_BAD_TOKENS = 60; // failed verifications per address, per minute
+async function myRoomsIdentity(req, res, kind = 'list') {
   const token = bearerToken(req);
   if (!token) { res.status(401).json({ error: 'signin_required' }); return null; }
-  if (!rateOk(`merooms:${clientIp(req)}`, 60, 60_000)) { res.status(429).json({ error: 'rate_limited' }); return null; }
+  const ip = clientIp(req);
+  if (rateRetryAfterMs(`merooms-bad:${ip}`, MY_ROOMS_BAD_TOKENS, 60_000) > 0
+    || !rateOk(`merooms-ip:${ip}`, MY_ROOMS_IP_CEILING, 60_000)) {
+    res.status(429).json({ error: 'rate_limited' });
+    return null;
+  }
   const identity = await verifyAccessToken(token);
-  if (!identity || !identity.profileId) { res.status(401).json({ error: 'signin_required' }); return null; }
-  return String(identity.profileId);
+  if (!identity || !identity.profileId) {
+    rateOk(`merooms-bad:${ip}`, MY_ROOMS_BAD_TOKENS, 60_000);
+    res.status(401).json({ error: 'signin_required' });
+    return null;
+  }
+  const pid = String(identity.profileId);
+  const budget = MY_ROOMS_BUDGETS[kind] || MY_ROOMS_BUDGETS.list;
+  if (!rateOk(`merooms:${kind}:${pid}`, budget, 60_000)) { res.status(429).json({ error: 'rate_limited' }); return null; }
+  return pid;
 }
 // A card grid asks for the list and then a dozen thumbnails, each re-checking
 // membership, so remember one account's answer briefly (a stat per dormant
@@ -10788,7 +10809,7 @@ function computeMyRooms(pid) {
 // are kept.
 app.get('/api/me/boards', async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
-  const pid = await myRoomsIdentity(req, res);
+  const pid = await myRoomsIdentity(req, res, 'quota');
   if (!pid) return;
   const started = BOARDS_TEST_MODE ? performance.now() : 0;
   const quota = boards.quota(pid);
@@ -10848,7 +10869,7 @@ app.delete('/api/me/rooms/:code', async (req, res) => {
 // (the same gate as the list itself; admin thumbnails stay admin-only).
 app.get('/api/me/rooms/:code/thumb', async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
-  const pid = await myRoomsIdentity(req, res);
+  const pid = await myRoomsIdentity(req, res, 'thumb');
   if (!pid) return;
   const code = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
   if (!myRoomsFor(pid).some((r) => r.code === code)) return res.status(404).json({ error: 'not_found' });
