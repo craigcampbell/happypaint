@@ -214,7 +214,11 @@ try {
     check(`${tag} 1: three buttons`, await now.getByRole('link', { name: 'Draw my own →' }).getAttribute('href') === '/draw?event=valentines-day'
       && await now.getByRole('link', { name: 'Join the room' }).getAttribute('href') === '/join/EVENTS'
       && await now.getByRole('link', { name: 'See the drawings' }).getAttribute('href') === '/events/valentines-day');
-    check(`${tag} 1: the list view is the default`, await page.getByRole('link', { name: 'List', exact: true }).getAttribute('aria-current') === 'page');
+    // Spec step 13: the Curator header's default words (12.2).
+    check(`${tag} 1: the header says "Drawing days." with "Open a blank canvas"`, await page.getByRole('heading', { level: 1, name: 'Drawing days.' }).isVisible()
+      && await page.locator('.curator-cta').getAttribute('href') === '/draw'
+      && (await page.locator('.curator-cta').innerText()).includes('Open a blank canvas'));
+    check(`${tag} 1: the list view is the default`,await page.getByRole('link', { name: 'List', exact: true }).getAttribute('aria-current') === 'page');
     const row = await page.locator('.events-row').first().boundingBox();
     check(`${tag} 1: a list row is at least 44 px tall`, row && row.height >= 44, JSON.stringify(row));
     check(`${tag} 1: the list starts in February 2027`, (await page.locator('.events-month-heading').first().innerText()).toUpperCase().includes('FEBRUARY 2027'));
