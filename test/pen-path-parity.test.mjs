@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as frozen from "./fixtures/penPath-2026-11.js";
 import * as live from "../src/utils/penPath.js";
+import { normalizeNode } from "../src/utils/penEdit.js";
 
 // Deterministic PRNG so failures reproduce.
 function rng(seed) {
@@ -55,17 +56,13 @@ test("legacy nodes sample to identical bytes (600 random paths x 4 option sets)"
   assert.equal(compared, 2400);
 });
 
-// What the editor stores: an explicit incoming handle that mirrors the
-// outgoing one. It must sample exactly like the implicit mirror.
-function explicitMirror(node) {
-  return { x: node.x, y: node.y, ix: -node.ox, iy: -node.oy, ox: node.ox, oy: node.oy, kind: node.ox || node.oy ? "smooth" : "corner" };
-}
-
-test("explicit mirrored incoming handles sample identically too", () => {
+// What the editor stores (normalizeNode): an explicit incoming handle that
+// mirrors the outgoing one. It must sample exactly like the implicit mirror.
+test("the same nodes after normalizeNode (explicit mirrored handles) sample identically", () => {
   const r = rng(7);
   for (let k = 0; k < 500; k += 1) {
     const nodes = legacyPath(r);
-    const explicit = nodes.map(explicitMirror);
+    const explicit = nodes.map((n) => normalizeNode(n));
     const opts = OPTION_SETS[k % OPTION_SETS.length];
     assert.equal(
       JSON.stringify(live.samplePenPath(explicit, opts)),
