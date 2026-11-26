@@ -346,11 +346,13 @@ async function main() {
       const wire = await artist.waitFor((message) => message.type === 'op' && message.op.kind === 'fill', { timeoutMs: 4000, label: 'the fill op' }).catch(() => null);
       const opacity = await painter.page.evaluate(() => window.__T.settings()?.opacity);
       const expected = { kind: 'fill', v: 1, x: 1600, y: 1100, color: '#e76f51', opacity: Math.round(opacity * 1000) / 1000, tolerance: 0.16 };
-      const sent = wire ? (({ userId, opId, layerId, box, n, ...rest }) => ({ rest, layerId, userId, opId, box, n }))(wire.op) : null;
-      // The box is what the painter's fill covered: inside the square's ink ring, around the tap.
+      const sent = wire ? (({ userId, opId, layerId, box, n, e, ...rest }) => ({ rest, layerId, userId, opId, box, n, e }))(wire.op) : null;
+      // The box is what the painter's fill covered: inside the square's ink ring, around the tap;
+      // e (fix round 3) how many of its pixels lie on the box's edges (the replay guard).
       const boxOk = sent && Array.isArray(sent.box) && sent.box[0] > 1200 && sent.box[1] > 700 && sent.box[0] + sent.box[2] < 2000 && sent.box[1] + sent.box[3] < 1500
-        && sent.box[0] <= 1600 && sent.box[1] <= 1100 && Number.isInteger(sent.n) && sent.n > 400_000 && sent.n <= sent.box[2] * sent.box[3];
-      check('the room gets one canonical fill op from the painter, with its box and pixel count', sent && JSON.stringify(sent.rest) === JSON.stringify(expected) && boxOk && /^L\d+$/.test(sent.layerId) && sent.opId > 0,
+        && sent.box[0] <= 1600 && sent.box[1] <= 1100 && Number.isInteger(sent.n) && sent.n > 400_000 && sent.n <= sent.box[2] * sent.box[3]
+        && Number.isInteger(sent.e) && sent.e > 0 && sent.e <= 2 * (sent.box[2] + sent.box[3]);
+      check('the room gets one canonical fill op from the painter, with its box, pixel count and edge count', sent && JSON.stringify(sent.rest) === JSON.stringify(expected) && boxOk && /^L\d+$/.test(sent.layerId) && sent.opId > 0,
         sent ? JSON.stringify(wire.op) : 'none');
       check('the fill pixel count is what the painter\'s layer gained', sent && filled && sent.n === filled.ink - before.ink, sent && filled ? `${sent.n} vs ${filled.ink - before.ink}` : '');
       const same = await settle(async () => ((await layerHash(friend)).hash === filled?.hash));
