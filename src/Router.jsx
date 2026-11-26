@@ -44,6 +44,7 @@ const DiscoveryPage = lazy(() => import("./components/DiscoveryPage"));
 const CommunityEventPage = lazy(() => import("./components/CommunityEventPage"));
 const EventsPage = lazy(() => import("./components/EventsPage"));
 const CalendarEventPage = lazy(() => import("./components/CalendarEventPage"));
+const PlannedEventPage = lazy(() => import("./components/PlannedEventPage"));
 const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
 
 class RouteErrorBoundary extends Component {
@@ -93,7 +94,7 @@ export default function Router() {
     // Dynamic artwork pages keep their server-provided share metadata on a
     // direct load. On SPA navigation they still get their own canonical URL.
     if (!meta) {
-      const privatePath = /^\/(?:admin|watch|join|sketchbook|me)(?:\/|$)/.test(path);
+      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan)(?:\/|$)/.test(path);
       const canonical = document.querySelector('[data-seo="canonical"]');
       canonical?.setAttribute("href", `https://drawesome.art${privatePath ? "/" : path}`);
       return;
@@ -203,6 +204,10 @@ export default function Router() {
     page = getCommunityEvent(eventId)
       ? <CommunityEventPage onNavigate={navigate} eventId={eventId} />
       : <CalendarEventPage onNavigate={navigate} eventId={eventId} />;
+  } else if (path.startsWith("/plan/")) {
+    // A member's planned event: reachable only by its link (never listed or indexed).
+    const id = (path.split("/")[2] || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 22);
+    page = <PlannedEventPage key={`plan-${id}`} planId={id} onNavigate={navigate} />;
   } else if (path.startsWith("/wall")) {
     page = <WallPage onNavigate={navigate} initialPostId={(path.split("/")[2] || "").slice(0, 64)} />;
   } else if (path.startsWith("/sketchbook/invite/")) {

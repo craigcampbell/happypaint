@@ -1,22 +1,30 @@
-/* global document, localStorage */
+/* global document, localStorage, navigator */
 // The events calendar in a real browser (spec 10.3), against the built app and an
 // isolated server.js: an OS-assigned port, a scratch data folder, no accounts, no paid
 // services, and the calendar clock moved through EVENTS_CLOCK_FILE (NODE_ENV=test).
-//   npm run build && node scripts/events-ui-verify.mjs
+//   npm run build && TMPDIR=/tmp/<short> node scripts/events-ui-verify.mjs [--planning-only]
 //
-// Items covered (the spec's numbering): 1 to 9; also the Event Jam card on /rooms (spec
-// step 4's check) and publishing a draft from /admin/events (spec step 8's check). Not yet (planning arrives with spec steps 10 and 11): items 10 to 16.
+// Items covered (the spec's numbering): 1 to 16; also the Event Jam card on /rooms (spec
+// step 4's check) and publishing a draft from /admin/events (spec step 8's check).
+// Items 10 to 15 (planning) run against a second build with VITE_PB_URL pointing at a
+// mock account service started here (fake JWT-shaped tokens, never a real account) and a
+// second server with EVENT_PLANNING_ENABLED=true. Keep TMPDIR short (Chrome aborts with
+// "Socket path too long" under a long one). Item 13's real-phone half is by hand.
 // Phone widths (375, 390) run items 1 to 5, 7 and 8; item 6 uses the desktop studio
 // menu, where the Wall button lives. The calendar pages use the viewer's own date, so
 // their browser contexts get a fixed clock that matches the server's EVENTS_CLOCK_FILE.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import react from '@vitejs/plugin-react';
 import { chromium } from 'playwright';
+import { build } from 'vite';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VALENTINES = "Valentine's Day";
@@ -61,6 +69,7 @@ child.stdout.on('data', (d) => { logs += d; });
 child.stderr.on('data', (d) => { logs += d; });
 
 let browser;
+let planning = null; // items 10 to 15: { tmp, pb, child }
 async function studioContext(viewport) {
   const context = await browser.newContext({ viewport, serviceWorkers: 'block', timezoneId: 'UTC', isMobile: viewport.width < 500, hasTouch: viewport.width < 500 });
   await context.addInitScript(() => { localStorage.setItem('happypaint:welcomed:v1', '1'); });
@@ -100,6 +109,8 @@ try {
     await delay(100);
   }
   browser = await chromium.launch({ headless: true });
+  // --planning-only runs items 10 to 15 alone (a quicker loop while working on planning).
+  if (!process.argv.includes('--planning-only')) {
 
   for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }]) {
     const tag = `${viewport.width}px`;
@@ -355,10 +366,299 @@ try {
     check('9: no page errors at 375 px', phone.errors.length === 0, phone.errors.join(' | '));
     await phone.context.close();
   }
+  // Item 16: on a site without accounts there is no "Plan your own", and a plan link says
+  // planning is not switched on.
+  {
+    const { context, page, errors } = await calendarContext({ width: 375, height: 812 }, '2027-02-14T18:00:00Z');
+    await page.goto(`${BASE}/events`);
+    await page.locator('.events-row').first().waitFor();
+    check('16: no "Plan your own" block without accounts', await page.getByRole('heading', { name: 'Plan your own' }).count() === 0);
+    await page.goto(`${BASE}/plan/AAAAAAAAAAAAAAAAAAAAAA`);
+    await page.getByText('Event planning isn’t switched on for this site.').waitFor();
+    check('16: a plan link says planning is not switched on', await page.getByText('Planned by a Drawesome member, not by Drawesome.').isVisible());
+    check('16: no horizontal scroll, no page errors', await noSideScroll(page) && errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  }
+
+  await planningChecks();
   console.log(`\n${passed} checks passed`);
 } finally {
   await browser?.close();
   child.kill('SIGTERM');
   await new Promise((done) => { child.once('exit', done); setTimeout(done, 9000); });
   rmSync(dataDir, { recursive: true, force: true });
+  await stopPlanning();
+}
+
+// ---- Items 10 to 15: planning, with accounts --------------------------------------------------
+
+// --shots=<dir> saves phone screenshots of the planning pages there (for a look by eye).
+async function shot(page, name) {
+  const dir = (process.argv.find((a) => a.startsWith('--shots=')) || '').slice('--shots='.length);
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  await page.screenshot({ path: join(dir, `${name}.png`), fullPage: true });
+}
+
+async function stopPlanning() {
+  if (!planning) return;
+  if (planning.child) {
+    planning.child.kill('SIGTERM');
+    await new Promise((done) => { planning.child.once('exit', done); setTimeout(done, 9000); });
+  }
+  planning.pb?.close();
+  rmSync(planning.tmp, { recursive: true, force: true });
+}
+
+// Fake JWT-shaped tokens: the browser's account library reads `exp` (against the pages'
+// fixed 2027 clock, hence the far expiry); the mock account service maps the token back
+// to the id. Never a real account.
+function b64(value) { return Buffer.from(JSON.stringify(value)).toString('base64url'); }
+function jwt(id) { return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ id, type: 'auth', collectionId: '_pb_users_auth_', exp: Math.floor(Date.parse('2031-01-01T00:00:00Z') / 1000) })}.sig`; }
+function idOf(token) {
+  try { return JSON.parse(Buffer.from(String(token).replace(/^Bearer\s+/i, '').split('.')[1], 'base64url').toString()).id; } catch { return null; }
+}
+
+async function planningChecks() {
+  const tmp = mkdtempSync(join(tmpdir(), 'events-plan-'));
+  planning = { tmp };
+  // The mock account service.
+  const pb = http.createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+    if (req.method === 'OPTIONS') return res.writeHead(204).end();
+    if (req.method === 'POST' && req.url === '/api/collections/users/auth-refresh') {
+      const id = idOf(req.headers.authorization);
+      if (!id) return res.writeHead(401, { 'Content-Type': 'application/json' }).end('{}');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ token: req.headers.authorization, record: { id, name: `Tester ${id}`, email: `${id}@example.test`, verified: true } }));
+    }
+    if (req.url === '/api/collections/users/auth-methods') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ oauth2: { providers: [] } }));
+    return res.writeHead(404, { 'Content-Type': 'application/json' }).end('{}');
+  });
+  planning.pb = pb;
+  pb.listen(0, '127.0.0.1');
+  await once(pb, 'listening');
+  const PB = `http://127.0.0.1:${pb.address().port}`;
+
+  // A build that knows the account service (VITE_PB_URL), in its own runtime folder.
+  const runtime = join(tmp, 'rt');
+  const envDir = join(tmp, 'rt-env');
+  mkdirSync(runtime, { recursive: true });
+  mkdirSync(envDir, { recursive: true });
+  writeFileSync(join(envDir, '.env'), `VITE_PB_URL=${PB}\n`);
+  for (const file of ['server.js', 'package.json']) copyFileSync(join(ROOT, file), join(runtime, file));
+  for (const dir of ['server', 'src']) symlinkSync(join(ROOT, dir), join(runtime, dir));
+  symlinkSync(realpathSync(join(ROOT, 'node_modules')), join(runtime, 'node_modules'));
+  for (const key of Object.keys(process.env)) if (key.startsWith('VITE_')) delete process.env[key];
+  const { checkpointRendererVersion } = await import(pathToFileURL(join(ROOT, 'server/checkpointVersion.js')).href);
+  await build({
+    configFile: false, root: ROOT, envDir, cacheDir: join(tmp, 'vite-cache'), publicDir: join(ROOT, 'public'), logLevel: 'error', plugins: [react()],
+    define: { __CHECKPOINT_RENDERER_VERSION__: JSON.stringify(checkpointRendererVersion()) },
+    worker: { format: 'es' }, resolve: { dedupe: ['tslib'] }, build: { outDir: join(runtime, 'dist'), emptyOutDir: true },
+  });
+
+  const AT = '2027-03-01T18:00:00Z';
+  const planData = join(tmp, 'data');
+  mkdirSync(planData);
+  const planClock = join(planData, 'events-clock.txt');
+  writeFileSync(planClock, AT);
+  const planPort = await freePort();
+  const PBASE = `http://127.0.0.1:${planPort}`;
+  const planChild = spawn(process.execPath, ['server.js'], {
+    cwd: runtime,
+    env: {
+      ...process.env, PORT: String(planPort), HOST: '127.0.0.1', DATA_DIR: planData, NODE_ENV: 'test', AUTO_CLOSE: 'off',
+      PB_URL: PB, POCKETBASE_URL: '', AI_COLORING_ENABLED: '', OPENROUTER_API_KEY: '', STRIPE_SECRET_KEY: '', STRIPE_CHECKOUT_ENABLED: '',
+      EVENTS_CLOCK_FILE: planClock, EVENT_PLANNING_ENABLED: 'true', FRIEND_MESSAGES_ENABLED: '', ADMIN_KEY,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  planning.child = planChild;
+  let planLogs = '';
+  planChild.stdout.on('data', (d) => { planLogs += d; });
+  planChild.stderr.on('data', (d) => { planLogs += d; });
+  for (let i = 0; i < 150; i += 1) {
+    if (planChild.exitCode !== null) throw new Error(planLogs);
+    try { if ((await fetch(`${PBASE}/healthz`)).ok) break; } catch { /* starting */ }
+    await delay(100);
+  }
+  const api = async (path, { method = 'GET', as = null, body } = {}) => {
+    const res = await fetch(`${PBASE}${path}`, {
+      method, headers: { ...(as ? { Authorization: `Bearer ${jwt(as)}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  const den = await api('/api/rooms', { method: 'POST', as: 'host', body: { audience: 'friends', title: 'Dragon den' } });
+  const open = await api('/api/rooms', { method: 'POST', as: 'host', body: { audience: 'kid_safe', title: 'Open doodles' } });
+  assert.equal(den.status, 200, JSON.stringify(den.body));
+  assert.equal(open.status, 200, JSON.stringify(open.body));
+
+  async function personContext({ viewport, timezoneId, as = null, fixed = AT }) {
+    const context = await browser.newContext({ viewport, serviceWorkers: 'block', timezoneId, isMobile: viewport.width < 500, hasTouch: viewport.width < 500 });
+    if (fixed) await context.clock.setFixedTime(new Date(fixed));
+    await context.addInitScript(() => { localStorage.setItem('happypaint:welcomed:v1', '1'); });
+    if (as) {
+      await context.addInitScript(([tok, who]) => {
+        localStorage.setItem('pocketbase_auth', JSON.stringify({ token: tok, record: { id: who, collectionId: '_pb_users_auth_', collectionName: 'users', name: `Tester ${who}`, email: `${who}@example.test` } }));
+      }, [jwt(as), as]);
+    }
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    return { context, page, errors };
+  }
+
+  // Item 10: the host opens the sheet from /events; the room picker lists only the rooms
+  // the server says they may plan for. Item 11: a time in the daylight-saving gap.
+  let gapPlanId = '';
+  {
+    const { context, page, errors } = await personContext({ viewport: { width: 375, height: 812 }, timezoneId: 'America/Los_Angeles', as: 'host' });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: PBASE });
+    await page.goto(`${PBASE}/events`);
+    await page.getByRole('heading', { name: 'Plan your own' }).waitFor();
+    await page.getByRole('button', { name: 'Plan an event →' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Plan an event' });
+    await sheet.waitFor();
+    await sheet.getByLabel('Room').waitFor();
+    const options = await sheet.getByLabel('Room').locator('option').allInnerTexts();
+    const allowed = (await api('/api/plans/rooms', { as: 'host' })).body.rooms.map((r) => r.title || r.code);
+    check('10: the room picker lists exactly the rooms /api/plans/rooms returns', JSON.stringify(options) === JSON.stringify(allowed) && options.length === 1 && options[0] === 'Dragon den', `${options} vs ${allowed}`);
+    check('10: the time zone defaults to the browser\'s', await sheet.locator('#plan-sheet-zone').inputValue() === 'America/Los_Angeles');
+    check('10: the sheet fits a 375 px phone', await noSideScroll(page));
+    await shot(page, 'plan-sheet-375');
+    await sheet.getByLabel('Name').fill('Dragon drawing party');
+    await sheet.getByLabel('My own idea').fill('Dragons who bake cookies');
+    await sheet.getByLabel('Day').fill('2027-03-14');
+    await sheet.getByLabel('Time', { exact: true }).fill('02:30');
+    await sheet.getByRole('button', { name: 'Make the link' }).click();
+    const gap = sheet.getByRole('alert').filter({ hasText: 'the clocks change' });
+    await gap.waitFor();
+    const gapText = await gap.innerText();
+    check('11: a time in the daylight-saving gap is explained first', gapText === "There's no 2:30 AM on Sunday, March 14 in Los Angeles (the clocks change). It will start at 3:30 AM instead.", gapText);
+    check('11: nothing was created on the first tap', (await api('/api/me/plans', { as: 'host' })).body.created.length === 0);
+    await sheet.getByRole('button', { name: 'Make the link' }).click();
+    const ready = page.getByRole('dialog', { name: 'Your event is ready' });
+    await ready.waitFor();
+    await shot(page, 'plan-ready-375');
+    const link = await ready.getByLabel('Event link').inputValue();
+    gapPlanId = link.split('/plan/')[1] || '';
+    check('11: the second tap creates the plan and shows its link', /^[A-Za-z0-9_-]{22}$/.test(gapPlanId) && link === `${PBASE}/plan/${gapPlanId}`, link);
+    const made = (await api(`/api/plans/${gapPlanId}`, { as: 'host' })).body.plan;
+    check('11: it starts at 3:30 AM in Los Angeles (10:30 UTC)', made.startsAt === Date.parse('2027-03-14T10:30:00Z') && made.tz === 'America/Los_Angeles');
+    await ready.getByRole('button', { name: 'Copy link' }).click();
+    await ready.getByText('Link copied.').waitFor();
+    check('11: the link copies', await page.evaluate(() => navigator.clipboard.readText()) === link);
+    check('11: the plan links are plain links', await ready.getByRole('link', { name: 'Open the event page' }).getAttribute('href') === `/plan/${gapPlanId}`);
+    await ready.getByRole('button', { name: 'Close' }).click();
+    await page.locator('.events-plan .events-plan-row', { hasText: 'Dragon drawing party' }).waitFor();
+    await page.locator('.events-plan').scrollIntoViewIfNeeded();
+    await shot(page, 'events-plan-375');
+    check('10: the new plan is under My events, in the viewer\'s time', (await page.locator('.events-plan .events-plan-row').first().textContent()).includes('Your event · 3:30 AM'));
+    check('10/11: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+
+  // Items 12 and 13: a guest in New York sees the time in their own zone and nothing about
+  // where the host is; the owner, travelling, sees the zone they picked.
+  const made = await api('/api/plans', {
+    method: 'POST', as: 'host',
+    body: { room: den.body.code, title: 'Cookie dragons', theme: 'Dragons who bake cookies', startsAt: Date.parse('2027-03-07T00:00:00Z'), durationMin: 60, tz: 'America/Los_Angeles' },
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const planId = made.body.plan.id;
+  {
+    const { context, page, errors } = await personContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/New_York' });
+    const requests = [];
+    page.on('request', (r) => requests.push(r.url()));
+    await page.goto(`${PBASE}/plan/${planId}`);
+    await page.getByRole('heading', { name: 'Cookie dragons' }).waitFor();
+    const text = await page.locator('main').innerText();
+    check('12: the guest sees the time in their own zone', text.includes('Saturday, March 6 · 7:00 to 8:00 PM your time (EST)'), text);
+    check('12: the "planned by a member" line is there', text.includes('Planned by a Drawesome member, not by Drawesome. Only join if you know who sent you this link.'));
+    const html = await page.content();
+    check('12: nothing on the page says where the host is', !/Los[ _]Angeles/.test(html));
+    check('12: the plan page loads no analytics', !requests.some((u) => u.includes('googletagmanager')));
+    check('12: a private room, sign in to draw', text.includes('A private room. You’ll need to sign in to draw.'));
+    check('12: signed out, it offers "Sign in to save it"', await page.getByRole('link', { name: 'Sign in to save it' }).isVisible());
+    check('12: no horizontal scroll at 390 px', await noSideScroll(page));
+    await shot(page, 'plan-page-guest-390');
+    const downloading = page.waitForEvent('download');
+    await page.getByRole('link', { name: 'Add to my calendar' }).click();
+    const file = await downloading;
+    const ics = readFileSync(await file.path(), 'utf8');
+    check('13: "Add to my calendar" downloads the event at the right UTC time', /\r\nDTSTART:20270307T000000Z\r\n/.test(ics) && /\r\nDTEND:20270307T010000Z\r\n/.test(ics) && ics.includes('TRIGGER:-PT15M'));
+    // The plan made on the phone in item 11 opens the same way in New York.
+    await page.goto(`${PBASE}/plan/${gapPlanId}`);
+    await page.getByRole('heading', { name: 'Dragon drawing party' }).waitFor();
+    const gapText = await page.locator('main').innerText();
+    check('12: the phone-made plan shows New York time and no host city', gapText.includes('Sunday, March 14 · 6:30 to 7:30 AM your time (EDT)')
+      && !/Los[ _]Angeles/.test(await page.content()), gapText);
+    check('12/13: no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  {
+    const { context, page, errors } = await personContext({ viewport: { width: 375, height: 812 }, timezoneId: 'Europe/London', as: 'host' });
+    await page.goto(`${PBASE}/plan/${planId}`);
+    await page.getByRole('heading', { name: 'Cookie dragons' }).waitFor();
+    check('12: the planner (in another zone) sees the time zone they picked', await page.getByText('(4:00 PM in Los Angeles, the time zone you picked)').isVisible());
+    check('12: the planner gets Change and Cancel, not Report', await page.getByRole('button', { name: 'Change' }).isVisible()
+      && await page.getByRole('button', { name: 'Cancel this event' }).isVisible() && await page.getByRole('button', { name: 'Report this event' }).count() === 0);
+    await page.getByRole('button', { name: 'Change' }).click();
+    const edit = page.getByRole('dialog', { name: 'Change your event' });
+    await edit.getByLabel('Name').fill('Cookie dragons party');
+    await edit.getByRole('button', { name: 'Save changes' }).click();
+    await page.getByRole('heading', { name: 'Cookie dragons party' }).waitFor();
+    check('12: the planner can change the name (sequence + 1)', (await api(`/api/plans/${planId}`)).body.plan.sequence === 1);
+    check('12: owner page has no errors and no side scroll', errors.length === 0 && await noSideScroll(page), errors.join(' | '));
+    await context.close();
+  }
+
+  // Item 14: in the studio, the host's Invite sheet offers "Plan an event for this room";
+  // another signed-in member's does not.
+  for (const [who, expected] of [['host', true], ['cousin', false]]) {
+    const { context, page, errors } = await personContext({ viewport: { width: 1280, height: 800 }, timezoneId: 'UTC', as: who, fixed: null });
+    await page.goto(`${PBASE}/join/${den.body.code}`);
+    await page.locator('.overlay-canvas').waitFor({ timeout: 20000 });
+    await delay(1200);
+    await page.locator('.fab-invite:visible, .mp-invite:visible').first().click();
+    await page.locator('.share-invite-btn').first().waitFor();
+    const offered = await page.getByRole('button', { name: 'Plan an event for this room' }).count() > 0;
+    check(`14: ${who} ${expected ? 'sees' : 'does not see'} "Plan an event for this room"`, offered === expected);
+    if (expected) {
+      await page.getByRole('button', { name: 'Plan an event for this room' }).click();
+      const sheet = page.getByRole('dialog', { name: 'Plan an event' });
+      await sheet.waitFor();
+      check('14: from the studio the room is fixed', await sheet.getByText('In Dragon den').isVisible());
+      await sheet.getByRole('button', { name: 'Cancel' }).click();
+    }
+    check(`14: no page errors (${who})`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+
+  // Item 15: two reports from two people hold the plan; the page then says it is being checked.
+  {
+    const guest = await personContext({ viewport: { width: 375, height: 812 }, timezoneId: 'America/New_York' });
+    await guest.page.goto(`${PBASE}/plan/${planId}`);
+    await guest.page.getByRole('button', { name: 'Report this event' }).click();
+    await guest.page.getByLabel('What’s wrong? (optional)').fill('Not sure about this one');
+    await guest.page.getByRole('button', { name: 'Send report' }).click();
+    await guest.page.getByText('Thanks. Drawesome will check it.').waitFor();
+    check('15: a first report is received', (await api(`/api/plans/${planId}`)).body.plan.status === 'scheduled');
+    const cousin = await personContext({ viewport: { width: 390, height: 844 }, timezoneId: 'America/Chicago', as: 'cousin' });
+    await cousin.page.goto(`${PBASE}/plan/${planId}`);
+    await cousin.page.getByRole('button', { name: 'Report this event' }).click();
+    await cousin.page.getByRole('button', { name: 'Send report' }).click();
+    await cousin.page.getByText('Thanks. Drawesome will check it.').waitFor();
+    await guest.page.reload();
+    await guest.page.getByText('Drawesome is checking this event. Try again later.').waitFor();
+    await shot(guest.page, 'plan-held-375');
+    check('15: after the second report the page shows the held message and none of the words', !(await guest.page.content()).includes('Cookie dragons'));
+    check('15: no page errors', guest.errors.length === 0 && cousin.errors.length === 0, [...guest.errors, ...cousin.errors].join(' | '));
+    await guest.context.close();
+    await cousin.context.close();
+  }
 }

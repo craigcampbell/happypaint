@@ -175,6 +175,7 @@ import { VIDEO_TRACE_MAX_BYTES, createVideoTrace, disposeVideoTrace, drawVideoTr
 import ArtPostcard from "./components/ArtPostcard";
 import ShareInviteSheet from "./components/ShareInviteSheet";
 import ShareArtSheet from "./components/ShareArtSheet";
+import PlanEventSheet from "./components/PlanEventSheet";
 import SketchbookRoomBanner from "./components/SketchbookRoomBanner";
 import { openSketchbookPrompt } from "./utils/sketchbookApi";
 import { saveGuestSketchbook } from "./utils/guestSketchbook";
@@ -1251,6 +1252,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // The calendar event holding this room now ({ id, title, emoji, href } from the
   // handshake and seasonal_prompt; calendar rooms only): the publish dialog offers it.
   const [roomCalendarEvent, setRoomCalendarEvent] = useState(null);
+  // Planned events: may this person plan one for this room (handshake canPlan: its
+  // signed-in host, planning switched on), and is the plan sheet open.
+  const [canPlanHere, setCanPlanHere] = useState(false);
+  const [showPlanSheet, setShowPlanSheet] = useState(false);
   // Artist studios (audience 'artist_public'): whether THIS client may draw,
   // server-authoritative via the handshake (connected.canPaint) and
   // role_changed. Default TRUE, the anonymous commons and every non-artist
@@ -8836,6 +8841,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // last theme-vote winner).
           setRoomPrompt(data.prompt || null);
           setRoomCalendarEvent(data.calendarEvent || null);
+          setCanPlanHere(data.canPlan === true);
           // Wet-canvas state + any theme vote already running ride the
           // handshake, so late joiners (and reconnects) sync both.
           roomWetRef.current = !!data.wetCanvas;
@@ -14280,7 +14286,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             ? { year: sketchbookPageMeta.year, day: sketchbookPageMeta.day, prompt: sketchbookPageMeta.prompt }
             : null}
           onSharePicture={isCloudConfigured ? () => { setShowShareInvite(false); openShareArt(); } : null}
+          onPlanEvent={canPlanHere ? () => { setShowShareInvite(false); setShowPlanSheet(true); } : null}
         />
+      ) : null}
+      {showPlanSheet && canPlanHere && !initialLocal ? (
+        <PlanEventSheet room={{ code: roomId, title: roomTitle }} token={session?.access_token || null} onClose={() => setShowPlanSheet(false)} />
       ) : null}
       {showShareArt ? <ShareArtSheet getImage={getShareArt} onClose={() => setShowShareArt(false)} /> : null}
 

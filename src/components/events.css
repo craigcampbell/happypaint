@@ -144,3 +144,68 @@
 .admin-events-preview .discovery-main { width: 100%; padding: 12px 0; }
 .admin-events-add { max-width: 640px; padding: 12px 16px; border: 1px solid #b4b1a0; background: #fffdf5; }
 @media (max-width: 500px) { .admin-events { padding: 16px; } }
+
+/* ---- Plan your own (on /events) --------------------------------------------------- */
+.site-page.events-page .events-plan { margin-top: 40px; padding: 18px clamp(16px, 3vw, 28px); border: 2px solid var(--discovery-ink); background: var(--discovery-surface); }
+.site-page.events-page .discovery-main .events-plan h2 { margin-top: 0; }
+.site-page.events-page .discovery-main .events-plan h3 { margin: 22px 0 4px; font-size: 1.3rem; }
+.site-page.events-page .events-plan > p { max-width: 60ch; }
+.site-page.events-page .discovery-main .events-plan .primary-action { display: inline-flex; align-items: center; min-height: 48px; }
+.site-page.discovery-page .events-plan-row .events-row-title { overflow-wrap: anywhere; }
+
+/* ---- The plan sheet (studio and /events; a modal above the chat and quickbar) ------- */
+.plan-sheet { color: #181916; }
+.plan-sheet form { display: grid; gap: 4px; }
+.plan-sheet .plan-sheet-field { display: grid; gap: 6px; margin: 8px 0; font-weight: 800; min-width: 0; }
+.plan-sheet .plan-sheet-field small { font-weight: 400; color: #55564d; }
+.plan-sheet :is(input, select, textarea) {
+  width: 100%; max-width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px; box-sizing: border-box;
+  font: inherit; font-weight: 400; color: #181916; background: #fffdf5; border: 1px solid #777469; border-radius: 6px;
+}
+.plan-sheet .plan-sheet-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 12px; }
+.plan-sheet .plan-sheet-ideas { margin: 8px 0; padding: 8px 12px 4px; border: 1px solid #b4b1a0; border-radius: 6px; min-width: 0; }
+.plan-sheet .plan-sheet-ideas legend { padding: 0 4px; font-weight: 900; }
+.plan-sheet .plan-sheet-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 6px; }
+.plan-sheet .plan-sheet-chips button {
+  min-height: 44px; padding: 6px 12px; border: 2px solid #181916; border-radius: 999px; background: #fffdf5; color: #181916;
+  font: inherit; font-weight: 700; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left;
+}
+.plan-sheet .plan-sheet-chips button[aria-pressed=true] { background: #e9f35a; }
+.plan-sheet .plan-sheet-zone-filter { margin-bottom: 6px; }
+.plan-sheet .plan-sheet-room { margin: 0 0 4px; font-weight: 800; overflow-wrap: anywhere; }
+.plan-sheet .plan-sheet-note { margin: 8px 0; color: #55564d; font-size: .92rem; line-height: 1.45; }
+.plan-sheet .plan-sheet-gap { margin: 6px 0; padding: 10px 12px; border-left: 4px solid #b26a00; background: #fff1d6; }
+.plan-sheet .plan-sheet-error { margin: 6px 0; padding: 10px 12px; border-left: 4px solid #9a2919; background: #ffe1d4; }
+.plan-sheet .plan-sheet-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 8px; }
+.plan-sheet .plan-sheet-actions > :is(button, a) { min-height: 44px; }
+.plan-sheet .plan-sheet-actions button:not(.primary-action) { padding: 8px 14px; border: 1px solid #777469; border-radius: 6px; background: #fffdf5; color: #181916; font: inherit; cursor: pointer; }
+.plan-sheet .plan-sheet-link { display: inline-flex; align-items: center; font-weight: 800; color: #23566c; }
+.plan-sheet .plan-sheet-status { min-height: 1.4em; margin: 4px 0 0; }
+.plan-sheet :is(button, a, input, select, textarea):focus-visible { outline: 3px solid #235f85; outline-offset: 2px; }
+
+/* ---- /plan/<id> -------------------------------------------------------------------- */
+.site-page.plan-page .plan-page-byline { margin: 24px 0 10px; padding: 10px 14px; border: 2px solid var(--discovery-ink); background: var(--discovery-sky); font-weight: 700; line-height: 1.45; }
+.site-page.plan-page .discovery-main .plan-page-card h1 { margin: 12px 0 8px; overflow-wrap: anywhere; font-size: clamp(2.2rem, 9vw, 3.6rem); line-height: 1.02; text-transform: uppercase; }
+.site-page.plan-page .plan-page-theme { font-size: 1.15rem; overflow-wrap: anywhere; }
+.site-page.plan-page .plan-page-when { margin: 14px 0 4px; font-size: 1.2rem; font-weight: 800; }
+.site-page.plan-page .plan-page-host-note, .site-page.plan-page .plan-page-relative, .site-page.plan-page .plan-page-changed { margin: 4px 0; color: var(--discovery-muted); }
+.site-page.plan-page .plan-page-cancelled, .site-page.plan-page .plan-page-held { margin: 12px 0; padding: 10px 14px; border-left: 4px solid var(--discovery-accent); background: var(--discovery-surface); font-weight: 800; }
+.site-page.plan-page .plan-page-actions, .site-page.plan-page .plan-page-owner { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0 6px; }
+.site-page.plan-page .discovery-main .plan-page-actions .primary-action { display: inline-flex; align-items: center; min-height: 48px; }
+.site-page.plan-page .discovery-main .plan-page-button {
+  display: inline-flex; align-items: center; min-height: 48px; padding: 10px 16px; border: 2px solid var(--discovery-ink);
+  background: var(--discovery-paper); color: var(--discovery-ink); font: inherit; font-weight: 800; text-decoration: none; cursor: pointer;
+}
+.site-page.plan-page .discovery-main .plan-page-owner button { min-height: 44px; }
+.site-page.plan-page .discovery-main .plan-page-owner .plan-page-danger { border-color: #9a2919; color: #9a2919; }
+.site-page.plan-page .plan-page-confirm { font-weight: 800; }
+.site-page.plan-page .plan-page-footer { margin-top: 36px; padding-top: 14px; border-top: 1px solid var(--discovery-border); }
+.site-page.plan-page .discovery-main .plan-page-report-open { min-height: 44px; padding: 0; border: 0; background: none; color: var(--discovery-link); font: inherit; text-decoration: underline; cursor: pointer; }
+.site-page.plan-page .plan-page-report textarea { width: 100%; max-width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; }
+.site-page.plan-page .plan-page-report .plan-sheet-field { display: grid; gap: 6px; font-weight: 800; }
+.site-page.plan-page .plan-page-report .plan-sheet-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+.site-page.plan-page .plan-page-more { margin-top: 30px; }
+.site-page.plan-page .plan-page-more a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 800; }
+@media (max-width: 560px) {
+  .site-page.plan-page .plan-page-actions > :is(a, button) { flex: 1 1 100%; justify-content: center; }
+}

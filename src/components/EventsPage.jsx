@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import CuratedHeader from "./CuratedHeader";
+import PlanEventSheet from "./PlanEventSheet";
 import useCuratorContent from "../hooks/useCuratorContent";
 import { ArtworkCards, DiscoveryLink, DiscoveryTabs, EventInvitations } from "./DiscoveryPage";
 import { KIND_LABELS, regionLabel } from "../data/eventCalendar";
@@ -9,6 +10,9 @@ import {
   addDays, addMonths, dateLine, dayOfMonth, happeningLine, localToday, monthDay, monthName, monthTitle,
   nextUpLine, shortMonth, shortWeekday,
 } from "../utils/eventDates";
+import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
+import { browserTimeZone } from "../utils/zonedTime";
+import { clockLabel, planFetch, planHref, wallOf } from "../utils/planApi";
 import "./discovery.css";
 import "./events.css";
 
@@ -62,6 +66,42 @@ function EventRow({ occurrence: o, onNavigate }) {
   </DiscoveryLink></li>;
 }
 
+// A signed-in person's own plans and the ones they saved, as calendar rows on the
+// viewer's own date. Plan links are plain <a href>: a full page load, so the analytics
+// tag never sees the plan's id (spec D18).
+function planItems(mine) {
+  if (!mine) return [];
+  const tz = browserTimeZone();
+  const rows = [
+    ...mine.created.map((plan) => ({ plan, label: "Your event" })),
+    ...mine.saved.map((plan) => ({ plan, label: "Invited" })),
+    ...mine.invited.map((plan) => ({ plan, label: "Invited" })),
+  ];
+  const seen = new Set();
+  return rows
+    .filter(({ plan }) => plan && typeof plan.id === "string" && !seen.has(plan.id) && seen.add(plan.id))
+    .map(({ plan, label }) => ({
+      key: `plan:${plan.id}`, plan, label,
+      date: wallOf(plan.startsAt, tz).date,
+      time: clockLabel(plan.startsAt, tz),
+      title: plan.status === "held" ? "Drawesome is checking this event" : plan.title,
+      note: plan.status === "cancelled" ? "Cancelled" : plan.status === "held" ? "Being checked" : "",
+    }))
+    .sort((a, b) => a.plan.startsAt - b.plan.startsAt);
+}
+
+function PlanRow({ item }) {
+  const iso = item.date;
+  return <li><a className="events-row events-plan-row" href={planHref(item.plan.id)}>
+    <span className="events-date" aria-hidden="true"><b>{dayOfMonth(iso)}</b>{shortWeekday(iso)}</span>
+    <span className="events-row-text">
+      <span className="events-sr">{dateLine(iso)}: </span>
+      <span className="events-row-title">🎉 {item.title}</span>
+      <span className="events-tag">{item.label} · {item.time}{item.note ? ` · ${item.note}` : ""}</span>
+    </span>
+  </a></li>;
+}
+
 function HappeningNow({ occurrences, today, onNavigate }) {
   const now = occurrences.filter((o) => covers(o, today)).slice(0, 2);
   const shown = now.length ? now : occurrences.filter((o) => o.start > today).slice(0, 1);
@@ -103,7 +143,7 @@ function FreshFrom({ occurrence, onNavigate }) {
   </section>;
 }
 
-function MonthGrid({ occurrences, month, months, today, onMonth, onNavigate }) {
+function MonthGrid({ occurrences, plans = [], month, months, today, onMonth, onNavigate }) {
   const [selected, setSelected] = useState("");
   const index = months.indexOf(month);
   const first = `${month}-01`;
@@ -114,8 +154,10 @@ function MonthGrid({ occurrences, month, months, today, onMonth, onNavigate }) {
   const weeks = [];
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
   const on = (iso) => occurrences.filter((o) => covers(o, iso));
+  const plansOn = (iso) => plans.filter((p) => p.date === iso && p.plan.status === "scheduled");
   const picked = selected && selected.startsWith(month) ? selected : "";
   const pickedEvents = picked ? on(picked) : [];
+  const pickedPlans = picked ? plansOn(picked) : [];
   return <div className="events-month">
     <div className="events-month-nav">
       <button type="button" disabled={index <= 0} onClick={() => onMonth(months[index - 1])}>‹ {monthName(addMonths(month, -1))}</button>
@@ -127,16 +169,19 @@ function MonthGrid({ occurrences, month, months, today, onMonth, onNavigate }) {
       <tbody>{weeks.map((week) => <tr key={week.find(Boolean)}>{week.map((iso, i) => {
         if (!iso) return <td key={`blank-${i}`} className="events-blank" />;
         const events = on(iso);
+        const dayPlans = plansOn(iso);
         // An event shows its emoji on its first day (and on the 1st when it carries over
         // from last month); the days after carry a thin bar.
         const marked = events.filter((o) => o.start === iso || (o.start < iso && iso === first));
         const carried = events.filter((o) => !marked.includes(o));
-        const name = `${monthDay(iso)}${events.length ? `: ${events.map((o) => o.title).join(", ")}` : ""}`;
+        const titles = [...events.map((o) => o.title), ...dayPlans.map((p) => p.title)];
+        const name = `${monthDay(iso)}${titles.length ? `: ${titles.join(", ")}` : ""}`;
+        const emoji = [...marked.map((o) => o.emoji), ...dayPlans.map(() => "🎉")].slice(0, 3).join("");
         return <td key={iso}><button type="button" aria-label={name} aria-pressed={picked === iso}
           className={`${iso === today ? "is-today" : ""}${picked === iso ? " is-picked" : ""}`.trim() || undefined}
           onClick={() => setSelected(picked === iso ? "" : iso)}>
           <span className="events-day-number">{dayOfMonth(iso)}</span>
-          {marked.length ? <span className="events-day-emoji" aria-hidden="true">{marked.slice(0, 3).map((o) => o.emoji).join("")}</span> : null}
+          {emoji ? <span className="events-day-emoji" aria-hidden="true">{emoji}</span> : null}
           {carried.length ? <span className="events-day-bar" aria-hidden="true" /> : null}
         </button></td>;
       })}</tr>)}</tbody>
@@ -144,25 +189,51 @@ function MonthGrid({ occurrences, month, months, today, onMonth, onNavigate }) {
     <div className="events-day-list" aria-live="polite">
       {picked ? <>
         <h3>{dateLine(picked)}</h3>
-        {pickedEvents.length
-          ? <ul className="events-list">{pickedEvents.map((o) => <EventRow key={o.key} occurrence={o} onNavigate={onNavigate} />)}</ul>
+        {pickedEvents.length || pickedPlans.length
+          ? <ul className="events-list">
+            {pickedEvents.map((o) => <EventRow key={o.key} occurrence={o} onNavigate={onNavigate} />)}
+            {pickedPlans.map((item) => <PlanRow key={item.key} item={item} />)}
+          </ul>
           : <p>Nothing on the calendar that day. Every day is a good day to draw.</p>}
       </> : null}
     </div>
   </div>;
 }
 
-function ListView({ occurrences, onNavigate }) {
+function ListView({ occurrences, plans = [], firstDay = "", onNavigate }) {
+  const rows = [
+    ...occurrences.map((o) => ({ key: o.key, date: o.start, occurrence: o })),
+    ...plans.filter((p) => p.plan.status === "scheduled" && p.date >= firstDay).map((p) => ({ key: p.key, date: p.date, plan: p })),
+  ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const groups = [];
-  for (const o of occurrences) {
-    const month = o.start.slice(0, 7);
+  for (const row of rows) {
+    const month = row.date.slice(0, 7);
     if (!groups.length || groups[groups.length - 1].month !== month) groups.push({ month, items: [] });
-    groups[groups.length - 1].items.push(o);
+    groups[groups.length - 1].items.push(row);
   }
   return <div className="events-list-view">{groups.map((group) => <section key={group.month} aria-labelledby={`events-month-${group.month}`}>
     <h2 className="events-month-heading" id={`events-month-${group.month}`}>{monthTitle(group.month)}</h2>
-    <ul className="events-list">{group.items.map((o) => <EventRow key={o.key} occurrence={o} onNavigate={onNavigate} />)}</ul>
+    <ul className="events-list">{group.items.map((row) => (row.plan
+      ? <PlanRow key={row.key} item={row.plan} />
+      : <EventRow key={row.key} occurrence={row.occurrence} onNavigate={onNavigate} />))}</ul>
   </section>)}</div>;
+}
+
+// "Plan your own" (only where planning is switched on): a sign-in link, or the plan
+// sheet with a room picker and the person's own events.
+function PlanYourOwn({ session, items, status, onPlan }) {
+  return <section className="events-plan" aria-labelledby="events-plan-title">
+    <h2 id="events-plan-title">Plan your own</h2>
+    <p>Pick one of your rooms, a day and a time. Share the link with the people you’re inviting: it shows the time where each of them lives.</p>
+    {session?.access_token ? <>
+      <button type="button" className="primary-action" onClick={onPlan}>Plan an event →</button>
+      <h3>My events</h3>
+      {status === "loading" ? <p role="status">Finding your events…</p>
+        : status === "error" ? <p role="alert">We couldn’t load your events just now.</p>
+        : items.length ? <ul className="events-list">{items.map((item) => <PlanRow key={item.key} item={item} />)}</ul>
+        : <p>No events yet. Plan one, or open a link someone sent you and save it.</p>}
+    </> : <a className="primary-action" href="/signup?mode=login&return=/events">Sign in to plan an event</a>}
+  </section>;
 }
 
 export default function EventsPage({ onNavigate }) {
@@ -174,6 +245,11 @@ export default function EventsPage({ onNavigate }) {
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("loading");
   const [attempt, setAttempt] = useState(0);
+  const [session, setSession] = useState(null);
+  const [mine, setMine] = useState(null);
+  const [mineStatus, setMineStatus] = useState("idle");
+  const [mineAttempt, setMineAttempt] = useState(0);
+  const [planning, setPlanning] = useState(false);
   // An `m` outside the browsable range shows the nearest month in range.
   const month = !urlMonth || urlMonth < months[0] ? months[0] : urlMonth > months[months.length - 1] ? months[months.length - 1] : urlMonth;
 
@@ -193,6 +269,33 @@ export default function EventsPage({ onNavigate }) {
       .catch((error) => { if (error.name !== "AbortError") setStatus("error"); });
     return () => controller.abort();
   }, [thisMonth, attempt]);
+
+  // Planning (where it is switched on): the account and its own events. Nothing is
+  // fetched signed out or on a site without accounts.
+  const planningOn = isCloudConfigured && data?.planning === true;
+  useEffect(() => {
+    if (!planningOn) return undefined;
+    let active = true;
+    let changed = false;
+    const unsubscribe = onAuthStateChange((value) => { changed = true; if (active) setSession(value || null); });
+    getSession().then((value) => { if (active && !changed) setSession(value || null); }).catch(() => {});
+    return () => { active = false; unsubscribe(); };
+  }, [planningOn]);
+  const token = planningOn ? session?.access_token || null : null;
+  useEffect(() => {
+    if (!token) { setMine(null); setMineStatus("idle"); return undefined; }
+    let active = true;
+    setMineStatus("loading");
+    planFetch("/api/me/plans", { token })
+      .then(({ ok, data: body }) => {
+        if (!active) return;
+        if (ok && Array.isArray(body?.created) && Array.isArray(body?.saved) && Array.isArray(body?.invited)) { setMine(body); setMineStatus("ready"); }
+        else setMineStatus("error");
+      })
+      .catch(() => { if (active) setMineStatus("error"); });
+    return () => { active = false; };
+  }, [token, mineAttempt]);
+  const plans = useMemo(() => planItems(mine), [mine]);
 
   const show = (nextView, nextMonth = "") => {
     writeUrl(nextView, nextMonth);
@@ -220,11 +323,14 @@ export default function EventsPage({ onNavigate }) {
             <a href={`/events?view=month${urlMonth ? `&m=${urlMonth}` : ""}`} aria-current={view === "month" ? "page" : undefined} onClick={(e) => { e.preventDefault(); show("month", urlMonth); }}>Month</a>
           </nav>
           {view === "month"
-            ? <MonthGrid occurrences={occurrences} month={month} months={months} today={today} onMonth={(m) => show("month", m)} onNavigate={onNavigate} />
-            : <ListView occurrences={occurrences} onNavigate={onNavigate} />}
+            ? <MonthGrid occurrences={occurrences} plans={plans} month={month} months={months} today={today} onMonth={(m) => show("month", m)} onNavigate={onNavigate} />
+            : <ListView occurrences={occurrences} plans={plans} firstDay={`${thisMonth}-01`} onNavigate={onNavigate} />}
         </section>
+        {planningOn ? <PlanYourOwn session={session} items={plans} status={mineStatus} onPlan={() => setPlanning(true)} /> : null}
       </> : null}
       <section aria-labelledby="events-anytime-title"><h2 id="events-anytime-title">Anytime invitations</h2><EventInvitations onNavigate={onNavigate} /></section>
       <p className="events-subscribe">Put Drawesome’s drawing days in your calendar: <a href={`webcal://${feedHost}/api/calendar/feed.ics`}>Subscribe</a> · <a href="/api/calendar/feed.ics" download="drawesome-drawing-days.ics">Download</a></p>
-    </main><SiteFooter onNavigate={onNavigate} /></div>;
+    </main>
+    {planning && token ? <PlanEventSheet token={token} onClose={() => { setPlanning(false); setMineAttempt((n) => n + 1); }} /> : null}
+    <SiteFooter onNavigate={onNavigate} /></div>;
 }
