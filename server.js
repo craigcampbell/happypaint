@@ -52,6 +52,7 @@ import { createChatGate } from './server/chatGate.js';
 import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
 import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports } from './server/chatPipeline.js';
 import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
+import { sweepChatLogDir } from './server/chatLogRetention.js';
 import { CHAT_NOTICE_ON, CHAT_CAPS, CHAT_PERSONAL_LIMITS, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_OLD_BUNDLE_GIVEN_BACK_LINE, CHAT_REFUSED_COPY, CHAT_SUPPORT_NOTE, CHAT_SUPPORT_LINK, chatHostLabel, chatPausedReason, isChatClientId } from './src/data/chatCheck.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
@@ -1581,22 +1582,13 @@ function appendChatAudit(roomId, entry) {
 
 // Retention sweep: chat audit logs exist for moderation context and deletion
 // scrubs, not forever. Guests can't be scrubbed by profileId (they have none),
-// so time is the only eraser, drop any room log untouched for 90 days.
-// Defense-in-depth on top of the per-account scrub endpoint.
+// so time is the only eraser: drop any room log untouched for 90 days, and drop
+// the lines older than 90 days from the rest, so a busy room's log keeps 90
+// days too (server/chatLogRetention.js, chat spec 4.4). Defense-in-depth on top
+// of the per-account scrub endpoint.
 const CHAT_LOG_TTL_MS = Number(process.env.CHAT_LOG_TTL_DAYS || 90) * 86_400_000;
 async function sweepChatLogs() {
-  let files = [];
-  try { files = (await fsp.readdir(CHAT_LOG_DIR)).filter((f) => f.endsWith('.jsonl')); } catch { return; }
-  const cutoff = Date.now() - CHAT_LOG_TTL_MS;
-  for (const f of files) {
-    const p = join(CHAT_LOG_DIR, f);
-    try {
-      const st = await fsp.stat(p);
-      if (st.mtimeMs < cutoff) await fsp.unlink(p);
-    } catch {
-      // Best-effort, a locked/vanished file just waits for the next sweep.
-    }
-  }
+  try { await sweepChatLogDir(CHAT_LOG_DIR, Date.now() - CHAT_LOG_TTL_MS); } catch { /* best effort: the next sweep */ }
 }
 setInterval(() => { sweepChatLogs(); }, 6 * 3_600_000).unref();
 sweepChatLogs();
