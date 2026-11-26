@@ -1,19 +1,28 @@
 // A single atomic entry holds the private PNG or a short usage marker. Its
 // filename carries the request metadata and optional human-review timestamp.
 // Empty attempts and .entry PNGs from earlier versions remain readable.
+//
+// Funding: the filename's consent slot holds the request version, and a
+// version starting `credit-page-` marks a page made with a page credit
+// (src/data/aiColoring.js fundingOfConsent). Every other page is a Jam Pass
+// page. Only Jam Pass entries count toward the monthly pass allowance.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fundingOfConsent } from '../src/data/aiColoring.js';
 
 const LIMIT = 5;
 const ATTEMPT_LIMIT = 12;
-const MAX_BYTES = 512 * 1024 * 1024;
 const MAX_PNG = 4 * 1024 * 1024;
-const MAX_ENTRIES = 16384;
 const MAX_VERSION_BYTES = 1024 * 1024 * 1024;
 const MAX_VERSIONS_PER_PAGE = 24;
+const MAX_PENDING = 4; // generations in flight across the whole site
 const DAY = 86400000;
-const PATTERN = /^(ai_[0-9a-f]{24})\.([a-f0-9]{64})\.([A-Z0-9_-]{1,16})\.(\d{13})\.([0-9a-f]{64}|none)\.[a-zA-Z0-9_-]{1,48}\.(?:entry|r([a-z0-9]{8,10}))$/;
+const MIB = 1024 * 1024;
+const DEFAULT_STORE_MB = 512;
+const MIN_ENTRIES = 16384;
+const CONSENT = /^[a-zA-Z0-9_-]{1,48}$/;
+const PATTERN = /^(ai_[0-9a-f]{24})\.([a-f0-9]{64})\.([A-Z0-9_-]{1,16})\.(\d{13})\.([0-9a-f]{64}|none)\.([a-zA-Z0-9_-]{1,48})\.(?:entry|r([a-z0-9]{8,10}))$/;
 const VERSION_PATTERN = /^(ai_[0-9a-f]{24})\.(v_[0-9a-f]{24})\.(\d{13})\.([a-f0-9]{64})\.png$/;
 const TITLE = 'Custom coloring page';
 
@@ -35,7 +44,20 @@ function readStatus(path, size, reviewed) {
 }
 
 function moderationRow(entry) {
-  return { id: entry.id, room: entry.room, createdAt: entry.created, status: entry.status, reviewedAt: entry.reviewedAt ?? null };
+  return {
+    id: entry.id, room: entry.room, createdAt: entry.created, status: entry.status, reviewedAt: entry.reviewedAt ?? null,
+    funding: entry.funding,
+  };
+}
+
+// AI_COLORING_STORE_MB: the disk the outlines may use, in MiB (saved versions
+// keep their own cap). Unset or anything but a whole number from 1 keeps the
+// original 512 MiB. The entry cap scales with it (MiB x 32) and never drops
+// below the original 16,384.
+export function storeLimits(value) {
+  const text = value === undefined || value === null ? '' : String(value).trim();
+  const mb = /^[1-9]\d{0,6}$/.test(text) ? Number(text) : DEFAULT_STORE_MB;
+  return { mb, maxBytes: mb * MIB, maxEntries: Math.max(MIN_ENTRIES, mb * 32) };
 }
 
 function replaceContents(entry, bytes) {
@@ -50,8 +72,9 @@ function replaceContents(entry, bytes) {
   entry.size = bytes.length;
 }
 
-export function createAiColoringStore(dataDir) {
+export function createAiColoringStore(dataDir, { storeMb } = {}) {
   const directory = join(dataDir, '.ai-coloring');
+  const { mb: capMb, maxBytes: MAX_BYTES, maxEntries: MAX_ENTRIES } = storeLimits(storeMb);
   let entries;
   let lastPruned = 0;
   let versionBytes = 0;
@@ -69,10 +92,13 @@ export function createAiColoringStore(dataDir) {
         }
         const match = PATTERN.exec(name);
         if (!match) continue;
-        const [, id, owner, room, created, requestKey, reviewed] = match;
+        const [, id, owner, room, created, requestKey, consent, reviewed] = match;
         const path = join(directory, name);
         const size = statSync(path).size;
-        records.set(id, { id, owner, room, created: Number(created), requestKey, path, size, ...readStatus(path, size, reviewed) });
+        records.set(id, {
+          id, owner, room, created: Number(created), requestKey, funding: fundingOfConsent(consent), path, size,
+          ...readStatus(path, size, reviewed),
+        });
       }
       let total = 0;
       for (const name of names) {
@@ -96,13 +122,14 @@ export function createAiColoringStore(dataDir) {
     return entries;
   }
 
+  // The Jam Pass allowance. Pages and attempts made with page credits never count.
   function usage(profile, now = new Date()) {
     const owner = hash(profile);
     const start = monthStart(now);
     let attempts = 0;
     let pages = 0;
     for (const record of load().values()) {
-      if (record.owner !== owner || record.created < start) continue;
+      if (record.owner !== owner || record.created < start || record.funding !== 'pass') continue;
       attempts++;
       if (wasDelivered(record)) pages++;
     }
@@ -144,7 +171,13 @@ export function createAiColoringStore(dataDir) {
     return { id: entry.id, title: TITLE, image: 'data:image/png;base64,' + readFileSync(entry.path).toString('base64') };
   }
 
-  function begin(profile, room, idempotencyKey, consentVersion) {
+  // The funding is the consent version's (the filename keeps it); a stated
+  // `funding` must agree with it. Credit-funded attempts skip the Jam Pass
+  // allowance but not the in-flight locks or the storage cap.
+  function begin(profile, room, idempotencyKey, consentVersion, { funding } = {}) {
+    if (typeof consentVersion !== 'string' || !CONSENT.test(consentVersion)) throw reject(400, 'consent_required');
+    const entryFunding = fundingOfConsent(consentVersion);
+    if (funding !== undefined && funding !== entryFunding) throw reject(400, 'consent_required');
     const owner = hash(profile);
     const requestKey = idempotencyKey ? hash(idempotencyKey) : 'none';
     const records = load();
@@ -155,11 +188,14 @@ export function createAiColoringStore(dataDir) {
         if (hasPage(entry)) return { existing: entry };
       }
     }
-    if (pending.has(owner) || pending.size >= 4) throw reject(409, 'busy');
+    if (pending.has(owner)) throw reject(409, 'busy');
+    if (pending.size >= MAX_PENDING) throw reject(409, 'server_busy');
     const now = new Date();
-    const budget = usage(profile, now);
-    if (!budget.remaining) throw reject(429, 'monthly_limit');
-    if (!budget.attemptsRemaining) throw reject(429, 'attempt_limit');
+    if (entryFunding === 'pass') {
+      const budget = usage(profile, now);
+      if (!budget.remaining) throw reject(429, 'monthly_limit');
+      if (!budget.attemptsRemaining) throw reject(429, 'attempt_limit');
+    }
     const bytes = prune(now);
     if (bytes + (pending.size + 1) * MAX_PNG > MAX_BYTES || records.size >= MAX_ENTRIES) throw reject(503, 'storage_full');
     const id = 'ai_' + randomBytes(12).toString('hex');
@@ -167,7 +203,7 @@ export function createAiColoringStore(dataDir) {
     const path = join(directory, [id, owner, room, created, requestKey, consentVersion, 'entry'].join('.'));
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
-    const entry = { id, owner, room, created, requestKey, path, size: 0, status: 'attempt' };
+    const entry = { id, owner, room, created, requestKey, funding: entryFunding, path, size: 0, status: 'attempt' };
     records.set(id, entry);
     pending.set(owner, entry);
     return { entry };
@@ -207,29 +243,33 @@ export function createAiColoringStore(dataDir) {
     }
   }
 
-  function ownedPage(profile, id) {
+  // includePass: false hides Jam Pass pages (an account without paid coverage
+  // reaches only its credit pages); they come back with renewal.
+  function ownedPage(profile, id, { includePass = true } = {}) {
     const entry = load().get(id);
     if (!hasPage(entry) || !profile || entry.owner !== hash(profile)) throw reject(404, 'page_not_found');
+    if (!includePass && entry.funding !== 'credit') throw reject(404, 'page_not_found');
     return entry;
   }
 
   const versionMeta = ({ id, createdAt }) => ({ id, createdAt });
 
-  function versionForKey(profile, id, key) {
-    const entry = ownedPage(profile, id);
+  function versionForKey(profile, id, key, access) {
+    const entry = ownedPage(profile, id, access);
     const requestKey = hash(key);
     const version = entry.versions?.find(item => item.requestKey === requestKey);
     if (version && !version.size) throw reject(410, 'version_removed');
     return version ? versionMeta(version) : null;
   }
 
-  function book(profile, offset, limit) {
+  function book(profile, offset, limit, { includePass = true } = {}) {
     const owner = hash(profile);
-    const rows = [...load().values()].filter(entry => hasPage(entry) && entry.owner === owner);
+    const rows = [...load().values()].filter(entry => hasPage(entry) && entry.owner === owner &&
+      (includePass || entry.funding === 'credit'));
     rows.sort((a, b) => b.created - a.created || b.id.localeCompare(a.id));
     return {
       items: rows.slice(offset, offset + limit).map(entry => ({
-        id: entry.id, title: TITLE, createdAt: entry.created,
+        id: entry.id, title: TITLE, createdAt: entry.created, funding: entry.funding,
         versions: (entry.versions || []).filter(item => item.size).map(versionMeta)
           .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id)),
       })),
@@ -254,8 +294,8 @@ export function createAiColoringStore(dataDir) {
     for (const version of [...(entry.versions || [])]) removeVersion(entry, version);
   }
 
-  function saveVersion(profile, pageId, key, png) {
-    const entry = ownedPage(profile, pageId);
+  function saveVersion(profile, pageId, key, png, access) {
+    const entry = ownedPage(profile, pageId, access);
     const versions = entry.versions ??= [];
     const now = Date.now();
     for (const version of versions.filter(item => !item.size && item.deletedAt + DAY <= now)) removeVersion(entry, version);
@@ -334,18 +374,41 @@ export function createAiColoringStore(dataDir) {
     return moderationRow(entry);
   }
 
+  // For a credit hold found after a restart: was this attempt's page delivered?
+  // A page a moderator removed later was still delivered.
+  function deliveryStatus(id) {
+    const entry = load().get(id);
+    return entry && wasDelivered(entry) ? 'delivered' : 'not_delivered';
+  }
+
+  // Disk use of the outlines against AI_COLORING_STORE_MB, for /admin and the
+  // credit-sales pause. `full`: not even one more page fits (begin answers
+  // storage_full); `nearlyFull`: full, or 90 % of either cap.
+  function storeUse() {
+    let usedBytes = 0;
+    const records = load();
+    for (const entry of records.values()) usedBytes += entry.size;
+    const entries = records.size;
+    const full = usedBytes + MAX_PNG > MAX_BYTES || entries >= MAX_ENTRIES;
+    return {
+      usedBytes, capBytes: MAX_BYTES, usedMb: Math.round(usedBytes / MIB * 10) / 10, capMb,
+      entries, capEntries: MAX_ENTRIES, full,
+      nearlyFull: full || usedBytes >= MAX_BYTES * 0.9 || entries >= MAX_ENTRIES * 0.9,
+    };
+  }
+
   return {
     usage, latest, page, begin, finish, release, scrub, closeRoom, noteBlocked, listModeration, preview, moderate,
-    book, saveVersion, versionForKey,
-    bookImage(profile, id, versionId) {
-      const entry = ownedPage(profile, id);
+    book, saveVersion, versionForKey, deliveryStatus, storeUse,
+    bookImage(profile, id, versionId, access) {
+      const entry = ownedPage(profile, id, access);
       if (!versionId) return readFileSync(entry.path);
       const version = ownedVersion(entry, versionId);
       if (!version.size) throw reject(404, 'version_not_found');
       return readFileSync(version.path);
     },
-    deleteVersion(profile, id, versionId) {
-      const version = ownedVersion(ownedPage(profile, id), versionId);
+    deleteVersion(profile, id, versionId, access) {
+      const version = ownedVersion(ownedPage(profile, id, access), versionId);
       if (!version.size) return;
       const size = version.size;
       // Retain only a request-key marker briefly so a delayed retry cannot
@@ -355,6 +418,14 @@ export function createAiColoringStore(dataDir) {
       versionBytes -= size;
     },
     find(id) { const entry = load().get(id); return hasPage(entry) ? entry : null; },
+    // 'credit' or 'pass' for a known entry, null otherwise.
+    fundingOf(id) { return load().get(id)?.funding ?? null; },
+    hasCreditPages(profile) {
+      if (!profile) return false;
+      const owner = hash(profile);
+      for (const entry of load().values()) if (entry.owner === owner && entry.funding === 'credit' && hasPage(entry)) return true;
+      return false;
+    },
     belongs(id, profile) {
       try { return Boolean(ownedPage(profile, id)); }
       catch { return false; } // An unreadable archive cannot authorize a wipe.

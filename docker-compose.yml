@@ -105,6 +105,8 @@ services:
       - AI_COLORING_MODEL=${AI_COLORING_MODEL:-x-ai/grok-imagine-image-2.0}
       # Second image reviewer for AI coloring pages; set it empty to turn it off.
       - AI_COLORING_SECOND_REVIEW_MODEL=${AI_COLORING_SECOND_REVIEW_MODEL-anthropic/claude-haiku-5.5}
+      # Disk the AI coloring page outlines may use, in MiB.
+      - AI_COLORING_STORE_MB=${AI_COLORING_STORE_MB:-512}
       # Connect: friends-only messages and social handles. Off unless enabled.
       - FRIEND_MESSAGES_ENABLED=${FRIEND_MESSAGES_ENABLED:-false}
       - SOCIAL_HANDLES_ENABLED=${SOCIAL_HANDLES_ENABLED:-false}

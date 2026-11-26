@@ -358,7 +358,8 @@ const aiBuddyEnabled = Boolean(ACCOUNTS_CONFIGURED && process.env.AI_BUDDY_ENABL
   process.env.STRIPE_PRODUCT_FAMILY?.trim() && process.env.OPENROUTER_API_KEY?.trim() &&
   process.env.ROOM_BOTS !== 'off');
 let aiBuddy = null; // created once the bot engine exists (see createAiBuddy below)
-const aiColoring = createAiColoringStore(DATA_DIR);
+// AI_COLORING_STORE_MB: disk the AI page outlines may use (512 MiB unless set).
+const aiColoring = createAiColoringStore(DATA_DIR, { storeMb: process.env.AI_COLORING_STORE_MB });
 const paidColoringTimers = new Map();
 const billing = createBilling({
   aiColoringEnabled,

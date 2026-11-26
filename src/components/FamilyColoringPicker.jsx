@@ -23,6 +23,7 @@ function problemMessage(code, stage) {
     case "monthly_limit": return "You’ve used this month’s pages. Your allowance renews next month.";
     case "rate_limited": return "Please wait a little before generating another page.";
     case "busy": return "A page is already being made. Check again in a moment.";
+    case "server_busy": return "Lots of pages are being made right now. Try again in a minute.";
     case "storage_full": return "There’s no space for a new page right now. Try again later.";
     case "unavailable": return "The generator is currently unavailable. The coloring library is open.";
     default: return "Your page couldn’t be loaded. Try again with this idea.";
