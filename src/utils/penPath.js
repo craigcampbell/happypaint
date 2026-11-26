@@ -3,19 +3,39 @@
 // ordinary brush points and replayed through the normal stroke pipeline, so
 // what lands on the canvas (and on the wire) is a plain brush stroke.
 //
-// A node is { x, y, ox, oy } in document space. (ox, oy) is the outgoing
-// handle offset; the incoming handle mirrors it. A corner node has ox = oy = 0.
+// A node is { x, y, ox, oy, ix?, iy?, kind? } in document space.
+//   (ox, oy) outgoing handle offset: the control point after the point.
+//   (ix, iy) incoming handle offset: the control point before the point.
+//            Absent: (-ox, -oy), the mirror of the outgoing handle, which is
+//            all the server (bots, buddy) ever builds. A corner node built that
+//            way has ox = oy = 0.
+//   kind     "smooth" | "corner", read only by the editor (penEdit.js).
+//
+// This file is imported by the server (botDoodles, roomBots, aiBuddyPlan) and
+// copied into the Docker image with src/utils: keep it free of imports and of
+// anything that touches the DOM.
 
 export const PEN_SAMPLE_SPACING = 3; // doc px between replayed brush points
 const PEN_PRESSURE = 0.7; // steady hand: a little heavier than a quick mouse flick
 const PEN_TAPER_MIN = 0.12;
 const PEN_TAPER_PEAK = 0.85;
 
+// The incoming handle offset of a node. For a node without its own (ix, iy)
+// this is exactly -(ox, oy), so b.x + inHandleOf(b).x is bit-for-bit
+// b.x - b.ox and old nodes sample to the same bytes.
+export function inHandleOf(node) {
+  if (node.ix === undefined || node.iy === undefined) {
+    return { x: -node.ox, y: -node.oy };
+  }
+  return { x: node.ix, y: node.iy };
+}
+
 function cubicAt(a, b, t) {
   const p1x = a.x + a.ox;
   const p1y = a.y + a.oy;
-  const p2x = b.x - b.ox;
-  const p2y = b.y - b.oy;
+  const bin = inHandleOf(b);
+  const p2x = b.x + bin.x;
+  const p2y = b.y + bin.y;
   const u = 1 - t;
   const w0 = u * u * u;
   const w1 = 3 * u * u * t;
@@ -27,7 +47,7 @@ function cubicAt(a, b, t) {
   };
 }
 
-function segmentPairs(nodes, closed) {
+export function segmentPairs(nodes, closed) {
   const pairs = [];
   for (let i = 0; i + 1 < nodes.length; i += 1) {
     pairs.push([nodes[i], nodes[i + 1]]);
@@ -40,8 +60,9 @@ function segmentPairs(nodes, closed) {
 
 // Flatten one segment finely enough that the polyline is the curve.
 function flatten(a, b) {
+  const bin = inHandleOf(b);
   const rough =
-    Math.hypot(a.ox, a.oy) + Math.hypot(b.ox, b.oy) + Math.hypot(b.x - a.x, b.y - a.y);
+    Math.hypot(a.ox, a.oy) + Math.hypot(bin.x, bin.y) + Math.hypot(b.x - a.x, b.y - a.y);
   const steps = Math.max(1, Math.min(1500, Math.ceil(rough)));
   const out = [];
   for (let i = 1; i <= steps; i += 1) {
