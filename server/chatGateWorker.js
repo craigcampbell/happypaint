@@ -8,6 +8,8 @@
 // pipeline may deliver: `masked`, with the room-chat mask on mild words, and `clean`, the line only cleaned.
 // Which one goes out is the pipeline's choice, because it depends on the room and on whether the AI check runs.
 // The verdict is gateMessage's, plus `atOnly: true` on a refusal that only a bare @word caused (atRuleOnly below).
+// When `forGate` is not the delivered text, the delivered text is gated too, with every rule but the @handle one
+// (deliveredVerdict below): the gate always judges exactly the text the other children receive (focus round 3, F2-1).
 //
 // As a worker (spawned by server/chatGate.js with workerData.chatGateWorker === true) it answers
 //   { id, text, forGate? }  with  { id, verdict, masked, clean }
@@ -24,15 +26,12 @@ export function maskMessage(message) {
     .map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok))
     .join('');
 }
-// The gate's own word-by-word mask (maskWords in server/messageGate.js), for when the gated reading differs from
-// the line that is delivered: never on a token of digits.
-const maskWords = (clean) => clean.split(/(\s+)/).map((tok) => (/^\s*$/.test(tok) || /^\p{N}+[.,!?]*$/u.test(tok) ? tok : maskMessage(tok))).join('');
-
 const GATE_FAILED = Object.freeze({ ok: false, error: 'gate_failed' });
 
-// An @ that starts a word ("@pip", "hi @pip!"), never the @ inside an email ("bob@gmail"), and the word it starts.
-const AT_WORD = /(^|[^\p{L}\p{N}_.+-])@(?=[\p{L}\p{N}_])/gu;
-const AT_NAME = /(?:^|[^\p{L}\p{N}_.+-])@([\p{L}\p{N}_.-]+)/gu;
+// An @ that starts a word ("@pip", "hi @pip!"), never the @ inside an email ("bob@gmail", "bob\u0301@gmail"), and the
+// word it starts. What glues an @ to its left is the same set as chatGateInput's (server/chatPipeline.js).
+const AT_WORD = /(^|[^\p{L}\p{N}\p{M}\p{Cf}_.%+-])@(?=[\p{L}\p{N}_])/gu;
+const AT_NAME = /(?:^|[^\p{L}\p{N}\p{M}\p{Cf}_.%+-])@([\p{L}\p{N}_.-]+)/gu;
 const AT_LEFT = /@(?=[\p{L}\p{N}_])/u;
 // An @word shaped like an account name: a digit, an underscore, or an inner dot or hyphen ("@lily_draws22",
 // "@bob.art", "@lily-draws").
@@ -60,9 +59,28 @@ function atRuleOnly(gated, verdict) {
   return again.ok === true && !again.alert && !(Array.isArray(again.flags) && again.flags.length);
 }
 
-// One chat line through the gate. `verdict` is gateMessage's answer for `forGate`. `masked` is the text to deliver
-// with mild words masked (null when the gate refused the line); `clean` is cleanMessage(text), which the pipeline
-// delivers instead in a private room while the AI check runs.
+// The verdict for a line with @mentions, from its two readings: `named`, gateMessage's answer for the line with the @ of
+// each mention dropped (only the @handle rule needs that copy), and `seen`, its answer for the delivered text itself
+// with every rule but the @handle one (`atHandles: false`: an @ glued to its left, an email, a link, a phone number, a
+// provider after an @, contact words, severe and mild words). A refusal of the delivered text wins over a delivery and
+// over a bare @word refusal. A contact refusal that only the delivered text's @ signs cause ("@Hotmail come look" while a
+// "Hotmail Kid" is here: the provider after an @) counts exactly as the same line counts with nobody of that name in the
+// room, so a name cannot make a line count more or less (atRuleOnly on the delivered text). Delivered: the delivered
+// text masked, with the signals of both readings.
+function deliveredVerdict(named, seen, clean) {
+  if (!seen.ok && (named.ok || named.atOnly)) {
+    return seen.error === 'contact_details' && atRuleOnly(clean, { ...seen, rule: 'at' }) ? { ...seen, atOnly: true } : seen;
+  }
+  if (!named.ok) return named;
+  const concern = [...named.concern];
+  for (const item of seen.concern) if (!concern.some((c) => c.label === item.label && c.text === item.text)) concern.push(item);
+  return { ...seen, flags: [...new Set([...named.flags, ...seen.flags])], alert: named.alert || seen.alert, strong: named.strong || seen.strong, concern };
+}
+
+// One chat line through the gate. `verdict` is gateMessage's answer for `forGate` and, when that is not the delivered
+// text, for the delivered text too (deliveredVerdict). `masked` is the text to deliver with mild words masked (null when
+// the gate refused the line); `clean` is cleanMessage(text), which the pipeline delivers instead in a private room while
+// the AI check runs.
 export function gateChatLine({ text, forGate } = {}) {
   const line = typeof text === 'string' ? text : '';
   const gated = typeof forGate === 'string' ? forGate : line;
@@ -70,9 +88,12 @@ export function gateChatLine({ text, forGate } = {}) {
   try { verdict = gateMessage(gated, { maskMessage }); } catch { return { verdict: GATE_FAILED, masked: null, clean: '' }; }
   if (atRuleOnly(gated, verdict)) verdict = { ...verdict, atOnly: true };
   const clean = cleanMessage(line);
-  let masked = null;
-  if (verdict.ok) masked = gated === line ? verdict.text : verdict.masked ? maskWords(clean) : clean;
-  return { verdict, masked, clean };
+  if (gated !== line && cleanMessage(gated) !== clean) {
+    let seen;
+    try { seen = gateMessage(clean, { maskMessage, atHandles: false }); } catch { return { verdict: GATE_FAILED, masked: null, clean: '' }; }
+    verdict = deliveredVerdict(verdict, seen, clean);
+  }
+  return { verdict, masked: verdict.ok ? verdict.text : null, clean };
 }
 
 // A fresh gate spends about 0.4 s on its first line and 0.08 s on its second (the pattern engine compiles its

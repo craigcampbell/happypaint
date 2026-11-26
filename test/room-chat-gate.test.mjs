@@ -6,8 +6,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createChatGate } from '../server/chatGate.js';
-import { maskFriendCodes } from '../server/messageGate.js';
-import { chatGateInput, createChatPipeline, maskPrivateCodes } from '../server/chatPipeline.js';
+import { cleanMessage, contactDetail, maskFriendCodes } from '../server/messageGate.js';
+import { chatGateInput, chatMentionNames, chatRefusalCategory, createChatPipeline, maskPrivateCodes } from '../server/chatPipeline.js';
 
 const ROSTER = ['Sam', 'Lily', 'Bob the Builder', 'Mia'];
 const FILTERS = Object.freeze({ mode: 'filters', reason: 'not_configured' });
@@ -17,9 +17,12 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const gate = createChatGate({ mode: 'inline', log: { warn: () => {}, log: () => {} } });
 const privateCodes = new Set(['K7PQ2M']);
 
-// What one line becomes in a room: { delivered: text } or { refused: reason }.
+// What one line becomes in a room: { delivered: text } or { refused: reason }. The last refusal's outcome is kept in
+// `lastRefusal` (what the pipeline counts it toward: chatRefusalCategory).
+let lastRefusal = null;
 async function roomSays(text, { publicRoom = true, state = FILTERS, names = ROSTER } = {}) {
   let result = null;
+  lastRefusal = null;
   const hooks = {
     senderKeys: () => ['dev:tester'],
     roomNames: () => names,
@@ -32,6 +35,7 @@ async function roomSays(text, { publicRoom = true, state = FILTERS, names = ROST
     check: async () => ({ verdict: 'ok', category: 'none', model: 'test/model' }),
     deliver: (msg, line) => { result = { delivered: line }; return { entry: { id: 1 } }; },
     settle: (msg, outcome, reason) => { if (outcome !== 'sent') result = { [outcome]: reason }; },
+    refused: (msg, outcome) => { lastRefusal = outcome; },
   };
   const pipeline = createChatPipeline({ gate, hooks, log: { error: () => {} } });
   pipeline.submit({ room: { code: 'R' }, roomId: 'R', user: { id: 'u1', ip: '1.1.1.1' }, clientId: '0123456789abcdef', text, data: {}, state, cleanDoodle: null });
@@ -86,8 +90,128 @@ test('an email address is refused even when a name in the room is its provider (
       }
     }
   }
-  // The provider's name is still mentionable: "@Hotmail come look" is delivered with its @.
-  assert.deepEqual(await roomSays('@Hotmail come look', { names: rosters[0] }), { delivered: '@Hotmail come look' });
+  // Focus round 3 (F2-1): the delivered text is gated too, so a provider's name after an @ is refused like any
+  // "sam @hotmail" ("@Hotmail come look" names an email provider after an @). It counts as the same line counts with
+  // nobody of that name here: a bare @word, so not toward the pause. Other names are still mentionable.
+  assert.deepEqual(await roomSays('@Hotmail come look', { names: rosters[0] }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), null, 'counted as with nobody named Hotmail here');
+  assert.deepEqual(await roomSays('@Hotmail come look', { names: [] }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), null);
+  assert.deepEqual(await roomSays('@Velvet Lynx come look', { names: rosters[0] }), { delivered: '@Velvet Lynx come look' });
+});
+
+// The defect lines of focus re-verification 2 (F2-1): one invisible character or one circled letter by the @.
+const F2_1_LINES = [
+  'write to sam\u2060@hotmail\u2060.co.uk', 'my mail is lily.parker\u200B@hotmail', 'write to bo\u24D1@gmail',
+  'write to me at kid\u00AD@proton\u00AD.me', 'write to bob99\u200B@gmail', 'bob99\u2060@gmail', 'my mail bob99\u00AD@gmail',
+  'bob99\u200B@hotmail.co.uk', 'kid\u2060@proton.me', 'write to sam\uFEFF@hotmail.fr', 'lily\u24E8@yahoo.ca',
+  'mail lily\u200D@outlook\u200C.fr', 'sam\u0301@hotmail', 'bob\u034F@gmail', 'sam\u{E0020}@hotmail', 'kid\u180E@proton.me',
+];
+const F2_1_ROSTERS = [['Hotmail Kid'], ['Gmail Pal'], ['proton'], ['hotmail.co.uk'], ['gmail'], ['proton.me'], ['Yahoo Fan'], ['outlook.fr', 'Outlook Owl']];
+
+test('an invisible character or a circled letter by the @ never gets an email address past the gate (focus round 3, F2-1)', async () => {
+  for (const present of F2_1_ROSTERS) {
+    const names = chatMentionNames({ present: ['Velvet Lynx', ...present], seen: [] });
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        for (const line of F2_1_LINES) {
+          const got = await roomSays(line, { names, state, publicRoom });
+          assert.deepEqual(got, { refused: 'contact_details' }, `${JSON.stringify(line)} with ${present.join(', ')} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+          assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${JSON.stringify(line)} counts`);
+        }
+      }
+    }
+  }
+});
+
+test("the tester's 120 separator variants: none is delivered (focus round 3, F2-1)", async () => {
+  // scratchpad pw/chat-focusverify2/n1-invisible-probe.mjs: 47 of 120 were delivered, 35 of them as glued addresses.
+  const seps = {
+    none: '', space: ' ', zwsp: '\u200B', zwnj: '\u200C', zwj: '\u200D', lrm: '\u200E', wj: '\u2060', shy: '\u00AD', bom: '\uFEFF',
+    cgj: '\u034F', vs16: '\uFE0F', mvs: '\u180E', combAcute: '\u0301', nbsp: '\u00A0', emoji: '\u{1F600}', bang: '!', apos: "'",
+    star: '*', tilde: '~', colon: ':',
+  };
+  const cases = [
+    { present: ['Gmail Pal'], tmpl: (sep) => `bob99${sep}@gmail` },
+    { present: ['gmail'], tmpl: (sep) => `write to bob99${sep}@gmail` },
+    { present: ['hotmail.co.uk'], tmpl: (sep) => `bob99${sep}@hotmail.co.uk` },
+    { present: ['gmail.com'], tmpl: (sep) => `bob99${sep}@gmail.com` },
+    { present: ['outlook.fr'], tmpl: (sep) => `mail lily${sep}@outlook.fr` },
+    { present: ['proton.me'], tmpl: (sep) => `kid${sep}@proton.me` },
+  ];
+  let n = 0;
+  for (const { present, tmpl } of cases) {
+    const names = chatMentionNames({ present: ['Velvet Lynx', ...present], seen: [] });
+    for (const [label, sep] of Object.entries(seps)) {
+      const line = tmpl(sep);
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names, publicRoom }), { refused: 'contact_details' }, `${label}: ${JSON.stringify(line)} with ${present[0]}`);
+      }
+      n += 1;
+    }
+  }
+  assert.equal(n, 120);
+});
+
+// What a child reads in a delivered line: format characters and marks print as nothing, or ride on the letter before.
+const ADDRESS_RULES = new Set(['at', 'url', 'domain', 'path', 'spelled', 'digits']);
+function addressIn(delivered) {
+  const read = cleanMessage(cleanMessage(delivered).normalize('NFKD').replace(/[\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}]/gu, ''));
+  if (/[\p{L}\p{N}._%+-]@[\p{L}\p{N}]/u.test(read)) return `glued @ in ${JSON.stringify(read)}`;
+  // The gate's own email, link and phone rules on that text (an @ that starts a word is a mention there).
+  const rule = contactDetail(read, undefined, { atHandles: false });
+  return ADDRESS_RULES.has(rule) ? `${rule} in ${JSON.stringify(read)}` : null;
+}
+
+test('property: a line the gate delivers holds no email, link or phone number the gate would refuse on its own (focus round 3, F2-1)', async () => {
+  let seed = 20261126;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const pool = ['Hotmail Kid', 'Gmail Pal', 'proton', 'hotmail.co.uk', 'gmail', 'proton.me', 'Yahoo Fan', 'Outlook Owl', 'icloud', 'nova',
+    'Nova Seal', 'nova.ninja', 'Velvet Lynx', 'Pip the bot', 'Sam', 'bob', 'lily', 'gmx', 'Yandex Kid', 'Aol Ace', 'www', 'Com Kid'];
+  const seps = ['', '', ' ', '\u00AD', '\u200B', '\u200C', '\u200D', '\u200E', '\u200F', '\u202A', '\u202E', '\u2060', '\u2063', '\u2066',
+    '\uFEFF', '\u034F', '\uFE0F', '\u180E', '\u0301', '\u{E0020}', '\u00A0', '\u{1F600}', '!', "'", '*', '~', ':', ',', '(', '"',
+    '\u3164', '\u2800', '\u061C', '\u2061'];
+  const ats = ['@', '@', '@', '\uFF20', '\uFE6B', ' @', '@ '];
+  const locals = ['sam', 'bob99', 'lily.parker', 'kid', '\u24D1\u24DE\u24D1', '\uFF53\uFF41\uFF4D', 'x', 'me at kid', ''];
+  const providers = ['gmail', 'hotmail', 'proton', 'yahoo', 'outlook', 'nova', 'icloud', 'gmx', 'lily', 'sam'];
+  const tlds = ['', '', '.com', '.co.uk', '.me', '.ninja', '.fr', '.de', ' .com', '\u2060.co.uk', '\u00AD.me', '.c\u200Bom', ' dot com', '.\u24D2\u24DE\u24DC'];
+  const prefixes = ['', 'write to ', 'my mail is ', 'mail me ', 'hi ', 'thanks ', 'email ', 'msg ', 'its '];
+  const tails = ['', '', ' ok', '!', ' lol', ' :)', ' pls', ' draw a cat'];
+  let delivered = 0;
+  let deliveredMentions = 0;
+  const failures = [];
+  for (let i = 0; i < 1500; i += 1) {
+    const present = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(pool));
+    const names = chatMentionNames({ present, seen: rand() < 0.3 ? [pick(pool)] : [] });
+    const name = pick(present);
+    const nameWord = rand() < 0.5 ? name.split(' ')[0] : name;
+    const kind = rand();
+    let line;
+    if (kind < 0.55) {
+      const domain = rand() < 0.5 ? nameWord : pick(providers);
+      line = `${pick(prefixes)}${pick(locals)}${pick(seps)}${pick(ats)}${pick(seps)}${domain}${pick(seps)}${pick(tlds)}${pick(tails)}`;
+    } else if (kind < 0.65) {
+      const sep = pick(seps);
+      line = `${pick(prefixes)}555${sep}123${sep}4567${pick(tails)}`;
+    } else if (kind < 0.75) {
+      line = `${pick(prefixes)}${pick(['www', 'https://', 'http://', ''])}${pick(seps)}${rand() < 0.5 ? '.' : ''}${nameWord}${pick(tlds)}${pick(tails)}`;
+    } else {
+      // A mention, with or without an address after it.
+      line = `${pick(['', 'hi ', 'thanks ', '(', ''])}${pick(seps)}@${nameWord}${pick(seps)}${pick(tails)}${rand() < 0.3 ? ` ${pick(locals)}${pick(ats)}${pick(providers)}${pick(tlds)}` : ''}`;
+    }
+    const publicRoom = rand() < 0.5;
+    const got = await roomSays(line, { names, publicRoom, state: rand() < 0.5 ? FILTERS : CHECKED });
+    if (!got.delivered) continue;
+    delivered += 1;
+    if (/@/.test(got.delivered)) deliveredMentions += 1;
+    const found = addressIn(got.delivered);
+    if (found) failures.push(`${JSON.stringify(line)} with ${present.join(', ')} -> ${JSON.stringify(got.delivered)}: ${found}`);
+  }
+  assert.deepEqual(failures, []);
+  // Not vacuous: ordinary lines and mentions are delivered.
+  assert.ok(delivered >= 100, `delivered ${delivered}`);
+  assert.ok(deliveredMentions >= 50, `delivered with an @ ${deliveredMentions}`);
 });
 
 test('mild words: masked in public rooms in both states; unmasked in private rooms only while the AI check runs', async () => {

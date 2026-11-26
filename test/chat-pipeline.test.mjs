@@ -335,6 +335,52 @@ test('mention names never take the @ out of an email address or a domain (focus 
   assert.equal(chatGateInput('hi @proton, look', names), 'hi proton, look');
 });
 
+test('mentions are read on the clean text, and a mark, a format character or a domain-shaped name never makes one (focus round 3, F2-1)', async () => {
+  const names = chatMentionNames({ present: ['Hotmail Kid', 'Gmail Pal', 'proton', 'hotmail.co.uk', 'proton.me', 'nova.ninja', 'Pip the bot'], seen: [] });
+  // An @ glued on its left by a mark, a format character cleaning keeps, or "%" is never a mention.
+  for (const text of ['sam\u0301@hotmail', 'bob\u034F@gmail', 'sam\u{E0020}@hotmail', 'kid\u180E@proton', 'kid%@proton', 'sam\u061C@hotmail']) {
+    assert.equal(chatGateInput(text, names), text, JSON.stringify(text));
+  }
+  // A name shaped like a domain is never a mention, whatever is around it.
+  for (const text of ['kid @proton.me', 'sam @hotmail.co.uk', 'lily @nova.ninja', '@proton.me hi', 'hi @hotmail.co.uk!']) {
+    assert.equal(chatGateInput(text, names), text, text);
+  }
+  assert.equal(chatGateInput('@Gmail come look', names), 'Gmail come look', 'a one-word name is still read as a mention');
+  // The pipeline cleans first: the gate gets the clean line and a mention reading of that same clean line, so an
+  // invisible character or a letter symbol that cleaning removes or folds cannot hide a glued @.
+  const gate = fakeGate();
+  const { pipeline, log } = harness({ gate });
+  const r = room({ names });
+  const lines = [
+    ['write to sam\u2060@hotmail\u2060.co.uk', 'write to sam@hotmail.co.uk'],
+    ['my mail is lily.parker\u200B@hotmail', 'my mail is lily.parker@hotmail'],
+    ['write to bo\u24D1@gmail', 'write to bob@gmail'],
+    ['write to me at kid\u00AD@proton\u00AD.me', 'write to me at kid@proton.me'],
+  ];
+  lines.forEach(([text], i) => pipeline.submit(msgOf(r, user(), text, i + 1)));
+  await until(() => log.settled.length === lines.length);
+  lines.forEach(([, clean], i) => {
+    assert.deepEqual({ text: gate.calls[i].text, forGate: gate.calls[i].forGate }, { text: clean, forGate: clean }, clean);
+    assert.equal(log.settled[i].reason, 'contact_details', clean);
+  });
+  assert.equal(log.delivered.length, 0);
+  // And a real mention still goes out with its @, judged on the text that is delivered.
+  pipeline.submit(msgOf(r, user(), '@Pip\u200B draw a cat', 9));
+  await until(() => log.settled.length === lines.length + 1);
+  assert.deepEqual(gate.calls.at(-1), { text: '@Pip draw a cat', forGate: 'Pip draw a cat', keys: gate.calls.at(-1).keys });
+  assert.equal(log.delivered[0]?.text, '@Pip draw a cat');
+});
+
+test('the AI check reads the clean text the room would receive (focus round 3, F2-1)', async () => {
+  const seen = [];
+  const check = async (r, u, text) => { seen.push(text); return { verdict: 'ok', category: 'none' }; };
+  const { pipeline, log } = harness({ check, publicRoom: false });
+  pipeline.submit(msgOf(room(), user(), 'look\u200B at  my\u2060 dra\u24D6on', 1, CHECKED));
+  await until(() => log.settled.length === 1);
+  assert.deepEqual(seen, ['look at my dragon']);
+  assert.equal(log.delivered[0]?.text, 'look at my dragon');
+});
+
 test("a correct Draw & Guess guess is scored while the sender's earlier wrong guess is still being checked", async () => {
   const held = deferred();
   const scored = [];

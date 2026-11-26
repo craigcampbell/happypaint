@@ -158,6 +158,38 @@ test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked 
   assert.equal(gateChatLine({ text: 'hi everyone' }).verdict.atOnly, undefined);
 });
 
+test('with mentions, the gate also judges the delivered text itself, with every rule but the @handle one (focus round 3, F2-1)', () => {
+  // A mention reading that dropped an @ it should not have (here, the @ of an email) cannot get the line through: the
+  // delivered text is read too, and its glued @ is an email.
+  for (const [text, forGate] of [['write to sam@hotmail.co.uk', 'write to samhotmail.co.uk'], ['kid@proton.me', 'kidproton.me'],
+    ['lily @nova.ninja', 'lily nova.ninja'], ['kid @proton.me', 'kid proton.me'], ['sam @hotmail', 'sam hotmail']]) {
+    const out = gateChatLine({ text, forGate });
+    assert.equal(out.verdict.ok, false, text);
+    assert.equal(out.verdict.error, 'contact_details', text);
+    assert.equal(out.masked, null, text);
+  }
+  // A refusal that only the delivered text's @ signs cause counts exactly as the same line counts with nobody of that
+  // name here: "@Hotmail come look" (the provider after an @) and "sam @hotmail" are bare @words; "my mail is
+  // lily @hotmail" asks to be mailed; "kid @proton.me" has a domain-shaped @word.
+  const alone = (text) => gateChatLine({ text }).verdict.atOnly;
+  for (const [text, forGate] of [['@Hotmail come look', 'Hotmail come look'], ['sam @hotmail', 'sam hotmail'],
+    ['my mail is lily @hotmail', 'my mail is lily hotmail'], ['kid @proton.me', 'kid proton.me']]) {
+    assert.equal(gateChatLine({ text, forGate }).verdict.atOnly, alone(text), text);
+  }
+  assert.equal(alone('@Hotmail come look'), true);
+  assert.equal(alone('my mail is lily @hotmail'), undefined);
+  // Delivered: the delivered text (with its @), masked, with the signals of both readings.
+  const ok = gateChatLine({ text: '@Pip this is damn hard', forGate: 'Pip this is damn hard' });
+  assert.equal(ok.verdict.ok, true);
+  assert.equal(ok.masked, '@Pip this is **** hard');
+  assert.equal(ok.verdict.text, ok.masked);
+  const signal = gateChatLine({ text: '@Pip how old are you', forGate: 'Pip how old are you' });
+  assert.ok(!signal.verdict.ok || signal.verdict.alert || signal.verdict.flags.includes('concern'), JSON.stringify(signal.verdict));
+  // Words are judged on the delivered text: an @ read as an "a" is what the other children see ("@ss" for a "Ss" here).
+  assert.equal(gateChatLine({ text: '@ss lol', forGate: 'ss lol' }).masked, '*** lol');
+  assert.equal(gateChatLine({ text: 'send nudes @Pip', forGate: 'send nudes Pip' }).verdict.error, 'language');
+});
+
 test('a hung line times out as resting, terminates the worker, calls onHang with its keys, and a fresh worker serves the next line within 1 s', async () => {
   const hung = [];
   const log = quietLog();

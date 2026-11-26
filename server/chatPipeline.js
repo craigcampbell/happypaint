@@ -6,8 +6,10 @@
 //   5.  the message is cut to CHAT_MAX characters;
 //   6.  it joins the sender's queue (at most CHAT_IN_FLIGHT waiting, CHAT_IN_FLIGHT_ROUND in a live Draw & Guess
 //       round; one more is handed back as `busy`);
-//   7.  the gate, in its worker (server/chatGate.js), reads a mention-aware copy (chatGateInput) and returns the
-//       masked and the clean text; a private room delivers the clean text only while the AI check runs;
+//   7.  the line is cleaned first (cleanMessage: the text the room will receive, before any mask); the gate, in its
+//       worker (server/chatGate.js), reads a mention-aware copy of that clean text (chatGateInput) and the clean text
+//       itself, and returns the masked and the clean text; a private room delivers the clean text only while the AI
+//       check runs;
 //   8.  public rooms mask friend codes and private room codes (hooks.maskPublic, maskPrivateCodes);
 //   9.  the Draw & Guess intercept (on the gate's clean text, before the masks) and the flood guard run as soon as the
 //       gate answers, so a correct guess is scored at once even while the sender's earlier lines are still being checked;
@@ -23,6 +25,7 @@
 import { createHash } from 'node:crypto';
 import { CHAT_IN_FLIGHT, CHAT_IN_FLIGHT_ROUND, CHAT_MAX } from '../src/data/chatCheck.js';
 import { CHAT_GATE_REFUSALS } from './chatCoolOffs.js';
+import { cleanMessage } from './messageGate.js';
 
 // The pre-gate limiter (5.2 step 4): it bounds the gate's work before anything async. Generous on purpose, so the
 // flood guard (8 per 10 s per socket, 20 in a live round) still decides normal pacing, and a school class behind one
@@ -97,14 +100,21 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
 // Only an @ that starts a word is dropped (the left edge of AT_WORD in server/chatGateWorker.js), and only before a name
 // that ends there: never the @ inside an email ("sam@hotmail.co.uk" while a "Hotmail Kid" is here) and never before a
 // name that runs on into a domain ("@proton.me"), so an address always reaches the gate with its @ (focus round 2, N1).
-const MENTION_BEFORE = '(?<![\\p{L}\\p{N}_.+\\-])';
-const MENTION_AFTER = '(?![\\p{L}\\p{N}_]|[.+\\-][\\p{L}\\p{N}])';
+// The pipeline passes the CLEAN line (cleanMessage), the text the room will receive, so an invisible character or a
+// letter symbol that cleaning removes or folds cannot make a glued @ look like a word start (focus round 3, F2-1). A
+// letter, digit, mark, format character, "_", ".", "%", "+" or "-" glues an @ to its left, and a name shaped like a
+// domain ("proton.me", "hotmail.co.uk": a dot between two letters or digits) is never a mention, so "kid @proton.me" and
+// "lily @nova.ninja" always reach the gate with their @. The gate then also reads the delivered text itself with every
+// rule but the @handle one (gateChatLine in server/chatGateWorker.js).
+const MENTION_BEFORE = '(?<![\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-])';
+const MENTION_AFTER = '(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[.%+\\-][\\p{L}\\p{N}\\p{M}\\p{Cf}])';
+const DOMAIN_SHAPED = /[\p{L}\p{N}]\.[\p{L}\p{N}]/u;
 export function chatGateInput(text, names) {
   const line = String(text ?? '');
   if (!line.includes('@')) return line;
   const lower = line.toLowerCase();
   const wanted = [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
-    .filter((name) => lower.includes(`@${name}`))
+    .filter((name) => lower.includes(`@${name}`) && !DOMAIN_SHAPED.test(name))
     .sort((a, b) => b.length - a.length);
   let out = line;
   for (const name of wanted) {
@@ -282,7 +292,9 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
     let gateVerdict = null;
     let clean = '';
     if (hasText) {
-      const out = await gate.run({ text: message, forGate: chatGateInput(message, hooks.roomNames(room)), keys: msg.keys });
+      // 7. Mentions are read on the text the room will receive, and the gate judges that same text (F2-1).
+      const said = cleanMessage(message);
+      const out = await gate.run({ text: said, forGate: chatGateInput(said, hooks.roomNames(room)), keys: msg.keys });
       if (!out || out.resting) return { refused: 'resting', why: out?.why || 'gate_failed' };
       const verdict = out.verdict;
       clean = out.clean || '';
@@ -314,7 +326,8 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
     // 10. The AI check.
     if (checking && hasText) {
       let result;
-      try { result = await hooks.check(room, user, message, { publicRoom }); } catch { result = null; }
+      // The model reads the clean text too: what the room would receive, before the masks.
+      try { result = await hooks.check(room, user, clean || message, { publicRoom }); } catch { result = null; }
       if (result?.givenBack) return { givenBack: result.givenBack };
       if (result?.refused) return { refused: result.refused };
       if (result?.fallback) {

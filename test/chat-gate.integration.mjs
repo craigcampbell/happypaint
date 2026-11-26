@@ -480,29 +480,41 @@ test('11b. paint bots that just left stay mentionable: "@Pip that was fun" after
   assert.equal((await say(kid, '@zorblax that was fun')).reason, 'contact_details');
 });
 
-test('12. an email address is refused even when someone here is named after its provider (focus round 2, N1)', async () => {
+test('12. an email address is refused even when someone here is named after its provider (focus rounds 2 and 3, N1 and F2-1)', async () => {
   const server = await boot(GATE_ON);
   for (const room of ['MAIN', freshCode('EM')]) {
-    const a = await join(server, room, { caps: NEW, userKey: `emaila${room}` });
-    const b = await join(server, room, { caps: NEW, userKey: `emailb${room}` });
-    const c = await join(server, room, { caps: NEW, userKey: `emailc${room}` });
+    const people = [];
+    for (const who of ['a', 'b', 'c', 'd', 'e']) people.push(await join(server, room, { caps: NEW, userKey: `email${who}${room}` }));
     const say = async (client, text) => {
       const id = cid();
       client.send({ type: 'chat', message: text, clientId: id });
       return settledFor(client, id);
     };
-    assert.equal((await rename(a, 'Hotmail Kid')).name, 'Hotmail Kid');
-    assert.equal((await say(a, 'write to sam@hotmail.co.uk')).reason, 'contact_details', room);
-    assert.equal((await say(c, 'my mail is lily.parker@hotmail.co.uk')).reason, 'contact_details', room);
-    assert.equal((await rename(c, 'proton')).name, 'proton');
-    assert.equal((await say(c, 'write to me at kid@proton.me')).reason, 'contact_details', room);
-    assert.equal((await say(b, 'sam @hotmail.co.uk')).reason, 'contact_details', room);
+    const named = ['Hotmail Kid', 'Velvet Lynx', 'proton', 'Gmail Pal', 'hotmail.co.uk'];
+    for (let i = 0; i < people.length; i += 1) {
+      people[i].send({ type: 'rename', name: named[i] });
+      // Wait for the roster that shows this name (another rename's roster can arrive first).
+      await people[i].waitFor((m) => m.type === 'userList' && m.users?.some((u) => u.id === people[i].connected.userId && u.name === named[i]), { label: `renamed ${named[i]}` });
+    }
+    const [hotmail, velvet, proton, gmail, domain] = people;
+    // At most two counted refusals per sender, so none is paused (three in ten minutes would be).
+    const lines = [
+      [hotmail, 'write to sam@hotmail.co.uk'], [proton, 'my mail is lily.parker@hotmail.co.uk'], [proton, 'write to me at kid@proton.me'],
+      [velvet, 'sam @hotmail.co.uk'],
+      // F2-1: one invisible character or one circled letter by the @ (the room receives the cleaned line).
+      [gmail, 'write to sam\u2060@hotmail\u2060.co.uk'], [gmail, 'my mail is lily.parker\u200B@hotmail'], [domain, 'write to bo\u24D1@gmail'],
+      [domain, 'write to me at kid\u00AD@proton\u00AD.me'], [hotmail, 'bob99\u200B@hotmail.co.uk'], [velvet, 'kid\u2060@proton.me'],
+    ];
+    for (const [client, text] of lines) assert.equal((await say(client, text)).reason, 'contact_details', `${JSON.stringify(text)} (${room})`);
     await sleep(200);
-    assert.equal(chats(b).some((m) => /hotmail|proton/i.test(m.message)), false, `nothing reached the room (${room})`);
-    // The names are still mentionable.
-    const s = await say(b, '@Hotmail come look');
+    assert.equal(chats(velvet).some((m) => /hotmail|proton|gmail/i.test(m.message)), false, `nothing reached the room (${room})`);
+    // A provider's name after an @ is refused like "sam @hotmail" (the gate reads the delivered text too); other names
+    // are still mentionable, with their @.
+    assert.equal((await say(velvet, '@Hotmail come look')).reason, 'contact_details', room);
+    const s = await say(proton, '@Velvet come look');
     assert.equal(s.outcome, 'sent', room);
-    for (const client of [a, b, c]) await client.close();
+    assert.equal((await velvet.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message, '@Velvet come look', room);
+    for (const client of people) await client.close();
   }
 });
 
