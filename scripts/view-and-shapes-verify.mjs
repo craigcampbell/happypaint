@@ -275,7 +275,7 @@ const IN_PAGE = (hashSource) => {
     return { x: c * dx + s * dy, y: -s * dx + c * dy };
   };
   T.undoDisabled = () => {
-    const b = [...document.querySelectorAll('[aria-label="Undo my last stroke"]')].find((el) => el.offsetParent !== null);
+    const b = [...document.querySelectorAll('.undo-fab, .qb-undo')].find((el) => el.offsetParent !== null);
     return b ? b.disabled : null;
   };
   window.__T = T;

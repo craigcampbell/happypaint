@@ -1301,10 +1301,19 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     reEdit: false,
     canUndo: false,
     canRedo: false,
-    memo: false,
+    memo: false, // false | "cancelled" | "inked": the note Undo would use now
     curved: false,
     inking: false,
   });
+  // What the Undo buttons do while the pen path owns Undo (null: the stroke).
+  const penUndoLabel =
+    penUi.count > 0
+      ? "Undo path change"
+      : penUi.memo === "cancelled"
+        ? "Bring the path back"
+        : penUi.memo === "inked"
+          ? "Undo the line and change its path"
+          : null;
   // The tips fading out after the first ink (then inputPrefs.penTips -> 1).
   const [penHintFading, setPenHintFading] = useState(false);
   const isMac = useMemo(
@@ -5541,7 +5550,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       reEdit: Boolean(pen.reEdit),
       canUndo: pen.past.length > 0,
       canRedo: pen.future.length > 0,
-      memo: penMemoUsable(),
+      memo: penMemoUsable() ? penMemoRef.current.kind : false,
       curved: pen.curved,
       inking: Boolean(pen.inking),
     };
@@ -14062,8 +14071,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 data-pen-avoid=""
                 onClick={penAwareUndo}
                 disabled={historyCount === 0 && penUi.count === 0 && !penUi.memo}
-                title="Undo my last stroke (Ctrl+Z), nobody else's"
-                aria-label="Undo my last stroke"
+                title={penUndoLabel ? `${penUndoLabel} (Ctrl+Z)` : "Undo my last stroke (Ctrl+Z), nobody else's"}
+                aria-label={penUndoLabel || "Undo my last stroke"}
               >
                 <span className="undo-fab-ico" aria-hidden="true">↶</span>
                 <span className="undo-fab-label">Undo</span>
@@ -15617,8 +15626,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           className="qb-btn qb-undo"
           onClick={penAwareUndo}
           disabled={historyCount === 0 && penUi.count === 0 && !penUi.memo}
-          title="Undo my last stroke, nobody else's"
-          aria-label="Undo my last stroke"
+          title={penUndoLabel || "Undo my last stroke, nobody else's"}
+          aria-label={penUndoLabel || "Undo my last stroke"}
         >
           <span className="qb-ico" aria-hidden="true">↶</span>
           <span className="qb-label">Undo</span>

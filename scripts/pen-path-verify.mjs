@@ -1148,11 +1148,18 @@ async function undoItems(server) {
     await penOn(page);
     await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
     const path11 = (await T(page, () => window.__T.state())).nodes;
+    const undoNames = () => T(page, () => { const b = document.querySelector('.undo-fab'); return b ? `${b.getAttribute('aria-label')} | ${b.title}` : null; });
+    const namesOpen = await undoNames();
     await chipButton(page, 'Cancel');
     let st = await T(page, () => window.__T.state());
     const cancelToast = await T(page, () => window.__T.toasts().at(-1));
     check(11, 'room: Cancel with 3 points throws the path away with "Path thrown away. Undo brings it back."',
       st.nodes.length === 0 && cancelToast === 'Path thrown away. Undo brings it back.', `${st.nodes.length} points, toast "${cancelToast}"`);
+    const namesNote = await undoNames();
+    // The Undo button says what it will do (fix round 1, D7).
+    check(11, 'the desktop Undo button reads "Undo path change" with a path open and "Bring the path back" after Cancel',
+      namesOpen === 'Undo path change | Undo path change (Ctrl+Z)' && namesNote === 'Bring the path back | Bring the path back (Ctrl+Z)',
+      `${namesOpen} -> ${namesNote}`);
     const undoFab = page.locator('.undo-fab');
     const fabEnabled = await undoFab.isEnabled();
     await undoFab.click(); await sleep(200); // the desktop Undo button
