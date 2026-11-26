@@ -32,7 +32,8 @@
 //         frame through the freed bottom row: the chosen-point chip slides
 //         along the row or goes over the quick bar, never over a point), 41
 //         (a quick Done right after the chip changed around it), 42 (a
-//         room's theme vote card clear of the docked chip), 22
+//         room's theme vote card clear of the docked chip), 43 (the chip
+//         drawn over a room's ambient chat lines), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2248,6 +2249,56 @@ async function touchItems(server) {
     const after = await T(page, () => ({ h: window.__T.history() || 0, picked: document.querySelector('.cc-vote-floating .vote-option.is-picked')?.textContent || null }));
     check(42, `${where}: a tap on Done inks the path and casts no vote`, after.h === h0 + 1 && !after.picked, `history ${h0} -> ${after.h}, picked ${after.picked}`);
     check(42, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 43 (focus round 2, N5). A room's ambient chat lines (z-index 26, taps go
+  // through them) were drawn over the docked chip's buttons on a portrait
+  // phone. The chip now sits above them: at every button's centre, and over
+  // a grid across the chip, the chip is on top (measured by letting the chat
+  // lines take hit tests for one pass).
+  for (const [w, h] of [[375, 667], [440, 956]]) {
+    const where = `${w}x${h} room`;
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PA')}`, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const rect = await T(page, () => window.__T.rect());
+    const top = Math.max(rect.y, 0) + 190;
+    for (const [fx, dy] of [[0.25, 0], [0.5, 40], [0.75, 0]]) { await page.touchscreen.tap(Math.round(rect.x + rect.w * fx), Math.round(top + dy)); await sleep(480); }
+    for (let i = 0; i < 4; i += 1) {
+      await T(page, (k) => window.__T.findRef((c) => c instanceof WebSocket).current.send(JSON.stringify({ type: 'chat', message: `hello there number ${k + 1} from the pen test` })), i);
+      await sleep(300);
+    }
+    await until(() => T(page, () => document.querySelectorAll('.cc-ambient-line').length >= 3), 'the chat lines', 10_000).catch(() => {});
+    await sleep(300);
+    const look = () => T(page, () => {
+      const chip = document.querySelector('.canvas-paper .pen-chip');
+      const c = chip.getBoundingClientRect();
+      const lines = [...document.querySelectorAll('.cc-ambient-line')];
+      const all = lines.flatMap((l) => [l, ...l.querySelectorAll('*')]);
+      for (const e of all) e.style.pointerEvents = 'auto';
+      const isLine = (e) => !!e && lines.some((l) => l === e || l.contains(e));
+      const buttons = [...chip.querySelectorAll('button')].filter((b) => isLine(document.elementFromPoint((b.getBoundingClientRect().left + b.getBoundingClientRect().right) / 2, (b.getBoundingClientRect().top + b.getBoundingClientRect().bottom) / 2))).map((b) => b.getAttribute('aria-label') || b.textContent.trim());
+      let over = 0;
+      for (let i = 1; i <= 15; i += 1) for (let j = 1; j <= 4; j += 1) if (isLine(document.elementFromPoint(c.left + (c.width * i) / 16, c.top + (c.height * j) / 5))) over += 1;
+      // Do the lines reach the chip at all (else this proves nothing)?
+      const reach = lines.some((l) => { const q = l.getBoundingClientRect(); return q.left < c.right && c.left < q.right && q.top < c.bottom && c.top < q.bottom; });
+      for (const e of all) e.style.pointerEvents = '';
+      return { where: chip.dataset.where, lines: lines.length, reach, buttonsUnder: buttons, gridOver: over };
+    });
+    const plain = await look();
+    const p1 = await T(page, () => window.__T.nodeAt(1));
+    await page.touchscreen.tap(Math.round(p1.x), Math.round(p1.y)); await sleep(500);
+    const chosen = await look();
+    check(43, `${where}: with chat lines over the docked chip's row, the chip (plain and with a point chosen) is drawn on top of them`,
+      plain.lines >= 3 && (plain.reach || chosen.reach) && plain.buttonsUnder.length === 0 && plain.gridOver === 0 && chosen.buttonsUnder.length === 0 && chosen.gridOver === 0,
+      `plain ${JSON.stringify(plain)} chosen ${JSON.stringify(chosen)}`);
+    check(43, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

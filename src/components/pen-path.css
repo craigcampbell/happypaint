@@ -13,11 +13,16 @@
 .overlay-canvas.is-pen[data-pen-hover="busy"] { cursor: grabbing; }
 
 /* ---- The chip -------------------------------------------------------------- */
+/* z-index 27: above the passive layers that float over the canvas and take
+   no taps (the reactions 24, a room's ambient chat lines 26), which used to
+   draw over the docked chip's buttons; level with the brief hype bursts
+   (27, later in the page, so still over it for a moment) and under the room
+   notes (28 and up). */
 .canvas-paper .pen-chip {
   position: absolute;
   left: 0;
   top: 0;
-  z-index: 21;
+  z-index: 27;
   display: flex;
   align-items: center;
   gap: 6px;
