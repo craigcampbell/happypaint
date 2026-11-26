@@ -38,6 +38,8 @@ let subscriptionRetrieves = 0;
 let cancellationCalls = 0;
 let failCancellation = true;
 let lastCheckoutParams;
+let refuseBranding = false;
+let brandingRefusals = 0;
 let lastCheckoutOptions;
 let lastPortalParams;
 const subscriptions = new Map();
@@ -151,6 +153,13 @@ function makeStripe({ badCatalog = false, badPortal = false, monthlyAmount = 299
     checkout: {
       sessions: {
         async create(params, options) {
+          if (refuseBranding && params.branding_settings) {
+            brandingRefusals += 1;
+            const error = new Error('Received unknown parameter: branding_settings');
+            error.type = 'StripeInvalidRequestError';
+            error.param = 'branding_settings';
+            throw error;
+          }
           checkoutCreates += 1;
           lastCheckoutParams = params;
           lastCheckoutOptions = options;
@@ -282,11 +291,17 @@ try {
   assert.equal(lastCheckoutParams.allow_promotion_codes, false);
   assert.match(lastCheckoutOptions.idempotencyKey, /^drawesome-family-checkout-v2-/);
   assert.equal(billing.isProfilePaidForAiColoring('parent_profile'), false, 'opening checkout cannot fund generation');
+  assert.deepEqual(lastCheckoutParams.branding_settings, { display_name: 'Drawesome' }, 'checkout names Drawesome at the top');
 
+  refuseBranding = true; // an account or API version that refuses the header override
   const changedPlan = await postJson(appOrigin, '/api/billing/checkout', 'parent_profile', {
     interval: 'yearly', adultConfirmed: true, termsVersion: 'test-terms-v1',
   });
-  assert.equal(changedPlan.status, 200);
+  refuseBranding = false;
+  assert.equal(changedPlan.status, 200, 'a refused display name never blocks checkout');
+  assert.equal(brandingRefusals, 1);
+  assert.equal(lastCheckoutParams.branding_settings, undefined, 'the retry leaves the override out');
+  assert.match(lastCheckoutOptions.idempotencyKey, /:nobrand$/, 'the retry uses its own idempotency key');
   assert.equal(checkoutExpires, 1, 'switching plan expires the prior open session');
   assert.equal(checkoutCreates, 2, 'switching plan creates one fresh session');
 

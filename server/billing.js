@@ -156,6 +156,10 @@ export function createBilling({
   const checkoutEnabled = /^(1|true|yes)$/i.test(process.env.STRIPE_CHECKOUT_ENABLED || '');
   const allowPromotionCodes = /^(1|true|yes)$/i.test(process.env.STRIPE_ALLOW_PROMOTION_CODES || '');
   const automaticTax = /^(1|true|yes)$/i.test(process.env.STRIPE_AUTOMATIC_TAX || '');
+  // Stripe Checkout shows the Stripe account's public business name at the top of the page.
+  // display_name overrides that header only (receipts, card statements and the customer
+  // portal still show the account's own name). Empty turns the override off.
+  const checkoutDisplayName = String(process.env.STRIPE_CHECKOUT_DISPLAY_NAME ?? 'Drawesome').trim().slice(0, 100);
   const graceDaysValue = Number(process.env.STRIPE_PAST_DUE_GRACE_DAYS);
   const graceDays = Number.isFinite(graceDaysValue) ? graceDaysValue : 3;
   const graceHoursValue = Number(process.env.STRIPE_PAST_DUE_GRACE_HOURS);
@@ -767,7 +771,7 @@ export function createBilling({
             };
           });
 
-          const session = await stripe.checkout.sessions.create({
+          const sessionParams = {
             mode: 'subscription',
             customer: customerId,
             client_reference_id: profileId,
@@ -782,7 +786,20 @@ export function createBilling({
               metadata: { profile_id: profileId },
               billing_mode: { type: 'flexible' },
             },
-          }, { idempotencyKey });
+          };
+          let session;
+          try {
+            session = await stripe.checkout.sessions.create(
+              checkoutDisplayName ? { ...sessionParams, branding_settings: { display_name: checkoutDisplayName } } : sessionParams,
+              { idempotencyKey },
+            );
+          } catch (error) {
+            // A Stripe account or API version that refuses the header override must not
+            // block a purchase: retry once without it, under its own idempotency key.
+            if (!checkoutDisplayName || !error || !String(error.param || '').startsWith('branding_settings')) throw error;
+            console.error('[billing] Checkout display name refused, retrying without it:', errorCode(error));
+            session = await stripe.checkout.sessions.create(sessionParams, { idempotencyKey: `${idempotencyKey}:nobrand` });
+          }
           if (!session.url) throw new Error('checkout_session_missing_url');
           commit((draft) => {
             const previous = draft.records[profileId] || {};
