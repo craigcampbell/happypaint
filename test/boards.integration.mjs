@@ -691,3 +691,76 @@ test("12. Perf: with 5,000 room files, /api/me/boards takes under 1 ms and /api/
     assert.ok(warm.rooms.ms < 5, `/api/me/rooms took ${warm.rooms.ms} ms`);
   }, { dataDir });
 });
+
+// ---- Focus round 1: a film counts as one board (owner decision, 2026-11-26) ----------------
+
+// Ask for a new part of this room's film and wait until the film has `count` parts.
+async function addFilmPart(client, count) {
+  client.send({ type: "production_add_segment" });
+  const state = await client.waitFor((message) => message.type === "production_state" && message.production.segments.length === count,
+    { timeoutMs: 4000, label: `a film of ${count} parts` });
+  return state.production.segments.at(-1).code;
+}
+
+test("13. A board turned into a film still uses one slot, its parts never a second, and a full account is given no part of another's film", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    const quota = async (token) => (await api(server, "/api/me/boards", { token })).body;
+    const { client: first, code: filmBoard } = await newBoard(server, clients, "tok_alice");
+    first.sendOp(personOp());
+    const { client: second, code: plainBoard } = await newBoard(server, clients, "tok_alice");
+    second.sendOp(personOp());
+    await sleep(150);
+    await second.close();
+    assert.deepEqual(await quota("tok_alice"), { owned: 2, limit: 2, enforced: true, full: true, plan: "free" });
+
+    first.send({ type: "set_animation", enabled: true });
+    first.send({ type: "production_create", title: "Our Movie" });
+    await first.waitFor((message) => message.type === "production_state", { label: "the film" });
+    assert.deepEqual(await quota("tok_alice"), { owned: 2, limit: 2, enforced: true, full: true, plan: "free" }, "a film frees no slot");
+    const parts = [];
+    for (let n = 2; n <= 4; n += 1) parts.push(await addFilmPart(first, n));
+    await sleep(150);
+    assert.equal((await quota("tok_alice")).owned, 2, "three new parts take no second slot");
+    for (const code of parts) {
+      await until(() => existsSync(roomFileOf(server, code)), { label: `${code} is saved` });
+      assert.equal(readMeta(server, code).ownerProfileId, "alice", "alice owns the parts she made");
+    }
+    assertBoardLimit(await knock(server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" },
+      "still full: a new board is refused");
+
+    const list = (await api(server, "/api/me/rooms", { token: "tok_alice" })).body;
+    const boardRows = list.rooms.filter((room) => room.board);
+    assert.deepEqual(boardRows.map((room) => room.code).sort(), [filmBoard, plainBoard].sort(), "My boards: the film (by its first part) and the board");
+    const filmRow = boardRows.find((room) => room.code === filmBoard);
+    assert.deepEqual([filmRow.film, filmRow.usesSlot, filmRow.animation], [true, true, true]);
+    assert.equal(boardRows.find((room) => room.code === plainBoard).film, false);
+    assert.equal(boardRows.filter((room) => room.usesSlot).length, list.boards.owned, "My boards shows what the counter counts");
+    assert.deepEqual(list.rooms.filter((room) => room.role === "owner" && !room.board).map((room) => room.code).sort(), [...parts].sort(),
+      "the other parts are listed as rooms alice owns");
+    assert.equal((await api(server, `/api/me/boards/${filmBoard}`, { token: "tok_alice", method: "DELETE" })).status, 404,
+      "the board delete route takes boards only (the film's card offers no Delete)");
+
+    // bob's film; alice (full, no part of it) co-hosts and adds a part: the part is not hers.
+    const { client: bob, code: bobsBoard } = await newBoard(server, clients, "tok_bob");
+    bob.sendOp(personOp());
+    bob.send({ type: "set_animation", enabled: true });
+    bob.send({ type: "production_create", title: "Bob's Movie" });
+    await bob.waitFor((message) => message.type === "production_state", { label: "bob's film" });
+    const { client: aliceInBobs, answer } = await knock(server, clients, bobsBoard, { token: "tok_alice", name: "alice" });
+    bob.send({ type: "promote", targetId: answer.userId });
+    await aliceInBobs.waitFor((message) => message.type === "role_changed" && message.isHost === true, { label: "alice co-hosts bob's board" });
+    const given = await addFilmPart(aliceInBobs, 2);
+    await until(() => existsSync(roomFileOf(server, given)), { label: "the new part is saved" });
+    assert.equal(readMeta(server, given).ownerProfileId, null, "a full account is not given a part of a film it has no part of");
+    assert.equal((await quota("tok_alice")).owned, 2);
+    const visit = await knock(server, clients, given, { token: "tok_alice", name: "alice" });
+    assert.deepEqual([visit.answer.type, visit.answer.isOwner], ["connected", false], "and entering it does not claim it");
+    assert.equal((await quota("tok_bob")).owned, 1, "bob's film is one board");
+    // bob, under his limit, adds a part of his own film: his, and still one board.
+    const bobsPart = await addFilmPart(bob, 3);
+    await until(() => existsSync(roomFileOf(server, bobsPart)), { label: "bob's part is saved" });
+    assert.equal(readMeta(server, bobsPart).ownerProfileId, "bob");
+    assert.equal((await quota("tok_bob")).owned, 1);
+  });
+});

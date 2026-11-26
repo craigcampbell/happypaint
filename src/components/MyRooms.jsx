@@ -126,7 +126,9 @@ export default function MyRooms({
           const idleBoard = kind === "owner" && room.board === true && room.usesSlot === false;
           const chat = room.myLastChat;
           const fade = room.private ? fadesIn(room.expiresInMs) : "";
-          const showDelete = Boolean(onDelete) && kind === "owner" && room.board === true;
+          // A film counts as one board (its oldest part stands for it), but
+          // the delete route takes boards only, so a film's card has no Delete.
+          const showDelete = Boolean(onDelete) && kind === "owner" && room.board === true && room.film !== true;
           const showHide = Boolean(onHide) && kind === "visited";
           const title = room.title || `Room ${room.code}`;
           const cardNote = note && note.code === room.code ? note.text : null;

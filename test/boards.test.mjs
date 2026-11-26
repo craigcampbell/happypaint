@@ -265,7 +265,7 @@ const OWNER_ASSIGNMENTS = new Map([
   ['room.ownerProfileId = user.profileId;', ['board', 'the join claim (first signed-in person in an unowned private room)']],
   ['if (user.profileId) fork.ownerProfileId = user.profileId;', ['board', "fork_private (a private copy of a public room)"]],
   ['if (identity) room.ownerProfileId = identity.profileId;', ['board', 'POST /api/rooms']],
-  ['if (user.profileId) segmentRoom.ownerProfileId = user.profileId;', ['never', 'film segments (productionId)']],
+  ['if (partOwner) segmentRoom.ownerProfileId = partOwner;', ['board', 'production_add_segment (a film part: one board per film)']],
   ['room.ownerProfileId = null;', ['never', 'stampSketchbookPageRoom']],
   ['room.ownerProfileId = book.ownerProfileId;', ['never', 'stampSketchbookPageRoom (sketchbook pages)']],
   ['data.ownerProfileId = book.ownerProfileId;', ['never', 'flipPageRoomToStudio (sketchbook pages)']],
@@ -320,4 +320,80 @@ test('rebuild reports the whole build, reading the room files included; quota ca
   const owned = slow.owned('alice');
   assert.deepEqual(slow.quota('alice', owned), slow.quota('alice'));
   assert.deepEqual(slow.quota('alice', []), { owned: 0, limit: 2, enforced: true, full: false, plan: 'free' }, 'the list given is the one counted');
+});
+
+// ---- Films count as one board (owner decision, 2026-11-26) ------------------------------
+
+test('films: a board turned into a film still counts once, its parts never add a slot, two films count two', () => {
+  const board = liveRoom({ history: [op('alice')], createdAt: NOW - 30 * 24 * HOUR });
+  const other = liveRoom({ history: [op('alice')], createdAt: NOW - 20 * 24 * HOUR });
+  const live = new Map([['BOARD1', board], ['BOARD2', other]]);
+  const { boards } = setup({ live, freeLimit: 2 });
+  boards.rebuild();
+  assert.deepEqual(boards.quota('alice'), { owned: 2, limit: 2, enforced: true, full: true, plan: 'free' });
+  // set_animation + production_create: the board becomes Part 1 of a film.
+  board.productionId = 'film1';
+  assert.equal(boards.add('alice', 'BOARD1', board), false, 'no longer a board');
+  assert.deepEqual(boards.owned('alice').map((entry) => entry.code), ['BOARD2']);
+  assert.deepEqual(boards.films('alice'), [{ film: 'film1', code: 'BOARD1', parts: ['BOARD1'], usesSlot: true }]);
+  assert.equal(boards.quota('alice').owned, 2, 'turning a board into a film frees no slot');
+  assert.equal(boards.quota('alice').full, true);
+  // Three new parts, empty, made now: still one film.
+  for (const code of ['PART2', 'PART3', 'PART4']) {
+    const part = liveRoom({ productionId: 'film1', createdAt: NOW - 1000, everJoined: false });
+    live.set(code, part);
+    boards.add('alice', code, part);
+  }
+  assert.equal(boards.quota('alice').owned, 2, 'parts of the same film take no second slot');
+  assert.deepEqual(boards.films('alice')[0].parts, ['BOARD1', 'PART2', 'PART3', 'PART4'], 'oldest part first');
+  assert.equal(boards.films('alice')[0].code, 'BOARD1', 'the board it was made from stands for the film');
+  assert.equal(boards.ownsFilm('alice', 'film1'), true);
+  assert.equal(boards.ownsFilm('bob', 'film1'), false);
+  // A second film.
+  other.productionId = 'film2';
+  boards.add('alice', 'BOARD2', other);
+  assert.equal(boards.quota('alice').owned, 2, 'two films count two');
+  assert.equal(boards.owned('alice').length, 0);
+  // The same counts after a rebuild from the room files (dormant metas carry productionId).
+  const files = [...live].map(([id, room]) => dormant(id, { productionId: room.productionId, opCount: room.history.length, createdAt: room.createdAt }));
+  const fromFiles = setup({ files, freeLimit: 2 }).boards;
+  fromFiles.rebuild();
+  assert.deepEqual(fromFiles.films('alice').map((entry) => [entry.film, entry.parts.length, entry.usesSlot]).sort(), [['film1', 4, true], ['film2', 1, true]]);
+  assert.equal(fromFiles.quota('alice').owned, 2);
+});
+
+test('films: an empty film stops using its slot after a day like a board; a part that leaves the film or the account is healed on read', () => {
+  const live = new Map([
+    ['EMPTY1', liveRoom({ productionId: 'quiet', createdAt: NOW - 3 * 24 * HOUR })],
+    ['EMPTY2', liveRoom({ productionId: 'quiet', createdAt: NOW - 2 * 24 * HOUR })],
+    ['DRAWN1', liveRoom({ productionId: 'busy', createdAt: NOW - 3 * 24 * HOUR })],
+    ['DRAWN2', liveRoom({ productionId: 'busy', history: [op('alice')], createdAt: NOW - 2 * 24 * HOUR })],
+  ]);
+  const { boards } = setup({ live, freeLimit: 5 });
+  boards.rebuild();
+  const byFilm = Object.fromEntries(boards.films('alice').map((entry) => [entry.film, entry.usesSlot]));
+  assert.deepEqual(byFilm, { quiet: false, busy: true }, 'a film uses a slot when any part does');
+  assert.equal(boards.quota('alice').owned, 1);
+  live.get('DRAWN2').ownerProfileId = 'carol'; // someone else's now
+  assert.deepEqual(boards.films('alice').find((entry) => entry.film === 'busy').parts, ['DRAWN1']);
+  assert.equal(boards.ownsFilm('carol', 'busy'), false, 'only filed for carol once carol claims it (boards.add)');
+  live.delete('EMPTY2');
+  assert.deepEqual(boards.films('alice').find((entry) => entry.film === 'quiet').parts, ['EMPTY1'], 'a part that is gone drops out');
+  boards.drop('EMPTY1');
+  assert.equal(boards.films('alice').some((entry) => entry.film === 'quiet'), false);
+});
+
+test('films: wouldCount at the door: a board, or a part of a film the account has no part of yet', () => {
+  const live = new Map([['MINE01', liveRoom({ productionId: 'mine', history: [op('alice')] })]]);
+  const { boards } = setup({ live, pairs: new Set(['FRIEND01']) });
+  boards.rebuild();
+  const unowned = (overrides) => liveRoom({ ownerProfileId: null, ...overrides });
+  assert.equal(boards.wouldCount(unowned({}), 'NEW001', 'alice'), true, 'a would-be board');
+  assert.equal(boards.wouldCount(unowned({ productionId: 'mine' }), 'PART09', 'alice'), false, 'a part of a film alice has a part of');
+  assert.equal(boards.wouldCount(unowned({ productionId: 'theirs' }), 'PART10', 'alice'), true, 'a part of a film alice has no part of');
+  assert.equal(boards.wouldCount(unowned({ productionId: 'theirs', botPrefs: { gameRoom: true } }), 'PART11', 'alice'), false, 'game rooms never count');
+  assert.equal(boards.wouldCount(unowned({ productionId: 'theirs', audience: 'kid_safe' }), 'PART12', 'alice'), false);
+  assert.equal(boards.wouldCount(unowned({}), 'FRIEND01', 'alice'), false, 'friend-pair rooms never count');
+  assert.equal(boards.isFilmPartFacts('PART13', { ownerProfileId: 'alice', audience: 'friends', productionId: 'f' }), true);
+  assert.equal(boards.isFilmPartFacts('PART14', { ownerProfileId: null, audience: 'friends', productionId: 'f' }), false);
 });

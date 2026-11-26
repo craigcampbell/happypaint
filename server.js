@@ -5572,11 +5572,13 @@ wss.on('connection', async (ws, req) => {
   // in it, nothing drawn, never joined, not on disk); a room that already has
   // art or people in it is entered as today but not claimed, so nobody is
   // locked out of a friend's canvas. Rooms that never count (game rooms,
-  // friend-pair rooms, sketchbook pages, film segments) are not touched. No
-  // await between here and the claim below, so two tabs cannot both pass.
+  // friend-pair rooms, sketchbook pages) are not touched. A film counts as one
+  // board: an unowned part of a film this account has no part of yet is entered
+  // without claiming it when full. No await between here and the claim below,
+  // so two tabs cannot both pass.
   let boardClaimAllowed = true;
   if (identity && identity.profileId && !room.ownerProfileId && room.audience === 'friends'
-    && boards.enforced() && boards.wouldBeBoard(room, roomId)) {
+    && boards.enforced() && boards.wouldCount(room, roomId, identity.profileId)) {
     const quota = boards.quota(identity.profileId);
     if (quota.full) {
       if (boards.isBrandNewBoard(room, roomId)) {
@@ -7597,6 +7599,9 @@ wss.on('connection', async (ws, req) => {
         productions.set(production.id, production);
         saveProduction(production);
         room.productionId = production.id;
+        // A board turned into a film is still one board: the film counts once,
+        // all its parts together (server/boards.js).
+        if (room.ownerProfileId) boards.add(room.ownerProfileId, roomId, room);
         if (!room.title) room.title = 'Part 1';
         persistRoom(roomId);
         broadcastProduction(production);
@@ -7620,8 +7625,15 @@ wss.on('connection', async (ws, req) => {
         segmentRoom.title = `Part ${production.segments.length + 1}`;
         segmentRoom.productionId = production.id;
         // The creating host directs the new part too (session-scoped until
-        // someone joins it; ownership rules unchanged).
-        if (user.profileId) segmentRoom.ownerProfileId = user.profileId;
+        // someone joins it; ownership rules unchanged). A film counts as one
+        // board (server/boards.js), so a part of a film the host already has a
+        // part of costs nothing; a host whose boards are full is not given a
+        // part of a film it has no part of yet (the part stays unowned, as one
+        // an anonymous host adds does).
+        const partOwner = user.profileId && (!boards.enforced() || boards.ownsFilm(user.profileId, production.id)
+          || !boards.quota(user.profileId).full) ? user.profileId : null;
+        if (partOwner) segmentRoom.ownerProfileId = partOwner;
+        if (partOwner) boards.add(partOwner, code, segmentRoom); // one board per film
         persistRoom(code);
         production.segments.push(code);
         saveProduction(production);
@@ -11183,7 +11195,7 @@ async function myRoomsIdentity(req, res, kind = 'list') {
 // membership, so remember one account's answer briefly (a stat per dormant
 // room adds up across a grid).
 const myRoomsCache = new Map(); // pid -> { at, rooms }
-function myRoomsFor(pid, ownedBoards) {
+function myRoomsFor(pid, ownedBoards, ownedFilms) {
   const hit = myRoomsCache.get(pid);
   if (hit && Date.now() - hit.at < 10_000) {
     const now = Date.now();
@@ -11191,7 +11203,7 @@ function myRoomsFor(pid, ownedBoards) {
     return hit.rooms.filter((r) => canReadSourceBook(r.code, pid)
       && !(Number(rooms.get(r.code)?.kickedProfiles?.get(pid)) > now));
   }
-  const list = computeMyRooms(pid, ownedBoards || boards.owned(pid));
+  const list = computeMyRooms(pid, ownedBoards || boards.owned(pid), ownedFilms || boards.films(pid));
   if (myRoomsCache.size > 500) myRoomsCache.clear();
   myRoomsCache.set(pid, { at: Date.now(), rooms: list });
   return list;
@@ -11253,13 +11265,21 @@ function myRoomFacts(code, pid, now) {
 // room (audience 'friends'): room pictures are baked by one member's browser
 // and not checked against the canvas, so a public room's could be anything
 // (7.5).
-function computeMyRooms(pid, ownedBoards = boards.owned(pid)) {
+function computeMyRooms(pid, ownedBoards = boards.owned(pid), ownedFilms = boards.films(pid)) {
   const now = Date.now();
   const candidates = new Map(); // code -> this account's last visit (null: never noted)
   const owned = new Map(); // board code -> usesSlot (verified on read by the index)
   for (const { code, usesSlot } of ownedBoards) {
     owned.set(code, usesSlot);
     candidates.set(code, null);
+  }
+  // A film counts as one board: the part that stands for it (its oldest) is a
+  // board row with the film's usesSlot; its other parts are listed as owned
+  // rooms, as before.
+  const filmRows = new Map(); // code -> usesSlot of the film it stands for
+  for (const film of ownedFilms) {
+    filmRows.set(film.code, film.usesSlot);
+    for (const code of film.parts) candidates.set(code, null);
   }
   for (const code of boards.ownedRooms(pid)) candidates.set(code, null);
   rooms.forEach((room, code) => {
@@ -11309,9 +11329,11 @@ function computeMyRooms(pid, ownedBoards = boards.owned(pid)) {
     const featured = FEATURED_ROOMS.find((r) => r.code === code);
     const role = facts.owned ? 'owner' : facts.coHost ? 'cohost' : 'visited';
     // A board is an owned private room that is not a game, a friend pair, a
-    // film segment or a sketchbook page; usesSlot says whether it counts
-    // towards the saved-board limit (server/boards.js).
-    const board = role === 'owner' && owned.has(code);
+    // film part or a sketchbook page, or the part that stands for a film;
+    // usesSlot says whether it counts towards the saved-board limit
+    // (server/boards.js). A film's row has no Delete (film: true).
+    const film = role === 'owner' && !owned.has(code) && filmRows.has(code);
+    const board = role === 'owner' && (owned.has(code) || film);
     out.push({
       code,
       title: facts.title || (featured ? featured.title : null),
@@ -11319,7 +11341,8 @@ function computeMyRooms(pid, ownedBoards = boards.owned(pid)) {
       private: facts.audience !== 'kid_safe',
       role,
       board,
-      usesSlot: board && owned.get(code) === true,
+      film,
+      usesSlot: board && (film ? filmRows.get(code) : owned.get(code)) === true,
       visits: 0, // an analytics count; no page reads it
       users: facts.users,
       strokes: facts.strokes,
@@ -11395,8 +11418,9 @@ app.get('/api/me/rooms', async (req, res) => {
   const started = BOARDS_TEST_MODE ? performance.now() : 0;
   // The board index is verified once for both the list and the count.
   const ownedBoards = boards.owned(pid);
-  const list = myRoomsFor(pid, ownedBoards);
-  const quota = boards.quota(pid, ownedBoards);
+  const ownedFilms = boards.films(pid);
+  const list = myRoomsFor(pid, ownedBoards, ownedFilms);
+  const quota = boards.quota(pid, ownedBoards, ownedFilms);
   // Tests only (NODE_ENV=test): how long the list took on the server.
   if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
   res.json({ rooms: list, boards: quota });
