@@ -19,6 +19,7 @@ const ERRORS = {
   bad_time: "Pick a time between five minutes and 90 days from now.",
   planning_full: "Event planning is full right now. Try again later.",
   bad_room: "Pick one of your rooms.",
+  room_refused: "You can't plan an event for this room now.",
   bad_duration: "Pick how long the event lasts.",
   bad_tz: "Pick a time zone from the list.",
   bad_theme_ref: "That calendar idea isn't available any more. Pick another or write your own.",

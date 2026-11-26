@@ -141,8 +141,11 @@ export default function PlanEventSheet({ room = null, plan = null, token = null,
     try {
       const { ok, data } = await planFetch(editing ? `/api/plans/${encodeURIComponent(plan.id)}` : "/api/plans", { token, method: editing ? "PATCH" : "POST", body });
       if (!ok || !data?.plan) {
-        const field = data?.error === "text_refused" ? data.field : data?.error === "bad_time" ? "date" : data?.error === "bad_room" || data?.error === "not_host" ? "room" : null;
-        setError({ text: planErrorText(data), field });
+        const roomRefused = data?.error === "bad_room" || data?.error === "not_host";
+        const field = data?.error === "text_refused" ? data.field : data?.error === "bad_time" ? "date" : roomRefused ? "room" : null;
+        // From the studio the room is fixed, so "pick one of your rooms" can't help (a
+        // co-host demoted while the sheet was open, say).
+        setError({ text: roomRefused && room ? planErrorText({ error: "room_refused" }) : planErrorText(data), field });
         return;
       }
       if (editing) {

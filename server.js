@@ -3798,7 +3798,11 @@ function sendPaintRequestsToOwner(room) {
 }
 function sendRoleChanged(room, target) {
   if (target.ws.readyState !== 1) return;
-  target.ws.send(JSON.stringify({ type: 'role_changed', isHost: isHost(room, target), canPaint: target.canPaint !== false }));
+  target.ws.send(JSON.stringify({
+    type: 'role_changed', isHost: isHost(room, target), canPaint: target.canPaint !== false,
+    // Promote / demote changes who may plan an event for this room (same rule as the handshake).
+    canPlan: plannedEvents.enabled && !!target.profileId && canPlanFor(room.code, target.profileId).ok,
+  }));
 }
 
 function userListOf(room) {

@@ -313,12 +313,20 @@ test('9. reports: one leaves it; the owner never counts; a second reporter holds
   assert.equal((await s.api(`/api/admin/plans`)).status, 401);
 });
 
-test('10. the handshake says canPlan for the host only, and never in a public room', async (t) => {
+test('10. the handshake says canPlan for the host only, and never in a public room; role_changed follows promote/demote', async (t) => {
   const s = await planServer(t);
   const host = await ownRoom(s, 'PL1');
   assert.equal(host.connected.canPlan, true);
   const member = await s.enter('PL1', 'cousin');
   assert.equal(member.connected.canPlan, false);
+  // Promote and demote in the same session: role_changed carries canPlan (fix round 2, D17).
+  host.send({ type: 'promote', targetId: member.connected.userId });
+  const promoted = await member.waitFor((m) => m.type === 'role_changed' && m.isHost === true, { timeoutMs: 3000, label: 'role_changed after promote' });
+  assert.equal(promoted.canPlan, true);
+  host.send({ type: 'demote', targetId: member.connected.userId });
+  const demoted = await member.waitFor((m) => m.type === 'role_changed' && m.isHost === false, { timeoutMs: 3000, label: 'role_changed after demote' });
+  assert.equal(demoted.canPlan, false);
+  assert.equal((await s.plan('PL1', 'cousin')).body.error, 'bad_room');
   const main = await s.enter('MAIN', 'host');
   assert.equal(main.connected.canPlan, false);
   const guest = await s.enter('MAIN');

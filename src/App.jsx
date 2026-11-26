@@ -8995,6 +8995,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "role_changed": {
           isRoomHostRef.current = !!data.isHost;
           setIsRoomHost(!!data.isHost);
+          // Promoted to co-host (or demoted) mid-session: "Plan an event" follows.
+          if (data.canPlan !== undefined) setCanPlanHere(data.canPlan === true);
           if (data.isHost) setStatus("⭐ You're a co-host now");
           // Artist studios: the server flipped our paint access (approve /
           // revoke, co-hosting never grants paint). A live revoke aborts the
