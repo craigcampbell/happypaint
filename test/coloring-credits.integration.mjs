@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -979,11 +979,44 @@ test('15. a daily ceiling of 0 stops credit pages and leaves Jam Pass pages alon
     assert.equal(refused.body.error, 'daily_ceiling');
     assert.deepEqual(router.take(), []);
     assert.equal(readFileSync(creditsFile(server, 'capped'), 'utf8'), before);
+    // Fix D15: a refused request writes no attempt marker, and a burst from one
+    // account is cut off (12 tries a minute), so nobody can fill the page store.
+    const answers = [];
+    for (let i = 0; i < 15; i++) answers.push((await generate(server, 'capped', 'CAPPED', { funding: 'credit' })).body.error);
+    assert.deepEqual(entryNames(server).filter((name) => name.includes(`.${sha('capped')}.`)), [], 'no marker for the refused account');
+    assert.deepEqual(answers, [...Array(11).fill('daily_ceiling'), ...Array(4).fill('rate_limited')]);
+    assert.equal(readFileSync(creditsFile(server, 'capped'), 'utf8'), before);
+    assert.deepEqual(router.take(), []);
     await enter(server, 'JAMMING', 'jam');
     const pass = await generate(server, 'jam', 'JAMMING');
     assert.equal(pass.status, 200, pass.text.slice(0, 200));
     assert.equal(pass.body.funding, 'pass');
   } finally {
+    await server.stop();
+  }
+});
+
+test('fix D15: a credit attempt the ledger cannot record leaves no attempt marker', async () => {
+  router.reset();
+  const server = await startServer({}, { seed: (dir) => seedCredits(dir, 'stuck', 2) });
+  const folder = join(server.dataDir, '.coloring-credits');
+  const markers = () => entryNames(server).filter((name) => name.includes(`.${sha('stuck')}.`));
+  try {
+    await enter(server, 'STUCK', 'stuck');
+    assert.equal((await status(server, 'stuck', 'STUCK')).body.next, 'credit'); // the account is read (and cached) now
+    chmodSync(folder, 0o500); // the hold cannot be written
+    const refused = await generate(server, 'stuck', 'STUCK', { funding: 'credit' });
+    chmodSync(folder, 0o700);
+    assert.equal(refused.status, 503);
+    assert.equal(refused.body.error, 'storage_failed');
+    assert.deepEqual(router.take(), []);
+    assert.deepEqual(markers(), [], 'the attempt left nothing in the page store');
+    const made = await generate(server, 'stuck', 'STUCK', { funding: 'credit' });
+    assert.equal(made.status, 200, made.text.slice(0, 200));
+    assert.equal(markers().length, 1);
+    assert.equal((await ledger(server, 'stuck')).balance, 1);
+  } finally {
+    try { chmodSync(folder, 0o700); } catch { /* already writable */ }
     await server.stop();
   }
 });

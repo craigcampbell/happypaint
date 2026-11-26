@@ -275,3 +275,63 @@ test('monthPages counts this month\'s delivered pages by funding and the pages a
   next.setUTCMonth(next.getUTCMonth() + 1, 1);
   assert.deepEqual(store.monthPages(next), { credit: 0, pass: 0, pendingReview: 2 });
 });
+
+// Fix D15: one account must not be able to fill the store with empty credit markers.
+test('discard drops only an empty credit attempt, with its lock', (t) => {
+  const dir = scratch(t);
+  const store = createAiColoringStore(dir);
+  const folder = join(dir, '.ai-coloring');
+  const { entry } = store.begin('d1', 'ROOM', undefined, CREDIT);
+  assert.equal(readdirSync(folder).length, 1);
+  assert.equal(store.discard(entry), true);
+  assert.deepEqual(readdirSync(folder), [], 'the zero-byte marker is gone');
+  assert.equal(store.storeUse().entries, 0);
+  assert.equal(store.deliveryStatus(entry.id), 'not_delivered');
+  store.release(store.begin('d1', 'ROOM', undefined, CREDIT).entry); // the owner lock went with it
+  assert.equal(store.discard(entry), false, 'twice is a no-op');
+
+  // A pass attempt still counts toward the pass, so it stays; so do blocks and pages.
+  const pass = store.begin('d2', 'ROOM', undefined, PASS).entry;
+  assert.equal(store.discard(pass), false);
+  store.release(pass);
+  const blocked = store.begin('d3', 'ROOM', undefined, CREDIT).entry;
+  store.noteBlocked(blocked, 'prompt');
+  assert.equal(store.discard(blocked), false);
+  store.release(blocked);
+  const page = make(store, 'd3', CREDIT);
+  assert.equal(store.discard(page), false);
+  assert.equal(store.usage('d2').attemptsRemaining, 11);
+  assert.equal(store.storeUse().entries, 4);
+  assert.equal(store.discard(null), false);
+});
+
+test('prune drops empty credit markers after a day; pass markers wait for the month', (t) => {
+  const dir = scratch(t);
+  const folder = join(dir, '.ai-coloring');
+  mkdirSync(folder, { recursive: true });
+  const now = Date.now();
+  const old = now - 25 * 3600_000;
+  const recent = now - 3600_000;
+  const write = (letter, created, consent, body) => {
+    const id = 'ai_' + letter.repeat(24);
+    writeFileSync(join(folder, [id, sha('pruner'), 'ROOM', created, 'none', consent, 'entry'].join('.')), body);
+    return id;
+  };
+  const oldCredit = write('a', old, CREDIT, '');
+  const recentCredit = write('b', recent, CREDIT, '');
+  const oldPass = write('c', old, PASS, '');
+  const oldCreditBlock = write('d', old, CREDIT, 'prompt');
+  const oldCreditPage = write('e', old, CREDIT, png);
+  const store = createAiColoringStore(dir);
+  assert.equal(store.storeUse().entries, 5);
+  store.release(store.begin('someone', 'ROOM', undefined, CREDIT).entry); // begin prunes
+  const left = new Set(readdirSync(folder).map((name) => name.slice(0, 27)));
+  assert.equal(left.has(oldCredit), false, 'an empty credit attempt older than a day is pruned');
+  assert.equal(left.has(recentCredit), true, 'a fresh one stays until it is a day old');
+  assert.equal(left.has(oldCreditPage), true, 'pages are never pruned');
+  // Pass markers and block markers keep the month (the counts in /admin and the pass use them).
+  const start = new Date(now);
+  const inMonth = old >= Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1);
+  assert.equal(left.has(oldPass), inMonth);
+  assert.equal(left.has(oldCreditBlock), inMonth);
+});

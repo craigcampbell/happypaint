@@ -150,7 +150,9 @@ export function createAiColoringStore(dataDir, { storeMb } = {}) {
     for (const entry of load().values()) {
       // Delivered originals form the owner's coloring book. Only expired
       // usage markers are disposable. Keep takedowns for idempotent retries.
-      if (due && entry.created < keepSince && entry.status !== 'removed' && !hasPage(entry)) remove(entry);
+      // An empty credit attempt counts toward no allowance, so it waits a day, not the month.
+      const since = entry.funding === 'credit' && entry.status === 'attempt' ? now.getTime() - DAY : keepSince;
+      if (due && entry.created < since && entry.status !== 'removed' && !hasPage(entry)) remove(entry);
       else bytes += entry.size;
     }
     if (due) lastPruned = now.getTime();
@@ -236,6 +238,16 @@ export function createAiColoringStore(dataDir, { storeMb } = {}) {
 
   function release(entry) {
     if (pending.get(entry.owner) === entry) pending.delete(entry.owner);
+  }
+
+  // A credit attempt that ended before any credit was held used nothing and
+  // counts toward nothing: drop its empty marker with the lock. Anything else
+  // (a pass attempt, a block marker, a page) is left as it is.
+  function discard(entry) {
+    if (!entry || entry.funding !== 'credit' || entry.status !== 'attempt' || entry.size || load().get(entry.id) !== entry) return false;
+    release(entry);
+    remove(entry);
+    return true;
   }
 
   function scrub(profile) {
@@ -408,7 +420,7 @@ export function createAiColoringStore(dataDir, { storeMb } = {}) {
   }
 
   return {
-    usage, latest, page, replay, begin, finish, release, scrub, closeRoom, noteBlocked, listModeration, preview, moderate,
+    usage, latest, page, replay, begin, finish, release, discard, scrub, closeRoom, noteBlocked, listModeration, preview, moderate,
     book, saveVersion, versionForKey, deliveryStatus, storeUse,
     bookImage(profile, id, versionId, access) {
       const entry = ownedPage(profile, id, access);

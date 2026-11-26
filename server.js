@@ -12343,6 +12343,13 @@ app.post(coloringRoute, async (req, res) => {
   if (local?.code === 'character_not_allowed') return res.status(422).json({ error: 'character_not_allowed' });
   // A contact shape never reaches the provider and, like a character, records nothing.
   if (local?.stage === 'contact') return res.status(422).json({ error: 'content_blocked', stage: 'contact' });
+  if (!rateOk(`ai-coloring:${profile}`, 12, 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  // The site-wide credit ceiling refuses before any entry is written. Nothing
+  // awaits between here and the usage reservation below, so it still holds then.
+  const reserve = reserveMicroUsdFor(aiColoringModel);
+  if (funding === 'credit' && !coloringUsage.allows(reserve, coloringCreditsDailyMicroUsd)) {
+    return res.status(503).json({ error: 'daily_ceiling' });
+  }
   const isEligible = () => rooms.get(room.code) === room && fundable();
   let entry;
   let hold = null;
@@ -12366,10 +12373,6 @@ app.post(coloringRoute, async (req, res) => {
       return res.json({ ...aiColoring.page(reservation.existing), ...coloringResult(profile, room, reservation.existing) });
     }
     entry = reservation.entry;
-    const reserve = reserveMicroUsdFor(aiColoringModel);
-    if (funding === 'credit' && !coloringUsage.allows(reserve, coloringCreditsDailyMicroUsd)) {
-      throw Object.assign(new Error('daily_ceiling'), { status: 503, code: 'daily_ceiling' });
-    }
     if (funding === 'credit') hold = coloringCredits.reserve(profile, entry.id);
     if (coloringCreditsEnabled) spend = coloringUsage.begin(reserve, aiColoringModel, funding);
     // The local check's safety block counts as an attempt and a refusal, but no model is called.
@@ -12415,6 +12418,10 @@ app.post(coloringRoute, async (req, res) => {
   } finally {
     if (hold && !delivered) coloringCredits.release(hold, notChargedReason(failure), { imageBilled });
     if (spend) coloringUsage.settle(spend, { ...cost, delivered, reason: delivered ? null : notChargedReason(failure) });
+    // A credit attempt the ledger refused (or could not record) leaves no marker behind.
+    if (entry && funding === 'credit' && !hold) {
+      try { aiColoring.discard(entry); } catch { console.warn('[ai-coloring] Could not remove an unused attempt marker'); }
+    }
     if (entry) aiColoring.release(entry);
   }
 });
