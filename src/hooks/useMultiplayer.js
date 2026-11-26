@@ -301,6 +301,9 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           {
             // A placeholder the last socket left, delivered meanwhile: a line we had
             // not seen, from that socket, as typed. It is sent, not handed back.
+            // The server also replays that socket's chat_settled frames to this one
+            // when it joins (by clientId, whatever the gate cleaned or masked); this
+            // text match is only the fallback for a line typed exactly as delivered.
             const lines = Array.isArray(data.messages) ? data.messages : [];
             const seen = chatSeenIdsRef.current;
             const leftover = chatLeftoverRef.current;

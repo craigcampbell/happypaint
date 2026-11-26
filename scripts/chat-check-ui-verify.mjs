@@ -526,14 +526,27 @@ async function halfOpenReconnect(runtime, size) {
     check(`${tag}: nothing goes back in the box`, (await composer(page).inputValue()) === '');
     check(`${tag}: the line shows once in the log`, (await page.locator('.cc-log .cc-text', { hasText: delivered }).count()) === 1);
     await page.screenshot({ path: join(SHOTS, `chat-half-open-${size.name}.png`) });
+    // 1b. Delivered under the old socket with a text the server cleaned (the spaces collapsed), so the page cannot
+    // match it by text: the server replays the old socket's chat_settled to the new one (settled by clientId).
+    const typedClean = `cleaned  before the switch ${size.name} \u2764\uFE0F`;
+    const shownClean = `cleaned before the switch ${size.name} \u2764\uFE0F`;
+    model.rules.set(typedClean, { v: 'ok', c: 'none', holdMs: 300 });
+    await drop(typedClean);
+    await observer.waitFor((m) => m.type === 'chat' && m.message === shownClean, { timeoutMs: 8000 });
+    await sleep(6500); // past the 5 s grace
+    const notesClean = await page.locator('.cc-note').allTextContents();
+    check(`${tag}: a delivered line the server cleaned is not handed back`, !notesClean.some((n) => n.includes(CHAT_GIVEN_BACK_COPY.unchecked)), JSON.stringify(notesClean));
+    check(`${tag}: ...and nothing goes back in the box`, (await composer(page).inputValue()) === '');
+    check(`${tag}: ...and it shows once in the log`, (await page.locator('.cc-log .cc-text', { hasText: shownClean }).count()) === 1);
     // 2. Never delivered: the model hands it back after its deadline, so the old socket settles it as given back.
     const lost = `lost in the switch ${size.name}`;
     model.rules.set(lost, { v: 'ok', c: 'none', holdMs: 8000 });
     await drop(lost);
     await until(async () => (await page.locator('.cc-note').allTextContents()).some((n) => n.includes(CHAT_GIVEN_BACK_COPY.unchecked)), 'the hand-back note', 12_000);
     check(`${tag}: a line that was not delivered is still handed back`, true);
-    check(`${tag}: the observer saw the delivered line once and the lost one never`,
-      observer.all('chat').filter((m) => m.message === delivered).length === 1 && !observer.all('chat').some((m) => m.message === lost));
+    check(`${tag}: the observer saw the delivered lines once and the lost one never`,
+      observer.all('chat').filter((m) => m.message === delivered).length === 1
+      && observer.all('chat').filter((m) => m.message === shownClean).length === 1 && !observer.all('chat').some((m) => m.message === lost));
     check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
     await observer.close();
     await context.close();

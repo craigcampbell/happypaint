@@ -6079,6 +6079,8 @@ wss.on('connection', async (ws, req) => {
   if (room.chat.length) {
     ws.send(JSON.stringify(chatHistoryMsg(room))); // catch the late joiner up on the conversation
   }
+  // Lines this account or device sent from a socket it has lost settle here (replayChatSettles).
+  if (CHAT_GATE_ON && user.caps.includes(CHAT_CAPS)) replayChatSettles(roomId, user);
   // An old cached bundle never renders the chat strip: it is told on joining instead.
   if (CHAT_GATE_ON && !room.sketchbook && !room.fingerPaint && !user.caps.includes(CHAT_CAPS)) sendPersonalChatLine(user, CHAT_OLD_BUNDLE_JOIN_LINE);
   broadcast(roomId, { type: 'userJoined', user: { id, name, color }, userList: userListOf(room) }, id);
@@ -8978,16 +8980,59 @@ function sendPersonalChatLine(user, message, extra = {}) {
   user.ws.send(JSON.stringify({ type: 'chat', user: { id: 'system', name: 'Drawesome', color: '#0ea5e9' }, message, ts: Date.now(), system: true, personal: true, ...extra }));
 }
 
+// Settles a page's new socket missed (focus round 1, D2). A phone that switches
+// networks leaves its old socket half-open: a line checked meanwhile settles
+// there, unseen, before the page's new socket has joined, and the page could
+// only guess from chat_history by text, which the gate may have cleaned or
+// masked. So the last few settles of each account or guest device in each room
+// are kept in memory for CHAT_SETTLE_REPLAY_MS (the chat_settled frame: client
+// id, outcome, reason, line id; never the text) and replayed to a new socket of
+// the same account or device when it joins that room. The page settles its
+// leftover placeholders by clientId; a frame for a clientId it does not hold
+// changes nothing. Account erasure drops the account's entries.
+const CHAT_SETTLE_REPLAY_MS = 60_000;
+const CHAT_SETTLE_REPLAY_PER_KEY = 8;
+const CHAT_SETTLE_REPLAY_KEYS = 5000;
+const chatRecentSettles = new Map(); // `<roomId>|pb:<id>` or `<roomId>|dev:<key>` -> [{ frame, at }], oldest first
+const chatSettleIdentity = (user) => (user?.profileId ? `pb:${user.profileId}` : user?.deviceKey ? `dev:${user.deviceKey}` : null);
+function rememberChatSettle(roomId, user, frame) {
+  const identity = chatSettleIdentity(user);
+  if (!identity) return;
+  const key = `${roomId}|${identity}`;
+  const now = Date.now();
+  const list = (chatRecentSettles.get(key) || []).filter((item) => now - item.at < CHAT_SETTLE_REPLAY_MS);
+  list.push({ frame, at: now });
+  chatRecentSettles.delete(key); // re-inserted last: the Map stays in last-update order
+  chatRecentSettles.set(key, list.slice(-CHAT_SETTLE_REPLAY_PER_KEY));
+  for (const [k, items] of chatRecentSettles) {
+    if (chatRecentSettles.size <= CHAT_SETTLE_REPLAY_KEYS && now - items[items.length - 1].at < CHAT_SETTLE_REPLAY_MS) break;
+    chatRecentSettles.delete(k);
+  }
+}
+function replayChatSettles(roomId, user) {
+  const identity = chatSettleIdentity(user);
+  const list = identity ? chatRecentSettles.get(`${roomId}|${identity}`) : null;
+  if (!list || !user.ws || user.ws.readyState !== 1) return;
+  const now = Date.now();
+  for (const item of list) if (now - item.at < CHAT_SETTLE_REPLAY_MS) user.ws.send(item.frame);
+}
+function scrubChatSettles(profileId) {
+  const suffix = `|pb:${profileId}`;
+  for (const key of [...chatRecentSettles.keys()]) if (key.endsWith(suffix)) chatRecentSettles.delete(key);
+}
+
 // Tells the sender how one message settled. A new bundle sent a clientId and
 // gets chat_settled (on every socket of the same account, or of a guest's same
-// device, in the room: chatSenderSockets); an old
-// cached bundle gets what it already understands.
+// device, in the room: chatSenderSockets, and on the next socket of that
+// account or device to join the room within a minute: replayChatSettles); an
+// old cached bundle gets what it already understands.
 const CHAT_BLOCKED_SHOWN = new Set(['slow_down', 'doodle', 'contact_details', 'resting', 'daily_limit', 'network_limit', 'cooling_off']);
 function settleRoomChat(msg, outcome, reason = null, msgId = null) {
   const { room, roomId, user, clientId } = msg;
   if (clientId) {
     const frame = JSON.stringify({ type: 'chat_settled', clientId, outcome, ...(reason ? { reason } : {}), ...(msgId != null ? { msgId } : {}) });
     for (const ws of chatSenderSockets(room, roomId, user)) ws.send(frame);
+    rememberChatSettle(roomId, user, frame);
     return;
   }
   if (outcome === 'sent' || reason === 'muted' || user.ws.readyState !== 1) return; // a muted old bundle hears nothing, as today
@@ -9924,6 +9969,7 @@ app.post('/api/report', (req, res) => {
 // written from a live socket of this profile are matched by session id too.
 // Idempotent; returns how many chat lines changed.
 function scrubLiveRoomChat(pid) {
+  scrubChatSettles(pid); // memory only, no text; gone with the account
   let scrubbed = 0;
   const reactKey = `pb_${pid}`;
   for (const room of rooms.values()) {

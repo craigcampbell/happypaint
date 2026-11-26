@@ -846,6 +846,39 @@ test('18b. a guest\'s half-open old socket: the line it delivers settles on the 
   assert.equal(lines(stranger, 'sent before the switch').length, 1, 'delivered once');
 });
 
+test('18c. settled by identity: lines a guest\'s old socket settled before the page came back are replayed to the new socket of that device', async () => {
+  router.reset();
+  const server = await boot();
+  const room = freshCode('RS');
+  // The page's old socket is half-open: the server still answers it, the page never reads it again. Its lines
+  // are checked and settled there before the page's new socket joins, and their delivered text differs from what
+  // was typed (cleaned spaces, a masked code), so the page cannot match them by text in chat_history.
+  const old = await join(server, room, { userKey: 'replayguest1dev' });
+  const viewer = await join(server, room, { userKey: 'replayviewer1dev' });
+  router.rules.push(forText('all those people are trash', { v: 'refuse', c: 'hate' }));
+  const typed = 'wait  for me zz \u2764\uFE0F';
+  const sent = say(old, typed);
+  const s1 = await settled(old, sent);
+  assert.equal(s1.outcome, 'sent');
+  assert.equal((await viewer.waitFor((m) => m.type === 'chat' && m.msgId === s1.msgId)).message, 'wait for me zz \u2764\uFE0F');
+  const refused = say(old, 'all those people are trash');
+  assert.equal((await settled(old, refused)).reason, 'hate');
+  // The page comes back on a new socket with the same device key: both settles reach it, the line's with its msgId.
+  const back = await join(server, room, { userKey: 'replayguest1dev' });
+  const r1 = await settled(back, sent, 3000);
+  assert.deepEqual({ outcome: r1.outcome, msgId: r1.msgId }, { outcome: 'sent', msgId: s1.msgId });
+  const r2 = await settled(back, refused, 3000);
+  assert.deepEqual({ outcome: r2.outcome, reason: r2.reason }, { outcome: 'refused', reason: 'hate' });
+  // Another device in the room, old or new, never gets them; nor does the same device in another room.
+  const stranger = await join(server, room, { userKey: 'replaystranger1dev' });
+  const elsewhere = await join(server, freshCode('RS'), { userKey: 'replayguest1dev' });
+  await sleep(300);
+  for (const other of [viewer, stranger, elsewhere]) {
+    assert.equal(other.all('chat_settled').some((m) => m.clientId === sent || m.clientId === refused), false);
+  }
+  assert.equal(lines(viewer).filter((m) => m.msgId === s1.msgId).length, 1, 'delivered once');
+});
+
 test('19. the room in-flight cap: a full room hands the next line back as busy, never slow_down', async () => {
   router.reset();
   const server = await boot();
