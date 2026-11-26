@@ -10,7 +10,9 @@
 //
 //   node scripts/brush-lab.mjs [--out <dir>] [--brushes a,b,c] [--port 5199]
 //   node scripts/brush-lab.mjs --golden            # guard + fixture --check + mixPrefetch equivalence + golden replay vs golden.json
-//   node scripts/brush-lab.mjs --golden-record     # guard + fixture --check + golden replay, REWRITE golden.json
+//   node scripts/brush-lab.mjs --golden-record     # guard + fixture --check + golden replay, REWRITE golden.json (all groups)
+//   node scripts/brush-lab.mjs --golden-append     # like --golden, then ADD missing groups to golden.json (existing entries kept)
+//   node scripts/brush-lab.mjs --golden --allow-baseline-drift a,b   # report named known mismatches as DRIFT, not FAIL
 //   node scripts/brush-lab.mjs --guard             # static dab-path guard only (no browser)
 //   node scripts/brush-lab.mjs --only strokes,timing   # a subset of the full run's scenarios
 //   node scripts/brush-lab.mjs --gpu --only timing     # real-GPU canvas (see GPU_ARGS), timing only
@@ -34,6 +36,19 @@
 // golden.json exists; `--groups a,b` narrows the replay. Every run that
 // replays the fixture first proves the committed golden-ops.json is what
 // make-golden-ops.mjs --check regenerates (fixture / engine drift fails).
+//
+// Recording is append-only in practice: --golden-record rewrites golden.json
+// wholesale from whatever this machine paints, which would silently replace
+// a baseline recorded elsewhere (golden.json was recorded 2026-09-08 on the
+// owner's Windows machine; on Linux / Chromium 149 v2-catalog and
+// v3-natural-wet already hash differently, and `text` is machine-bound).
+// --golden-append keeps every existing entry byte for byte, adds the groups
+// golden.json does not have yet, and updates the fixture hash, and it refuses
+// (writes nothing) when any existing deterministic group's hash differs,
+// unless that group is named in --allow-baseline-drift (meant only for the
+// known machine mismatches, and only when they also mismatch at the base
+// commit). The same flag lets --golden / a full run report those named
+// groups as DRIFT instead of FAIL; it never changes a stored hash.
 //
 // Stage 3 gates (full run): the mixing scenario's checks (km brushes read
 // green, not gray, dry and wet; carry recovery; sample-free brushes hash
@@ -93,6 +108,9 @@ const onlyFilter = (argValue("--only") || "").split(",").map((s) => s.trim()).fi
 const port = Number(argValue("--port") || DEFAULT_PORT);
 const externalBase = process.env.BASE ? process.env.BASE.replace(/\/$/, "") : null;
 const useGpu = args.includes("--gpu");
+// Known machine mismatches that may differ from golden.json without failing
+// (reported as DRIFT; their stored entries are never rewritten).
+const allowDrift = new Set((argValue("--allow-baseline-drift") || "").split(",").map((s) => s.trim()).filter(Boolean));
 // A GPU-accelerated 2D canvas in headless Chromium (Windows: ANGLE on D3D11).
 const GPU_ARGS = ["--use-angle=d3d11", "--enable-gpu-rasterization", "--ignore-gpu-blocklist", "--enable-accelerated-2d-canvas"];
 // Stage 3: max ms per 100 dabs of CPU work the pigment path may add when
@@ -128,9 +146,20 @@ const mode = args.includes("--guard")
   ? "guard"
   : args.includes("--golden-record")
     ? "golden-record"
-    : args.includes("--golden")
-      ? "golden"
-      : "full";
+    : args.includes("--golden-append")
+      ? "golden-append"
+      : args.includes("--golden")
+        ? "golden"
+        : "full";
+if (mode === "golden-append" && groupFilter.length) {
+  fail("--golden-append replays every group (it re-verifies the existing ones against the new fixture); drop --groups");
+}
+if ((mode === "golden-append" || mode === "golden-record") && useGpu) {
+  fail(`${mode} needs the software renderer (drop --gpu): golden.json is the software renderer's bytes`);
+}
+if (mode === "golden-append" && !fs.existsSync(GOLDEN_FILE)) {
+  fail("--golden-append needs an existing scripts/lab/golden.json to append to (a first baseline is --golden-record)");
+}
 
 function fail(message) {
   console.error(`brush-lab: ${message}`);
@@ -388,35 +417,70 @@ function readGolden() {
   return JSON.parse(fs.readFileSync(GOLDEN_FILE, "utf8"));
 }
 
-function verifyGolden(result, { record, failures }) {
-  if (record && useGpu) {
-    fail("golden-record needs the software renderer (drop --gpu): golden.json is the software renderer's bytes");
+// The stored form of one group's result (record and append write the same).
+const goldenEntry = (g) => ({ hash: g.hash, deterministic: g.deterministic, machineBound: g.machineBound, painted: g.painted, ops: g.ops });
+
+function verifyGolden(result, { mode: runMode, failures }) {
+  const record = runMode === "golden-record";
+  const append = runMode === "golden-append";
+  if ((record || append) && useGpu) {
+    fail(`${runMode} needs the software renderer (drop --gpu): golden.json is the software renderer's bytes`);
   }
   const fixtureSha = sha1Text(FIXTURE_FILE);
   const engine = Object.fromEntries(engineFiles.map((f) => [f, sha1Text(path.join(ROOT, f))]));
   const golden = record ? null : readGolden();
   const rows = [];
+  if (append && !golden) {
+    fail("golden-append needs an existing scripts/lab/golden.json to append to (a first baseline is --golden-record)");
+  }
   if (!record && !golden) {
     console.log("brush-lab: golden, no scripts/lab/golden.json yet; hashes below are unverified (run --golden-record to baseline)");
   }
-  if (golden && golden.fixture !== fixtureSha) {
+  // Appending changes the fixture by definition (new groups at the end);
+  // every existing group is re-verified against the new fixture below.
+  if (golden && golden.fixture !== fixtureSha && !append) {
     failures.push({ scenario: "golden", error: `golden-ops.json (${fixtureSha}) is not the fixture golden.json was recorded from (${golden.fixture}), re-record deliberately` });
   }
+  if (append) {
+    // An existing group that vanished from the fixture is not an append.
+    for (const name of Object.keys(golden.groups)) {
+      if (!result.report[name]) {
+        failures.push({ scenario: "golden", error: `${name}: in golden.json but not in golden-ops.json, golden-append only adds groups` });
+      }
+    }
+  }
+  const added = [];
+  const drifted = {};
   for (const [name, g] of Object.entries(result.report)) {
     let status;
     let detail = "";
+    const stored = golden?.groups[name];
+    if (append && stored && stored.ops !== g.ops) {
+      // Cheap op-list check that also covers the nondeterministic group,
+      // whose pixels cannot vouch for its ops.
+      failures.push({ scenario: "golden", error: `${name}: ${g.ops} ops ≠ ${stored.ops} in golden.json, an existing group's ops changed (golden-append only adds groups)` });
+    }
     if (!g.deterministic) {
       status = "INFO";
       detail = g.stable ? "nondeterministic group came out stable this run" : "nondeterministic (as flagged)";
+      if (append && !stored) {
+        status = "ADD ";
+        added.push(name);
+        detail = `new nondeterministic group, stored for information; ${detail}`;
+      }
     } else if (!g.stable) {
       status = "FAIL";
       detail = `unstable within one run: ${g.hashes.map((h) => h.slice(0, 12)).join(" ≠ ")}`;
       failures.push({ scenario: "golden", error: `${name}: ${detail}` });
     } else if (record || !golden) {
       status = record ? "REC " : "NEW ";
-    } else if (!golden.groups[name]) {
+    } else if (!stored && append) {
+      status = "ADD ";
+      added.push(name);
+      detail = "new group, appended to golden.json";
+    } else if (!stored) {
       status = "FAIL";
-      detail = "group missing from golden.json, re-record";
+      detail = "group missing from golden.json, append it with --golden-append";
       failures.push({ scenario: "golden", error: `${name}: ${detail}` });
     } else if (useGpu) {
       // golden.json is recorded on the software renderer (see the header):
@@ -426,6 +490,12 @@ function verifyGolden(result, { record, failures }) {
       detail = golden.groups[name].hash === g.hash ? "matches the software golden" : "GPU renderer AA differs from the software renderer golden.json was recorded with, informational";
     } else if (golden.groups[name].hash === g.hash) {
       status = "PASS";
+    } else if (allowDrift.has(name)) {
+      // A known machine mismatch, named on the command line: reported, not
+      // gated, and its stored entry is never rewritten.
+      status = "DRIFT";
+      detail = `allowed baseline drift: stored ${golden.groups[name].hash.slice(0, 12)} (painted ${golden.groups[name].painted}) kept, this machine paints ${g.hash.slice(0, 12)} (painted ${g.painted})`;
+      drifted[name] = { stored: golden.groups[name].hash, painted: g.hash };
     } else {
       status = "FAIL";
       detail = `expected ${golden.groups[name].hash.slice(0, 12)} (painted ${golden.groups[name].painted})${g.machineBound ? ", machine-bound group (system fonts)" : ""}`;
@@ -441,12 +511,26 @@ function verifyGolden(result, { record, failures }) {
       fixtureSeed: result.fixture?.seed,
       canvas: result.fixture?.canvas,
       groups: Object.fromEntries(
-        Object.entries(result.report).map(([name, g]) => [name, { hash: g.hash, deterministic: g.deterministic, machineBound: g.machineBound, painted: g.painted, ops: g.ops }]),
+        Object.entries(result.report).map(([name, g]) => [name, goldenEntry(g)]),
       ),
     };
     fs.writeFileSync(GOLDEN_FILE, `${JSON.stringify(out, null, 2)}\n`);
   }
-  return { rows, golden, engine, fixtureSha };
+  // Append: every existing key and group entry kept as stored, new groups
+  // after them in fixture order, the fixture hash moved to the new file, and
+  // one provenance line per append. Written by the caller only when the
+  // whole run passed (nothing is written on any failure).
+  let appendOut = null;
+  if (append) {
+    const groups = { ...golden.groups };
+    for (const name of added) {
+      groups[name] = goldenEntry(result.report[name]);
+    }
+    const appends = Array.isArray(golden.appends) ? golden.appends.slice() : [];
+    appends.push({ at: new Date().toISOString(), fixture: fixtureSha, previousFixture: golden.fixture, added, allowedDrift: drifted, engine });
+    appendOut = { ...golden, fixture: fixtureSha, groups, appends };
+  }
+  return { rows, golden, engine, fixtureSha, appendOut, added };
 }
 
 function printGolden({ rows, golden, engine }) {
@@ -465,9 +549,11 @@ function printGolden({ rows, golden, engine }) {
 }
 
 // ---- Fixture gate: the committed fixture must be what the generator emits ---------
-// golden-ops.json embeds the v3 dabs via getAuthoringDab at generation time,
-// so a NATURAL_DABS edit without a regenerate (or a hand-edited fixture)
-// leaves golden.json's hashes describing ops the studio no longer persists.
+// golden-ops.json embeds the v3 dabs from frozen snapshots
+// (golden-stage2-dabs.json, golden-2026-11-dabs.json and literals), so a
+// NATURAL_DABS edit never changes it; a generator edit without a regenerate
+// (or a hand-edited fixture) would leave golden.json's hashes describing
+// other ops.
 // `make-golden-ops.mjs --check` diffs the file against a fresh generation -
 // run it before any golden replay so that drift fails the lab instead of
 // silently passing against stale ops.
@@ -641,8 +727,8 @@ try {
       failures.push({ scenario: spec.kind, error: "wet-mix prefetch is not op-order-equivalent to the lazy flush (or the case lost its teeth), see report.scenarios.mixPrefetch" });
     }
     if (spec.kind === "golden") {
-      goldenResult = verifyGolden(result, { record: mode === "golden-record", failures });
-      report.golden = { file: GOLDEN_FILE, fixture: goldenResult.fixtureSha, recorded: mode === "golden-record", rows: goldenResult.rows.map((r) => ({ status: r.status.trim(), group: r.name, hash: r.g.hash, detail: r.detail })) };
+      goldenResult = verifyGolden(result, { mode, failures });
+      report.golden = { file: GOLDEN_FILE, fixture: goldenResult.fixtureSha, recorded: mode === "golden-record", appended: mode === "golden-append" ? goldenResult.added : undefined, allowedDrift: [...allowDrift], rows: goldenResult.rows.map((r) => ({ status: r.status.trim(), group: r.name, hash: r.g.hash, detail: r.detail })) };
     }
     console.log(`brush-lab: ${spec.kind} done (${Date.now() - started} ms, ${(images || []).length} image(s))`);
   }
@@ -783,6 +869,16 @@ if (goldenResult) {
   printGolden(goldenResult);
   if (mode === "golden-record") {
     console.log(`  recorded → ${GOLDEN_FILE}`);
+  }
+  if (mode === "golden-append") {
+    if (failures.length) {
+      console.error(`  golden-append: NOT written, ${failures.length} failure(s) below; golden.json is unchanged`);
+    } else if (!goldenResult.added.length && goldenResult.appendOut.fixture === goldenResult.golden.fixture) {
+      console.log("  golden-append: nothing to append, golden.json is unchanged");
+    } else {
+      fs.writeFileSync(GOLDEN_FILE, `${JSON.stringify(goldenResult.appendOut, null, 2)}\n`);
+      console.log(`  golden-append: appended ${goldenResult.added.length ? goldenResult.added.join(", ") : "no group (fixture hash only)"} → ${GOLDEN_FILE}`);
+    }
   }
 }
 console.log(`\nIMAGES: ${Object.keys(report.images).length} written to ${outDir}`);
