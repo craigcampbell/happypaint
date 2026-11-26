@@ -199,8 +199,13 @@ export function createBoards({
     return performance.now() - started;
   }
 
+  // The whole boot/sweep build, reading the room files included (the boot log
+  // reports this, so it shows what a restart really spends).
   function rebuild() {
-    return rebuildFrom(liveRooms(), dormantMetas());
+    const started = performance.now();
+    const dormant = dormantMetas();
+    rebuildFrom(liveRooms(), dormant);
+    return performance.now() - started;
   }
 
   // Ownership just changed on a live room: index it when it is now this
@@ -287,11 +292,14 @@ export function createBoards({
 
   // { owned, limit, enforced, full, plan }: `owned` counts only boards that
   // use a slot; `full` is what the door, POST /api/rooms and fork_private read.
-  function quota(pid) {
+  // `ownedList` is an owned(pid) answer the caller already has (one read of
+  // the index per request).
+  function quota(pid, ownedList) {
     const owner = pidOf(pid);
     const on = Boolean(enforced());
     const plan = owner && entitled(owner) ? 'jam_pass' : 'free';
-    const count = owner ? owned(owner).filter((entry) => entry.usesSlot).length : 0;
+    const list = owner ? (Array.isArray(ownedList) ? ownedList : owned(owner)) : [];
+    const count = list.filter((entry) => entry.usesSlot).length;
     const limit = on && owner ? limitFor(owner) : null;
     return { owned: count, limit, enforced: on, full: limit != null && count >= limit, plan };
   }

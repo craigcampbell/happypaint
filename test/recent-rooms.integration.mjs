@@ -244,8 +244,9 @@ test("4. Migration: the first boot imports analytics visits and writes the marke
   const roomA = freshCode("MA");
   const roomB = freshCode("MB");
   const gone = freshCode("MG");
-  writeRoomFiles(dataDir, roomA, { meta: { audience: "friends", ownerProfileId: "zed", savedAt: Date.now() - 86_400_000 } });
-  writeRoomFiles(dataDir, roomB, { meta: { audience: "kid_safe", savedAt: Date.now() - 86_400_000 } });
+  // Made before the visits (a visit to a room made after it is to another room at that code).
+  writeRoomFiles(dataDir, roomA, { meta: { audience: "friends", ownerProfileId: "zed", savedAt: Date.now() - 86_400_000, createdAt: Date.now() - 2 * 86_400_000 } });
+  writeRoomFiles(dataDir, roomB, { meta: { audience: "kid_safe", savedAt: Date.now() - 86_400_000, createdAt: Date.now() - 2 * 86_400_000 } });
   const seenA = Date.now() - 3_600_000;
   const seenB = Date.now() - 7_200_000;
   writeFileSync(joinPath(dataDir, ".analytics.json"), JSON.stringify({
@@ -619,5 +620,109 @@ test("14. A dormant room's key pairs are read when a device asks (not kept from 
     assert.deepEqual(await codes({ code, name: "kid", key: "lazy-key-0001" }), []);
   } finally {
     await server.stop();
+  }
+});
+
+// ---- Fix round 2: every board is listed; a reopened code is not a room you were in -----------
+
+test("15. Every board is listed past the 30-room cap, and owned game rooms never push visited rooms out", async () => {
+  const accounts = await startMockPocketbase();
+  const env = { PB_URL: accounts.url, FREE_BOARD_LIMIT: "5", BOARD_LIMIT_TEST_PLAN: "1" };
+  const server0 = await startServer(env);
+  const { dataDir } = server0;
+  await server0.stop({ keep: true });
+  const now = Date.now();
+  // keeper's 5 boards are older than everything else it touched; 32 rooms it owns
+  // that are not boards (Messy Bots game rooms) are newer; 33 public rooms other
+  // accounts made, visited newest of all.
+  const boardCodes = Array.from({ length: 5 }, (_, i) => `KBRD${i}`);
+  for (const [i, code] of boardCodes.entries()) {
+    writeRoomFiles(dataDir, code, { meta: { audience: "friends", ownerProfileId: "keeper", opCount: 3, title: `Board ${i}`,
+      createdAt: now - 6 * 86_400_000, savedAt: now - 5 * 86_400_000 - i } });
+  }
+  for (let i = 0; i < 32; i += 1) {
+    writeRoomFiles(dataDir, `KGAM${i}`, { meta: { audience: "friends", ownerProfileId: "keeper", opCount: 2,
+      botPrefs: { gameRoom: true }, createdAt: now - 7_200_000, savedAt: now - 3_600_000 - i } });
+  }
+  const visits = [];
+  for (let i = 0; i < 33; i += 1) {
+    writeRoomFiles(dataDir, `KPUB${i}`, { meta: { audience: "kid_safe", ownerProfileId: `maker${i}`, opCount: 1 } });
+    visits.push([`KPUB${i}`, now - i * 100]);
+  }
+  seedStore(dataDir, "keeper", visits);
+  const server = await startServer(env, { dataDir });
+  try {
+    const answer = await api(server, "/api/me/rooms", { token: "tok_keeper" });
+    assert.equal(answer.status, 200);
+    const { rooms, boards } = answer.body;
+    const boardRows = rooms.filter((room) => room.role === "owner" && room.board);
+    assert.deepEqual(boardRows.map((room) => room.code).sort(), boardCodes, "all 5 boards, though 62 rooms are newer");
+    assert.deepEqual([boards.owned, boards.limit, boards.full], [5, 5, true]);
+    assert.equal(boardRows.filter((room) => room.usesSlot).length, boards.owned, "My boards shows every board the counter counts");
+    assert.equal(rooms.filter((room) => room.role === "owner" && !room.board).length, 30, "owned non-board rooms capped at 30");
+    const visited = rooms.filter((room) => room.role === "visited");
+    assert.equal(visited.length, 30, "30 visited rooms, not crowded out by the game rooms");
+    assert.deepEqual(visited.map((room) => room.code), visits.slice(0, 30).map(([code]) => code), "the 30 newest visits");
+    // Each board can be deleted from that list, and the count follows.
+    const del = await api(server, `/api/me/boards/${boardCodes[4]}`, { token: "tok_keeper", method: "DELETE" });
+    assert.deepEqual([del.status, del.body.owned, del.body.full], [200, 4, false]);
+    const after = await api(server, "/api/me/rooms", { token: "tok_keeper" });
+    assert.equal(after.body.rooms.filter((room) => room.board).length, 4);
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test("16. A board deleted and reopened at the same code by another account is not listed (or pictured) for its former members", async () => {
+  const accounts = await startMockPocketbase();
+  const env = { PB_URL: accounts.url };
+  let server = await startServer(env);
+  const clients = [];
+  try {
+    const code = freshCode("RU");
+    const kept = freshCode("RK");
+    const { client: ann } = await join(server, clients, code, { token: "tok_ann", name: "ann" });
+    ann.sendOp(personOp());
+    await join(server, clients, code, { token: "tok_cat", name: "cat" });
+    // A room cat was in that lives on (made by ann, reloaded from its file after a restart).
+    const { client: annKept } = await join(server, clients, kept, { token: "tok_ann", name: "ann" });
+    annKept.sendOp(personOp());
+    await join(server, clients, kept, { token: "tok_cat", name: "cat" });
+    await sleep(100);
+    await closeAll(clients);
+    assert.deepEqual(codesOf(await myRooms(server, "tok_cat")).sort(), [code, kept].sort());
+    server = await restart(server, env);
+    assert.deepEqual(codesOf(await myRooms(server, "tok_cat")).sort(), [code, kept].sort(), "dormant after a restart");
+    await join(server, clients, kept, { token: "tok_ann", name: "ann" }); // live again, loaded from its file
+    assert.deepEqual(codesOf(await myRooms(server, "tok_cat")).sort(), [code, kept].sort(), "a room reloaded from its file is the same room");
+    await closeAll(clients);
+
+    const del = await api(server, `/api/me/boards/${code}`, { token: "tok_ann", method: "DELETE" });
+    assert.equal(del.status, 200);
+    await sleep(20);
+    // bob opens the same code (an old invite link) and owns the new board.
+    const { client: bob } = await join(server, clients, code, { token: "tok_bob", name: "bob" });
+    bob.sendOp(personOp());
+    writePicture(server, code);
+    const bobs = await myRooms(server, "tok_bob");
+    assert.deepEqual([roomOf(bobs, code)?.role, roomOf(bobs, code)?.thumb], ["owner", true]);
+    for (const token of ["tok_cat", "tok_ann"]) {
+      assert.deepEqual(codesOf(await myRooms(server, token)), [kept], `${token} does not list bob's room`);
+      const thumb = await api(server, `/api/me/rooms/${code}/thumb`, { token });
+      assert.deepEqual([thumb.status, thumb.body], [404, { error: "not_found" }], `${token} gets no picture`);
+    }
+    await closeAll(clients);
+    await server.stop({ keep: true });
+    const saved = JSON.parse(readFileSync(storeFile(server, "cat"), "utf8"));
+    assert.deepEqual(saved.rooms.map(([c]) => c), [kept], "the stale visit is forgotten");
+    server = await startServer(env, { dataDir: server.dataDir });
+    // A new visit by cat to bob's room lists it again, as a room cat was in.
+    await join(server, clients, code, { token: "tok_cat", name: "cat" });
+    assert.equal(roomOf(await myRooms(server, "tok_cat"), code)?.role, "visited");
+  } finally {
+    await closeAll(clients);
+    await server.stop();
+    await accounts.close();
   }
 });

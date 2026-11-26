@@ -682,7 +682,8 @@ test("12. Perf: with 5,000 room files, /api/me/boards takes under 1 ms and /api/
     console.log(`# perf: /api/me/boards ${cold.boards.ms} ms cold, ${warm.boards.ms} ms; /api/me/rooms ${cold.rooms.ms} ms cold, ${warm.rooms.ms} ms`);
     for (const run of [cold, warm]) {
       assert.equal(run.boards.body.owned, 10);
-      assert.equal(run.rooms.body.rooms.length, 30, "the list is capped at 30");
+      assert.equal(run.rooms.body.rooms.length, 40, "every board plus the 30 newest visits");
+      assert.equal(run.rooms.body.rooms.filter((room) => room.board).length, 10, "all 10 boards");
       assert.equal(run.rooms.body.boards.owned, 10);
       assert.ok(Number.isFinite(run.boards.ms) && Number.isFinite(run.rooms.ms));
     }

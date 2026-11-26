@@ -297,3 +297,27 @@ test('ownership guard: every ownerProfileId assignment in server.js is classifie
     assert.match(next, /boards\.add\(/, `${where} (server.js:${entry.index + 1}) must call boards.add right after giving the room an owner`);
   }
 });
+
+test('rebuild reports the whole build, reading the room files included; quota can reuse an owned() answer', () => {
+  const files = [dormant('FILE01'), dormant('FILE02', { opCount: 0 })];
+  const slow = createBoards({
+    liveRooms: () => new Map(),
+    dormantMetas: () => {
+      const until = performance.now() + 30; // stands in for reading thousands of room files
+      while (performance.now() < until) { /* busy */ }
+      return files;
+    },
+    dormantMeta: (code) => files.find((meta) => meta.id === code) || null,
+    peopleOps: (room) => peopleOpCount(room),
+    now: () => NOW,
+    isPairRoom: () => false,
+    isEntitled: () => false,
+    enforced: () => true,
+    freeLimit: 2,
+    passLimit: 3,
+  });
+  assert.ok(slow.rebuild() >= 30, 'the file reads are in the reported time');
+  const owned = slow.owned('alice');
+  assert.deepEqual(slow.quota('alice', owned), slow.quota('alice'));
+  assert.deepEqual(slow.quota('alice', []), { owned: 0, limit: 2, enforced: true, full: false, plan: 'free' }, 'the list given is the one counted');
+});

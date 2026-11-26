@@ -10629,6 +10629,10 @@ function bearerToken(req) {
 // codes are passwords, so a room only ever appears here if this account owns
 // it or has already been inside it. Expired rooms simply drop out (a stale
 // "Continue" would otherwise mint a fresh empty room under the same code).
+// MY_ROOMS_MAX caps the rooms you co-host or visited, and separately the
+// rooms you own that are not boards (game rooms, friend pairs, studios). Your
+// boards are never cut: "My boards" must show every board the counter counts,
+// each with its Delete (the board limit bounds them).
 const MY_ROOMS_MAX = 30;
 // Rate limits for these routes are per verified account, each kind of request
 // with its own budget, under a much higher ceiling per address: a class behind
@@ -10663,7 +10667,7 @@ async function myRoomsIdentity(req, res, kind = 'list') {
 // membership, so remember one account's answer briefly (a stat per dormant
 // room adds up across a grid).
 const myRoomsCache = new Map(); // pid -> { at, rooms }
-function myRoomsFor(pid) {
+function myRoomsFor(pid, ownedBoards) {
   const hit = myRoomsCache.get(pid);
   if (hit && Date.now() - hit.at < 10_000) {
     const now = Date.now();
@@ -10671,7 +10675,7 @@ function myRoomsFor(pid) {
     return hit.rooms.filter((r) => canReadSourceBook(r.code, pid)
       && !(Number(rooms.get(r.code)?.kickedProfiles?.get(pid)) > now));
   }
-  const list = computeMyRooms(pid);
+  const list = computeMyRooms(pid, ownedBoards || boards.owned(pid));
   if (myRoomsCache.size > 500) myRoomsCache.clear();
   myRoomsCache.set(pid, { at: Date.now(), rooms: list });
   return list;
@@ -10694,6 +10698,7 @@ function myRoomFacts(code, pid, now) {
       strokes: peopleOpCount(room), // people's ops only, never a paint bot's
       lastActivity: roomRecency(room, code),
       animation: !!room.animationEnabled,
+      createdAt: Number(room.createdAt) || 0,
       expiresInMs: room.users.size > 0 || room.audience === 'kid_safe' || (room.productionId && getProduction(room.productionId))
         ? null
         : Math.max(0, allowedIdleMs(room) - (now - (room.lastActivity || now))),
@@ -10716,6 +10721,7 @@ function myRoomFacts(code, pid, now) {
     strokes: meta.opCount,
     lastActivity: lastSaved,
     animation: meta.animation,
+    createdAt: Number(meta.createdAt) || 0,
     expiresInMs: meta.audience === 'kid_safe' || (meta.productionId && getProduction(meta.productionId))
       ? null
       : Math.max(0, allowedIdleMs(meta) - (now - lastSaved)),
@@ -10731,11 +10737,11 @@ function myRoomFacts(code, pid, now) {
 // room (audience 'friends'): room pictures are baked by one member's browser
 // and not checked against the canvas, so a public room's could be anything
 // (7.5).
-function computeMyRooms(pid) {
+function computeMyRooms(pid, ownedBoards = boards.owned(pid)) {
   const now = Date.now();
   const candidates = new Map(); // code -> this account's last visit (null: never noted)
   const owned = new Map(); // board code -> usesSlot (verified on read by the index)
-  for (const { code, usesSlot } of boards.owned(pid)) {
+  for (const { code, usesSlot } of ownedBoards) {
     owned.set(code, usesSlot);
     candidates.set(code, null);
   }
@@ -10748,6 +10754,15 @@ function computeMyRooms(pid) {
   for (const [code, lastVisit] of candidates) {
     const facts = myRoomFacts(code, pid, now);
     if (!facts || facts.solo || facts.kicked) continue;
+    // A visit is to one room, not to a code: a room opened at this code after
+    // the visit (the old one was deleted or faded, and someone reopened the
+    // code) is someone else's room. Leave it out and forget the stale visit.
+    // Featured and flag rooms keep their code for good, so they are exempt.
+    if (lastVisit && !facts.owned && !facts.coHost && Number(facts.createdAt) > lastVisit
+      && !FEATURED_CODES.has(code) && !isFlagRoom(code)) {
+      recentRooms.hide(pid, code);
+      continue;
+    }
     // Current privacy wins over historical visits. canReadSourceBook re-reads
     // the room file for its book reference; a dormant room's cached meta
     // already says whether it has one, so only those (and rooms the book
@@ -10766,10 +10781,6 @@ function computeMyRooms(pid) {
       break;
     }
     const featured = FEATURED_ROOMS.find((r) => r.code === code);
-    let thumb = false;
-    if (facts.audience === 'friends') {
-      try { thumb = statSync(thumbFile(code)).size > 0; } catch { thumb = false; }
-    }
     const role = facts.owned ? 'owner' : facts.coHost ? 'cohost' : 'visited';
     // A board is an owned private room that is not a game, a friend pair, a
     // film segment or a sketchbook page; usesSlot says whether it counts
@@ -10791,13 +10802,28 @@ function computeMyRooms(pid) {
       lastVisit,
       expiresInMs: facts.expiresInMs,
       myLastChat,
-      thumb,
+      thumb: facts.audience === 'friends', // settled below, for the rows kept
     });
   }
   // Most recently touched by THIS person first; your own rooms break ties.
   const touched = (r) => Math.max(r.lastVisit || 0, r.myLastChat ? r.myLastChat.ts : 0, r.role !== 'visited' ? r.lastActivity : 0);
   out.sort((a, b) => touched(b) - touched(a) || Number(b.role !== 'visited') - Number(a.role !== 'visited'));
-  return out.slice(0, MY_ROOMS_MAX);
+  // Every board stays; the other rooms you own, and the rooms you co-host or
+  // visited, are each capped at MY_ROOMS_MAX (an owned game room can't be
+  // removed from the list, so it must never push out a room you visited).
+  const kept = [];
+  let ownedOthers = 0;
+  let others = 0;
+  for (const row of out) {
+    if (row.board) kept.push(row);
+    else if (row.role === 'owner') { if (ownedOthers++ < MY_ROOMS_MAX) kept.push(row); }
+    else if (others++ < MY_ROOMS_MAX) kept.push(row);
+  }
+  for (const row of kept) {
+    if (!row.thumb) continue;
+    try { row.thumb = statSync(thumbFile(row.code)).size > 0; } catch { row.thumb = false; }
+  }
+  return kept;
 }
 // ---- Saved boards: the account's own count, and deleting a board ------------
 // docs/specs/site.md 4.2 and 7.3. GET answers { owned, limit, enforced, full,
@@ -10841,8 +10867,10 @@ app.get('/api/me/rooms', async (req, res) => {
   const pid = await myRoomsIdentity(req, res);
   if (!pid) return;
   const started = BOARDS_TEST_MODE ? performance.now() : 0;
-  const list = myRoomsFor(pid);
-  const quota = boards.quota(pid);
+  // The board index is verified once for both the list and the count.
+  const ownedBoards = boards.owned(pid);
+  const list = myRoomsFor(pid, ownedBoards);
+  const quota = boards.quota(pid, ownedBoards);
   // Tests only (NODE_ENV=test): how long the list took on the server.
   if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
   res.json({ rooms: list, boards: quota });
