@@ -42,6 +42,16 @@ test("the worker's copy of the room-chat mask is server.js's maskMessage", () =>
   for (const line of ['damn this is hard', 'that is crap lol', 'a nice dragon', '']) assert.equal(maskMessage(line), serverMask(line));
 });
 
+test('the shipped settings run the gate: docker-compose.yml and .env.example default CHAT_GATE_ENABLED to true', () => {
+  // Without the AI check's key, production then runs the strict filters, never the old word filter (focus round 1, D5).
+  const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8');
+  const example = readFileSync(new URL('../.env.example', import.meta.url), 'utf8');
+  assert.match(compose, /^\s+- CHAT_GATE_ENABLED=\$\{CHAT_GATE_ENABLED:-true\}$/m);
+  assert.match(example, /^CHAT_GATE_ENABLED=true$/m);
+  const settings = (compose + example).split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+  assert.doesNotMatch(settings, /CHAT_GATE_ENABLED(?:=|:-)false\b/);
+});
+
 test('worker and inline modes give identical answers on the whole corpus, and the verdicts are the gate\'s', async () => {
   const pool = createChatGate({ queueCap: 10_000, log: quietLog() });
   try {

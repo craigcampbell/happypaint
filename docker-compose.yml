@@ -128,7 +128,9 @@ services:
       - SOCIAL_HANDLES_ENABLED=${SOCIAL_HANDLES_ENABLED:-false}
       # Chat safety: the chat gate in every room, and the AI check of every typed message whenever its
       # dedicated key is set (the key forces the gate on). Works without accounts. See .env.example.
-      - CHAT_GATE_ENABLED=${CHAT_GATE_ENABLED:-false}
+      # On by default: without the key, production runs the strict filters, never the old word filter.
+      # CHAT_GATE_ENABLED=false is only for local development.
+      - CHAT_GATE_ENABLED=${CHAT_GATE_ENABLED:-true}
       - CHAT_CHECK_ENABLED=${CHAT_CHECK_ENABLED:-true}
       - CHAT_CHECK_OPENROUTER_API_KEY=${CHAT_CHECK_OPENROUTER_API_KEY:-}
       - CHAT_CHECK_MODEL=${CHAT_CHECK_MODEL:-anthropic/claude-haiku-5.5}

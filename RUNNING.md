@@ -81,8 +81,11 @@ runbook are in [docs/CONTENT_MODERATION.md](docs/CONTENT_MODERATION.md) section 
 
 - `CHAT_GATE_ENABLED=true` turns the gate on in every room with no key: the
   strict filters (contact details refused, mild words masked everywhere, private
-  room codes masked in public rooms). `false` with no key keeps the old word
-  filter. Works without accounts.
+  room codes masked in public rooms). It is the default in `docker-compose.yml`
+  and `.env.example`, so production runs the strict filters until the key is
+  set. `false` with no key keeps the old word filter, which lets contact details
+  through: for local development only (a bare `node server.js` with no settings
+  also runs it). Works without accounts.
 - `CHAT_CHECK_OPENROUTER_API_KEY` turns the AI check on in every room, and with it
   the gate, whatever `CHAT_GATE_ENABLED` says. Use a **dedicated** OpenRouter key,
   never the shared `OPENROUTER_API_KEY` (the check never borrows it). In OpenRouter,
