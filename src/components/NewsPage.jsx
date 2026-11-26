@@ -37,7 +37,15 @@ export default function NewsPage({ onNavigate }) {
     }
     // The page renders after the route chunk loads, so the browser's own jump to #entry-id has
     // already happened against an empty page: do it once the entries exist.
-    const id = decodeURIComponent(window.location.hash.slice(1));
+    // A hash that is not valid percent-encoding (a stray "%") is used as typed: it matches no
+    // entry, so the page simply stays at the top.
+    const raw = window.location.hash.slice(1);
+    let id = raw;
+    try {
+      id = decodeURIComponent(raw);
+    } catch {
+      /* not decodable: keep it as typed */
+    }
     if (id) document.getElementById(id)?.scrollIntoView();
   }, []);
 
