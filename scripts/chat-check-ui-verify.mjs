@@ -4,9 +4,11 @@
 // under the strict filters (CHAT_GATE_ENABLED=true and no AI-check key), plus the legacy state. Step 10: with the AI
 // check on (a mock model behind test/fixtures/openrouter-redirect.mjs; nothing outside 127.0.0.1 is ever called), a
 // line another screen sees only after the verdict, the support note and its link, the host's chat alert toast, the
-// "Couldn't check" note, and the personal-limit notes (daily, network, cooling off).
+// "Couldn't check" note, and the personal-limit notes (daily, network, cooling off). Step 11 (--only=admin): the
+// /admin Chat checks card from a seeded ledger (the 50, 80 and 100% banners, no pause control), a seeded room chat
+// report (no Clear room) and the chat log's refusal chips.
 //
-//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai]
+//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai|admin]
 //
 // It builds the studio into a scratch folder under the OS temp folder, starts server.js twice on ports the OS hands
 // out (the gate on; everything off), with accounts and every paid or outside service switched off, and drives
@@ -16,7 +18,7 @@
 // Keep TMPDIR short: Chrome aborts with "Socket path too long" under a long one.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -96,8 +98,9 @@ async function buildRuntime() {
   return runtime;
 }
 
-async function startServer(runtime, env, nodeArgs = []) {
+async function startServer(runtime, env, nodeArgs = [], seed = null) {
   const dataDir = mkdtempSync(join(TMP, 'data-'));
+  seed?.(dataDir);
   const port = await freePort();
   const child = spawn(process.execPath, [...nodeArgs, 'server.js'], {
     cwd: runtime,
@@ -455,6 +458,100 @@ async function aiNotes(runtime, size) {
   }
 }
 
+// ---- /admin (step 11) ----------------------------------------------------------------------------------------
+
+const ADMIN_KEY = 'chat-ui-admin-key-not-a-secret';
+const REPORT_ROOM = 'CHATRPT1';
+function seedAdmin(level) {
+  return (dataDir) => {
+    const month = new Date().toISOString().slice(0, 7);
+    const cap = 20_000_000;
+    const spent = level === 100 ? cap - 500 : Math.round(cap * (level / 100 + 0.02));
+    const alerts = Object.fromEntries([50, 80, 100].filter((t) => t <= level).map((t) => [t, Date.now() - 60_000]));
+    writeFileSync(join(dataDir, '.chat-check.json'), JSON.stringify({
+      version: 2, month, spent, block: 0, alerts,
+      totals: { checks: 4200, ok: 4100, reported: 60, refused: 30, givenBack: 10, unclear: 2, failed: 8, declined: 1, truncated: 0, hedged: 400, unchecked: 12 },
+    }), { mode: 0o600 });
+    const now = Date.now();
+    writeFileSync(join(dataDir, '.reports.json'), JSON.stringify([{
+      id: 'rep_chatui1', ts: now - 120_000, room: REPORT_ROOM, kind: 'chat', source: 'auto', urgent: true, status: 'open',
+      reporterName: 'auto-mod', reason: 'auto: room chat, blocked words: AI check: hate',
+      chat: { mode: 'checked', verdict: 'refuse', category: 'hate', model: 'anthropic/claude-haiku-5.5', sender: { key: 'dev:uitestdevice01', name: 'Testy Otter' } },
+      chatContext: [
+        { name: 'Sunny Fox', message: 'look at my dragon', ts: now - 180_000 },
+        { name: 'Testy Otter', message: 'zz a hateful line', ts: now - 120_000, refused: true },
+      ],
+    }]));
+    mkdirSync(join(dataDir, '.chatlog'), { recursive: true });
+    writeFileSync(join(dataDir, '.chatlog', `${REPORT_ROOM}.jsonl`), [
+      { ts: now - 9000, room: REPORT_ROOM, userId: 'u1', profileId: null, name: 'Sunny Fox', message: 'look at my dragon', check: { v: 'ok', c: 'none', m: 'anthropic/claude-haiku-5.5' } },
+      { ts: now - 8000, room: REPORT_ROOM, userId: 'u2', profileId: null, name: 'Testy Otter', message: null, blocked: 'check', refused: { by: 'check', c: 'personal_info' } },
+      { ts: now - 7000, room: REPORT_ROOM, userId: 'u2', profileId: null, name: 'Testy Otter', message: null, blocked: 'gate', refused: { by: 'gate', error: 'contact_details', rule: 'swap' } },
+      { ts: now - 6000, room: REPORT_ROOM, userId: 'u1', profileId: null, name: 'Sunny Fox', message: 'that is **** lol', unchecked: 'budget' },
+    ].map((line) => `${JSON.stringify(line)}\n`).join(''));
+  };
+}
+
+async function adminCard(runtime, level) {
+  const server = await startServer(runtime, {
+    CHAT_CHECK_OPENROUTER_API_KEY: MODEL_KEY, OPENROUTER_TEST_ORIGIN: 'http://127.0.0.1:9', CHAT_CHECK_FALLBACK_MODEL: '',
+  }, ['--import', join(ROOT, 'test', 'fixtures', 'openrouter-redirect.mjs')], seedAdmin(level));
+  try {
+    for (const size of SIZES) {
+      const tag = `[${size.name}] admin ${level}%`;
+      const context = await browser.newContext({ viewport: size.viewport, isMobile: size.isMobile, hasTouch: size.hasTouch });
+      contexts.push(context);
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(String(error)));
+      await page.goto(`${server.base}/admin`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('input[type=password]', { timeout: 20_000 });
+      await page.fill('input[type=password]', ADMIN_KEY);
+      await page.click('text=Unlock');
+      await page.waitForSelector('.admin-portal', { timeout: 20_000 });
+      const card = page.locator('section.admin-chat-check');
+      await card.waitFor({ timeout: 20_000 });
+      const banner = card.locator('.admin-chat-banner').first();
+      const wanted = level === 100
+        ? /^AI checks are paused until \w+ 1: chat uses the strict filters\.$/
+        : new RegExp(`^Chat checks have used ${level}% of this month's budget\\.$`);
+      check(`${tag}: the ${level}% banner`, (await banner.count()) === 1 && wanted.test(await banner.textContent()) && (await banner.getAttribute('class')).includes(`is-${level}`), await banner.textContent().catch(() => ''));
+      const badge = await card.locator('h2 .admin-badge').textContent();
+      check(`${tag}: the state badge`, level === 100 ? badge.startsWith("Strict filters: this month's $20 is used up") : badge === 'Checking every message' || badge.startsWith('Strict filters: today'), badge);
+      const buttons = await card.locator('button').allTextContents();
+      const toggles = await card.locator('input, select, [role="switch"]').count();
+      check(`${tag}: no pause control (one button: Try one check, no toggle)`, buttons.length === 1 && buttons[0] === 'Try one check' && toggles === 0, `${buttons.join('|')}; ${toggles} toggles`);
+      check(`${tag}: spend and counts`, /\$\d+\.\d\d of \$20\.00 this month/.test(await card.textContent()) && (await card.locator('.admin-chat-table tbody tr').count()) >= 10);
+      const report = page.locator('.admin-report', { hasText: `Room ${REPORT_ROOM} · chat` });
+      const actions = await report.locator('button').allTextContents();
+      check(`${tag}: the chat report renders without Clear room`, (await report.count()) === 1 && !actions.some((t) => /Clear room/.test(t)), actions.join('|'));
+      check(`${tag}: Watch, Block {sender}, Lift chat pause, Resolve`, ['🕵️ Watch (invisible)', 'Block Testy Otter', 'Lift chat pause', 'Resolve'].every((t) => actions.includes(t)), actions.join('|'));
+      const reportText = await report.textContent();
+      check(`${tag}: the header, the urgent mark and the refused line`, /flagged automatically \(hate\)/.test(reportText) && /urgent/.test(reportText) && /zz a hateful line \(refused\)/.test(reportText), reportText.slice(0, 160));
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      check(`${tag}: no sideways page scroll`, wide <= 0, `${wide}px`);
+      await card.screenshot({ path: join(SHOTS, `admin-chat-card-${level}-${size.name}.png`) });
+      if (level === 50) {
+        await report.screenshot({ path: join(SHOTS, `admin-chat-report-${size.name}.png`) });
+        // Lifting a pause that is not there says so.
+        await report.locator('button', { hasText: 'Lift chat pause' }).click();
+        await until(async () => /has no chat pause/.test(await report.textContent()), 'the lift answer', 6000);
+        check(`${tag}: Lift chat pause answers`, true);
+        // The chat log tab: the refusal and strict-filter chips.
+        await page.click('text=Chat log');
+        await until(async () => (await page.locator('.admin-chat-chip').count()) >= 3, 'the chat log chips', 15_000).catch(() => {});
+        const chips = await page.locator('.admin-chat-chip').allTextContents();
+        check(`${tag}: chat log chips`, ['refused (check: personal_info)', 'refused (gate)', 'filters only'].every((c) => chips.includes(c)), chips.join('|'));
+        await page.screenshot({ path: join(SHOTS, `admin-chat-log-${size.name}.png`) });
+      }
+      check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+      await context.close();
+    }
+  } finally {
+    await server.stop();
+  }
+}
+
 let gated;
 let plain;
 try {
@@ -469,6 +566,9 @@ try {
   if (!args.only || args.only === 'ai') {
     await startModel();
     for (const size of SIZES) await aiNotes(runtime, size);
+  }
+  if (!args.only || args.only === 'admin') {
+    for (const level of [50, 80, 100]) await adminCard(runtime, level);
   }
 } catch (error) {
   check('the run finished', false, error.stack || String(error));
