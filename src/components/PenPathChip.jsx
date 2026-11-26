@@ -13,7 +13,9 @@ import "./pen-path.css";
 //   reopened line Put back instead of Cancel, ↩ instead of ✕
 //   inking        one disabled "Inking…"
 // On the phone tier the studio docks it, in every state, in one fixed place
-// in the bottom chrome row (penEdit phoneDock); Done always reads "✓ Done".
+// in the bottom chrome row (penEdit phoneDock; while points the person put in
+// that row leave it no room, further along the row or over the quick bar);
+// Done always reads "✓ Done".
 export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutBack, onKind, onDelete }) {
   if (!ui.count) {
     return null;

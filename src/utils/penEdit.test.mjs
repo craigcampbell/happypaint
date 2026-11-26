@@ -625,6 +625,34 @@ for (const g of Object.values(PHONE_BOXES)) {
   // The row's own chrome: the reactions button and the zoom pill (obstacles
   // 1 and 2 as the studio lists them).
   g.row = [g.obstacles[1], g.obstacles[2]];
+  // The quick bar: the lowest obstacle.
+  g.bar = g.obstacles.reduce((a, o) => (o.b > a.b ? o : a));
+}
+// Focus round 2 (D1 residual): two landscape phones, measured in Chrome on
+// the work copy (scratchpad pw/pen-focus2/geo2.mjs), canvas-box px. The zoom
+// pill sits top right there, so the bottom row holds only the reactions
+// button and the dock covers free canvas. (The tips are left out: they are
+// not chrome the dock keeps clear of.)
+const LANDSCAPE_BOXES = {
+  "room 667x375": {
+    box: { w: 667, h: 375 },
+    free: { x0: 0, x1: 667, y0: 168, y1: 246 },
+    obstacles: [{ l: 8, t: 8, r: 283, b: 52 }, { l: 12, t: 247, r: 56, b: 291 }, { l: 493, t: 10, r: 657, b: 64 }, { l: 8, t: 56, r: 659, b: 112 }, { l: 98, t: 303, r: 569, b: 365 }],
+    chip: [{ w: 159, h: 56 }, { w: 333, h: 58 }],
+  },
+  "draw 844x390": {
+    box: { w: 844, h: 250 },
+    free: { x0: 0, x1: 844, y0: 64, y1: 176 },
+    obstacles: [{ l: 8, t: -132, r: 209, b: -88 }, { l: 12, t: 122, r: 56, b: 166 }, { l: 670, t: 10, r: 834, b: 64 }, { l: 187, t: 178, r: 658, b: 240 }],
+    chip: [{ w: 159, h: 56 }, { w: 333, h: 58 }],
+  },
+};
+for (const g of Object.values(LANDSCAPE_BOXES)) {
+  g.pointerType = "touch";
+  g.below = 36;
+  g.phone = true;
+  g.row = [g.obstacles[1], g.obstacles[2]];
+  g.bar = g.obstacles.reduce((a, o) => (o.b > a.b ? o : a));
 }
 
 // The fix-round tester's natural drawings (scratchpad chiphit.mjs), replayed
@@ -715,8 +743,9 @@ function coveredPoints(path, selected, rect) {
 }
 
 // As the studio places the chip: the phone tier passes its fixed dock in the
-// bottom chrome row for the chip's current size (App A11); `useDock: false`
-// replays it without (the placement before fix round 3, as a control).
+// bottom chrome row for the chip's current size, with the quick bar as its
+// second place (App A11); `useDock: false` replays it without (the placement
+// before fix round 3, as a control).
 function chipAt(g, path, selected, chip, previous, { useDock = true, obstacles = g.obstacles } = {}) {
   return placeChip({
     bounds: screenBounds(path, ident),
@@ -727,7 +756,7 @@ function chipAt(g, path, selected, chip, previous, { useDock = true, obstacles =
     keep: keepClearZones(path, ident, { pointerType: g.pointerType, selected }),
     obstacles,
     previous,
-    dock: g.phone && useDock ? phoneDock({ box: g.box, chip, row: g.row }) : null,
+    dock: g.phone && useDock ? phoneDock({ box: g.box, chip, row: g.row, bar: g.bar }) : null,
   });
 }
 
@@ -867,16 +896,15 @@ test("phone dock: the chip takes it for any path in the band, the tips and the n
 test("phone dock: left only while a point lies under it, and never kept then", () => {
   const g = PHONE_BOXES["room 375x667"];
   const [plain, chosenChip] = g.chip;
-  const dock = phoneDock({ box: g.box, chip: chosenChip, row: g.row });
+  const dock = phoneDock({ box: g.box, chip: chosenChip, row: g.row, bar: g.bar });
   // A point the person put in the row itself, left of the plain chip: the
-  // plain chip keeps the dock; the wider chosen-point chip would cover it,
-  // so it goes beside the path instead, clear of that point.
+  // plain chip keeps the dock; the wider chosen-point chip would cover it
+  // anywhere in the row, so it goes over the quick bar, clear of that point.
   const path = { nodes: [sharp(150, 300), sharp(100, dock.y + 20), sharp(250, 300)], closed: false };
   const plainAt = chipAt(g, path, null, plain, null);
   assert.equal(plainAt.where, "row");
   const at = chipAt(g, path, 2, chosenChip, plainAt);
-  assert.notEqual(at.where, "row");
-  assert.notEqual(at.base, "row");
+  assert.deepEqual([at.where, at.x, at.y], ["bar", dock.bar.x, dock.bar.y]);
   assert.equal(coveredPoints(path, 2, { x: at.x, y: at.y, w: chosenChip.w, h: chosenChip.h }).near, 0);
   // Within 8 px of its edge counts too; 9 px clear does not.
   const edge = (dy) => ({ nodes: [sharp(150, 300), sharp(200, dock.y - dy)], closed: false });
@@ -960,6 +988,174 @@ test("phone tier: after a tap chooses a point, no other point is under the chip 
     assert.ok(r.chooses > 1000, `${label}: ${r.chooses} chooses`);
     assert.deepEqual([...r.covered, ...r.nextTaps].slice(0, 5), [], label);
     if (label === "draw 360x640" || label === "draw 375x667") assert.ok(before.covered.length > 0, `${label}: the control found nothing to catch`);
+  }
+});
+
+// Focus round 2 (D1 residual): once the first point lands, the zoom pill and
+// the reactions button step aside and the bottom row is free canvas, so a
+// person can put points in it. The dock is refused then, and before this fix
+// the chip fell back to the old beside-the-path spots, over other points.
+test("phone dock: a point in the row slides the chip along it; with no room there it goes over the quick bar", () => {
+  const g = PHONE_BOXES["draw 360x640"];
+  const [plain, chosenChip] = g.chip;
+  const dockP = phoneDock({ box: g.box, chip: plain, row: g.row, bar: g.bar });
+  const dockC = phoneDock({ box: g.box, chip: chosenChip, row: g.row, bar: g.bar });
+  // The bar spot: right-aligned to the quick bar's right edge, centred on it.
+  const bar = g.bar;
+  assert.equal(dockC.bar.x + chosenChip.w, Math.min(g.box.w - 8, bar.r));
+  assert.ok(Math.abs(dockC.bar.y + chosenChip.h / 2 - (bar.t + bar.b) / 2) <= 0.5, JSON.stringify(dockC.bar));
+  assert.ok(dockC.bar.y >= bar.t - 1 && dockC.bar.y + chosenChip.h <= bar.b + 1, "over the bar, not above it");
+  // A point under the plain dock: the chip slides left of it, in the row.
+  const rowY = dockP.y + plain.h / 2;
+  const under = { nodes: [sharp(60, 100), sharp(290, rowY)], closed: false };
+  const slid = chipAt(g, under, null, plain, null);
+  assert.equal(slid.where, "row");
+  assert.equal(slid.y, dockP.y);
+  assert.ok(slid.x + plain.w + 8 < 290 && slid.x >= 8, JSON.stringify(slid));
+  assert.equal(coveredPoints(under, null, { x: slid.x, y: slid.y, w: plain.w, h: plain.h }).near, 0);
+  // Points at both ends of the row leave the narrow chip a gap between them.
+  const ends = { nodes: [sharp(60, 100), sharp(20, rowY), sharp(340, rowY)], closed: false };
+  const between = chipAt(g, ends, null, plain, null);
+  assert.equal(between.where, "row");
+  assert.equal(coveredPoints(ends, null, { x: between.x, y: between.y, w: plain.w, h: plain.h }).near, 0);
+  // The tester's frame (framerepro, 360 x 640 /draw): the wide chosen-point
+  // chip has no room in the row; over the quick bar it covers no point, and
+  // the next tap on the top-right corner reaches that corner.
+  const frame = { nodes: [[26, 26], [173, 26], [173, 161], [173, 296], [26, 296], [26, 161]].map(([x, y]) => sharp(x, y)), closed: false };
+  const at = chipAt(g, frame, 2, chosenChip, null);
+  assert.deepEqual([at.where, at.x, at.y], ["bar", dockC.bar.x, dockC.bar.y]);
+  assert.equal(coveredPoints(frame, 2, { x: at.x, y: at.y, w: chosenChip.w, h: chosenChip.h }).near, 0);
+  // A point under the quick bar itself (panned there) cannot be pressed, so
+  // it does not send the chip away; one just above the bar does.
+  const inBar = { nodes: [...frame.nodes, sharp(200, (bar.t + bar.b) / 2)], closed: false };
+  assert.equal(chipAt(g, inBar, 2, chosenChip, null).where, "bar");
+  const aboveBar = { nodes: [...frame.nodes.map((n) => sharp(n.x, n.y)), sharp(20, bar.t - 4), sharp(330, bar.t - 4)], closed: false };
+  const last = chipAt(g, aboveBar, 2, chosenChip, null);
+  assert.notEqual(last.where, "bar");
+  // ... and then, with no room in the row or over the bar, a spot that
+  // leaves every point clear, if there is one.
+  assert.equal(coveredPoints(aboveBar, 2, { x: last.x, y: last.y, w: chosenChip.w, h: chosenChip.h }).centre, 0, JSON.stringify(last));
+});
+
+// The focus-verify tester's framerepro, replayed on every phone layout: a
+// rectangle the size of the visible canvas, its bottom edge on the bottom
+// row's centre line (free canvas once the zoom pill and the reactions button
+// step aside), its right edge 34 px left of the plain chip; each point but
+// the first (a tap on it would close the shape) is chosen in turn.
+test("phone tier: a frame with its bottom edge in the freed row; choosing any point never puts the chip over another (framerepro)", () => {
+  for (const [label, g] of Object.entries({ ...PHONE_BOXES, ...LANDSCAPE_BOXES })) {
+    const [plain, chosenChip] = g.chip;
+    const dock = phoneDock({ box: g.box, chip: plain, row: g.row });
+    const L = 26;
+    const T0 = Math.max(g.free.y0, 0) + 26;
+    const B = dock.y + Math.round(plain.h / 2);
+    const R = dock.x - 34;
+    const MY = Math.round((T0 + B) / 2);
+    const frame = { nodes: [[L, T0], [R, T0], [R, MY], [R, B], [L, B], [L, MY]].map(([x, y]) => sharp(x, y)), closed: false };
+    const wheres = new Set();
+    let prev = chipAt(g, frame, null, plain, null);
+    assert.equal(prev.where, "row", `${label}: plain chip ${JSON.stringify(prev)}`);
+    for (let k = 1; k < frame.nodes.length; k += 1) {
+      const at = chipAt(g, frame, k, chosenChip, prev);
+      wheres.add(at.where);
+      const rect = { x: at.x, y: at.y, w: chosenChip.w, h: chosenChip.h };
+      assert.equal(coveredPoints(frame, k, rect).near, 0, `${label}: chose point ${k}, chip ${JSON.stringify(at)}`);
+      // Every other point is still there to press.
+      for (const [j, n] of frame.nodes.entries()) {
+        if (j !== k) assert.ok(!(n.x >= rect.x && n.x <= rect.x + rect.w && n.y >= rect.y && n.y <= rect.y + rect.h), `${label}: point ${j} under the chip`);
+      }
+      prev = chipAt(g, frame, null, plain, at); // let go
+    }
+    assert.ok([...wheres].every((w) => w === "row" || w === "bar"), `${label}: ${[...wheres].join(", ")}`);
+  }
+});
+
+// The focus-verify tester's rowtap, replayed: walks over the whole free
+// canvas once a path is open (the band and the freed bottom row, down to the
+// quick bar's top): 'low' walks in its lower 40%, 'frame' loops around it,
+// 'any' walks over all of it; every point is then chosen in turn. A tap that
+// would land on the chip already there is not made (the person sees it).
+function rowWalks(g, seed, perKind) {
+  let s = seed;
+  const rnd = () => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return s / 2147483648;
+  };
+  const M = 22;
+  const [fx0, fx1, fy0, fy1] = [g.free.x0 + M, g.free.x1 - M, Math.max(g.free.y0, 0) + M, g.bar.t - M];
+  const [fw, fh] = [fx1 - fx0, fy1 - fy0];
+  const clampP = (p) => ({ x: Math.round(Math.max(fx0, Math.min(fx1, p.x))), y: Math.round(Math.max(fy0, Math.min(fy1, p.y))) });
+  const out = [];
+  const walk = (name, y0f, y1f, n) => {
+    const ly0 = fy0 + fh * y0f;
+    const ly1 = fy0 + fh * y1f;
+    const pts = [{ x: Math.round(fx0 + rnd() * fw), y: Math.round(ly0 + rnd() * (ly1 - ly0)) }];
+    let ang = rnd() * Math.PI * 2;
+    for (let guard = 0; pts.length < n && guard < 500; guard += 1) {
+      ang += (rnd() - 0.5) * 1.6;
+      const step = 50 + rnd() * 45;
+      const last = pts[pts.length - 1];
+      const p = { x: Math.round(last.x + Math.cos(ang) * step), y: Math.round(last.y + Math.sin(ang) * step) };
+      if (p.x < fx0 || p.x > fx1 || p.y < ly0 || p.y > ly1) {
+        ang += Math.PI / 2;
+        continue;
+      }
+      if (pts.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 50)) continue;
+      pts.push(p);
+    }
+    out.push({ name, pts });
+  };
+  for (let w = 0; w < perKind; w += 1) walk(`low${w}`, 0.6, 1, 5 + Math.floor(rnd() * 3));
+  for (let w = 0; w < perKind; w += 1) {
+    const c = [[0, 0], [0.5, 0], [1, 0], [1, 0.5], [1, 1], [0.5, 1], [0, 1], [0, 0.5]];
+    const k0 = Math.floor(rnd() * 8);
+    const pts = [];
+    for (let i = 0; i < 8; i += 1) {
+      const [a, b] = c[(k0 + i) % 8];
+      pts.push(clampP({ x: fx0 + fw * a + (rnd() - 0.5) * 20, y: fy0 + fh * b + (rnd() - 0.5) * 20 }));
+    }
+    out.push({ name: `frame${w}`, pts });
+  }
+  for (let w = 0; w < perKind; w += 1) walk(`any${w}`, 0, 1, 5 + Math.floor(rnd() * 3));
+  return out;
+}
+
+test("phone tier: whole-canvas walks through the freed row; no choose puts the chip over another point (rowtap)", (t) => {
+  for (const [label, g] of Object.entries({ ...PHONE_BOXES, ...LANDSCAPE_BOXES })) {
+    const [plain, chosenChip] = g.chip;
+    let chooses = 0;
+    const covered = [];
+    const wheres = {};
+    for (const seed of [777, 4242, 9001]) {
+      for (const { name, pts } of rowWalks(g, seed, 8)) {
+        const path = { nodes: [], closed: false };
+        let prev = null;
+        for (const p of pts) {
+          if (prev) {
+            const w = path.nodes.length ? plain.w : 0;
+            if (p.x >= prev.x && p.x <= prev.x + w && p.y >= prev.y && p.y <= prev.y + plain.h) continue;
+          }
+          addAnchor(path, p);
+          prev = chipAt(g, path, null, plain, prev);
+          wheres[prev.where] = (wheres[prev.where] || 0) + 1;
+          const c = coveredPoints(path, null, { x: prev.x, y: prev.y, w: plain.w, h: plain.h });
+          if (c.near) covered.push(`seed ${seed} ${name}: ${path.nodes.length} points, plain chip (${prev.where})`);
+        }
+        for (let k = 0; k < path.nodes.length; k += 1) {
+          prev = chipAt(g, path, null, plain, prev); // let go
+          if (k === 0 && path.nodes.length >= 3) continue; // a tap on it would close the shape
+          chooses += 1;
+          prev = chipAt(g, path, k, chosenChip, prev);
+          wheres[prev.where] = (wheres[prev.where] || 0) + 1;
+          const c = coveredPoints(path, k, { x: prev.x, y: prev.y, w: chosenChip.w, h: chosenChip.h });
+          if (c.near) covered.push(`seed ${seed} ${name} chose ${k}: ${c.centre} centres, ${c.near} within 8 px (${prev.where})`);
+        }
+      }
+    }
+    t.diagnostic(`${label}: ${chooses} chooses; placements ${JSON.stringify(wheres)}; over a point ${covered.length}`);
+    assert.ok(chooses > 300, `${label}: ${chooses} chooses`);
+    assert.deepEqual(covered.slice(0, 5), [], label);
+    assert.deepEqual(Object.keys(wheres).filter((w) => w !== "row" && w !== "bar"), [], `${label}: ${JSON.stringify(wheres)}`);
   }
 });
 

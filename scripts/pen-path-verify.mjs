@@ -28,7 +28,9 @@
 //         360 px), 18, 19, 20 and 28 at 375, 36 (a tap that chooses a point
 //         never presses the chip it grows), 37 (the chrome-row dock on a
 //         cramped /draw band), 38 (a room note without data-pen-avoid, and
-//         one that grows), 39 (a point under the tips fades them), 22
+//         one that grows), 39 (a point under the tips fades them), 40 (a
+//         frame through the freed bottom row: the chosen-point chip slides
+//         along the row or goes over the quick bar, never over a point), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2048,6 +2050,82 @@ async function touchItems(server) {
       `before ${JSON.stringify(before)}, on tips ${JSON.stringify(onTips)} (point ${Math.round(at.x)},${Math.round(at.y)} for tap ${tips.x},${tips.y}), second ${JSON.stringify(second)}`);
     check(39, '375 /draw: with the path thrown away the tips are back at full strength', after.n === 0 && !after.under && after.opacity > 0.9, JSON.stringify(after));
     check(39, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 40 (focus round 2, D1 residual). Once the first point lands, the zoom
+  // pill and the reactions button step aside and the bottom row is free
+  // canvas, so a person can put points in it. The focus-verify tester's
+  // frame: a rectangle over the whole band with its bottom edge on the row's
+  // centre line and its right edge 34 px left of the plain chip; then a tap
+  // chooses the right-middle point. The wide chosen-point chip cannot dock
+  // then (a point is under its spot): it must slide along the row or go over
+  // the quick bar, drawn above it, never beside the path over another point
+  // (before the fix it went to the top of the band over the top corners, and
+  // the next tap, on the top-right corner, pressed Delete point). Tips off.
+  for (const [w, h, path] of [[320, 568, '/draw'], [360, 640, '/draw'], [375, 667, `/join/${roomCode('PF')}`], [667, 375, `/join/${roomCode('PF')}`], [844, 390, '/draw']]) {
+    const where = `${w}x${h} ${path.startsWith('/join') ? 'room' : '/draw'}`;
+    const { page, context, errors } = await openStudio(server.base, path, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await T(page, () => window.__T.watchToasts());
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const geo = await T(page, () => {
+      const r = document.querySelector('.overlay-canvas').getBoundingClientRect();
+      const bare = (y) => [0.08, 0.5, 0.92].every((f) => document.elementFromPoint(r.left + r.width * f, y)?.classList.contains('overlay-canvas'));
+      let best = { y0: 0, y1: 0 }; let s0 = null;
+      for (let y = Math.ceil(Math.max(r.top, 0)); y <= Math.floor(r.bottom); y += 2) { if (bare(y)) { if (s0 == null) s0 = y; if (y - s0 > best.y1 - best.y0) best = { y0: s0, y1: y }; } else s0 = null; }
+      const row = [document.querySelector('.zoom-controls'), document.querySelector('.reaction-picker')].map((e) => e?.getBoundingClientRect()).filter((q) => q && (q.top + q.bottom) / 2 > innerHeight / 2);
+      return { band: best, rowMid: Math.round((Math.min(...row.map((q) => q.top)) + Math.max(...row.map((q) => q.bottom))) / 2) };
+    });
+    const L = 26; const T0 = geo.band.y0 + 26; const B = geo.rowMid; const MY = Math.round((T0 + B) / 2);
+    await page.touchscreen.tap(L, T0); await sleep(480);
+    const c1 = await T(page, () => window.__T.chip().box);
+    const R = Math.round(c1.x0 - 34);
+    for (const [x, y] of [[R, T0], [R, MY], [R, B], [L, B], [L, MY]]) { await page.touchscreen.tap(x, y); await sleep(480); }
+    const n6 = await T(page, () => window.__T.state().nodes.length);
+    await page.touchscreen.tap(R, MY); await sleep(520);
+    const look = () => T(page, () => {
+      const el = document.querySelector('.canvas-paper .pen-chip');
+      const pen = window.__T.penRef();
+      const under = [];
+      pen.nodes.forEach((n, j) => {
+        if (j === pen.selected) return;
+        const s = window.__T.w2s(n.x, n.y);
+        for (const [dx, dy] of [[0, 0], [0, 8], [0, -8], [8, 0], [-8, 0]]) if (el.contains(document.elementFromPoint(s.x + dx, s.y + dy))) under.push(`point ${j} ${dx},${dy}`);
+      });
+      const done = el.querySelector('.pen-chip-done');
+      const d = done.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return {
+        where: el.dataset.where, selected: pen.selected, n: pen.nodes.length, under,
+        box: `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`,
+        doneOnTop: document.elementFromPoint((d.left + d.right) / 2, (d.top + d.bottom) / 2) === done,
+        done: { x: Math.round((d.left + d.right) / 2), y: Math.round((d.top + d.bottom) / 2) },
+      };
+    });
+    const chosen = await look();
+    check(40, `${where}: the frame's 6 taps make 6 points; with the right-middle point chosen, the chip is in the row or over the quick bar (drawn on top), over no other point`,
+      n6 === 6 && chosen.selected === 2 && (chosen.where === 'row' || chosen.where === 'bar') && chosen.under.length === 0 && chosen.doneOnTop,
+      `${n6} points; ${JSON.stringify(chosen)}`);
+    await page.touchscreen.tap(R, T0); await sleep(600);
+    const next = await T(page, () => ({ ...window.__T.state(), inking: !!window.__T.penRef().inking }));
+    check(40, `${where}: the next tap, on the top-right corner, chooses that corner (no chip button pressed)`,
+      next.selected === 1 && next.nodes.length === 6 && !next.inking, `selected ${next.selected}, ${next.nodes.length} points`);
+    // The chip where it now is (chosen again: the right-middle point): its
+    // Done inks the path.
+    await page.touchscreen.tap(R, MY); await sleep(520);
+    const again = await look();
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    await page.touchscreen.tap(again.done.x, again.done.y);
+    await inked(page);
+    const h1 = (await T(page, () => window.__T.history())) || 0;
+    check(40, `${where}: Done on the chip there inks the path`, again.selected === 2 && h1 === h0 + 1, `${JSON.stringify(again)}; history ${h0} -> ${h1}`);
+    check(40, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

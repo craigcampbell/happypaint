@@ -12646,7 +12646,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // and of where the next point is likely to go, and of the studio
       // chrome; it stays put after an edit while that spot is still allowed.
       // On the phone tier it has one fixed place in the bottom chrome row
-      // (measured.dock), left only while a point lies under it.
+      // (measured.dock), left only while a point lies under it: then along
+      // the row, or over the quick bar, never over a point.
       const el = penChipRef.current;
       if (el !== chipEl) {
         chipEl = el;
@@ -12748,18 +12749,24 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // row (penEdit phoneDock), from the row's own chrome only (the
       // reactions button and the zoom pill, which the CSS hides while the
       // chip is docked: .canvas-paper[data-pen-dock]), never from the tips,
-      // so it does not move as they come and go.
+      // so it does not move as they come and go. The quick bar is its second
+      // place, while points in the row leave it no room there.
       let dock = null;
       if (chip && layoutTier === "phone") {
         resized?.observe(chip); // its size sets where its right edge goes
+        const rel = (el) => {
+          const r = el.getBoundingClientRect();
+          return { l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top };
+        };
         const row = [];
         for (const el of canvas.parentElement?.querySelectorAll(".reaction-picker, .zoom-controls") || []) {
           if (el.getClientRects().length) {
-            const r = el.getBoundingClientRect();
-            row.push({ l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top });
+            row.push(rel(el));
           }
         }
-        dock = phoneDock({ box: { w: canvas.clientWidth, h: canvas.clientHeight }, chip: chipSize, row });
+        const quickBar = document.querySelector(".mobile-quickbar");
+        const bar = quickBar && quickBar.getClientRects().length ? rel(quickBar) : null;
+        dock = phoneDock({ box: { w: canvas.clientWidth, h: canvas.clientHeight }, chip: chipSize, row, bar });
       }
       // The chip changed its buttons or its size in place (a point chosen,
       // Done enabled, Inking…): settle it now, in this commit, before the
