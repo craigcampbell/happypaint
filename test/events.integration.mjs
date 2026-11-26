@@ -6,21 +6,24 @@
 //   node --test test/events.integration.mjs
 //
 // Items covered so far (the spec's numbering): 1 (the calendar API and the pages that
-// already render), 2, 3, 4 and 17. Later stages add 5 to 16 and 18, and the rest of 1
+// already render), 2 to 9 and 17. Later stages add 10 to 16 and 18, and the rest of 1
 // (/events/<id>, /plan/<id>, the /api/plans routes) as those parts are built.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startServer, scratchDataDir, ADMIN_KEY } from './harness/botsServer.mjs';
+import { startServer, scratchDataDir, ADMIN_KEY, joinRoom, writeRoomFiles, readRoomMeta, sleep } from './harness/botsServer.mjs';
+import { SimClient } from './harness/client.mjs';
 import { parseIcs } from './harness/icsReader.mjs';
+import { dailyChallenge } from '../server/dailyChallenges.js';
+import { inktoberState } from '../server/inktober.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BUILT = existsSync(join(ROOT, 'dist', 'index.html'));
 
-async function calendarServer(t, at, extraEnv = {}) {
-  const dataDir = scratchDataDir();
+async function calendarServer(t, at, extraEnv = {}, { dataDir: given } = {}) {
+  const dataDir = given || scratchDataDir();
   const clockFile = join(dataDir, 'events-clock.txt');
   writeFileSync(clockFile, at);
   const server = await startServer({ EVENTS_CLOCK_FILE: clockFile, ...extraEnv }, { dataDir });
@@ -64,8 +67,7 @@ test('2. /api/calendar: the default range, an explicit range, and the refused ra
   assert.deepEqual(valentines, {
     key: 'valentines-day:2027-02-14', id: 'valentines-day', title: "Valentine's Day", emoji: '💌', kind: 'holiday', region: 'world',
     start: '2027-02-14', end: '2027-02-14', prompt: 'Draw a kindness card for someone.', note: null, href: '/events/valentines-day',
-    // EVENTS is not a featured room until the next step, so its events show no room yet.
-    room: null,
+    room: { code: 'EVENTS', title: 'Event Jam' },
   });
   const patricks = (await (await s.get('/api/calendar?from=2027-03-17&to=2027-03-17')).json()).occurrences[0];
   assert.equal(patricks.room.code, 'RAINBOW');
@@ -139,4 +141,171 @@ test('17. admin: 401 without the key; a saved series shows publicly; a stale rev
   assert.equal((await (await s.get('/api/calendar/valentines-day')).json()).series.prompt, 'Draw a card for a friend far away.');
   // The edit survives a restart (it lives in DATA_DIR/.event-calendar.json).
   assert.ok(existsSync(join(s.dataDir, '.event-calendar.json')));
+});
+
+// ---- The event room and prompts (spec step 4) ------------------------------------
+
+// A featured room's own prompt list, read from server.js so the test follows the source.
+const SERVER_SOURCE = readFileSync(join(ROOT, 'server.js'), 'utf8');
+function featuredPrompts(code) {
+  const line = SERVER_SOURCE.split('\n').find((l) => l.trimStart().startsWith(`{ code: '${code}'`));
+  const list = /prompts: (\[.*\])/.exec(line)[1];
+  return new Function(`return ${list};`)();
+}
+const rotation = (code) => { const list = featuredPrompts(code); return list[Math.floor(Date.now() / 86_400_000) % list.length]; };
+const lobby = async (s) => (await (await s.get('/api/rooms/public')).json()).rooms;
+const lobbyRoom = async (s, code) => (await lobby(s)).find((r) => r.code === code);
+
+async function member(t, s, room) {
+  const clients = [];
+  t.after(() => Promise.all(clients.map((c) => c.close())));
+  return joinRoom(s, clients, room);
+}
+async function spectator(t, s, room) {
+  const c = new SimClient(s.wsBase, { room, name: 'spectator', spectate: true });
+  t.after(() => c.close());
+  await c.connect();
+  await c.waitFor((m) => m.type === 'connected', { timeoutMs: 8000, label: `spectator handshake in ${room}` });
+  return c;
+}
+async function waitForFile(predicate, label, timeoutMs = 8000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    try { if (predicate()) return; } catch { /* not written yet */ }
+    if (Date.now() > end) throw new Error(`timed out waiting for ${label}`);
+    await sleep(100);
+  }
+}
+
+test('5. /api/rooms/public lists Event Jam with the event prompt, then the next-up prompt', async (t) => {
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z');
+  const rooms = await lobby(s);
+  const events = rooms.find((r) => r.code === 'EVENTS');
+  assert.ok(events, 'EVENTS is in the lobby');
+  assert.deepEqual([events.title, events.emoji, events.featured, events.users], ['Event Jam', '📅', true, 0]);
+  assert.equal(events.prompt, "💌 Valentine's Day: Draw a kindness card for someone.");
+  // Right after Today's Challenge in the lobby.
+  const codes = rooms.map((r) => r.code);
+  assert.equal(codes.indexOf('EVENTS'), codes.indexOf('DAILY') + 1);
+  s.setClock('2027-02-01T12:00:00Z');
+  assert.equal((await lobbyRoom(s, 'EVENTS')).prompt, '📅 Next up: Lunar New Year, Feb 6. Warm up: Draw a lantern parade for this year\'s zodiac animal.');
+  // Nothing on and nothing within three weeks: Event Jam's own rotating prompts.
+  s.setClock('2027-08-20T12:00:00Z');
+  assert.ok(featuredPrompts('EVENTS').includes((await lobbyRoom(s, 'EVENTS')).prompt));
+  // The Event Jam room is a public, kid-safe featured room.
+  const page = await s.get('/api/calendar?from=2027-02-14&to=2027-02-14');
+  assert.deepEqual((await page.json()).occurrences[0].room, { code: 'EVENTS', title: 'Event Jam' });
+});
+
+test('6. members and spectators get calendarEvent, and the push follows the clock', async (t) => {
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z', { EVENTS_TICK_MS: '200' });
+  const person = await member(t, s, 'EVENTS');
+  assert.equal(person.connected.audience, 'kid_safe');
+  assert.deepEqual(person.connected.calendarEvent, { id: 'valentines-day', title: "Valentine's Day", emoji: '💌', href: '/events/valentines-day' });
+  assert.equal(person.connected.prompt, "💌 Valentine's Day: Draw a kindness card for someone.");
+  const viewer = await spectator(t, s, 'EVENTS');
+  assert.equal(viewer.connected.calendarEvent.id, 'valentines-day');
+  assert.equal(viewer.connected.prompt, person.connected.prompt);
+  await sleep(600); // a few ticks with nothing changed: no push
+  assert.equal(person.all('seasonal_prompt').length, 0);
+  s.setClock('2027-02-15T13:00:00Z');
+  const pushed = await person.waitFor((m) => m.type === 'seasonal_prompt', { timeoutMs: 65_000, label: 'seasonal_prompt after Valentine\'s Day' });
+  assert.equal(pushed.calendarEvent, null);
+  assert.equal(Object.hasOwn(pushed, 'event'), false, 'no `event` key, so the client\'s Inktober state is untouched');
+  assert.ok(pushed.prompt && !pushed.prompt.includes('Valentine'));
+  const seen = await viewer.waitFor((m) => m.type === 'seasonal_prompt', { timeoutMs: 5000, label: 'the spectator\'s seasonal_prompt' });
+  assert.equal(seen.prompt, pushed.prompt);
+  await sleep(600);
+  assert.equal(person.all('seasonal_prompt').length, 1, 'exactly one push');
+  // The handshake and the lobby agree with the push.
+  assert.equal((await lobbyRoom(s, 'EVENTS')).prompt, pushed.prompt);
+});
+
+test('6b. a theme-vote winner stored before Valentine\'s Day gives way when the day begins', async (t) => {
+  // Live: the vote holds on 2027-02-13 (nothing on), and is cleared once the event holds the room.
+  const dataDir = scratchDataDir();
+  writeRoomFiles(dataDir, 'EVENTS', { meta: { audience: 'kid_safe', listed: true, title: 'Event Jam', customPrompt: 'Draw a robot band', calendarEventId: null } });
+  const s = await calendarServer(t, '2027-02-13T05:00:00Z', { EVENTS_TICK_MS: '200' }, { dataDir });
+  const person = await member(t, s, 'EVENTS');
+  assert.equal(person.connected.prompt, 'Draw a robot band');
+  assert.equal(person.connected.calendarEvent, null);
+  s.setClock('2027-02-14T20:00:00Z');
+  const pushed = await person.waitFor((m) => m.type === 'seasonal_prompt', { timeoutMs: 65_000, label: 'the Valentine\'s push' });
+  assert.equal(pushed.prompt, "💌 Valentine's Day: Draw a kindness card for someone.");
+  assert.equal(pushed.calendarEvent.id, 'valentines-day');
+  await waitForFile(() => readRoomMeta(dataDir, 'EVENTS').customPrompt === null, 'customPrompt cleared on disk');
+  const late = await member(t, s, 'EVENTS');
+  assert.equal(late.connected.prompt, "💌 Valentine's Day: Draw a kindness card for someone.");
+});
+
+test('6c. across a restart: a vote saved on 2027-02-13 is cleared by the first handshake on 2027-02-14', async (t) => {
+  const dataDir = scratchDataDir();
+  writeRoomFiles(dataDir, 'EVENTS', { meta: { audience: 'kid_safe', listed: true, title: 'Event Jam', customPrompt: 'Draw a robot band', calendarEventId: null } });
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z', {}, { dataDir });
+  const person = await member(t, s, 'EVENTS');
+  assert.equal(person.connected.prompt, "💌 Valentine's Day: Draw a kindness card for someone.");
+  await waitForFile(() => {
+    const meta = readRoomMeta(dataDir, 'EVENTS');
+    return meta.customPrompt === null && meta.calendarEventId === 'valentines-day';
+  }, 'customPrompt cleared and the event stamped on disk');
+});
+
+test('6d. a vote cast while the event holds the room survives a restart during the event', async (t) => {
+  const dataDir = scratchDataDir();
+  writeRoomFiles(dataDir, 'EVENTS', { meta: { audience: 'kid_safe', listed: true, title: 'Event Jam', customPrompt: 'Draw a robot band', calendarEventId: 'valentines-day' } });
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z', {}, { dataDir });
+  const person = await member(t, s, 'EVENTS');
+  assert.equal(person.connected.prompt, 'Draw a robot band');
+  assert.equal(person.connected.calendarEvent.id, 'valentines-day');
+});
+
+test('7. EVENTS already taken by a private room: no Event Jam, the room stays private, the calendar shows no room', async (t) => {
+  const dataDir = scratchDataDir();
+  writeRoomFiles(dataDir, 'EVENTS', { meta: { audience: 'friends', ownerProfileId: 'p1', title: 'My room' } });
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z', { EVENTS_TICK_MS: '200' }, { dataDir });
+  assert.match(s.output(), /\[events\] The room code EVENTS belongs to someone else's room; the Event Jam room is off\./);
+  assert.equal(await lobbyRoom(s, 'EVENTS'), undefined);
+  const valentines = (await (await s.get('/api/calendar?from=2027-02-14&to=2027-02-14')).json()).occurrences[0];
+  assert.equal(valentines.room, null);
+  assert.equal((await (await s.get('/api/calendar/valentines-day')).json()).series.room, null);
+  // Accounts are off on this test server, so a guest may enter the private room; it stays private.
+  const person = await member(t, s, 'EVENTS');
+  assert.equal(person.connected.audience, 'friends');
+  assert.equal(person.connected.calendarEvent, null);
+  assert.equal(person.connected.prompt, null);
+  await sleep(500);
+  assert.equal(person.all('seasonal_prompt').length, 0);
+  const meta = readRoomMeta(dataDir, 'EVENTS');
+  assert.deepEqual([meta.audience, meta.ownerProfileId], ['friends', 'p1']);
+});
+
+test('8. SPOOKY shows Halloween on 2027-10-31 and its usual rotation on 2027-11-02', async (t) => {
+  const s = await calendarServer(t, '2027-10-31T15:00:00Z');
+  let person = await member(t, s, 'SPOOKY');
+  assert.equal(person.connected.prompt, "🎃 Halloween: Draw a friendly ghost's costume party.");
+  assert.equal(person.connected.calendarEvent.id, 'halloween');
+  assert.equal((await lobbyRoom(s, 'SPOOKY')).prompt, person.connected.prompt);
+  s.setClock('2027-11-02T15:00:00Z');
+  person = await member(t, s, 'SPOOKY');
+  assert.equal(person.connected.prompt, rotation('SPOOKY'));
+  assert.equal(person.connected.calendarEvent, null);
+  assert.equal((await lobbyRoom(s, 'SPOOKY')).prompt, rotation('SPOOKY'));
+});
+
+test('9. DAILY, INKTOBER, MAIN and GUESS keep their own prompts while the calendar is busy', async (t) => {
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z');
+  const challenge = dailyChallenge();
+  const expected = {
+    DAILY: `${challenge.emoji} ${challenge.prompt}`,
+    INKTOBER: `🖋️ ${inktoberState().prompt}`,
+    MAIN: rotation('MAIN'),
+    GUESS: rotation('GUESS'),
+  };
+  const rooms = await lobby(s);
+  for (const [code, prompt] of Object.entries(expected)) {
+    assert.equal(rooms.find((r) => r.code === code).prompt, prompt, `${code} lobby`);
+    const person = await member(t, s, code);
+    assert.equal(person.connected.prompt, prompt, `${code} handshake`);
+    assert.equal(person.connected.calendarEvent, null, code);
+  }
 });

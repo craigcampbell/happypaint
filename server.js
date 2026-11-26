@@ -48,7 +48,8 @@ import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
 import { maskFriendCodes } from './server/messageGate.js';
-import { createEventCalendar, clockFromFile } from './server/eventCalendar.js';
+import { createEventCalendar, eventsRoomCodeFree, clockFromFile } from './server/eventCalendar.js';
+import { CALENDAR_ROOMS } from './src/data/eventCalendar.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
@@ -1648,6 +1649,9 @@ function loadRoom(roomId) {
       // Brush mode (realistic | fun) survives restarts too; see set_brush_mode.
       brushMode: data.brushMode === 'fun' ? 'fun' : 'realistic',
       customPrompt: typeof data.customPrompt === 'string' ? data.customPrompt : null,
+      // The calendar event that held this room when it was saved: a theme-vote winner
+      // cast before a calendar event is cleared when the event begins, even across a restart.
+      calendarEventId: typeof data.calendarEventId === 'string' ? data.calendarEventId : null,
       // Shared-animation state: the frame list, its scenes, and whether the
       // room has the film strip enabled (private rooms opt in; FLIPBOOK is on).
       frames: Array.isArray(data.frames) ? data.frames : null,
@@ -1760,6 +1764,7 @@ async function saveRoomNow(roomId) {
         wetCanvas: !!room.wetCanvas,
         brushMode: room.brushMode === 'fun' ? 'fun' : 'realistic',
         customPrompt: room.customPrompt || null,
+        calendarEventId: room.calendarEventId || null,
         frames: room.frames,
         scenes: room.scenes,
         animation: !!room.animationEnabled,
@@ -1889,6 +1894,10 @@ const DEFAULT_PUBLIC_ROOM = 'MAIN';
 // carries a small pool of kid-friendly prompts; the one shown rotates daily so
 // the lobby feels fresh. Codes MUST be <=8 uppercase-alnum chars (the /join path
 // normalizer uppercases + strips + slices to 8).
+// Event Jam (EVENTS) is featured only while its code is free: a private room someone
+// made at /join/EVENTS before this deploy is never taken over (server/eventCalendar.js).
+const EVENTS_ROOM_FREE = eventsRoomCodeFree(ROOM_DIR);
+if (!EVENTS_ROOM_FREE) console.warn('[events] The room code EVENTS belongs to someone else\'s room; the Event Jam room is off.');
 const FEATURED_ROOMS = [
   { code: 'MAIN', title: 'Open Studio', emoji: '🎨', prompts: ['Draw anything you like!', 'Free draw, make something awesome', 'Your canvas, your rules'] },
   // Ink & Pencil: the Inktober room (independent participation, no official
@@ -1928,10 +1937,15 @@ const FEATURED_ROOMS = [
   // the homepage's "come back tomorrow" loop. Wall posts made from this room
   // are auto-tagged into today's gallery.
   { code: 'DAILY', title: "Today's Challenge", emoji: '🗓️', daily: true, prompts: ['(daily challenge)'] },
+  // Event Jam: a plain canvas whose prompt follows Drawesome's events calendar
+  // (server/eventCalendar.js); these prompts show when no event is near. No event wipe.
+  { code: 'EVENTS', title: 'Event Jam', emoji: '📅', calendar: true, prompts: ['Invent a brand-new holiday and draw its decorations', 'Draw a poster for your favorite day of the year', 'Draw a parade for something worth celebrating'] },
   { code: 'KALEIDO', title: 'Kaleido Jam', emoji: '🌀', symmetry: 'quad', prompts: ['Build a shared mandala', 'Turn one line into a magical pattern', 'Make a creature from symmetry'] },
   { code: 'QUEST', title: 'Canvas Quests', emoji: '🧭', quests: true, prompts: ['Complete three creative missions together', 'Team up on today’s art quests', 'Every artist helps finish the quest'] },
   { code: 'ORCHSTRA', title: 'Paint Orchestra', emoji: '🎵', orchestra: true, prompts: ['Paint a song together', 'Make color sound like music', 'Jam with brushes and shapes'] },
 ];
+// A plain splice, not a conditional spread: test/room-bots-pure.test.mjs reads the list line by line.
+if (!EVENTS_ROOM_FREE) FEATURED_ROOMS.splice(FEATURED_ROOMS.findIndex((r) => r.code === 'EVENTS'), 1);
 const FEATURED_CODES = new Set(FEATURED_ROOMS.map((r) => r.code));
 const FEATURED_INDEX = new Map(FEATURED_ROOMS.map((r, i) => [r.code, i]));
 // Retired seasonal rooms: excluded from public discovery (forced unlisted) but
@@ -2529,8 +2543,23 @@ function dailyPromptFor(featured) {
     const s = inktoberState();
     return `${featured.emoji} ${s.prompt}`;
   }
+  // A calendar room (EVENTS and a few plain rooms) shows the calendar event that
+  // holds it, and Event Jam the next one within three weeks (server/eventCalendar.js).
+  const fromCalendar = eventCalendar.roomPrompt(featured.code);
+  if (fromCalendar) return fromCalendar;
   const day = Math.floor(Date.now() / 86400000);
   return featured.prompts[day % featured.prompts.length];
+}
+
+// The prompt a room shows right now, for the member handshake, the spectator
+// handshake and the calendar push alike, so the three never disagree: a sketchbook
+// page keeps its own pinned prompt, an Inktober studio the live event prompt, and
+// otherwise a theme-vote winner beats the featured (or calendar) or flag prompt.
+function roomPromptNow(room, roomId) {
+  if (room.sketchbook) return room.sketchbook.prompt;
+  if (isArtistRoom(room) && room.inktober) return inktoberState().prompt;
+  const featured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
+  return room.customPrompt || (featured ? dailyPromptFor(featured) : null) || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
 }
 
 function getRoom(roomId) {
@@ -2679,6 +2708,7 @@ function getRoom(roomId) {
       wetCanvas: !!saved.wetCanvas, // wet-canvas mixing toggle (persisted)
       brushMode: saved.brushMode === 'fun' ? 'fun' : 'realistic', // realistic | fun (persisted)
       customPrompt: saved.customPrompt, // theme-vote winner; beats the daily prompt
+      calendarEventId: saved.calendarEventId || null, // calendar rooms: the event at the last save
       symmetry: roomId === 'KALEIDO' ? SYMMETRY_MODES.quad : normalizeRoomSymmetry(saved.symmetry),
       orchestraEnabled: roomId === 'ORCHSTRA',
       quests: roomId === 'QUEST' || saved.quests ? normalizeQuestState(saved.quests, roomId) : null,
@@ -3187,6 +3217,40 @@ function ensureInktoberFresh() {
 ensureInktoberFresh(); // boot: settle the phase before the first join
 const inktoberRolloverTimer = setInterval(ensureInktoberFresh, Number(process.env.INKTOBER_TICK_MS || 60_000));
 if (inktoberRolloverTimer.unref) inktoberRolloverTimer.unref();
+
+// ---- Calendar rooms ------------------------------------------------------------
+// EVENTS and a few plain featured rooms (CALENDAR_ROOMS) follow the events calendar.
+// When the event holding a room changes (to or from none), a theme-vote winner is
+// cleared, as DAILY clears it at midnight, so a vote cast the day before never hides
+// the holiday; the art is never wiped. Connected members and spectators get the new
+// prompt as seasonal_prompt (with calendarEvent, never `event`, so the client's
+// Inktober state is untouched). Settled on contact (join, spectate) and once a minute.
+const CALENDAR_TICK_MS = process.env.NODE_ENV === 'test' && Number(process.env.EVENTS_TICK_MS) > 0
+  ? Number(process.env.EVENTS_TICK_MS) : 60_000;
+function refreshCalendarRoom(room, code) {
+  if (!room || !FEATURED_CODES.has(code) || !CALENDAR_ROOMS.includes(code)) return;
+  const calendarEvent = eventCalendar.roomEvent(code);
+  const eventId = calendarEvent ? calendarEvent.id : null;
+  if (room.calendarEventId !== eventId) {
+    room.calendarEventId = eventId;
+    if (room.customPrompt) {
+      room.customPrompt = null; // a theme vote never outlives the calendar event
+      persistRoom(code);
+    }
+  }
+  const prompt = roomPromptNow(room, code);
+  if (room.calendarPushed === prompt) return;
+  room.calendarPushed = prompt;
+  broadcast(code, { type: 'seasonal_prompt', prompt, calendarEvent });
+}
+function ensureCalendarFresh() {
+  for (const code of CALENDAR_ROOMS) {
+    const room = rooms.get(code);
+    if (room && (room.users.size || room.spectators.size)) refreshCalendarRoom(room, code);
+  }
+}
+const calendarTimer = setInterval(ensureCalendarFresh, CALENDAR_TICK_MS);
+calendarTimer.unref?.();
 
 // Ink/pencil-only enforcement: the shared INKTOBER room always; an artist
 // studio that opted in only while the event is ACTIVE (its warm-up phase
@@ -4735,8 +4799,8 @@ wss.on('connection', async (ws, req) => {
     }
     if (roomId === 'DAILY') ensureDailyFresh();
     if (roomId === INKTOBER_ROOM) ensureInktoberFresh();
-    const specFeatured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
-    const specPrompt = live.customPrompt || (specFeatured ? dailyPromptFor(specFeatured) : null) || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
+    refreshCalendarRoom(live, roomId);
+    const specPrompt = roomPromptNow(live, roomId);
     // Gate canvas traffic BEFORE the socket joins the spectator set: its
     // catch-up build is async, and no live op may precede (or repeat after)
     // the history frame it is about to receive.
@@ -4749,7 +4813,8 @@ wss.on('connection', async (ws, req) => {
     ws.send(JSON.stringify({
       type: 'connected', userId: 'spectator', userName: 'viewer', userColor: '#9aa6b2',
       roomId, spectator: true, locked: !!live.locked, roomTitle: live.title || null, audience: live.audience,
-      prompt: isArtistRoom(live) && live.inktober ? inktoberState().prompt : specPrompt,
+      prompt: specPrompt,
+      calendarEvent: eventCalendar.roomEvent(roomId),
       canPaint: false,
       roomProfile: roomProfileFor(live, isArtistRoom(live) && live.inktober ? inktoberState() : null),
       inkOnly: inkEnforcedFor(live),
@@ -4977,8 +5042,9 @@ wss.on('connection', async (ws, req) => {
   // The prompt shown in the handshake: a theme-vote winner (customPrompt)
   // beats the daily rotation; featured rooms otherwise carry the same daily
   // prompt the lobby shows; ad-hoc rooms have none until they vote one in.
-  const featured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
-  const roomPrompt = room.customPrompt || (featured ? dailyPromptFor(featured) : null) || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
+  // A calendar room settles its event first (it may clear a stale theme-vote winner).
+  refreshCalendarRoom(room, roomId);
+  const roomPrompt = roomPromptNow(room, roomId);
 
   // adult_18 is a defined-but-disabled audience: real adult verification doesn't
   // exist in this stack, so no normal user can create one (POST /api/rooms 403s)
@@ -5272,7 +5338,9 @@ wss.on('connection', async (ws, req) => {
     roomProfile: roomProfileFor(room, isArtistRoom(room) && room.inktober ? inktoberState() : null, studioHandles(room)),
     // A sketchbook page keeps its OWN pinned prompt (the shared Ink & Pencil
     // room and artist studios carry the live event prompt).
-    prompt: room.sketchbook ? room.sketchbook.prompt : (isArtistRoom(room) && room.inktober ? inktoberState().prompt : roomPrompt),
+    prompt: roomPrompt,
+    // The calendar event holding this room now (calendar rooms only), or null.
+    calendarEvent: eventCalendar.roomEvent(roomId),
     // Ink & Pencil room: the client restricts itself to ink/pencil tools, and
     // the same derived event state /api/inktober serves rides the handshake.
     // An Inktober-opted-in artist studio reports the same state and enforces
@@ -13247,6 +13315,7 @@ async function shutdown() {
   };
   clearInterval(dailyRolloverTimer);
   clearInterval(roomWipeTimer);
+  clearInterval(calendarTimer);
   aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)
   stopRoomTimers();
   try {
