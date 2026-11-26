@@ -202,7 +202,7 @@ try {
   });
   await check('mobile menu supports discovery destinations and Escape', async () => {
     await page.setViewportSize({ width: 375, height: 812 }); await goto('/'); await page.getByRole('button', { name: 'Open menu' }).click();
-    await page.getByRole('link', { name: 'Community events', exact: true }).first().waitFor({ state: 'visible' }); await page.keyboard.press('Escape');
+    await page.getByRole('link', { name: 'Events calendar', exact: true }).first().waitFor({ state: 'visible' }); await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('button', { name: 'Open menu' }).getAttribute('aria-expanded'), 'false');
   });
   await page.setViewportSize({ width: 375, height: 812 }); await goto('/events/draw-for-rhoam'); await page.waitForLoadState('networkidle'); await page.screenshot({ path: join(scratch, 'tribute-375.png'), fullPage: true });

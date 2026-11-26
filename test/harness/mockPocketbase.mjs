@@ -32,13 +32,16 @@ function recordForToken(token) {
   };
 }
 
-// Start the mock on an ephemeral port. Resolves with { url, close } where `url`
-// is exactly what you set PB_URL to. `close()` returns a promise.
+// Start the mock on an ephemeral port. Resolves with { url, close, setLatency } where
+// `url` is exactly what you set PB_URL to. `close()` returns a promise. `setLatency(ms)`
+// delays every later auth-refresh answer (a slow account service, for race tests).
 export function startMockPocketbase() {
+  let latency = 0;
   return new Promise((resolve) => {
-    const server = createServer((req, res) => {
+    const server = createServer(async (req, res) => {
       // The only endpoint the server uses for auth.
       if (req.method === 'POST' && req.url === '/api/collections/users/auth-refresh') {
+        if (latency > 0) await new Promise((done) => setTimeout(done, latency));
         // PocketBase reads the RAW token from the Authorization header.
         const token = req.headers['authorization'] || '';
         const record = recordForToken(token);
@@ -61,6 +64,7 @@ export function startMockPocketbase() {
       resolve({
         url: `http://127.0.0.1:${port}`,
         close: () => new Promise((done) => server.close(done)),
+        setLatency: (ms) => { latency = Math.max(0, Number(ms) || 0); },
       });
     });
   });

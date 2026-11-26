@@ -162,6 +162,7 @@ import ColoringSheetModal from "./components/ColoringSheetModal";
 import KeepColoringVersion from "./components/KeepColoringVersion";
 import GameHud from "./components/GameHud";
 import WipeCountdown from "./components/WipeCountdown";
+import RoomNoteChip from "./components/RoomNoteChip";
 import DrawPhonePanel from "./components/DrawPhonePanel";
 import { useRoomBots } from "./hooks/useRoomBots";
 import RoomBotsLayer, { BotRosterRows } from "./components/RoomBotsLayer";
@@ -179,6 +180,7 @@ import ShareInviteSheet from "./components/ShareInviteSheet";
 import BoardLimitCard from "./components/BoardLimitCard";
 import { fetchBoardQuota } from "./utils/boardsApi";
 import ShareArtSheet from "./components/ShareArtSheet";
+import PlanEventSheet from "./components/PlanEventSheet";
 import SketchbookRoomBanner from "./components/SketchbookRoomBanner";
 import { openSketchbookPrompt } from "./utils/sketchbookApi";
 import { saveGuestSketchbook } from "./utils/guestSketchbook";
@@ -686,7 +688,7 @@ async function migrateDeviceArtToAccount(deviceKey, token) {
   }
 }
 
-export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
+export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialCalendarEvent = null, initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
   const drawingEvent = initialLocal ? getCommunityEvent(initialEvent) : null;
   const displayCanvasRef = useRef(null);
   const displayContextRef = useRef(null);
@@ -1316,6 +1318,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const inkOnlyRef = useRef(false);
   const [inkOnly, setInkOnly] = useState(false);
   const [seasonalEvent, setSeasonalEvent] = useState(null);
+  // The calendar event holding this room now ({ id, title, emoji, href } from the
+  // handshake and seasonal_prompt; calendar rooms only): the publish dialog offers it.
+  const [roomCalendarEvent, setRoomCalendarEvent] = useState(null);
+  // Planned events: may this person plan one for this room (handshake canPlan: its
+  // signed-in host, planning switched on), and is the plan sheet open.
+  const [canPlanHere, setCanPlanHere] = useState(false);
+  const [showPlanSheet, setShowPlanSheet] = useState(false);
   // Artist studios (audience 'artist_public'): whether THIS client may draw,
   // server-authoritative via the handshake (connected.canPaint) and
   // role_changed. Default TRUE, the anonymous commons and every non-artist
@@ -9320,6 +9329,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // Today's drawing prompt for this room (public prompt rooms / the
           // last theme-vote winner).
           setRoomPrompt(data.prompt || null);
+          setRoomCalendarEvent(data.calendarEvent || null);
+          setCanPlanHere(data.canPlan === true);
           // Wet-canvas state + any theme vote already running ride the
           // handshake, so late joiners (and reconnects) sync both.
           roomWetRef.current = !!data.wetCanvas;
@@ -9411,8 +9422,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
         case "seasonal_prompt": {
           // Inktober prompt rotation pushed to already-connected artists: the
-          // shared room's prompt (and its event state) updates live.
+          // shared room's prompt (and its event state) updates live. Calendar
+          // rooms send calendarEvent (never `event`) when the day's event changes.
           setRoomPrompt(data.prompt || null);
+          if (data.calendarEvent !== undefined) setRoomCalendarEvent(data.calendarEvent || null);
           if (data.event !== undefined) {
             setSeasonalEvent(data.event || null);
             // Inktober-opted-in artist studios enforce ink/pencil only while
@@ -9472,6 +9485,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "role_changed": {
           isRoomHostRef.current = !!data.isHost;
           setIsRoomHost(!!data.isHost);
+          // Promoted to co-host (or demoted) mid-session: "Plan an event" follows.
+          if (data.canPlan !== undefined) setCanPlanHere(data.canPlan === true);
           if (data.isHost) setStatus("⭐ You're a co-host now");
           // Artist studios: the server flipped our paint access (approve /
           // revoke, co-hosting never grants paint). A live revoke aborts the
@@ -10776,6 +10791,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // The round's HUD sits where the private-room notice does; the notice
   // steps aside while a round is on.
   const roomBotsHudUp = roomBots.messy?.phase === "countdown" || roomBots.messy?.phase === "playing" || roomBots.messy?.phase === "sweeping";
+  // The room's prompt chip is showing. The private-room notice then takes the row under
+  // it, so a planned event's theme (or a vote winner) is not hidden under the notice.
+  const promptChipUp = Boolean(roomPrompt) && !promptDismissed && !(roomGame && game) && !(roomPhone && phone);
 
   // Join curtain: the socket is up. The handshake and the history frame that
   // hydrate the canvas still have to land (steps 2 and 3, in handleMpMessage).
@@ -12734,7 +12752,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           </div>
         </div>
 
-        {initialLocal ? <EventDrawingBanner event={drawingEvent} prompt={initialPrompt} onShare={openWallPost} /> : null}
+        {initialLocal ? <EventDrawingBanner event={drawingEvent || initialCalendarEvent} prompt={initialPrompt} onShare={openWallPost} /> : null}
 
         {/* Inktober sketchbook page rooms: the pinned prompt banner lives
             IN-FLOW between the room bar and the canvas stage, so it is
@@ -13047,13 +13065,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               </button>
             ) : null}
 
-            {roomPrompt && !promptDismissed && !(roomGame && game) && !(roomPhone && phone) ? (
-              <div className="room-prompt-chip" role="note">
-                <span>🎯 {roomPrompt}</span>
-                <button type="button" onClick={() => setPromptDismissed(true)} aria-label="Dismiss prompt">
-                  ✕
-                </button>
-              </div>
+            {promptChipUp ? (
+              <RoomNoteChip onDismiss={() => setPromptDismissed(true)} dismissLabel="Dismiss prompt">
+                🎯 {roomPrompt}
+              </RoomNoteChip>
             ) : null}
 
             {/* Artist studios: the watcher's banner (guests get the sign-in
@@ -13161,20 +13176,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             ) : null}
 
             {roomAudience && roomAudience !== "kid_safe" && !privateNoticeDismissed && !roomBotsHudUp ? (
-              <div
-                className="room-prompt-chip"
-                role="note"
+              <RoomNoteChip
+                onDismiss={() => setPrivateNoticeDismissed(true)}
+                stacked={promptChipUp}
                 style={{ background: "#fff7ed", color: "#9a3412" }}
               >
-                <span>
-                  {soloRoom
-                    ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
-                    : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
-                </span>
-                <button type="button" onClick={() => setPrivateNoticeDismissed(true)} aria-label="Dismiss">
-                  ✕
-                </button>
-              </div>
+                {soloRoom
+                  ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
+                  : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
+              </RoomNoteChip>
             ) : null}
 
             {clearBanner ? (
@@ -14843,7 +14853,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             ? { year: sketchbookPageMeta.year, day: sketchbookPageMeta.day, prompt: sketchbookPageMeta.prompt }
             : null}
           onSharePicture={isCloudConfigured ? () => { setShowShareInvite(false); openShareArt(); } : null}
+          onPlanEvent={canPlanHere ? () => { setShowShareInvite(false); setShowPlanSheet(true); } : null}
         />
+      ) : null}
+      {showPlanSheet && canPlanHere && !initialLocal ? (
+        <PlanEventSheet room={{ code: roomId, title: roomTitle }} token={session?.access_token || null} onClose={() => setShowPlanSheet(false)} />
       ) : null}
       {showShareArt ? <ShareArtSheet getImage={getShareArt} onClose={() => setShowShareArt(false)} /> : null}
 
@@ -14853,12 +14867,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           defaultArtist={nameDraft || mp.self?.name || ""}
           room={initialLocal ? null : roomId}
           eventId={drawingEvent?.id || mp.roomProfile?.event?.id || seasonalEvent?.id || (seasonalEvent?.room === "INKTOBER" ? "inktober-2026" : "")}
+          calendarEvent={initialLocal ? initialCalendarEvent : roomCalendarEvent}
           remixSource={drawingEvent?.sensitive ? null : remixSource}
           onClose={() => setWallPostDraft(null)}
-          onPosted={({ id, event }) => {
+          onPosted={({ id, event, calendarEvent }) => {
             setWallPostDraft(null);
             const destination = getCommunityEvent(event);
-            navigateToPath(destination ? `${destination.path}?post=${encodeURIComponent(id)}` : `/wall/${encodeURIComponent(id)}`);
+            const calendarHref = !destination && typeof calendarEvent?.href === "string" && calendarEvent.href.startsWith("/events/") ? calendarEvent.href : "";
+            navigateToPath(destination
+              ? `${destination.path}?post=${encodeURIComponent(id)}`
+              : calendarHref ? `${calendarHref}?post=${encodeURIComponent(id)}` : `/wall/${encodeURIComponent(id)}`);
           }}
         />
       ) : null}

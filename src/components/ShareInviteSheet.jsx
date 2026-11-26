@@ -58,7 +58,9 @@ async function copyText(text) {
 
 // onSharePicture (optional): opens the "Share this picture" sheet (ShareArtSheet)
 // for the painting itself, without any room code or link.
-export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard, postcardOpen, onClose, showToast, inktoberPage, onSharePicture }) {
+// onPlanEvent (optional): opens the planned-event sheet (PlanEventSheet); passed only
+// to this room's signed-in host while planning is on (the handshake's canPlan).
+export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard, postcardOpen, onClose, showToast, inktoberPage, onSharePicture, onPlanEvent }) {
   const joinUrl = `${window.location.origin}/join/${encodeURIComponent(roomId)}`;
   const title = roomTitle || `Drawesome room ${roomId}`;
   const [fetched, setFetched] = useState(null); // /api/inktober payload
@@ -288,6 +290,7 @@ export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard
         </div>
 
         {onSharePicture && <button type="button" className="share-invite-btn share-picture" onClick={onSharePicture}>Share this picture</button>}
+        {onPlanEvent && <button type="button" className="share-invite-btn" onClick={onPlanEvent}>Plan an event for this room</button>}
         {onPostcard && <button type="button" className="share-invite-btn" onClick={onPostcard}>Make an art postcard</button>}
         <div className="share-invite-preview">
           {card ? (

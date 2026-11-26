@@ -41,6 +41,17 @@ test('messages sign-in returns to the messages page and nowhere under it', () =>
   for (const value of ['/messages?x=1', '/messages/ABC', '/messages#x', '/messages/', '/messagesx']) assert.equal(safeSignInReturn(value), '', value);
 });
 
+test('events sign-in returns to the calendar or to one planned event, and nowhere else under them', () => {
+  assert.equal(safeSignInReturn('/events'), '/events');
+  const plan = '/plan/' + 'Qm9vQmFyQmF6UXV4eXp6eQ';
+  assert.equal(safeSignInReturn(plan), plan);
+  assert.equal(safeSignInReturn('/plan/AbC-_0123456789abcdefgh'.slice(0, 28)), '/plan/AbC-_0123456789abcdefgh'.slice(0, 28));
+  for (const value of ['/plan/short', plan + '?x=1', plan + 'A', plan + '#x', '/plan/', '/plan', '/plans/' + 'A'.repeat(22),
+    '/plan/' + 'A'.repeat(21) + '!', '/events?view=month', '/events/valentines-day', '/eventsx']) {
+    assert.equal(safeSignInReturn(value), '', value);
+  }
+});
+
 test('page credits sign-in returns to the credits page with a known pack only', () => {
   for (const value of ['/credits', '/credits?pack=pages_10', '/credits?pack=pages_25', '/credits?pack=pages_60']) {
     assert.equal(safeSignInReturn(value), value, value);

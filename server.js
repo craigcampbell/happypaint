@@ -56,6 +56,10 @@ import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
 import { maskFriendCodes } from './server/messageGate.js';
+import { createEventCalendar, eventsRoomCodeFree, clockFromFile } from './server/eventCalendar.js';
+import { CALENDAR_ROOMS } from './src/data/eventCalendar.js';
+import { checkEventText } from './server/eventText.js';
+import { createPlannedEvents } from './server/plannedEvents.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
@@ -478,6 +482,31 @@ let featuredRooms = null;
 // needs exists, so every call site uses `roomBots?.`: rooms are already being
 // made while this file is still loading.
 let roomBots = null;
+// The events calendar (server/eventCalendar.js): Drawesome's public drawing days, the
+// owner's schedule in DATA_DIR/.event-calendar.json, and the /api/calendar routes. Its
+// clock can be moved only in tests (NODE_ENV=test with EVENTS_CLOCK_FILE). The callbacks
+// run only after boot, once the featured-room tables and SITE_ORIGIN further down exist.
+const eventsNow = process.env.NODE_ENV === 'test' && process.env.EVENTS_CLOCK_FILE ? clockFromFile(process.env.EVENTS_CLOCK_FILE) : Date.now;
+const eventCalendar = createEventCalendar({
+  dataDir: DATA_DIR,
+  now: eventsNow,
+  roomTitle: (code) => FEATURED_ROOMS[FEATURED_INDEX.get(code)]?.title || null,
+  roomAvailable: (code) => FEATURED_CODES.has(code),
+  siteOrigin: () => SITE_ORIGIN,
+});
+// Planned events (server/plannedEvents.js): a host plans an event for their own private
+// room or studio and shares its link. Off unless accounts are configured and
+// EVENT_PLANNING_ENABLED is exactly "true" (the Connect convention); friend invites also
+// need friend messages. PLANS_MAX_FILES is read only in tests.
+const plannedEvents = createPlannedEvents({
+  dataDir: DATA_DIR,
+  now: eventsNow,
+  enabled: ACCOUNTS_CONFIGURED && process.env.EVENT_PLANNING_ENABLED === 'true',
+  accountsConfigured: ACCOUNTS_CONFIGURED,
+  invitesEnabled: FRIEND_MESSAGES_ENABLED,
+  siteOrigin: () => SITE_ORIGIN,
+  ...(process.env.NODE_ENV === 'test' && Number(process.env.PLANS_MAX_FILES) > 0 ? { maxFiles: Number(process.env.PLANS_MAX_FILES) } : {}),
+});
 
 // ---- Health instrumentation -----------------------------------------------
 // Event-loop delay (how late the loop is firing, the best "is the server
@@ -1719,6 +1748,9 @@ function loadRoom(roomId) {
       // Brush mode (realistic | fun) survives restarts too; see set_brush_mode.
       brushMode: data.brushMode === 'fun' ? 'fun' : 'realistic',
       customPrompt: typeof data.customPrompt === 'string' ? data.customPrompt : null,
+      // The calendar event that held this room when it was saved: a theme-vote winner
+      // cast before a calendar event is cleared when the event begins, even across a restart.
+      calendarEventId: typeof data.calendarEventId === 'string' ? data.calendarEventId : null,
       // Shared-animation state: the frame list, its scenes, and whether the
       // room has the film strip enabled (private rooms opt in; FLIPBOOK is on).
       frames: Array.isArray(data.frames) ? data.frames : null,
@@ -1832,6 +1864,7 @@ async function saveRoomNow(roomId) {
         wetCanvas: !!room.wetCanvas,
         brushMode: room.brushMode === 'fun' ? 'fun' : 'realistic',
         customPrompt: room.customPrompt || null,
+        calendarEventId: room.calendarEventId || null,
         frames: room.frames,
         scenes: room.scenes,
         animation: !!room.animationEnabled,
@@ -1961,6 +1994,10 @@ const DEFAULT_PUBLIC_ROOM = 'MAIN';
 // carries a small pool of kid-friendly prompts; the one shown rotates daily so
 // the lobby feels fresh. Codes MUST be <=8 uppercase-alnum chars (the /join path
 // normalizer uppercases + strips + slices to 8).
+// Event Jam (EVENTS) is featured only while its code is free: a private room someone
+// made at /join/EVENTS before this deploy is never taken over (server/eventCalendar.js).
+const EVENTS_ROOM_FREE = eventsRoomCodeFree(ROOM_DIR);
+if (!EVENTS_ROOM_FREE) console.warn('[events] The room code EVENTS belongs to someone else\'s room; the Event Jam room is off.');
 const FEATURED_ROOMS = [
   { code: 'MAIN', title: 'Open Studio', emoji: '🎨', prompts: ['Draw anything you like!', 'Free draw, make something awesome', 'Your canvas, your rules'] },
   // Ink & Pencil: the Inktober room (independent participation, no official
@@ -2000,10 +2037,15 @@ const FEATURED_ROOMS = [
   // the homepage's "come back tomorrow" loop. Wall posts made from this room
   // are auto-tagged into today's gallery.
   { code: 'DAILY', title: "Today's Challenge", emoji: '🗓️', daily: true, prompts: ['(daily challenge)'] },
+  // Event Jam: a plain canvas whose prompt follows Drawesome's events calendar
+  // (server/eventCalendar.js); these prompts show when no event is near. No event wipe.
+  { code: 'EVENTS', title: 'Event Jam', emoji: '📅', calendar: true, prompts: ['Invent a brand-new holiday and draw its decorations', 'Draw a poster for your favorite day of the year', 'Draw a parade for something worth celebrating'] },
   { code: 'KALEIDO', title: 'Kaleido Jam', emoji: '🌀', symmetry: 'quad', prompts: ['Build a shared mandala', 'Turn one line into a magical pattern', 'Make a creature from symmetry'] },
   { code: 'QUEST', title: 'Canvas Quests', emoji: '🧭', quests: true, prompts: ['Complete three creative missions together', 'Team up on today’s art quests', 'Every artist helps finish the quest'] },
   { code: 'ORCHSTRA', title: 'Paint Orchestra', emoji: '🎵', orchestra: true, prompts: ['Paint a song together', 'Make color sound like music', 'Jam with brushes and shapes'] },
 ];
+// A plain splice, not a conditional spread: test/room-bots-pure.test.mjs reads the list line by line.
+if (!EVENTS_ROOM_FREE) FEATURED_ROOMS.splice(FEATURED_ROOMS.findIndex((r) => r.code === 'EVENTS'), 1);
 const FEATURED_CODES = new Set(FEATURED_ROOMS.map((r) => r.code));
 const FEATURED_INDEX = new Map(FEATURED_ROOMS.map((r, i) => [r.code, i]));
 // Retired seasonal rooms: excluded from public discovery (forced unlisted) but
@@ -2952,8 +2994,27 @@ function dailyPromptFor(featured) {
     const s = inktoberState();
     return `${featured.emoji} ${s.prompt}`;
   }
+  // A calendar room (EVENTS and a few plain rooms) shows the calendar event that
+  // holds it, and Event Jam the next one within three weeks (server/eventCalendar.js).
+  const fromCalendar = eventCalendar.roomPrompt(featured.code);
+  if (fromCalendar) return fromCalendar;
   const day = Math.floor(Date.now() / 86400000);
   return featured.prompts[day % featured.prompts.length];
+}
+
+// The prompt a room shows right now, for the member handshake, the spectator
+// handshake and the calendar push alike, so the three never disagree: a sketchbook
+// page keeps its own pinned prompt, an Inktober studio the live event prompt, and
+// otherwise a theme-vote winner beats a planned event's theme (private rooms only, see
+// plannedEvents.liveTheme), which beats the featured (or calendar) or flag prompt.
+function roomPromptNow(room, roomId) {
+  if (room.sketchbook) return room.sketchbook.prompt;
+  if (isArtistRoom(room) && room.inktober) return inktoberState().prompt;
+  const featured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
+  return room.customPrompt
+    || plannedEvents.liveTheme(roomId, eventsNow(), room.audience)
+    || (featured ? dailyPromptFor(featured) : null)
+    || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
 }
 
 function getRoom(roomId) {
@@ -3107,6 +3168,7 @@ function getRoom(roomId) {
       wetCanvas: !!saved.wetCanvas, // wet-canvas mixing toggle (persisted)
       brushMode: saved.brushMode === 'fun' ? 'fun' : 'realistic', // realistic | fun (persisted)
       customPrompt: saved.customPrompt, // theme-vote winner; beats the daily prompt
+      calendarEventId: saved.calendarEventId || null, // calendar rooms: the event at the last save
       symmetry: roomId === 'KALEIDO' ? SYMMETRY_MODES.quad : normalizeRoomSymmetry(saved.symmetry),
       orchestraEnabled: roomId === 'ORCHSTRA',
       quests: roomId === 'QUEST' || saved.quests ? normalizeQuestState(saved.quests, roomId) : null,
@@ -3426,6 +3488,8 @@ function roomLastSavedMs(roomId, data) {
 // they still expire through the evidence TTL sweep once resolved.
 function closeRoom(roomId, reason, { keepEvidence = false } = {}) {
   boards.drop(roomId); // a closed room is nobody's board any more
+  plannedEvents.roomClosed(roomId); // its scheduled plans are cancelled ('room_closed')
+  planThemeRooms.delete(roomId);
   featuredRooms?.scrubSources((code) => code === roomId);
   const room = rooms.get(roomId);
   if (!room || room.ownerProfileId) {
@@ -3492,6 +3556,7 @@ function autoCloseSweep() {
     // but only while the film still exists: an orphaned segment (manifest lost)
     // ages out normally instead of leaking forever.
     if (room.productionId && getProduction(room.productionId)) return;
+    if (plannedEvents.holdsRoom(id, eventsNow())) return; // an upcoming planned event keeps its room
     if (now - (room.lastActivity || now) > allowedIdleMs(room)) {
       closeRoom(id, 'inactive');
     }
@@ -3519,6 +3584,10 @@ function autoCloseSweep() {
       // legacy file with the history still inline costs a big parse here.
       const data = JSON.parse(readFileSync(path, 'utf8'));
       if (data.productionId && getProduction(data.productionId)) { // only live films are exempt
+        keptFiles.push({ id, ...dormantMetaOf(id, data) });
+        continue;
+      }
+      if (plannedEvents.holdsRoom(id, eventsNow())) { // an upcoming planned event keeps its room
         keptFiles.push({ id, ...dormantMetaOf(id, data) });
         continue;
       }
@@ -3637,6 +3706,50 @@ function ensureInktoberFresh() {
 ensureInktoberFresh(); // boot: settle the phase before the first join
 const inktoberRolloverTimer = setInterval(ensureInktoberFresh, Number(process.env.INKTOBER_TICK_MS || 60_000));
 if (inktoberRolloverTimer.unref) inktoberRolloverTimer.unref();
+
+// ---- Calendar rooms ------------------------------------------------------------
+// EVENTS and a few plain featured rooms (CALENDAR_ROOMS) follow the events calendar.
+// When the event holding a room changes (to or from none), a theme-vote winner is
+// cleared, as DAILY clears it at midnight, so a vote cast the day before never hides
+// the holiday; the art is never wiped. Connected members and spectators get the new
+// prompt as seasonal_prompt (with calendarEvent, never `event`, so the client's
+// Inktober state is untouched). Settled on contact (join, spectate) and once a minute.
+// A private room during a planned event (server/plannedEvents.js) gets the plan's theme
+// the same way, from 30 minutes before it starts, and its usual prompt back at the end.
+const CALENDAR_TICK_MS = process.env.NODE_ENV === 'test' && Number(process.env.EVENTS_TICK_MS) > 0
+  ? Number(process.env.EVENTS_TICK_MS) : 60_000;
+const planThemeRooms = new Set(); // rooms whose last pushed prompt carried a plan's theme
+function refreshCalendarRoom(room, code) {
+  if (!room) return;
+  const calendarRoom = FEATURED_CODES.has(code) && CALENDAR_ROOMS.includes(code);
+  const planLive = !calendarRoom && !!plannedEvents.liveTheme(code, eventsNow(), room.audience);
+  if (!calendarRoom && !planLive && !planThemeRooms.has(code)) return;
+  const calendarEvent = calendarRoom ? eventCalendar.roomEvent(code) : null;
+  if (calendarRoom) {
+    const eventId = calendarEvent ? calendarEvent.id : null;
+    if (room.calendarEventId !== eventId) {
+      room.calendarEventId = eventId;
+      if (room.customPrompt) {
+        room.customPrompt = null; // a theme vote never outlives the calendar event
+        persistRoom(code);
+      }
+    }
+  } else if (planLive) planThemeRooms.add(code);
+  else planThemeRooms.delete(code);
+  const prompt = roomPromptNow(room, code);
+  if (room.calendarPushed === prompt) return;
+  room.calendarPushed = prompt;
+  broadcast(code, { type: 'seasonal_prompt', prompt, calendarEvent });
+}
+function ensureCalendarFresh() {
+  const codes = new Set([...CALENDAR_ROOMS, ...plannedEvents.liveRooms(eventsNow()), ...planThemeRooms]);
+  for (const code of codes) {
+    const room = rooms.get(code);
+    if (room && (room.users.size || room.spectators.size)) refreshCalendarRoom(room, code);
+  }
+}
+const calendarTimer = setInterval(ensureCalendarFresh, CALENDAR_TICK_MS);
+calendarTimer.unref?.();
 
 // Ink/pencil-only enforcement: the shared INKTOBER room always; an artist
 // studio that opted in only while the event is ACTIVE (its warm-up phase
@@ -4151,7 +4264,11 @@ function sendPaintRequestsToOwner(room) {
 }
 function sendRoleChanged(room, target) {
   if (target.ws.readyState !== 1) return;
-  target.ws.send(JSON.stringify({ type: 'role_changed', isHost: isHost(room, target), canPaint: target.canPaint !== false }));
+  target.ws.send(JSON.stringify({
+    type: 'role_changed', isHost: isHost(room, target), canPaint: target.canPaint !== false,
+    // Promote / demote changes who may plan an event for this room (same rule as the handshake).
+    canPlan: plannedEvents.enabled && !!target.profileId && canPlanFor(room.code, target.profileId).ok,
+  }));
 }
 
 function userListOf(room) {
@@ -5219,8 +5336,8 @@ wss.on('connection', async (ws, req) => {
     }
     if (roomId === 'DAILY') ensureDailyFresh();
     if (roomId === INKTOBER_ROOM) ensureInktoberFresh();
-    const specFeatured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
-    const specPrompt = live.customPrompt || (specFeatured ? dailyPromptFor(specFeatured) : null) || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
+    refreshCalendarRoom(live, roomId);
+    const specPrompt = roomPromptNow(live, roomId);
     // Gate canvas traffic BEFORE the socket joins the spectator set: its
     // catch-up build is async, and no live op may precede (or repeat after)
     // the history frame it is about to receive.
@@ -5233,7 +5350,8 @@ wss.on('connection', async (ws, req) => {
     ws.send(JSON.stringify({
       type: 'connected', userId: 'spectator', userName: 'viewer', userColor: '#9aa6b2',
       roomId, spectator: true, locked: !!live.locked, roomTitle: live.title || null, audience: live.audience,
-      prompt: isArtistRoom(live) && live.inktober ? inktoberState().prompt : specPrompt,
+      prompt: specPrompt,
+      calendarEvent: eventCalendar.roomEvent(roomId),
       canPaint: false,
       roomProfile: roomProfileFor(live, isArtistRoom(live) && live.inktober ? inktoberState() : null),
       inkOnly: inkEnforcedFor(live),
@@ -5461,8 +5579,9 @@ wss.on('connection', async (ws, req) => {
   // The prompt shown in the handshake: a theme-vote winner (customPrompt)
   // beats the daily rotation; featured rooms otherwise carry the same daily
   // prompt the lobby shows; ad-hoc rooms have none until they vote one in.
-  const featured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
-  const roomPrompt = room.customPrompt || (featured ? dailyPromptFor(featured) : null) || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
+  // A calendar room settles its event first (it may clear a stale theme-vote winner).
+  refreshCalendarRoom(room, roomId);
+  const roomPrompt = roomPromptNow(room, roomId);
 
   // adult_18 is a defined-but-disabled audience: real adult verification doesn't
   // exist in this stack, so no normal user can create one (POST /api/rooms 403s)
@@ -5789,7 +5908,11 @@ wss.on('connection', async (ws, req) => {
     roomProfile: roomProfileFor(room, isArtistRoom(room) && room.inktober ? inktoberState() : null, studioHandles(room)),
     // A sketchbook page keeps its OWN pinned prompt (the shared Ink & Pencil
     // room and artist studios carry the live event prompt).
-    prompt: room.sketchbook ? room.sketchbook.prompt : (isArtistRoom(room) && room.inktober ? inktoberState().prompt : roomPrompt),
+    prompt: roomPrompt,
+    // The calendar event holding this room now (calendar rooms only), or null.
+    calendarEvent: eventCalendar.roomEvent(roomId),
+    // May this person plan an event for this room (its signed-in host, planning on)?
+    canPlan: plannedEvents.enabled && !!user.profileId && canPlanFor(roomId, user.profileId).ok,
     // Ink & Pencil room: the client restricts itself to ink/pencil tools, and
     // the same derived event state /api/inktober serves rides the handshake.
     // An Inktober-opted-in artist studio reports the same state and enforces
@@ -8233,6 +8356,15 @@ async function resolveArtOwner(req) {
   return key;
 }
 
+// Public calendar and admin schedule routes, and planned events; their own small JSON
+// parsers, above the 16 MB one.
+eventCalendar.registerRoutes(app, { adminGuard, rateOk, clientIp, planning: () => plannedEvents.enabled });
+plannedEvents.registerRoutes(app, {
+  identity: (req) => verifyAccessToken(bearerToken(req)), isBlocked: accountBlocked, ip: clientIp, rateOk, fileReport, adminGuard,
+  canPlanFor, roomInfo: planRoomInfo, myRooms: myRoomsFor, roomLookupsPerMin: JOIN_MISS_PER_MIN,
+  friends: { friend: (id, code) => friendDirectory.friend(id, code, accountBlocked), friendsOf: (id) => friendDirectory.friendsOf(id, accountBlocked) },
+  calendarLabel: (id) => eventCalendar.postLabel(id),
+});
 const curator = createCurator({ dataDir: DATA_DIR });
 curator.registerRoutes(app, adminGuard);
 featuredRooms = createFeaturedRooms({ dataDir: DATA_DIR, getRoomEligibility: featuredSource });
@@ -9240,6 +9372,14 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   catch { return res.status(503).json({ error: 'coloring_erasure_failed' }); }
   try { aiBuddy.scrub(pid); }
   catch { return res.status(503).json({ error: 'buddy_erasure_failed' }); }
+  // Planned events: the account's plans, saved list, invitations and report keys, and the
+  // plan titles quoted in @PLANS reports (server/plannedEvents.js). The reports are
+  // redacted BEFORE the plan files go, so a retry after a partial failure still finds
+  // every plan whose words a report quotes.
+  try {
+    if (plannedEvents.redactPlanReports(reports, plannedEvents.ownedIds(pid)) > 0 && !persistReports()) throw new Error('reports not saved');
+    plannedEvents.scrub(pid);
+  } catch { return res.status(503).json({ error: 'plans_erasure_failed' }); }
   // The page-credit balance and history: forfeited on deletion (the account panel warns first).
   try { coloringCredits.scrub(pid); }
   catch { return res.status(503).json({ error: 'credits_erasure_failed' }); }
@@ -10394,16 +10534,19 @@ loadWallPosts();
 
 // Seasonal event posts are retention-bounded so an event gallery can never
 // grow into unbounded storage: past the window, event posts age out (the
-// ordinary MAX_WALL_POSTS cap still bounds the wall as a whole).
+// ordinary MAX_WALL_POSTS cap still bounds the wall as a whole). Posts shared to
+// a calendar event (calendarEvent) follow the same rule. Swept at boot and daily.
 const WALL_EVENT_RETENTION_DAYS = Number(process.env.WALL_EVENT_RETENTION_DAYS || 120);
 function sweepWallEventRetention() {
   if (!(WALL_EVENT_RETENTION_DAYS > 0)) return;
   const cutoff = Date.now() - WALL_EVENT_RETENTION_DAYS * 86_400_000;
   for (const p of [...wallPosts.values()]) {
-    if (p.event && Number(p.createdAt) < cutoff) deleteWallPost(p.id);
+    if ((p.event || p.calendarEvent) && Number(p.createdAt) < cutoff) deleteWallPost(p.id);
   }
 }
 sweepWallEventRetention();
+const wallRetentionTimer = setInterval(sweepWallEventRetention, 86_400_000);
+wallRetentionTimer.unref?.();
 
 // Atomic write (temp + rename) so a crash/ENOSPC mid-write can't leave a
 // truncated JSON file that loadWallPosts would silently drop.
@@ -10546,6 +10689,9 @@ function publicWallPost(meta, viewerHash) {
     eventDay: meta.eventDay != null ? meta.eventDay : null,
     eventPrompt: meta.eventPrompt || null,
     challenge: meta.challenge || null, // gallery date stamp (DAILY / active-October INKTOBER)
+    // The calendar event the artist shared it to, looked up now: null once the series
+    // is deleted, unpublished or hidden, so no card links to a page that 404s.
+    calendarEvent: meta.calendarEvent ? eventCalendar.postLabel(meta.calendarEvent) : null,
     liked: !wallSensitive(meta) && viewerHash ? Boolean((meta.votedBy || {})[viewerHash]) : false,
     sensitive: wallSensitive(meta),
     allowVote: !wallSensitive(meta),
@@ -10727,10 +10873,13 @@ app.get('/api/wall', async (req, res) => {
   // by the tag, which any client could forge onto a non-event post.
   const event = /^[a-z0-9][a-z0-9-]{0,40}$/.test(String(req.query.event || '')) ? String(req.query.event) : null;
   const eventDay = /^\d{1,2}$/.test(String(req.query.day || '')) ? Number(req.query.day) : null;
+  // Calendar event gallery: the series id the artist chose in the publish dialog.
+  const calendar = /^[a-z0-9][a-z0-9-]{0,40}$/.test(String(req.query.calendar || '')) ? String(req.query.calendar) : null;
 
   let list = [...wallPosts.values()].filter(wallPublished);
   if (challenge) list = list.filter((p) => p.challenge === challenge);
   if (event) list = list.filter((p) => p.event === event);
+  if (calendar) list = list.filter((p) => p.calendarEvent === calendar);
   if (eventDay != null && eventDay >= 1 && eventDay <= 31) list = list.filter((p) => p.eventDay === eventDay);
   if (tag) list = list.filter((p) => p.tags.includes(tag));
   if (q) {
@@ -10913,6 +11062,13 @@ app.post('/api/wall', async (req, res) => {
   // An explicit invitation is participation, never proof of room/medium origin.
   // Room checks above remain authoritative for private work and automatic stamps.
   const contributionEvent = explicitEvent || studioEvent || (inktoberPost ? getCommunityEvent(INKTOBER_EVENT) : null);
+  // A calendar event (spec 4.8): only when the client names it, after a dialog that
+  // says so (never stamped from the room code), never together with a community event,
+  // and only while the occurrence's sharing window is open.
+  const wantsCalendar = body.calendarEvent !== undefined && body.calendarEvent !== null;
+  if (wantsCalendar && contributionEvent) return res.status(400).json({ error: 'bad_event' });
+  const calendarOccurrence = wantsCalendar && typeof body.calendarEvent === 'string' ? eventCalendar.sharingOccurrence(body.calendarEvent) : null;
+  if (wantsCalendar && !calendarOccurrence) return res.status(400).json({ error: 'bad_calendar_event' });
   const inkParticipation = contributionEvent?.id === INKTOBER_EVENT;
   const inkState = inkParticipation ? ensureInktoberFresh() : null;
   const inkIdx = tags.indexOf('inktober');
@@ -10937,6 +11093,17 @@ app.post('/api/wall', async (req, res) => {
     if (verdict.hit) {
       if (verdict.severity === 'severe') {
         fileReport({ room: 'WALL', reason: `wall post rejected for language: "${text}"`, reporterName: 'wall-filter', source: 'auto' });
+      }
+      return res.status(400).json({ error: 'language' });
+    }
+  }
+  // The title of a post shared to a calendar event shows on the event page and in its
+  // crawlable HTML, so it also passes the stricter event text check.
+  if (calendarOccurrence) {
+    const checked = checkEventText(title, { max: 60 });
+    if (!checked.ok) {
+      if (checked.report) {
+        fileReport({ room: 'WALL', reason: `wall post rejected for language: "${title}"`, reporterName: 'wall-filter', source: 'auto' });
       }
       return res.status(400).json({ error: 'language' });
     }
@@ -10969,11 +11136,15 @@ app.post('/api/wall', async (req, res) => {
     durationMs,
     reports: 0,
     hidden: false,
-    challenge: challengeDate || (inkParticipation && inkState.phase === 'active' ? inkState.date : null), // 'YYYY-MM-DD' from the DAILY room, or active-October INKTOBER
+    challenge: calendarOccurrence ? null : (challengeDate || (inkParticipation && inkState.phase === 'active' ? inkState.date : null)), // 'YYYY-MM-DD' from the DAILY room, or active-October INKTOBER
     // Seasonal event stamp (server-assigned; null for ordinary posts).
     event: contributionEvent?.id || null,
     eventDay: inkParticipation && inkState.phase === 'active' ? inkState.day : null,
     eventPrompt: inkParticipation ? inkState.prompt : (contributionEvent?.prompt || null),
+    // Calendar event stamp: the series, the occurrence's first day and its prompt then.
+    calendarEvent: calendarOccurrence ? calendarOccurrence.id : null,
+    calendarDate: calendarOccurrence ? calendarOccurrence.start : null,
+    calendarPrompt: calendarOccurrence ? calendarOccurrence.prompt : null,
     allowRemix: contributionEvent?.sensitive !== true && body.allowRemix === true,
     parentPostId: parentPost?.id || null,
     rootPostId: parentPost ? (parentPost.rootPostId || parentPost.id) : null,
@@ -10985,7 +11156,7 @@ app.post('/api/wall', async (req, res) => {
   writeFileAtomic(wallFramesFile(meta.id), JSON.stringify(frames));
   persistWallMeta(meta);
   wallPosts.set(meta.id, meta);
-  res.json({ ok: true, id: meta.id, event: meta.event });
+  res.json({ ok: true, id: meta.id, event: meta.event, calendarEvent: calendarOccurrence ? { id: calendarOccurrence.id, href: calendarOccurrence.href } : null });
 });
 
 // The voter identity is SERVER-DERIVED: a signed-in account, else the request
@@ -11484,6 +11655,38 @@ app.delete('/api/me/boards/:code', async (req, res) => {
   myRoomsCache.clear(); // no "My rooms" list may still offer it
   res.json({ ok: true, ...boards.quota(pid) });
 });
+// ---- Planned events: who may plan for a room ------------------------------------
+// A plan needs a room that exists, is not featured, a flag room, retired, a sketchbook
+// page or a solo Messy Bots room, whose audience is private (friends) or an artist
+// studio, and whose owner or co-host is `pid`. Never a public kid_safe room.
+// { ok: true, title, kind: 'private'|'studio' } or { ok: false, reason: 'bad_room'|'no_room'|'not_host' }.
+function planRoomFacts(code) {
+  const id = String(code || '').toUpperCase();
+  if (!/^[A-Z0-9_-]{1,16}$/.test(id)) return { reason: 'bad_room' };
+  if (FEATURED_CODES.has(id) || isFlagRoom(id) || RETIRED_ROOM_CODES.has(id) || bookPageIndex.has(id)) return { reason: 'bad_room' };
+  let room = rooms.get(id);
+  if (!room) {
+    try { room = JSON.parse(readFileSync(roomFile(id), 'utf8')); } catch { return { reason: 'no_room' }; }
+  }
+  if (!room || typeof room !== 'object') return { reason: 'no_room' };
+  if (room.sketchbook || (room.botPrefs && typeof room.botPrefs.soloKey === 'string' && room.botPrefs.soloKey)) return { reason: 'bad_room' };
+  const kind = room.audience === 'friends' ? 'private' : room.audience === ARTIST_AUDIENCE ? 'studio' : null;
+  if (!kind) return { reason: 'bad_room' };
+  return { room, kind };
+}
+function canPlanFor(code, pid) {
+  const facts = planRoomFacts(code);
+  if (!facts.room) return { ok: false, reason: facts.reason };
+  const who = String(pid || '');
+  const host = !!who && (String(facts.room.ownerProfileId || '') === who || (facts.room.coHosts || []).map(String).includes(who));
+  if (!host) return { ok: false, reason: 'not_host' };
+  return { ok: true, title: facts.room.title || null, kind: facts.kind };
+}
+function planRoomInfo(code) {
+  const facts = planRoomFacts(code);
+  return facts.room ? { title: facts.room.title || null, kind: facts.kind } : null;
+}
+
 app.get('/api/me/rooms', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const pid = await myRoomsIdentity(req, res);
@@ -14275,6 +14478,10 @@ function renderShell(shell, over = {}) {
   if (over.url != null) {
     setTag('og:url', 'content', over.url);
     setTag('canonical', 'href', over.url);
+  } else if (over.omitUrl) {
+    // No share target at all (a planned event's page): an unfurler then keeps the link it
+    // was given instead of an og:url that would open some other page.
+    html = html.replace(/[ \t]*<(?:link|meta)\b[^>]*data-seo="(?:og:url|canonical)"[^>]*>\r?\n?/gi, () => '');
   }
   if (over.image != null) {
     setTag('og:image', 'content', over.image);
@@ -14373,6 +14580,15 @@ function seoOverridesFor(reqPath) {
   const path = reqPath.replace(/\/+$/, '') || '/';
   const discovery = getDiscoverySeo(path);
   if (discovery) return { ...discovery, url: `${SITE_ORIGIN}${discovery.path}` };
+  // A public calendar event's page (/events/<id>): published, visible series only.
+  const calendarSeo = eventCalendar.seoFor(path);
+  if (calendarSeo) return { title: calendarSeo.title, description: calendarSeo.description, url: `${SITE_ORIGIN}${calendarSeo.path}` };
+  // A planned event's link is a capability: its preview never carries the plan's words or id.
+  // No og:url or canonical either (fix round 2, D20): "/plan" alone renders the homepage, so
+  // an unfurler that follows og:url would lose the plan; the page is noindex anyway.
+  if (/^\/plan\/[A-Za-z0-9_-]{22}$/.test(path)) {
+    return { title: "You're invited to a drawing event on Drawesome 🎨", description: 'Open the link to see when it starts where you are.', omitUrl: true };
+  }
   // The admin glass-room: never a landing page. robots.txt disallows the whole
   // /watch/ prefix; this keeps the <head> honest for anything that ignores that
   // (and stops the room's code leaking into a canonical tag).
@@ -14446,7 +14662,7 @@ app.get('/family', (req, res) => {
 
 app.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send(
-    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
+    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\nDisallow: /plan/\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
   );
 });
 
@@ -14467,6 +14683,7 @@ app.get('/sitemap.xml', (_req, res) => {
   const add = (loc, changefreq, priority) => urls.push({ loc, changefreq, priority });
   add(`${SITE_ORIGIN}/`, 'daily', '1.0');
   for (const p of new Set([...Object.keys(PAGE_META), ...DISCOVERY_PATHS])) add(`${SITE_ORIGIN}${p}`, p === '/wall' || p === '/rooms' ? 'hourly' : 'weekly', '0.8');
+  for (const p of eventCalendar.sitemapPaths()) add(`${SITE_ORIGIN}${p}`, 'weekly', '0.7'); // published calendar events
   const posts = [...wallPosts.values()].filter(wallPublished).sort((a, b) => b.createdAt - a.createdAt).slice(0, 500);
   for (const p of posts) add(`${SITE_ORIGIN}/wall/${p.id}`, 'weekly', '0.5');
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
@@ -14479,9 +14696,13 @@ app.get('/sitemap.xml', (_req, res) => {
 // This prefix check cannot match API routes and performs no private lookup.
 app.use((req, res, next) => {
   const path = req.path.replace(/\/+$/, '') || '/';
-  const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path);
-  if (invalidEvent || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
+  const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path) && !eventCalendar.isPublicPath(path);
+  // A planned event's page (/plan/<id>) is a capability URL: never indexed, and the next
+  // page's referrer never carries its id (events spec D18).
+  const planPage = path.startsWith('/plan/');
+  if (invalidEvent || planPage || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
     res.set('X-Robots-Tag', 'noindex, nofollow');
+    if (planPage) res.set('Referrer-Policy', 'no-referrer');
     if (invalidEvent) res.status(404);
   }
   next();
@@ -14538,7 +14759,11 @@ if (existsSync(distPath)) {
     recordPageView(req); // server-side traffic, the number to reconcile GA against
     const over = seoOverridesFor(req.path);
     let html = over ? renderShell(shellHtml, over) : shellHtml;
-    const landing = renderDiscoveryLanding(req.path, [...wallPosts.values()].filter(wallPublished), curator.published().pages) || renderNewsLanding(req.path);
+    const publishedPosts = [...wallPosts.values()].filter(wallPublished);
+    const upcoming = (req.path.replace(/\/+$/, '') || '/') === '/events' ? eventCalendar.upcomingForLanding(12) : [];
+    const landing = renderDiscoveryLanding(req.path, publishedPosts, curator.published().pages, { upcoming })
+      || eventCalendar.renderLanding(req.path, publishedPosts)
+      || renderNewsLanding(req.path);
     if (landing) html = html.replace(/<div id="root">[\s\S]*?<\/div>/, () => `<div id="root">${landing}</div>`);
     res.type('html').send(html);
   });
@@ -14605,6 +14830,9 @@ async function shutdown() {
   };
   clearInterval(dailyRolloverTimer);
   clearInterval(roomWipeTimer);
+  clearInterval(calendarTimer);
+  clearInterval(wallRetentionTimer);
+  plannedEvents.stop();
   aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)
   stopRoomTimers();
   try {
