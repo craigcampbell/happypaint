@@ -90,6 +90,21 @@ export function hasStoredSession() {
   }
 }
 
+// SYNCHRONOUS: the account id of that stored, unexpired sign-in, or null. Read
+// from PocketBase's own record (or the token's id claim), with no SDK load.
+export function storedProfileId() {
+  if (!hasStoredSession()) return null;
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem("pocketbase_auth"));
+    const id = parsed?.record?.id || parsed?.model?.id;
+    if (typeof id === "string" && id) return id;
+    const payload = JSON.parse(atob(parsed.token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return typeof payload?.id === "string" && payload.id ? payload.id : null;
+  } catch {
+    return null;
+  }
+}
+
 // The authenticated user id (profiles/users record id), the owner key for
 // gallery rows / room ownership. null when signed out / unconfigured.
 export async function getProfileId() {

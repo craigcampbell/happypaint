@@ -5,6 +5,8 @@
    visitor is exactly as tall as the real one, whatever number of rooms is
    confirmed. */
 .artwall-home .artwall-main > .jump-back-in { margin-top: clamp(28px, 4vw, 56px); }
+/* The late row below "Pick a public canvas" keeps that section's rhythm with the wall below it. */
+.artwall-home .artwall-main > .home-room-picks + .jump-back-in { margin-bottom: clamp(35px, 5vw, 75px); }
 .jbi-heading { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; }
 .artwall-home .artwall-main .jbi-heading h2 { margin: 0; font: 780 clamp(1.9rem, 3.4vw, 3.2rem)/1 var(--display-font); letter-spacing: -.045em; }
 .artwall-home .artwall-main .jbi-heading a { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 760; }

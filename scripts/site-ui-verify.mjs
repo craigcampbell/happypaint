@@ -926,6 +926,69 @@ async function partHome() {
       await context.close();
     }
   }
+  // D14 (focus round 1): the hint is per account, so accounts sharing a device do not flip it, and a row
+  // that arrives after a "none" hint goes below Pick a public canvas, so that heading never moves down.
+  for (const width of [W, 1440]) {
+    const mobile = width < 900;
+    const lateId = `late${width}${run}`;
+    const sharedId = `shared${width}${run}`;
+    const roomsId = `two${run}`; // has MAIN and DOODLE (above)
+    const context = await browser.newContext({ viewport: { width, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' });
+    const records = Object.fromEntries([lateId, sharedId, roomsId].map((id) => [id, sessionRecord(id)]));
+    await context.addInitScript((recs) => {
+      const who = localStorage.getItem('__site_ui_account');
+      if (who && recs[who]) localStorage.setItem('pocketbase_auth', recs[who]);
+    }, records);
+    await context.addInitScript(probe);
+    const page = await context.newPage();
+    await page.route('**/api/me/rooms', async (route) => { await sleep(1500); await route.continue(); });
+    const homeAs = async (id) => {
+      await page.goto(`${server.base}/about`, { waitUntil: 'domcontentloaded' });
+      await page.evaluate((who) => localStorage.setItem('__site_ui_account', who), id);
+      await page.goto(`${server.base}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(4500);
+      const tops = await page.evaluate(() => window.__shift);
+      const rels = tops.map((t) => t.rel);
+      const where = await page.evaluate(() => {
+        const row = document.querySelector('.jump-back-in');
+        const picks = document.querySelector('.home-room-picks');
+        if (!row || !picks) return 'no row';
+        return row.compareDocumentPosition(picks) & 4 ? 'above' : 'below'; // 4: DOCUMENT_POSITION_FOLLOWING
+      });
+      const down = rels.length ? Math.max(...rels) - rels[0] : null;
+      const spread = rels.length ? Math.max(...rels) - Math.min(...rels) : null;
+      return { where, down, spread, detail: `${tops.length} frames, rel ${rels[0]} -> ${rels.at(-1)} (range ${Math.min(...rels)}..${Math.max(...rels)}), row ${where}` };
+    };
+    let r = await homeAs(lateId);
+    check(`D14 ${width}: an account's first visit on this device never pushes Pick a public canvas down`, r.down != null && r.down <= 4, r.detail);
+    r = await homeAs(lateId);
+    check(`D14 ${width}: its next visit (no rooms) has no row and nothing moves`, r.where === 'no row' && r.spread <= 4, r.detail);
+    await enter('MAIN', lateId);
+    r = await homeAs(lateId);
+    check(`D14 ${width}: the visit after its first room shows the row below Pick a public canvas, which moves 4 px or less`, r.where === 'below' && r.spread <= 4, r.detail);
+    if (width === W) {
+      await page.screenshot({ path: join(SHOTS, `home-jump-back-in-after-picks-${W}.png`), fullPage: false });
+      await checkContrast('11 Jump back in row below Pick a public canvas', page, '.jump-back-in');
+      check(`D14 ${W}: no horizontal scroll with the row below the picks`, await noHScroll(page));
+    }
+    r = await homeAs(lateId);
+    check(`D14 ${width}: from the next visit the row is back after the masthead, 4 px or less`, r.where === 'above' && r.spread <= 4, r.detail);
+    r = await homeAs(sharedId);
+    check(`D14 ${width}: a second account (no rooms) on the same device never pushes the heading down`, r.down != null && r.down <= 4, r.detail);
+    r = await homeAs(roomsId);
+    check(`D14 ${width}: then an account with rooms signs in: row after the masthead, 4 px or less`, r.where === 'above' && r.spread <= 4, r.detail);
+    r = await homeAs(sharedId);
+    check(`D14 ${width}: back to the account with no rooms: its own hint holds, no row, nothing moves`, r.where === 'no row' && r.spread <= 4, r.detail);
+    r = await homeAs(roomsId);
+    check(`D14 ${width}: and back to the account with rooms: 4 px or less`, r.where === 'above' && r.spread <= 4, r.detail);
+    const stored = await page.evaluate(() => localStorage.getItem('happypaint:jump-back-in:v1'));
+    let hints = null;
+    try { hints = JSON.parse(stored); } catch { hints = null; }
+    check(`D14 ${width}: the device keeps one hint per account, under a tag and never the account id`,
+      hints && Object.keys(hints).length === 3 && Object.values(hints).sort().join(',') === 'none,rooms,rooms'
+        && ![lateId, sharedId, roomsId].some((id) => stored.includes(id)), stored);
+    await context.close();
+  }
   {
     // A device with three keyed rooms, two of them faded (codes the server no longer has).
     const plain = await plainServer();

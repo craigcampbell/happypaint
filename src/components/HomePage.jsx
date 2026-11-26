@@ -117,6 +117,8 @@ export default function HomePage({ onNavigate }) {
           <p>Room codes take you straight to the canvas your group is using.</p>
         </div>
       </section>
+      {/* Jump back in arriving late for an account that had no rooms last time (JumpBackIn.jsx) */}
+      <JumpBackIn onNavigate={onNavigate} slot="after-picks" />
 
       <section className="artwall-wall" aria-labelledby="home-art-title">
         <div className="artwall-section-heading">
