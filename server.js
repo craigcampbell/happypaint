@@ -12402,6 +12402,53 @@ app.post(coloringRoute, async (req, res) => {
   }
 });
 
+// The signed-in account's page credits: balance, holds, lifetime totals and the
+// newest 100 changes. Readable with the spend flag off, so a buyer can always
+// see what they hold. A row's `page` stays only while that page exists.
+app.get('/api/credits/me', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store').vary('Authorization');
+  const identity = await sketchbookOptionalIdentity(req);
+  if (!ACCOUNTS_CONFIGURED || !identity?.profileId) return res.status(401).json({ error: 'unauthorized' });
+  const pid = identity.profileId;
+  try {
+    const view = coloringCredits.view(pid);
+    let pass = null;
+    if (aiColoringEnabled && billing.aiColoringPaidUntil(pid)) {
+      const { remaining, limit } = aiColoring.usage(pid);
+      pass = { remaining, limit };
+    }
+    const history = view.history.map((row) => (row.page === undefined ? row
+      : { ...row, page: row.page && aiColoring.belongs(row.page, pid) ? row.page : null }));
+    return res.json({
+      enabled: coloringCreditsEnabled, balance: view.balance, held: view.held, hold: view.hold,
+      purchaseLock: view.purchaseLock, attemptsLeftToday: view.attemptsLeftToday, lifetime: view.lifetime,
+      hasPages: aiColoring.hasCreditPages(pid), pass, history,
+    });
+  } catch {
+    return res.status(503).json({ error: 'unavailable' });
+  }
+});
+
+// The owner asks a moderator to look at one of their own AI pages: an urgent
+// report naming the page, filed in the room it was made in. Five an hour.
+app.post(bookRoute + '/:id/report', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store').vary('Authorization');
+  const identity = await sketchbookOptionalIdentity(req);
+  if (!ACCOUNTS_CONFIGURED || !identity?.profileId) return res.status(401).json({ error: 'unauthorized' });
+  const reason = req.body?.reason === undefined ? '' : req.body.reason;
+  // 250 + the 47-character page prefix stays inside the report's 300-character cap.
+  if (typeof reason !== 'string' || reason.length > 250) return res.status(400).json({ error: 'invalid_reason' });
+  const id = req.params.id;
+  if (!/^ai_[0-9a-f]{24}$/.test(id)) return res.status(404).json({ error: 'page_not_found' });
+  if (!rateOk(`book-report:${identity.profileId}`, 5, 60 * 60_000)) return res.status(429).json({ error: 'slow_down' });
+  let entry = null;
+  try { entry = aiColoring.belongs(id, identity.profileId) ? aiColoring.find(id) : null; }
+  catch { return res.status(503).json({ error: 'unavailable' }); }
+  if (!entry) return res.status(404).json({ error: 'page_not_found' });
+  fileReport({ room: entry.room, reason: `[AI coloring page ${id}] ` + reason.trim(), reporterName: 'owner', source: 'user', urgent: true });
+  return res.json({ ok: true });
+});
+
 app.get('/api/sheets', (_req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({ sheets: sheets.map((s) => ({ id: s.id, name: s.name, thumb: s.thumb })) });

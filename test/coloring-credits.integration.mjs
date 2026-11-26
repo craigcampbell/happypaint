@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
 import { AI_COLORING_CONSENT_VERSION, AI_COLORING_CREDIT_CONSENT_VERSION } from '../src/data/aiColoring.js';
+import { HISTORY_KINDS } from '../src/data/coloringCredits.js';
 import { freePort, sleep } from './harness/botsServer.mjs';
 import { SimClient } from './harness/client.mjs';
 import { startMockPocketbase } from './harness/mockPocketbase.mjs';
@@ -126,6 +127,39 @@ function seedCredits(dir, id, balance) {
     history: [{ at: Date.now() - 60_000, kind: 'gift', delta: balance, balance }],
   };
   writeFileSync(join(folder, sha(id) + '.json'), JSON.stringify(account), { mode: 0o600 });
+}
+
+// An account whose history has a row of every kind (newest first), as the purchase
+// side, refunds, disputes and a moderator gift would leave it. `livePage` exists,
+// `foreignPage` exists but belongs to another account, the third id does not.
+function seedHistory(dir, id, livePage, foreignPage) {
+  const gone = 'ai_' + '0'.repeat(24);
+  const oldestFirst = [
+    { kind: 'bought', delta: 10, pack: 'pages_10', cents: 299 },
+    { kind: 'test_purchase', delta: 0, pack: 'pages_25' },
+    { kind: 'used', delta: -1, page: livePage },
+    { kind: 'used', delta: -1, page: foreignPage },
+    { kind: 'used', delta: -1, page: gone },
+    { kind: 'not_charged', delta: 0, page: gone, reason: 'safety_image' },
+    { kind: 'refunded', delta: -4, pack: 'pages_10' },
+    { kind: 'refund_reversed', delta: 4, pack: 'pages_10' },
+    { kind: 'disputed', delta: -10, pack: 'pages_10' },
+    { kind: 'dispute_won', delta: 10, pack: 'pages_10' },
+    { kind: 'gift', delta: 2, note: 'Sorry about the removed page' },
+  ];
+  let balance = 0;
+  const start = Date.now() - 3_600_000;
+  const history = oldestFirst.map((row, i) => {
+    balance += row.delta;
+    return { at: start + i * 1000, balance, ...row };
+  }).reverse();
+  const folder = join(dir, '.coloring-credits');
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(join(folder, sha(id) + '.json'), JSON.stringify({
+    v: 1, balance, holds: {}, grants: {}, life: { bought: 10, used: 3, returned: 1, reversed: 0, gifted: 2 },
+    day: '', dayAttempts: 0, dayRefusals: 0, dayMisses: 0, refusals: [], hold: null, purchaseLock: null, history,
+  }), { mode: 0o600 });
+  return balance;
 }
 
 // A delivered page written straight into the page store (as an earlier process would have).
@@ -317,6 +351,9 @@ test('1. accounts unset: nothing about credits is reachable and no model is call
     assert.equal((await status(server, 'nobody', 'MAIN')).status, 401);
     assert.equal((await generate(server, 'nobody', 'MAIN', { funding: 'credit' })).status, 401);
     assert.equal((await api(server, 'GET', '/api/me/coloring-book', { id: 'nobody' })).status, 401);
+    assert.equal((await api(server, 'GET', '/api/credits/me')).status, 401);
+    assert.equal((await api(server, 'GET', '/api/credits/me', { id: 'nobody' })).status, 401);
+    assert.equal((await api(server, 'POST', '/api/me/coloring-book/ai_000000000000000000000000/report', { id: 'nobody', body: {} })).status, 401);
     assert.deepEqual(router.take(), []);
     assert.equal(existsSync(join(server.dataDir, '.coloring-credits')), false);
     assert.equal(existsSync(join(server.dataDir, '.coloring-usage.json')), false);
@@ -366,6 +403,17 @@ test('2. credits flags off with accounts set: a Jam Pass owner gets exactly toda
     assert.equal(stranded.connected.coloringCredits, false);
     assert.equal((await status(server, 'stranded', 'STRANDED')).status, 403);
     assert.equal((await api(server, 'GET', '/api/me/coloring-book', { id: 'stranded' })).status, 403);
+    // Balances and history stay readable with spending off.
+    const held = await api(server, 'GET', '/api/credits/me', { id: 'stranded' });
+    assert.equal(held.status, 200);
+    assert.equal(held.body.enabled, false);
+    assert.equal(held.body.balance, 4);
+    assert.equal(held.body.history[0].kind, 'gift');
+    assert.equal(held.body.pass, null);
+    const passer = (await api(server, 'GET', '/api/credits/me', { id: 'passer' })).body;
+    assert.deepEqual([passer.balance, passer.history.length, passer.hasPages], [0, 0, false]);
+    assert.deepEqual(passer.pass, { remaining: 4, limit: 5 });
+    assert.equal(existsSync(creditsFile(server, 'passer')), false, 'reading never creates an account file');
     const book = await api(server, 'GET', '/api/me/coloring-book', { id: 'passer' });
     assert.equal(book.body.access, 'pass');
     assert.equal(book.body.items[0].funding, 'pass');
@@ -377,13 +425,19 @@ test('2. credits flags off with accounts set: a Jam Pass owner gets exactly toda
   }
 });
 
-test('3 to 11, 13, 14 (room reports), 16: spending page credits', async (t) => {
+test('3 to 11, 13, 14, 16 and /api/credits/me: spending page credits', async (t) => {
   router.reset();
+  let historyPage = null;
+  let historyBalance = null;
   let server = await startServer({}, {
     seed: (dir) => {
       writeFileSync(join(dir, '.billing.json'), JSON.stringify(billingFile({ paid: ['jammer', 'pal'], lapsed: ['lapsed'] })));
       for (const [id, balance] of [['freebie', 3], ['refuser', 5], ['second', 2], ['shady', 2], ['fan', 2], ['leaver', 10],
         ['jammer', 2], ['lapsed', 2], ['eraser', 2]]) seedCredits(dir, id, balance);
+      historyPage = seedPage(dir, 'historian', 'HISTORY', CREDIT);
+      historyBalance = seedHistory(dir, 'historian', historyPage, seedPage(dir, 'someone-else', 'ELSEWHERE', CREDIT));
+      mkdirSync(join(dir, '.coloring-credits'), { recursive: true });
+      writeFileSync(join(dir, '.coloring-credits', sha('broken') + '.json'), '{"v":1,"balance":"lots"}');
     },
   });
   const economyBefore = existsSync(join(server.dataDir, '.economy.json')) ? readFileSync(join(server.dataDir, '.economy.json'), 'utf8') : null;
@@ -443,6 +497,56 @@ test('3 to 11, 13, 14 (room reports), 16: spending page credits', async (t) => {
       assert.equal(today.creditMicroUsd, 40_000 + 3 * 100, 'the reported costs of the four calls');
       assert.equal(today.pages, 1);
       assert.ok(!JSON.stringify(usage).includes(sha('freebie')));
+      const mine = await api(server, 'GET', '/api/credits/me', { id: 'freebie' });
+      assert.equal(mine.status, 200);
+      assert.match(mine.headers.get('cache-control'), /private, no-store/);
+      assert.match(mine.headers.get('vary') || '', /Authorization/i);
+      assert.deepEqual(Object.keys(mine.body).sort(), ['attemptsLeftToday', 'balance', 'enabled', 'hasPages', 'held', 'history',
+        'hold', 'lifetime', 'pass', 'purchaseLock']);
+      assert.equal(mine.body.enabled, true);
+      assert.equal(mine.body.balance, 2);
+      assert.equal(mine.body.held, 0);
+      assert.equal(mine.body.hold, null);
+      assert.equal(mine.body.purchaseLock, false);
+      assert.equal(mine.body.attemptsLeftToday, 19);
+      assert.equal(mine.body.hasPages, true);
+      assert.equal(mine.body.pass, null);
+      assert.deepEqual(mine.body.lifetime, { bought: 0, used: 1, returned: 0, reversed: 0, gifted: 3 });
+      assert.deepEqual(mine.body.history[0], { at: mine.body.history[0].at, kind: 'used', delta: -1, balance: 2, page: creditPage });
+    });
+
+    await t.test('7 (step 7). /api/credits/me shows every history kind; gone pages lose their link', async () => {
+      router.reset();
+      const mine = await api(server, 'GET', '/api/credits/me', { id: 'historian' });
+      assert.equal(mine.status, 200);
+      assert.equal(mine.body.balance, historyBalance);
+      assert.deepEqual([...new Set(mine.body.history.map((row) => row.kind))].sort(), [...HISTORY_KINDS].sort());
+      const byKind = (kind) => mine.body.history.filter((row) => row.kind === kind);
+      assert.deepEqual(byKind('bought')[0], { at: byKind('bought')[0].at, kind: 'bought', delta: 10, balance: 10, pack: 'pages_10', cents: 299 });
+      assert.deepEqual(byKind('test_purchase').map((row) => [row.delta, row.pack]), [[0, 'pages_25']]);
+      assert.deepEqual(byKind('used').map((row) => row.page), [null, null, historyPage],
+        'a gone page and another account\'s page have no link; the account\'s own live page keeps it');
+      assert.deepEqual(byKind('not_charged').map((row) => [row.page, row.reason]), [[null, 'safety_image']]);
+      assert.deepEqual(byKind('refunded').map((row) => row.delta), [-4]);
+      assert.deepEqual(byKind('refund_reversed').map((row) => row.delta), [4]);
+      assert.deepEqual(byKind('disputed').map((row) => row.delta), [-10]);
+      assert.deepEqual(byKind('dispute_won').map((row) => row.delta), [10]);
+      assert.deepEqual(byKind('gift')[0], { at: byKind('gift')[0].at, kind: 'gift', delta: 2, balance: historyBalance },
+        'the moderator note stays private');
+      assert.equal(mine.body.history[0].kind, 'gift', 'newest first');
+      assert.equal(mine.body.hasPages, true);
+      assert.deepEqual(mine.body.lifetime, { bought: 10, used: 3, returned: 1, reversed: 0, gifted: 2 });
+      const broken = await api(server, 'GET', '/api/credits/me', { id: 'broken' });
+      assert.equal(broken.status, 503);
+      assert.equal(broken.body.error, 'unavailable');
+      await enter(server, 'BROKEN', 'broken');
+      const brokenStatus = (await status(server, 'broken', 'BROKEN')).body;
+      assert.deepEqual([brokenStatus.next, brokenStatus.reason], [null, 'unavailable']);
+      assert.equal((await generate(server, 'broken', 'BROKEN', { funding: 'credit' })).status, 503);
+      assert.equal(readFileSync(creditsFile(server, 'broken'), 'utf8'), '{"v":1,"balance":"lots"}', 'never overwritten');
+      const fresh = (await api(server, 'GET', '/api/credits/me', { id: 'newcomer' })).body;
+      assert.deepEqual([fresh.balance, fresh.held, fresh.history.length, fresh.hasPages, fresh.attemptsLeftToday], [0, 0, 0, false, 20]);
+      assert.deepEqual(router.take(), []);
     });
 
     await t.test('8. a guest in that room and an owner in a public room cannot generate', async () => {
@@ -489,6 +593,41 @@ test('3 to 11, 13, 14 (room reports), 16: spending page credits', async (t) => {
       assert.equal(aiReport.reason.length, 300);
       assert.equal(aiReport.urgent, true);
       assert.equal(reports.find((r) => r.room === 'STRANGER').reason, 'they keep scribbling');
+    });
+
+    await t.test('14 (step 7). the owner reports their own page: urgent, names the page, five an hour', async () => {
+      router.reset();
+      const path = `/api/me/coloring-book/${creditPage}/report`;
+      assert.equal((await api(server, 'POST', path, { id: 'pal', body: { reason: 'not mine' } })).status, 404, 'only the owner');
+      assert.equal((await api(server, 'POST', path, { id: 'freebie', body: { reason: 'x'.repeat(251) } })).status, 400);
+      assert.equal((await api(server, 'POST', path, { id: 'freebie', body: { reason: 7 } })).status, 400);
+      assert.equal((await api(server, 'POST', '/api/me/coloring-book/not-a-page/report', { id: 'freebie', body: {} })).status, 404);
+      const sent = await api(server, 'POST', path, { id: 'freebie', body: { reason: '  The dragon looks scary  ' } });
+      assert.equal(sent.status, 200, sent.text);
+      assert.deepEqual(sent.body, { ok: true });
+      const reports = (await api(server, 'GET', '/api/admin/reports', { admin: true })).body.reports;
+      const mine = reports.find((r) => r.reporterName === 'owner');
+      assert.equal(mine.reason, `[AI coloring page ${creditPage}] The dragon looks scary`);
+      assert.equal(mine.room, 'FREE-ROOM');
+      assert.equal(mine.urgent, true);
+      assert.equal(mine.source, 'user');
+      const long = await api(server, 'POST', path, { id: 'freebie', body: { reason: 'y'.repeat(250) } });
+      assert.equal(long.status, 200);
+      const longReport = (await api(server, 'GET', '/api/admin/reports', { admin: true })).body.reports
+        .find((r) => r.reporterName === 'owner' && r.reason.endsWith('y'));
+      assert.equal(longReport.reason, `[AI coloring page ${creditPage}] ` + 'y'.repeat(250), 'nothing of the owner\'s words is cut');
+      for (let i = 0; i < 3; i++) assert.equal((await api(server, 'POST', path, { id: 'freebie', body: {} })).status, 200);
+      const limited = await api(server, 'POST', path, { id: 'freebie', body: {} });
+      assert.equal(limited.status, 429);
+      assert.equal(limited.body.error, 'slow_down');
+      // A moderator removes the page: the history row keeps no link to it.
+      assert.equal((await api(server, 'POST', `/api/admin/ai-coloring/${creditPage}/remove`, { admin: true })).status, 200);
+      const after = (await api(server, 'GET', '/api/credits/me', { id: 'freebie' })).body;
+      assert.equal(after.history[0].kind, 'used');
+      assert.equal(after.history[0].page, null);
+      assert.equal(after.hasPages, false);
+      assert.equal(after.balance, 2, 'a removed page is not refunded automatically');
+      assert.deepEqual(router.take(), []);
     });
 
     await t.test('10, 11. a lapsed pass hides Jam Pass pages, never credit pages', async () => {
@@ -555,6 +694,9 @@ test('3 to 11, 13, 14 (room reports), 16: spending page credits', async (t) => {
       const credit = await generate(server, 'jammer', 'JAM-ROOM', { funding: 'credit' });
       assert.equal(credit.status, 200);
       assert.deepEqual(credit.body.credits, { balance: 1 });
+      const mine = (await api(server, 'GET', '/api/credits/me', { id: 'jammer' })).body;
+      assert.deepEqual(mine.pass, { remaining: 0, limit: 5 });
+      assert.equal(mine.balance, 1);
       const book = await api(server, 'GET', '/api/me/coloring-book', { id: 'jammer' });
       assert.equal(book.body.access, 'pass');
       assert.equal(book.body.items.length, 6);
