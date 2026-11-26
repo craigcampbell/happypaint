@@ -447,6 +447,50 @@ input.cw-range-plain {
   color: #6b6b6b;
 }
 
+/* The quick bar's Paint button while the pen path is on: the pen nib, as
+   tall as the emoji it replaces (23px line box). */
+.qb-ico-pen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 23px;
+}
+
+.qb-ico-pen svg {
+  display: block;
+}
+
+/* Draw with: Freehand | Pen path (the pill track spans the slider and the
+   readout columns), and the pen path's taper checkbox under it. */
+.bqm-draw .seg-toggle {
+  grid-column: 2 / 4;
+}
+
+.bqm-taper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 88px; /* under the track, past the 80px label column */
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #44535e;
+  cursor: pointer;
+}
+
+.bqm-taper input {
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--brand-blue, #0878d1);
+}
+
+@media (max-width: 1024px), (pointer: coarse) {
+  .bqm-taper {
+    min-height: 44px;
+  }
+}
+
 /* ---- Hand & pen preferences (tool rail) ----------------------------------- */
 .input-prefs .pref-row {
   display: grid;

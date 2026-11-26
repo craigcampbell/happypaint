@@ -21,8 +21,13 @@
 //   undo  undo that understands the path (step 8): items 11 and 12 in a room,
 //         13, 24 to 27 in /draw at 1440 (25 also at 375 with the Actions
 //         Redo), 21 at 375 (the quick bar Undo mid-path)
+//   touch the touch entry points (step 9): item 16 at 375 x 667, 390 x 844
+//         and 1024 x 768 touch (Size pill, Draw with, Pen path, the Paint
+//         button's Pen, the taper box, Freehand; the eight-item quick bar at
+//         360 px), 18, 19, 20 and 28 at 375, 22 (finger-paint room), 29
+//         (tablet: a lone finger after a stylus)
 //
-//   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot,undo] [--base=<rev>] [--keep]
+//   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot,undo,touch] [--base=<rev>] [--keep] [--shots=<dir>]
 //
 // Builds the anonymous studio into a scratch folder under the OS temp folder
 // (an empty env file: no account service, no paid APIs), starts server.js on
@@ -1424,6 +1429,259 @@ async function undoItems(server) {
   }
 }
 
+// ---- touch: items 16, 18 to 20, 22, 28 and 29 (step 9) -------------------------------
+
+const TOUCH_SIZES = [
+  { name: '375x667', options: { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true } },
+  { name: '390x844', options: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
+  { name: '1024x768 touch', options: { viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: false } },
+];
+
+// The quick bar's Paint button and the brush menu's Draw with row, as the
+// page shows them.
+const QB_STATE = () => {
+  const paint = [...document.querySelectorAll('.mobile-quickbar .qb-btn')].find((b) => b.getAttribute('aria-pressed') !== null && /Paint|Pen/.test(b.textContent) && !b.classList.contains('qs-size'));
+  const menu = document.querySelector('.qs-pop .bqm');
+  const row = menu?.querySelector('.bqm-draw');
+  const taper = menu?.querySelector('.bqm-taper input');
+  return {
+    paint: paint ? { label: paint.querySelector('.qb-label')?.textContent, aria: paint.getAttribute('aria-label'), nib: !!paint.querySelector('svg') } : null,
+    menu: !!menu,
+    row: row ? [...row.querySelectorAll('button')].map((b) => `${b.textContent.trim()}:${b.getAttribute('aria-pressed')}`).join('|') : null,
+    taper: taper ? taper.checked : null,
+    pen: document.querySelector('.overlay-canvas').classList.contains('is-pen'),
+  };
+};
+const openBrushMenu = async (page) => { await page.locator('.mobile-quickbar .qs-size').tap(); await sleep(350); };
+
+async function touchItems(server) {
+  // 16. Size pill, Draw with, Pen path: the menu closes, the Paint button
+  // reads Pen, the tips say Tap; the taper checkbox; Freehand turns it off.
+  for (const size of TOUCH_SIZES) {
+    const { page, errors } = await openStudio(server.base, '/draw', size.options);
+    const tier = await T(page, () => document.querySelector('.studio-shell')?.dataset.layout);
+    await openBrushMenu(page);
+    const s0 = await T(page, QB_STATE);
+    check(16, `${size.name} (${tier}): the Size pill opens the brush menu with Draw with: Freehand (pressed) | Pen path`,
+      s0.menu && s0.row === 'Freehand:true|Pen path:false' && s0.taper === null && !s0.pen, JSON.stringify(s0));
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const s1 = await T(page, QB_STATE);
+    const hint = await T(page, () => window.__T.hint());
+    check(16, `${size.name}: Pen path closes the menu, pen mode is on, the Paint button reads Pen with the nib, labelled "Paint with the pen path"; the tips say Tap`,
+      !s1.menu && s1.pen && s1.paint && s1.paint.label === 'Pen' && s1.paint.nib && s1.paint.aria === 'Paint with the pen path'
+      && hint && hint.text.startsWith('1Tap to add points'), `${JSON.stringify(s1)} tips "${hint ? hint.text : 'none'}"`);
+    // Every item of the quick bar is still on screen.
+    const bar = await T(page, () => {
+      const items = [...document.querySelectorAll('.mobile-quickbar > button')].filter((b) => b.getClientRects().length);
+      const vw = window.innerWidth;
+      return { n: items.length, inside: items.every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= vw; }), hscroll: document.documentElement.scrollWidth > vw };
+    });
+    check(16, `${size.name}: the quick bar's buttons are all on screen with the pen on, no horizontal scroll`, bar.n >= 8 && bar.inside && !bar.hscroll, JSON.stringify(bar));
+    await openBrushMenu(page);
+    const s2 = await T(page, QB_STATE);
+    await page.locator('.qs-pop .bqm-taper').tap(); await sleep(200);
+    const taperOff = await T(page, () => document.querySelector('.qs-pop .bqm-taper input')?.checked);
+    check(16, `${size.name}: with the pen path on the menu shows Pen path pressed and Taper the ends (ticked); a tap unticks it`,
+      s2.row === 'Freehand:false|Pen path:true' && s2.taper === true && taperOff === false, `${JSON.stringify(s2)} after tap ${taperOff}`);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Freehand' }).tap(); await sleep(300);
+    const s3 = await T(page, QB_STATE);
+    check(16, `${size.name}: Freehand turns the pen path off (the Paint button reads Paint again, no taper row)`,
+      !s3.pen && s3.paint && s3.paint.label === 'Paint' && !s3.paint.nib && s3.row === 'Freehand:true|Pen path:false' && s3.taper === null, JSON.stringify(s3));
+    if (size.name === '375x667') {
+      // The quick bar still has its eight items and fits at 360 px.
+      await page.setViewportSize({ width: 360, height: 740 }); await sleep(500);
+      await page.locator('.qs-pop .cw-close').tap().catch(() => {}); await sleep(200);
+      await openBrushMenu(page);
+      await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+      const bar360 = await T(page, () => {
+        const items = [...document.querySelectorAll('.mobile-quickbar > button')].filter((b) => b.getClientRects().length);
+        const vw = window.innerWidth;
+        return { n: items.length, labels: items.map((b) => b.querySelector('.qb-label')?.textContent || b.getAttribute('aria-label') || '?').join(','), inside: items.every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= vw; }), hscroll: document.documentElement.scrollWidth > vw };
+      });
+      check(16, '360x740: the quick bar has eight items with Pen among them, all on screen, no horizontal scroll',
+        bar360.n === 8 && bar360.labels.startsWith('Pen,') && bar360.inside && !bar360.hscroll, JSON.stringify(bar360));
+    }
+    check(16, `${size.name}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.context().close();
+  }
+
+  // The desktop cluster's brush menu has the same row; choosing Pen path
+  // there leaves the menu open (it closes only on the compact tiers).
+  {
+    const { page, errors } = await openStudio(server.base, '/draw', { viewport: { width: 1440, height: 900 } });
+    await page.locator('.zoom-controls .qs-size').click(); await sleep(350);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).click(); await sleep(300);
+    const d = await T(page, () => ({
+      menu: !!document.querySelector('.qs-pop .bqm'),
+      taper: document.querySelector('.qs-pop .bqm-taper input')?.checked ?? null,
+      pen: document.querySelector('.overlay-canvas').classList.contains('is-pen'),
+      button: document.querySelector('.zoom-pen')?.getAttribute('aria-pressed'),
+    }));
+    check(16, '1440: the desktop brush menu has Draw with too; Pen path turns pen mode on (the toolbar pen pressed) and the menu stays open with the taper box',
+      d.menu && d.pen && d.button === 'true' && d.taper === true, JSON.stringify(d));
+    check(16, '1440: no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.context().close();
+  }
+
+  // 18 to 20 and 28 at 375 (touch).
+  {
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', {
+      type, touchPoints: points.map(([x, y], id) => ({ x, y, id: id + 1, radiusX: 3, radiusY: 3, force: 0.5 })),
+    });
+    const rect = await T(page, () => window.__T.rect());
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const pts = [
+      { x: Math.round(rect.x + rect.w * 0.2), y: Math.round(rect.y + 110) },
+      { x: Math.round(rect.x + rect.w * 0.5), y: Math.round(rect.y + 60) },
+      { x: Math.round(rect.x + rect.w * 0.8), y: Math.round(rect.y + 110) },
+    ];
+    await threePoints(page, pts, true);
+    await page.touchscreen.tap(pts[1].x, pts[1].y); await sleep(450);
+    let st = await T(page, () => window.__T.state());
+    // 18. The chosen sharp point's hollow "out" knob sits 28 px along the
+    // segment to the next point; dragging it bends that side only.
+    const knob = await T(page, () => {
+      const ns = window.__T.penRef().nodes;
+      const a = window.__T.w2s(ns[1].x, ns[1].y); const b = window.__T.w2s(ns[2].x, ns[2].y);
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      return { x: a.x + ((b.x - a.x) / d) * 28, y: a.y + ((b.y - a.y) / d) * 28 };
+    });
+    await touch('touchStart', [[knob.x, knob.y]]);
+    for (let k = 1; k <= 8; k += 1) { await touch('touchMove', [[knob.x + k * 4, knob.y + k * 6]]); await sleep(16); }
+    await touch('touchEnd', []); await sleep(300);
+    const st18 = await T(page, () => window.__T.state());
+    const n1 = st18.nodes[1];
+    check(18, '375: drag the chosen sharp point\'s hollow knob: its outgoing side bends, the incoming side stays flat, the point stays sharp',
+      st.selected === 1 && Math.hypot(n1.ox, n1.oy) > 20 && Math.hypot(n1.ix, n1.iy) < 0.01 && n1.kind === 'corner'
+      && st18.nodes[1].x === st.nodes[1].x && st18.nodes[1].y === st.nodes[1].y,
+      `chosen ${st.selected}, out ${r2(Math.hypot(n1.ox, n1.oy))}, in ${r2(Math.hypot(n1.ix, n1.iy))}, ${n1.kind}`);
+    // 19. Press on a point, move it, land a second finger and pinch: the
+    // point is back, the view zoomed.
+    const before19 = await T(page, () => window.__T.state());
+    const scale0 = await T(page, () => window.__T.viewRef().scale);
+    const p0 = await T(page, () => window.__T.nodeAt(0));
+    await touch('touchStart', [[p0.x, p0.y]]);
+    for (let k = 1; k <= 6; k += 1) { await touch('touchMove', [[p0.x + k * 5, p0.y + k * 3]]); await sleep(16); }
+    const moved = await T(page, () => window.__T.state());
+    const f1 = [p0.x + 30, p0.y + 18];
+    await touch('touchStart', [f1, [f1[0] + 80, f1[1] + 60]]); await sleep(30);
+    for (let k = 1; k <= 8; k += 1) { await touch('touchMove', [[f1[0] - k * 6, f1[1] - k * 4], [f1[0] + 80 + k * 6, f1[1] + 60 + k * 4]]); await sleep(16); }
+    await touch('touchEnd', []); await sleep(300);
+    const after19 = await T(page, () => window.__T.state());
+    const scale1 = await T(page, () => window.__T.viewRef().scale);
+    if (flags.shots) await page.screenshot({ path: join(String(flags.shots), 'item19-375.png') }).catch(() => {});
+    check(19, '375: a point moved by one finger goes back exactly when a second finger lands; the view zoomed',
+      moved.nodes[0].x !== before19.nodes[0].x && JSON.stringify(after19.nodes) === JSON.stringify(before19.nodes) && !after19.drag && scale1 > scale0 * 1.1,
+      `moved ${moved.nodes[0].x !== before19.nodes[0].x}, restored ${JSON.stringify(after19.nodes) === JSON.stringify(before19.nodes)}, scale ${r2(scale0)} -> ${r2(scale1)}`);
+    // 20. Double-tap on empty canvas inks the path.
+    await T(page, () => window.__T.acts().deselect());
+    await sleep(100);
+    const hist0 = (await T(page, () => window.__T.history())) || 0;
+    const empty = await T(page, () => {
+      const ns = window.__T.penRef().nodes;
+      const pts = ns.map((n) => window.__T.w2s(n.x, n.y));
+      const r = window.__T.rect();
+      const x = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+      const y = Math.max(...pts.map((p) => p.y)) + 70;
+      return { x: Math.round(Math.min(Math.max(x, r.x + 30), r.x + r.w - 30)), y: Math.round(Math.min(y, r.y + r.h - 160)) };
+    });
+    await page.touchscreen.tap(empty.x, empty.y); await sleep(120);
+    await page.touchscreen.tap(empty.x + 3, empty.y + 2);
+    await inked(page);
+    const hist1 = (await T(page, () => window.__T.history())) || 0;
+    check(20, '375: a double-tap on empty canvas places the 4th point and inks the path (one stroke)',
+      hist1 === hist0 + 1, `history ${hist0} -> ${hist1}`);
+    // 28. Three taps 15 px apart at fit zoom: the second and third choose the
+    // first point instead of adding; zoomed in, the same spots add points.
+    await T(page, () => window.__T.acts().cancel());
+    await page.locator('button[aria-label="Fit whole canvas"], button[title="Fit whole canvas"]').first().tap().catch(() => {}); await sleep(400);
+    const base = { x: Math.round(rect.x + rect.w * 0.5), y: Math.round(rect.y + rect.h * 0.45) };
+    const tri = [base, { x: base.x + 15, y: base.y }, { x: base.x + 7, y: base.y + 13 }];
+    const docs = await T(page, (ps) => ps.map((p) => window.__T.s2w(p.x, p.y)), tri);
+    const scaleFit = await T(page, () => window.__T.viewRef().scale);
+    const picks = [];
+    for (const p of tri) {
+      await page.touchscreen.tap(p.x, p.y); await sleep(450);
+      const s = await T(page, () => window.__T.state());
+      picks.push(`${s.nodes.length}/${s.selected}`);
+    }
+    check(28, '375 at fit zoom: three taps 15 px apart: one point; the second and third choose it instead of adding one',
+      picks.join(',') === '1/null,1/0,1/0', picks.join(','));
+    await T(page, () => window.__T.acts().cancel());
+    await sleep(100);
+    for (let i = 0; i < 4; i += 1) { await page.locator('button[aria-label="Zoom in"]').first().tap(); await sleep(200); }
+    const scaleZ = await T(page, () => window.__T.viewRef().scale);
+    const triZ = await T(page, (ds) => ds.map((d) => window.__T.w2s(d.x, d.y)), docs);
+    for (const p of triZ) { await page.touchscreen.tap(Math.round(p.x), Math.round(p.y)); await sleep(450); }
+    const sZ = await T(page, () => window.__T.state());
+    const gap = Math.min(...[[0, 1], [1, 2], [0, 2]].map(([i, j]) => Math.hypot(triZ[i].x - triZ[j].x, triZ[i].y - triZ[j].y)));
+    check(28, '375 zoomed in (the spots now over 22 px apart): the same three spots add three points', sZ.nodes.length === 3 && gap > 22,
+      `${sZ.nodes.length} points, closest pair ${r2(gap)} px at scale ${r2(scaleZ)} (fit ${r2(scaleFit)})`);
+    check('18-28', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 22. Finger-paint room: no Draw with row, P does nothing.
+  {
+    const { page, errors } = await openStudio(server.base, '/join/FINGERS', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    await openBrushMenu(page);
+    const s = await T(page, QB_STATE);
+    await page.locator('.qs-pop .cw-close').tap().catch(() => {}); await sleep(200);
+    await blur(page);
+    await page.keyboard.press('p'); await sleep(250);
+    const pen = await T(page, () => document.querySelector('.overlay-canvas').classList.contains('is-pen'));
+    const button = await T(page, () => !!document.querySelector('.zoom-pen'));
+    check(22, 'finger-paint room: the brush menu has no Draw with row, P does nothing, no pen button',
+      s.menu && s.row === null && !pen && !button, `menu ${s.menu}, row ${s.row}, pen ${pen}, button ${button}`);
+    check(22, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.context().close();
+  }
+
+  // 29. Tablet: a stylus dab, then pen-path mode: a lone finger within 60 s
+  // neither places a point nor paints; a stylus tap places one.
+  {
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: false });
+    const cdp = await context.newCDPSession(page);
+    const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, pointerType: 'pen', force: 0.5 });
+    const rect = await T(page, () => window.__T.rect());
+    const a = { x: Math.round(rect.x + rect.w * 0.3), y: Math.round(rect.y + rect.h * 0.3) };
+    await pen('mouseMoved', a.x, a.y);
+    await pen('mousePressed', a.x, a.y);
+    for (let k = 1; k <= 8; k += 1) await pen('mouseMoved', a.x + k * 10, a.y + k * 4);
+    await pen('mouseReleased', a.x + 80, a.y + 32); await sleep(400);
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    const px0 = await T(page, () => window.__T.layerHash());
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap();
+    await sleep(1700); // past the 1.5 s pen-priority window, inside the 60 s pen session
+    const f = { x: Math.round(rect.x + rect.w * 0.6), y: Math.round(rect.y + rect.h * 0.5) };
+    await page.touchscreen.tap(f.x, f.y); await sleep(500);
+    // A tap that does not move paints nothing visible even through the held
+    // touch, so a short finger drag too: that is the dab the held touch
+    // would paint (spec 2.9) without the pen-session guard.
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1, radiusX: 3, radiusY: 3, force: 0.5 }] });
+    await touch('touchStart', f.x, f.y + 60);
+    for (let k = 1; k <= 12; k += 1) { await touch('touchMove', f.x + k * 6, f.y + 60 + k * 2); await sleep(30); }
+    await touch('touchEnd'); await sleep(500);
+    const st1 = await T(page, () => window.__T.state());
+    const h1 = (await T(page, () => window.__T.history())) || 0;
+    const px1 = await T(page, () => window.__T.layerHash());
+    check(29, '1024 touch: after a stylus dab, in pen-path mode, a one-finger tap and a one-finger drag place no point and paint nothing',
+      h0 >= 1 && st1.nodes.length === 0 && h1 === h0 && px1.hash === px0.hash, `history ${h0} -> ${h1}, ${st1.nodes.length} points, pixels same ${px1.hash === px0.hash}`);
+    const b = { x: Math.round(rect.x + rect.w * 0.45), y: Math.round(rect.y + rect.h * 0.55) };
+    await pen('mouseMoved', b.x, b.y);
+    await pen('mousePressed', b.x, b.y);
+    await pen('mouseReleased', b.x, b.y); await sleep(450);
+    const st2 = await T(page, () => window.__T.state());
+    check(29, '1024 touch: a stylus tap places a point', st2.nodes.length === 1, `${st2.nodes.length} points`);
+    check(29, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+}
+
 // ---- run --------------------------------------------------------------------------------
 
 try {
@@ -1438,6 +1696,7 @@ try {
   if (want('ink')) await inkItems(server, baseServer);
   if (want('rot')) await rotItems(server);
   if (want('undo')) await undoItems(server);
+  if (want('touch')) await touchItems(server);
 } catch (error) {
   check(0, `the run itself: ${error && error.stack ? error.stack.split('\n').slice(0, 4).join(' / ') : error}`, false);
 } finally {

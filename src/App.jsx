@@ -6404,6 +6404,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // Pen session: hold the stroke briefly in case this is the hand landing
       // ahead of the pen tip. (penAt 0 = no pen yet this page load.)
       if (penAt > 0 && now - penAt < PEN_SESSION_MS) {
+        // Pen path mode with a stylus in hand: a lone finger is inert, as in
+        // Pen only (no hold, so releaseHeldTouch can never paint a freehand
+        // dab mid-path; two fingers still pinch, the chip still takes taps).
+        if (penToolLive()) {
+          return;
+        }
         event.preventDefault();
         holdTouch(event);
         return;
@@ -13160,6 +13166,34 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             closeQuickMenu();
           }}
           onClose={closeQuickMenu}
+          penPath={
+            roomFingerPaint
+              ? null
+              : {
+                  on: penToolOn,
+                  taper: penTaper,
+                  // Pen path: turn pen mode on (or, already on under another
+                  // tool or the hand, back to the brush); on the compact tiers
+                  // the menu closes so the canvas is free for the first tap.
+                  // Freehand: pen mode off, as P does (while a path inks, once
+                  // the line is down).
+                  onMode: (on) => {
+                    const inking = penRef.current.inking;
+                    if (on) {
+                      if (inking) inking.afterInk = null;
+                      if (!penModeRef.current) togglePenMode();
+                      else if (!penToolOn) penModeOn();
+                      if (layoutTier !== "desktop") closeQuickMenu();
+                    } else if (penModeRef.current && !inking?.afterInk) {
+                      togglePenMode();
+                    }
+                  },
+                  onTaper: (checked) => {
+                    penTaperRef.current = checked;
+                    setPenTaper(checked);
+                  },
+                }
+          }
         />
       </div>
     ) : quickMenu === "color" ? (
@@ -15483,9 +15517,21 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           className={isPaintActive ? "qb-btn is-active" : "qb-btn"}
           onClick={onPaintButton}
           aria-pressed={isPaintActive}
+          aria-label={penToolOn ? "Paint with the pen path" : undefined}
         >
-          <span className="qb-ico" aria-hidden="true">✏️</span>
-          <span className="qb-label">Paint</span>
+          {penToolOn ? (
+            <span className="qb-ico qb-ico-pen" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
+                <path d="M12 3 6.5 13.5 9 18h6l2.5-4.5L12 3Z" />
+                <path d="M12 3v8.5" />
+                <circle cx="12" cy="13" r="1.4" />
+                <path d="M8.5 21h7" />
+              </svg>
+            </span>
+          ) : (
+            <span className="qb-ico" aria-hidden="true">✏️</span>
+          )}
+          <span className="qb-label">{penToolOn ? "Pen" : "Paint"}</span>
         </button>
         {roomFingerPaint ? null : (
           <button
