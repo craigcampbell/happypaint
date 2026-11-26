@@ -615,8 +615,12 @@ vivid scrub was 0.729, so the ceiling leaves 0.27. 0.30 is about 3 µs per estim
 of the tree: about 4 µs injected into every `vividize` call failed all 14 rows (0.38 to 0.62 over km, or over the
 ceiling on the washes); about 4 µs injected into every chroma-keeping tint (`tintLab`) passed the solid-fill gate
 (0.26 to 0.29) but failed all four oil and acrylic rows (0.50 over km, or over the ceiling), while paint, which
-has no `loaded` tint, passed. Changes under about a microsecond per dab are below the timer's noise and are not
-caught; this gate is for a change of class (per-dab tint work, an extra OKLab round trip per dab, an allocation).
+has no `loaded` tint, passed. The deploy B tester measured the detection threshold: borderline at about 1.2 µs
+per sampled dab (4 rows failed), reliable from about 2.5 µs (all 14 scrub rows). Smaller changes, such as one extra
+OKLab round trip per dab, are below the timer's noise and are not caught; this gate is for a change of class (per-dab
+tint work, an allocation, a second mix per dab). The 1.0 ceiling has a thin margin on a heavily loaded machine (worst
+vivid scrub 0.861 at load 10.8): run the timing gate on a quiet machine, and rerun once before acting on a
+ceiling-only failure.
 The thresholds were measured on the software rasteriser only; on a GPU canvas the ring re-tints are cheaper, so
 the same numbers are only looser there.
 

@@ -1598,7 +1598,9 @@
         // Stage 3: the same pair with the km path ACTIVE, a committed
         // under-stroke + mix map, then the tested stroke wet (pickup) or dry
         // (mix) over it, so its dabs sample and mix. The under-stroke is dry
-        // and deterministic, so only the km walk varies.
+        // and deterministic, so only the km walk varies. Both strokes force
+        // KM_DAB: since deploy B the presets write "vivid", and every stroke
+        // saved before it still replays through the frozen km path.
         const km = kmParams(brushId);
         if (km) {
           const wet = km.wet;
@@ -1606,8 +1608,8 @@
             const work = makeCanvas(TILE_W, TILE_H);
             const ctx = work.getContext("2d");
             const mix = createMixMap(() => work, work.width, work.height);
-            paintStroke(ctx, brushId, makeStroke({ flip: true }), { color: COLORS.mixBlue, size, seed: SEED_B, mix });
-            paintStroke(ctx, brushId, makeStroke(), { color: COLORS.yellow, size, seed: SEED_A, wet, mix, batch, preEnsure });
+            paintStroke(ctx, brushId, makeStroke({ flip: true }), { color: COLORS.mixBlue, size, seed: SEED_B, mix, dab: KM_DAB });
+            paintStroke(ctx, brushId, makeStroke(), { color: COLORS.yellow, size, seed: SEED_A, wet, mix, batch, preEnsure, dab: KM_DAB });
             return work;
           };
           const kOne = renderKm(1, false);

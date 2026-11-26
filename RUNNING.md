@@ -163,8 +163,9 @@ part of an ordinary code rollback. Restore data only as a separately reviewed
 recovery operation.
 
 Paint mixing (brushmix deploy B, 2026-11-28): after deploy B, never roll back
-to an app image older than deploy A, that is any tag made before 2026-11-26
-12:13 UTC, such as `pre-brushmix-a-20261126T121327Z` and older. Such an image
+to an app image built before deploy A (`docker image ls` CreatedAt before
+2026-11-26 12:13 UTC), such as the one tagged `pre-brushmix-a-20261126T121327Z`.
+A tag's name says when it was made, not when its image was built. Such an image
 does not understand `mixModel: "vivid"`, so it shows every vivid stroke
 unmixed (and its checkpoints are built that way) until it is rolled forward;
 no op is lost. To undo the new look instead, ship the seven mixing presets and
