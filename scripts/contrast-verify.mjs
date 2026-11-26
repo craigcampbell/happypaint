@@ -4,7 +4,7 @@
 //
 //   node scripts/contrast-verify.mjs http://127.0.0.1:<port> [--scope footer|page] [--light-only|--dark-only]
 //        [--focus] [--out report.json] [--local-storage state.json] [--allow-origin http://127.0.0.1:<port>]
-//        [route ...]
+//        [--widths 390,1440] [route ...]
 //
 // Point it at a scratch server built from this checkout (npm run build, then node server.js with its own
 // PORT and DATA_DIR), never at the live site.
@@ -23,7 +23,11 @@
 //
 // --local-storage: a JSON file of { key: string value } written into localStorage before every page loads
 // (a signed-in session shim, for example). --allow-origin: one more loopback origin whose requests are not
-// aborted (a local mock account service); every other cross-origin request is.
+// aborted (a local mock account service); every other cross-origin request is. --widths: the viewport widths
+// (default 390 and 1440; phones get 844 px of height, wider screens 900).
+//
+// The last lines are the totals and, as the older footer script printed, "FAILING: none" or
+// "FAILING: <width> <route>, ..." (every width and route with a text or focus-ring failure).
 //
 // Exits 1 on any failure, 2 on bad usage.
 import fs from 'node:fs';
@@ -36,12 +40,12 @@ const DEFAULT_ROUTES = [
   '/sketchbook/abc123', '/sketchbook/invite/xyz', '/inktober', '/planet', '/play/messy-bots', '/safety',
   '/parents', '/coloring-book', '/jam-pass', '/faq', '/live/MAIN', '/news',
 ];
-const VIEWPORTS = [['390', { width: 390, height: 844 }], ['1440', { width: 1440, height: 900 }]];
+let VIEWPORTS = [['390', { width: 390, height: 844 }], ['1440', { width: 1440, height: 900 }]];
 const TABS = 70;
 
 function usage(msg) {
   if (msg) console.error(msg);
-  console.error('usage: node scripts/contrast-verify.mjs http://127.0.0.1:<scratch port> [--scope footer|page] [--light-only|--dark-only] [--focus] [--out report.json] [--local-storage state.json] [--allow-origin http://127.0.0.1:<port>] [route ...]');
+  console.error('usage: node scripts/contrast-verify.mjs http://127.0.0.1:<scratch port> [--scope footer|page] [--light-only|--dark-only] [--focus] [--out report.json] [--local-storage state.json] [--allow-origin http://127.0.0.1:<port>] [--widths 390,1440] [route ...]');
   process.exit(2);
 }
 
@@ -71,6 +75,11 @@ for (let i = 0; i < args.length; i++) {
     try { extra = new URL(args[++i]); } catch { usage('--allow-origin needs a URL'); }
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(extra.hostname) || /^(8787|8090|8931)$/.test(extra.port)) usage('--allow-origin is a loopback scratch origin only');
     allowed.add(extra.origin);
+  }
+  else if (a === '--widths') {
+    const widths = String(args[++i] || '').split(',').map((w) => Number(w.trim()));
+    if (!widths.length || widths.some((w) => !Number.isInteger(w) || w < 240 || w > 3840)) usage('--widths is a comma list of pixel widths');
+    VIEWPORTS = widths.map((w) => [String(w), { width: w, height: w < 600 ? 844 : 900 }]);
   }
   else if (a.startsWith('--')) usage(`unknown option ${a}`);
   else routes.push(a.startsWith('/') ? a : `/${a}`);
@@ -290,6 +299,7 @@ const browser = await chromium.launch();
 const report = { base: BASE, scope, schemes, focus, text: [], focusRings: [] };
 let textFails = 0;
 let ringFails = 0;
+const failing = new Set(); // '<width> <route>'
 for (const route of routes) {
   for (const [vpName, vp] of VIEWPORTS) {
     for (const scheme of schemes) {
@@ -304,6 +314,7 @@ for (const route of routes) {
       for (const it of res.items.filter((i) => i.image)) await pixelRemeasure(page, it);
       const bad = res.items.filter((i) => !i.pass);
       textFails += bad.length;
+      if (bad.length) failing.add(`${vpName} ${route}`);
       const worst = res.items.reduce((m, i) => Math.min(m, i.ratio), Infinity);
       const exempt = res.items.filter((i) => i.disabled && i.ratio < i.need).length;
       console.log(`${route.padEnd(24)} ${vpName.padEnd(4)} ${scheme.padEnd(5)} ${res.missing ? 'NO FOOTER' : `texts ${String(res.items.length).padStart(3)} fail ${bad.length} worst ${worst === Infinity ? '-' : worst}${exempt ? ` (disabled, exempt: ${exempt})` : ''}`}`);
@@ -312,6 +323,7 @@ for (const route of routes) {
       if (focus && scheme === schemes[0]) {
         const f = await focusPass(page, route, vpName);
         ringFails += f.fails.length;
+        if (f.fails.length) failing.add(`${vpName} ${route}`);
         console.log(`${route.padEnd(24)} ${vpName.padEnd(4)} focus rings ${f.rings.length} (footer ${f.footerRings}) fail ${f.fails.length} check ${f.checks.length}`);
         for (const b of f.fails) console.log(`    RING FAIL ${b.where} ${b.ratio}:1 ${b.outline} on ${b.ground} "${b.label}"`);
         report.focusRings.push(f);
@@ -323,4 +335,5 @@ for (const route of routes) {
 await browser.close();
 if (out) fs.writeFileSync(out, JSON.stringify(report, null, 1));
 console.log(`text failures: ${textFails}${focus ? `; focus-ring failures: ${ringFails}` : ''} (${routes.length} routes x ${VIEWPORTS.length} widths x ${schemes.length} schemes, scope ${scope})`);
+console.log('FAILING:', failing.size ? [...failing].join(', ') : 'none');
 process.exit(textFails || ringFails ? 1 : 0);
