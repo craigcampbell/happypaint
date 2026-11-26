@@ -10018,6 +10018,12 @@ img.cc-doodle { background: #fff; }
   .room-prompt-chip ~ .symmetry-panel:has(~ .room-prompt-chip.is-stacked),
   .room-prompt-chip ~ .quest-panel:has(~ .room-prompt-chip.is-stacked),
   .room-prompt-chip ~ .paint-orchestra-panel:has(~ .room-prompt-chip.is-stacked) { top: 190px; }
+  /* The private-room notice on its own (a fresh private room, no prompt chip) sits
+     where the prompt chip would, after these panels in the page: they drop under its
+     three lines at most too, so it never covers the host's symmetry picker. */
+  .symmetry-panel:has(~ .room-prompt-chip),
+  .quest-panel:has(~ .room-prompt-chip),
+  .paint-orchestra-panel:has(~ .room-prompt-chip) { top: 128px; }
   .wipe-panel { top: 136px; right: 8px; }
 }
 

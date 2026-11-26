@@ -104,6 +104,17 @@ const adminApi = async (path, options = {}) => {
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 const noSideScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+// The last room note (the private-room notice) and the host's symmetry picker: the picker
+// sits below the note and its centre is not covered.
+const noticeAndPicker = (page) => page.evaluate(() => {
+  const notes = [...document.querySelectorAll('.room-prompt-chip')];
+  const notice = notes.at(-1).getBoundingClientRect();
+  const select = document.querySelector('.symmetry-panel select');
+  const box = select.getBoundingClientRect();
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  const onTop = !!hit && (hit === select || select.contains(hit));
+  return { notes: notes.length, notice: [Math.round(notice.top), Math.round(notice.bottom)], picker: Math.round(box.top), onTop, ok: onTop && box.top >= notice.bottom };
+});
 
 try {
   for (let i = 0; i < 150; i += 1) {
@@ -875,7 +886,28 @@ async function planningChecks() {
     await theme.waitFor({ state: 'detached' });
     const alone = await page.locator('.room-prompt-chip').evaluate((el) => Math.round(el.getBoundingClientRect().top));
     check(`${tag} D25: with the theme dismissed, the notice moves up into the first row`, alone === first.top, `${alone} vs ${first.top}`);
+    // Focused round 2, P1: the notice on its own still leaves the symmetry picker clear.
+    const lone = await noticeAndPicker(page);
+    check(`${tag} P1: with the theme dismissed, the symmetry picker is below the notice and nothing covers it`, lone.ok, JSON.stringify(lone));
     check(`${tag} D25: no page errors`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  // Focused round 2, P1: a fresh private room with no plan shows the notice alone, where
+  // the prompt chip would be. On phones it used to cover the host's symmetry picker.
+  const bare = await api('/api/rooms', { method: 'POST', as: 'host', body: { audience: 'friends', title: 'Bare den' } });
+  assert.equal(bare.status, 200, JSON.stringify(bare.body));
+  for (const viewport of [{ width: 375, height: 667 }, { width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+    const tag = `${viewport.width}px`;
+    const { context, page, errors } = await personContext({ viewport, timezoneId: 'America/Los_Angeles', as: 'host', fixed: null });
+    await page.goto(`${PBASE}/join/${bare.body.code}`);
+    await page.locator('.room-prompt-chip', { hasText: 'Private room, not auto-moderated' }).waitFor({ timeout: 20000 });
+    await page.locator('.symmetry-panel select').waitFor({ timeout: 10000 });
+    await page.locator('.load-curtain').waitFor({ state: 'detached', timeout: 20000 });
+    await delay(400);
+    const lone = await noticeAndPicker(page);
+    check(`${tag} P1: in a private room with no prompt, the notice is alone and the host's symmetry picker is below it, uncovered`,
+      lone.ok && lone.notes === 1, JSON.stringify(lone));
+    check(`${tag} P1: no page errors`, errors.length === 0, errors.join(' | '));
     await context.close();
   }
   writeFileSync(planClock, AT);
