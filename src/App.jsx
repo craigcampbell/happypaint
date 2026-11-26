@@ -162,6 +162,7 @@ import ColoringSheetModal from "./components/ColoringSheetModal";
 import KeepColoringVersion from "./components/KeepColoringVersion";
 import GameHud from "./components/GameHud";
 import WipeCountdown from "./components/WipeCountdown";
+import RoomNoteChip from "./components/RoomNoteChip";
 import DrawPhonePanel from "./components/DrawPhonePanel";
 import { useRoomBots } from "./hooks/useRoomBots";
 import RoomBotsLayer, { BotRosterRows } from "./components/RoomBotsLayer";
@@ -10783,6 +10784,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // The round's HUD sits where the private-room notice does; the notice
   // steps aside while a round is on.
   const roomBotsHudUp = roomBots.messy?.phase === "countdown" || roomBots.messy?.phase === "playing" || roomBots.messy?.phase === "sweeping";
+  // The room's prompt chip is showing. The private-room notice then takes the row under
+  // it, so a planned event's theme (or a vote winner) is not hidden under the notice.
+  const promptChipUp = Boolean(roomPrompt) && !promptDismissed && !(roomGame && game) && !(roomPhone && phone);
 
   // Join curtain: the socket is up. The handshake and the history frame that
   // hydrate the canvas still have to land (steps 2 and 3, in handleMpMessage).
@@ -13039,13 +13043,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               </button>
             ) : null}
 
-            {roomPrompt && !promptDismissed && !(roomGame && game) && !(roomPhone && phone) ? (
-              <div className="room-prompt-chip" role="note">
-                <span>🎯 {roomPrompt}</span>
-                <button type="button" onClick={() => setPromptDismissed(true)} aria-label="Dismiss prompt">
-                  ✕
-                </button>
-              </div>
+            {promptChipUp ? (
+              <RoomNoteChip onDismiss={() => setPromptDismissed(true)} dismissLabel="Dismiss prompt">
+                🎯 {roomPrompt}
+              </RoomNoteChip>
             ) : null}
 
             {/* Artist studios: the watcher's banner (guests get the sign-in
@@ -13153,20 +13154,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             ) : null}
 
             {roomAudience && roomAudience !== "kid_safe" && !privateNoticeDismissed && !roomBotsHudUp ? (
-              <div
-                className="room-prompt-chip"
-                role="note"
+              <RoomNoteChip
+                onDismiss={() => setPrivateNoticeDismissed(true)}
+                stacked={promptChipUp}
                 style={{ background: "#fff7ed", color: "#9a3412" }}
               >
-                <span>
-                  {soloRoom
-                    ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
-                    : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
-                </span>
-                <button type="button" onClick={() => setPrivateNoticeDismissed(true)} aria-label="Dismiss">
-                  ✕
-                </button>
-              </div>
+                {soloRoom
+                  ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
+                  : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
+              </RoomNoteChip>
             ) : null}
 
             {clearBanner ? (

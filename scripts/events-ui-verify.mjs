@@ -1,4 +1,4 @@
-/* global document, localStorage, navigator */
+/* global document, localStorage, navigator, innerWidth */
 // The events calendar in a real browser (spec 10.3), against the built app and an
 // isolated server.js: an OS-assigned port, a scratch data folder, no accounts, no paid
 // services, and the calendar clock moved through EVENTS_CLOCK_FILE (NODE_ENV=test).
@@ -12,8 +12,9 @@
 // mock account service started here (fake JWT-shaped tokens, never a real account) and a
 // second server with EVENT_PLANNING_ENABLED=true. Keep TMPDIR short (Chrome aborts with
 // "Socket path too long" under a long one). Item 13's real-phone half is by hand.
-// Phone widths (375, 390) run items 1 to 5, 7 and 8; item 6 uses the desktop studio
-// menu, where the Wall button lives. The calendar pages use the viewer's own date, so
+// Phone widths (375, 390) run items 1 to 5, 7 and 8, and item 6's prompt chip in the
+// calendar rooms; item 6's Wall dialog uses the desktop studio menu, where the Wall
+// button lives. The calendar pages use the viewer's own date, so
 // their browser contexts get a fixed clock that matches the server's EVENTS_CLOCK_FILE.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -272,7 +273,7 @@ try {
     await page.goto(`${BASE}/join/EVENTS`);
     await page.locator('.room-prompt-chip', { hasText: VALENTINES_PROMPT }).waitFor({ timeout: 15000 });
     check('6: the prompt chip shows the Valentine\'s prompt', (await page.locator('.room-prompt-chip').first().innerText()).includes(`💌 ${VALENTINES}: ${VALENTINES_PROMPT}`));
-    await page.waitForFunction(() => !document.querySelector('.room-loading-curtain'), null, { timeout: 15000 }).catch(() => {});
+    await page.waitForFunction(() => !document.querySelector('.load-curtain'), null, { timeout: 15000 }).catch(() => {});
     await drawStroke(page);
     const openWall = async () => {
       const toggle = page.locator('.desktop-studio-toggle');
@@ -303,6 +304,54 @@ try {
     check('6: an ordinary post lands on /wall/<id>, with no calendar event', (stored.post || stored).calendarEvent === null);
     check('6: no page errors', errors.length === 0, errors.join(' | '));
     await context.close();
+  }
+  // Item 6 on phones (fix round 3, D22): a calendar room's prompt chip stays on the
+  // screen with its ✕ (beside the countdown chip), its words wrap instead of running off
+  // both sides, and a tap on the words shows all of them. The longest is Event Jam's
+  // "Next up" line (102 characters) on a day with nothing on.
+  for (const viewport of [{ width: 375, height: 667 }, { width: 390, height: 844 }]) {
+    const tag = `${viewport.width}px`;
+    for (const [code, at, words] of [
+      ['EVENTS', '2027-02-14T18:00:00Z', VALENTINES_PROMPT],
+      ['OCEAN', '2027-06-08T18:00:00Z', 'Draw a creature from the deepest part of the sea.'],
+      ['EVENTS', '2027-07-27T18:00:00Z', 'Next up: International Day of Friendship, Jul 30. Warm up: Draw two friends who live very far apart.'],
+    ]) {
+      setClock(at);
+      const { context, page, errors } = await studioContext(viewport);
+      await page.goto(`${BASE}/join/${code}`);
+      const chip = page.locator('.room-prompt-chip', { hasText: words });
+      await chip.waitFor({ timeout: 15000 });
+      await page.locator('.load-curtain').waitFor({ state: 'detached', timeout: 20000 });
+      await page.locator('.wipe-chip').first().waitFor({ timeout: 10000 });
+      await delay(400);
+      const geometry = () => chip.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const span = el.querySelector('span');
+        const close = el.querySelector('button[aria-label="Dismiss prompt"]');
+        const x = close.getBoundingClientRect();
+        const hit = document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2);
+        return {
+          onScreen: box.left >= 0 && box.right <= innerWidth, closeOnScreen: x.left >= 0 && x.right <= innerWidth && x.top >= 0,
+          closeOnTop: !!hit && (hit === close || close.contains(hit)), height: box.height, box: `${Math.round(box.left)}..${Math.round(box.right)}`,
+          hidden: span.scrollHeight > span.clientHeight + 1 || span.scrollWidth > span.clientWidth + 1, expanded: span.getAttribute('aria-expanded'),
+        };
+      });
+      const label = `${tag} 6: ${code} ${at.slice(0, 10)}`;
+      const folded = await geometry();
+      check(`${label}: the prompt chip is on screen, its ✕ too and nothing covers it`, folded.onScreen && folded.closeOnScreen && folded.closeOnTop, JSON.stringify(folded));
+      check(`${label}: no horizontal scroll`, await noSideScroll(page));
+      await chip.locator('span').tap();
+      const open = await geometry();
+      check(`${label}: a tap shows every word of the prompt, still on screen with its ✕`, open.expanded === 'true' && !open.hidden && open.onScreen && open.closeOnScreen && open.closeOnTop, JSON.stringify(open));
+      await chip.locator('span').tap();
+      const again = await geometry();
+      check(`${label}: a second tap folds it back to its row`, again.expanded === 'false' && again.height <= folded.height + 1, JSON.stringify(again));
+      await chip.getByRole('button', { name: 'Dismiss prompt' }).tap();
+      await chip.waitFor({ state: 'detached', timeout: 5000 });
+      check(`${label}: the ✕ dismisses the prompt`, true);
+      check(`${label}: no page errors`, errors.length === 0, errors.join(' | '));
+      await context.close();
+    }
   }
   // Item 9: /admin/events. Two admin tabs (separate contexts, each signed in with the
   // test-only ADMIN_KEY); the second one's save is stale and shows the conflict.
@@ -710,6 +759,53 @@ async function planningChecks() {
     check('15 (admin): no page errors', errors.length === 0, errors.join(' | '));
     await context.close();
   }
+
+  // Fix round 3, D25: 20 minutes before item 11's plan, the private room shows the plan's
+  // theme in the prompt chip AND the private-room notice in the row under it. (The notice
+  // used to sit on top of the theme, the only sign of the event in the room, until it was
+  // dismissed.)
+  writeFileSync(planClock, '2027-03-14T10:10:00Z');
+  for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 800 }]) {
+    const tag = `${viewport.width}px`;
+    const { context, page, errors } = await personContext({ viewport, timezoneId: 'America/Los_Angeles', as: 'host', fixed: null });
+    await page.goto(`${PBASE}/join/${den.body.code}`);
+    const theme = page.locator('.room-prompt-chip', { hasText: 'Dragon drawing party: Dragons who bake cookies' });
+    await theme.waitFor({ timeout: 20000 });
+    await page.locator('.room-prompt-chip', { hasText: 'Private room, not auto-moderated' }).waitFor({ timeout: 10000 });
+    await page.locator('.load-curtain').waitFor({ state: 'detached', timeout: 20000 });
+    await delay(400);
+    const notes = await page.evaluate(() => [...document.querySelectorAll('.room-prompt-chip')].map((el) => {
+      const box = el.getBoundingClientRect();
+      const words = el.querySelector('span').getBoundingClientRect();
+      const close = el.querySelector('button').getBoundingClientRect();
+      const wordsHit = document.elementFromPoint(words.left + 8, words.top + words.height / 2);
+      const closeHit = document.elementFromPoint(close.left + close.width / 2, close.top + close.height / 2);
+      return {
+        text: el.innerText.replace(/\s+/g, ' ').trim(), top: Math.round(box.top), bottom: Math.round(box.bottom),
+        onScreen: box.left >= 0 && box.right <= document.documentElement.clientWidth,
+        wordsOnTop: !!wordsHit && el.contains(wordsHit), closeOnTop: !!closeHit && el.contains(closeHit),
+        covers: [wordsHit, closeHit].filter((hit) => hit && !el.contains(hit)).map((hit) => `${hit.tagName}.${String(hit.className).slice(0, 40)}`),
+      };
+    }));
+    const [first, second] = notes;
+    check(`${tag} D25: the theme chip comes first and the private-room notice is in the row under it`, notes.length === 2
+      && first.text.includes('Dragon drawing party: Dragons who bake cookies') && second.text.includes('Private room') && second.top >= first.bottom, JSON.stringify(notes));
+    check(`${tag} D25: both notes are on screen, readable and dismissable (nothing covers their words or ✕)`, notes.every((n) => n.onScreen && n.wordsOnTop && n.closeOnTop), JSON.stringify(notes));
+    // The host's symmetry picker drops below the notes rather than under the notice.
+    const picker = await page.locator('.symmetry-panel select').evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return { top: Math.round(box.top), onTop: !!hit && (hit === el || el.contains(hit)) };
+    });
+    check(`${tag} D25: the host's symmetry picker is below the notes and nothing covers it`, picker.onTop && picker.top >= second.bottom, JSON.stringify(picker));
+    await page.getByRole('button', { name: 'Dismiss prompt' }).click();
+    await theme.waitFor({ state: 'detached' });
+    const alone = await page.locator('.room-prompt-chip').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+    check(`${tag} D25: with the theme dismissed, the notice moves up into the first row`, alone === first.top, `${alone} vs ${first.top}`);
+    check(`${tag} D25: no page errors`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+  writeFileSync(planClock, AT);
 
   await inviteChecks({ runtime, PB, AT, personContext });
 }
