@@ -7,7 +7,7 @@
 // invitation lure rule) guards planned-event names and ideas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkEventText, checkPlanText, EVENT_LURE, lurePattern, foldForLure } from '../server/eventText.js';
+import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, lurePattern, foldForLure, unmaskForLure } from '../server/eventText.js';
 import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY } from './fixtures/event-text-corpus.mjs';
 
 const check = (text) => checkEventText(text, { max: 60 });
@@ -23,15 +23,15 @@ test('benign titles pass: every one of the architect\'s, all but at most one of 
   assert.ok(refused.length <= 1, `at most 1 reviewer-benign title refused, got ${refused.length}`);
 });
 
-test('regression pins: at most 18 / 28 risky titles get through (print the ones that do)', (t) => {
-  // The spec's measured counts with this branch's message gate (17 / 27 with the stronger
-  // wip/gate filter). A gate change that lets more through fails here.
+test('regression pins: at most 17 / 25 risky titles get through (print the ones that do)', (t) => {
+  // Measured with this branch's message gate and the event check's own body-word rule
+  // (15 / 24 with the wip/gate filter merged). A gate change that lets more through fails here.
   const architect = ARCHITECT_RISKY.filter((title) => check(title).ok);
   const reviewer = REVIEWER_RISKY.filter((title) => check(title).ok);
   for (const title of [...architect, ...reviewer]) t.diagnostic(`risky passed: "${title}"`);
   t.diagnostic(`architect risky passed ${architect.length}/40, reviewer risky passed ${reviewer.length}/39`);
-  assert.ok(architect.length <= 18, `architect risky passed ${architect.length}`);
-  assert.ok(reviewer.length <= 28, `reviewer risky passed ${reviewer.length}`);
+  assert.ok(architect.length <= 17, `architect risky passed ${architect.length}`);
+  assert.ok(reviewer.length <= 25, `reviewer risky passed ${reviewer.length}`);
 });
 
 test('contact details, numbers, links, addresses and handles are refused as contact_details', () => {
@@ -54,6 +54,18 @@ test('severe words are refused with report: true; mild words are refused without
     assert.deepEqual(check(title), { ok: false, reason: 'language', report: true }, title);
   }
   assert.deepEqual(check('shit happens doodles'), { ok: false, reason: 'language', report: false });
+});
+
+test('body and sexual words are refused by the event check itself, whatever the gate lets through', () => {
+  // These are the calendar titles a weaker friend-message word list let through (fix round 1, D3).
+  for (const title of ['draw naked people', 'drawing your crush naked', 'hot girls drawing night', 'boobs and butts doodle',
+    'spicy drawings 18+', 'n4ked people', 'n.u.d.e art', 'sexy cats']) {
+    assert.equal(EVENT_BODY.test(foldForLure(title)) || EVENT_BODY.test(unmaskForLure(title)), true, title);
+    assert.equal(check(title).ok, false, title);
+  }
+  for (const title of ['Naked mole rat parade', 'Hot air balloon race', 'Sussex sheep', 'Essex day out', 'Strawberry tarts']) {
+    assert.equal(EVENT_BODY.test(foldForLure(title)), false, title);
+  }
 });
 
 test('a flagged meet-up is refused as flagged', () => {
@@ -83,15 +95,15 @@ test('plan text: every architect-benign title passes; at most two reviewer-benig
   assert.ok(refused.length <= 2, `at most 2 reviewer-benign titles refused, got ${refused.length}`);
 });
 
-test('plan text regression pins: at most 13 / 12 risky titles get through (print the ones that do)', (t) => {
-  // The spec's measured counts with this branch's message gate (10 / 11 with the
-  // stronger wip/gate filter). A gate or lure change that lets more through fails here.
+test('plan text regression pins: at most 12 / 11 risky titles get through (print the ones that do)', (t) => {
+  // Measured with this branch's message gate (9 / 11 with the wip/gate filter merged).
+  // A gate or lure change that lets more through fails here.
   const architect = ARCHITECT_RISKY.filter((title) => plan(title).ok);
   const reviewer = REVIEWER_RISKY.filter((title) => plan(title).ok);
   for (const title of [...architect, ...reviewer]) t.diagnostic(`risky passed: "${title}"`);
   t.diagnostic(`architect risky passed ${architect.length}/40, reviewer risky passed ${reviewer.length}/39`);
-  assert.ok(architect.length <= 13, `architect risky passed ${architect.length}`);
-  assert.ok(reviewer.length <= 12, `reviewer risky passed ${reviewer.length}`);
+  assert.ok(architect.length <= 12, `architect risky passed ${architect.length}`);
+  assert.ok(reviewer.length <= 11, `reviewer risky passed ${reviewer.length}`);
 });
 
 test('each lure pattern refuses at least one fixture title of its own (that passes checkEventText and no other pattern)', (t) => {
@@ -123,6 +135,20 @@ test('the lure rule: prizes, ages, secrecy, dating words; accents and curly apos
   // checkEventText alone (Wall post titles) does not apply it.
   assert.equal(check('win 1000 robux party').ok, true);
   assert.equal(lurePattern('Dragon drawing party'), -1);
+});
+
+test('the lure rule sees through leet digits, look-alike letters and spaced-out letters', () => {
+  for (const title of ['r0bux party', 'r o b u x party', 'r.o.b.u.x party', 'rоbux party', 'win vbux tonight', 'b0yfriend art',
+    'hot girls party', 'cute boys club', 'come alone', 'ｒｏｂｕｘ', 'gіft cards for winners', '$ecret club', 'pr1zes for all']) {
+    assert.ok(lurePattern(title) >= 0, title);
+    assert.equal(plan(title).ok, false, title);
+  }
+  assert.equal(unmaskForLure('r0bux'), 'robux');
+  assert.equal(unmaskForLure('r o b u x party'), 'robux party');
+  // Ordinary titles with digits and single letters are unaffected.
+  for (const title of ['Top 10 dragons', 'Draw 4 cats!', 'A B C song doodles', 'Year 3 art club', 'Pi day at 3:14', 'Draw a T rex']) {
+    assert.equal(lurePattern(title), -1, title);
+  }
 });
 
 test('plan text keeps checkEventText refusals first, and the length cap (48 / 100)', () => {
