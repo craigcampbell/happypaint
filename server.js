@@ -10645,6 +10645,40 @@ function computeMyRooms(pid) {
   out.sort((a, b) => touched(b) - touched(a) || Number(b.role !== 'visited') - Number(a.role !== 'visited'));
   return out.slice(0, MY_ROOMS_MAX);
 }
+// ---- Saved boards: the account's own count, and deleting a board ------------
+// docs/specs/site.md 4.2 and 7.3. GET answers { owned, limit, enforced, full,
+// plan } (limit null while the limit is off). DELETE removes a board for good:
+// the owner only (any other code answers the same 404), never while anyone is
+// in it, and never while a moderator is watching it, a write of it is in
+// flight, or a report that is not resolved names it (a neutral 409 busy; the
+// page never says why). Moderation's frozen evidence and the chat audit log
+// are kept.
+app.get('/api/me/boards', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const pid = await myRoomsIdentity(req, res);
+  if (!pid) return;
+  res.json(boards.quota(pid));
+});
+app.delete('/api/me/boards/:code', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const pid = await myRoomsIdentity(req, res);
+  if (!pid) return;
+  if (!rateOk(`board-delete:${pid}`, 20, 10 * 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  const code = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+  const facts = code && !FEATURED_CODES.has(code) ? boards.factsFor(code) : null;
+  if (!facts || String(facts.ownerProfileId || '') !== pid || !boards.isBoardFacts(code, facts)) {
+    return res.status(404).json({ error: 'not_found' });
+  }
+  const room = rooms.get(code);
+  if (room && room.users.size > 0) return res.status(409).json({ error: 'in_use' });
+  if ((room && room.mods && room.mods.size > 0) || persistInFlight.has(code)
+    || reports.some((r) => r.room === code && r.status !== 'resolved')) {
+    return res.status(409).json({ error: 'busy' });
+  }
+  closeRoom(code, 'deleted by its owner', { keepEvidence: true });
+  myRoomsCache.clear(); // no "My rooms" list may still offer it
+  res.json({ ok: true, ...boards.quota(pid) });
+});
 app.get('/api/me/rooms', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const pid = await myRoomsIdentity(req, res);

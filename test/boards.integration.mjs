@@ -14,7 +14,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { adminFetch, freshCode, scratchDataDir, sleep, startServer, storedOp, writeRoomFiles } from "./harness/botsServer.mjs";
+import { adminFetch, freshCode, scratchDataDir, sleep, startServer, storedOp, watchRoom, writeRoomFiles } from "./harness/botsServer.mjs";
 import { SimClient } from "./harness/client.mjs";
 import { startMockPocketbase } from "./harness/mockPocketbase.mjs";
 import { makePngDataUrl } from "./harness/syntheticPng.mjs";
@@ -148,10 +148,15 @@ test("10. Restart: the index is rebuilt from the room files once, with the same 
     assert.equal(hall.answer.isOwner, false);
     const guest = await knock(server, clients, freshCode("GU"), {});
     assert.equal(guest.answer.type, "signin_required");
+    const off = { limit: null, enforced: false, full: false, plan: "free" };
+    assert.deepEqual((await api(server, "/api/me/boards", { token: "tok_alice" })).body, { owned: 2, ...off });
+    assert.deepEqual((await api(server, "/api/me/boards", { token: "tok_bob" })).body, { owned: 1, ...off });
     await closeAll(clients);
 
     server = await restart(server, env);
     assert.deepEqual(indexBuilds(server), [3], "one build after the restart, 3 boards");
+    assert.deepEqual((await api(server, "/api/me/boards", { token: "tok_alice" })).body, { owned: 2, ...off }, "same count after the restart");
+    assert.deepEqual((await api(server, "/api/me/boards", { token: "tok_bob" })).body, { owned: 1, ...off });
   } finally {
     await closeAll(clients);
     await server.stop();
@@ -175,9 +180,11 @@ test("7a. Messy Bots: a signed-in player owns both game rooms, neither is a boar
       const meta = readMeta(server, code);
       assert.deepEqual([meta.botPrefs.gameRoom, meta.botPrefs.soloKey, meta.audience], [true, null, "friends"]);
     }
+    assert.equal((await api(server, "/api/me/boards", { token: "tok_alice" })).body.owned, 0, "no boards while the games are live");
     await closeAll(clients);
     server = await restart(server, env);
     assert.deepEqual(indexBuilds(server), [0], "two owned game rooms, zero boards after a restart");
+    assert.equal((await api(server, "/api/me/boards", { token: "tok_alice" })).body.owned, 0, "and none after the restart");
 
     // The next real board is a board.
     await newBoard(server, clients, "tok_alice");
@@ -494,6 +501,9 @@ test("9. Without accounts: no limit, no boards in the billing config; with accou
     assert.equal(config.body.boards, null);
     assert.equal(config.body.configured, false);
     assert.deepEqual(indexBuilds(server), [0]);
+    assert.equal((await api(server, "/api/me/boards")).status, 401);
+    assert.equal((await api(server, "/api/me/boards", { token: "tok_alice" })).status, 401, "no account service: no account");
+    assert.equal((await api(server, "/api/me/boards/ABC123", { token: "tok_alice", method: "DELETE" })).status, 401);
   } finally {
     await closeAll(clients);
     await server.stop();
@@ -509,5 +519,117 @@ test("9. Without accounts: no limit, no boards in the billing config; with accou
   // The limit is on with the stand-in: the billing config names both numbers.
   await withAccounts(LIMITS, async ({ box }) => {
     assert.deepEqual((await api(box.server, "/api/billing/config")).body.boards, { free: 2, pass: 3 });
+  });
+});
+
+// ---- Owner delete and the quota route (step 6) ------------------------------------------------
+
+test("4. GET /api/me/boards; DELETE by a non-owner 404, while occupied 409, by the owner frees a slot", async () => {
+  await withAccounts(LIMITS, async ({ box, clients, env }) => {
+    let server = box.server;
+    assert.equal((await api(server, "/api/me/boards")).status, 401, "signed out");
+    assert.equal((await api(server, "/api/me/boards", { token: "not-a-token" })).status, 401, "a bad token");
+    assert.deepEqual((await api(server, "/api/me/boards", { token: "tok_alice" })).body,
+      { owned: 0, limit: 2, enforced: true, full: false, plan: "free" });
+    const first = await newBoard(server, clients, "tok_alice");
+    const second = await newBoard(server, clients, "tok_alice");
+    first.client.sendOp(personOp());
+    const quota = await api(server, "/api/me/boards", { token: "tok_alice" });
+    assert.deepEqual([quota.status, quota.body], [200, { owned: 2, limit: 2, enforced: true, full: true, plan: "free" }]);
+    assert.match(String((await fetch(`${server.base}/api/me/boards`, { headers: { authorization: "Bearer tok_alice" } })).headers.get("cache-control")), /no-store/);
+
+    // Not yours, not a board, not there: one answer.
+    const del = (token, code) => api(server, `/api/me/boards/${code}`, { token, method: "DELETE" });
+    assert.deepEqual(await del("tok_bob", first.code), { status: 404, body: { error: "not_found" } }, "someone else's board");
+    assert.deepEqual(await del("tok_alice", "NOSUCH1"), { status: 404, body: { error: "not_found" } }, "a code that does not exist");
+    assert.deepEqual(await del("tok_alice", "MAIN"), { status: 404, body: { error: "not_found" } }, "a public room");
+    const game = await playMessyBots(server, clients, "tok_alice", "device-key-of-alice-0004");
+    assert.deepEqual(await del("tok_alice", game), { status: 404, body: { error: "not_found" } }, "an owned game room is not a board");
+    assert.equal((await api(server, `/api/me/boards/${first.code}`, { method: "DELETE" })).status, 401, "signed out");
+
+    // Occupied: refused, nothing changes.
+    assert.deepEqual(await del("tok_alice", first.code), { status: 409, body: { error: "in_use" } });
+    assert.equal(first.client.closed, false, "nobody is thrown out");
+
+    // Empty: deleted, and the slot is free.
+    await first.client.close();
+    await until(async () => (await del("tok_alice", first.code)).status === 200, { label: "the delete once the board is empty" });
+    assert.equal(existsSync(roomFileOf(server, first.code)), false, "the room file is gone");
+    assert.deepEqual((await api(server, "/api/me/boards", { token: "tok_alice" })).body,
+      { owned: 1, limit: 2, enforced: true, full: false, plan: "free" });
+    assert.deepEqual(await del("tok_alice", first.code), { status: 404, body: { error: "not_found" } }, "deleting twice");
+    await newBoard(server, clients, "tok_alice"); // the freed slot is usable
+
+    // A dormant board (after a restart) can be deleted too.
+    await closeAll(clients);
+    server = box.server = await restart(server, env);
+    const dormant = await del("tok_alice", second.code);
+    assert.equal(dormant.status, 200);
+    assert.deepEqual(dormant.body, { ok: true, owned: 1, limit: 2, enforced: true, full: false, plan: "free" });
+    assert.equal(existsSync(roomFileOf(server, second.code)), false);
+
+    // 20 deletes per 10 minutes per account.
+    let last = null;
+    for (let i = 0; i < 21; i += 1) last = await del("tok_carol", `NOPE${i}`);
+    assert.deepEqual(last, { status: 429, body: { error: "rate_limited" } });
+  });
+});
+
+test("7c. A board a moderator is watching, or that an open report names, cannot be deleted until that is over", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    const { client, code } = await newBoard(server, clients, "tok_alice");
+    client.sendOp(personOp());
+    await sleep(150);
+    await client.close();
+    const del = () => api(server, `/api/me/boards/${code}`, { token: "tok_alice", method: "DELETE" });
+
+    // An open report naming the board.
+    const filed = await api(server, "/api/report", { method: "POST", body: { room: code, reason: "please look at this", reporterName: "a friend" } });
+    assert.equal(filed.status, 200);
+    await until(async () => (await del()).body?.error === "busy", { label: "busy once the owner has left" });
+    assert.deepEqual(await del(), { status: 409, body: { error: "busy" } }, "an open report blocks the delete, with no reason given");
+    const report = (await (await adminFetch(server, "/api/admin/reports")).json()).reports.find((entry) => entry.room === code);
+    assert.equal((await adminFetch(server, `/api/admin/reports/${report.id}/resolve`, { method: "POST" })).status, 200);
+
+    // A moderator watching it.
+    const moderator = await watchRoom(server, clients, code);
+    assert.deepEqual(await del(), { status: 409, body: { error: "busy" } }, "a moderator is looking");
+    await sleep(200);
+    assert.equal(moderator.closed, false, "the moderator's socket stays open");
+    assert.equal(moderator.all("room_closed").length, 0);
+    assert.equal((await api(server, "/api/me/boards", { token: "tok_alice" })).body.owned, 1, "the board is still there");
+    await moderator.close();
+
+    // Then it goes.
+    await until(async () => (await del()).status === 200, { label: "the delete once nobody is looking" });
+    assert.equal(existsSync(roomFileOf(server, code)), false);
+    const still = (await (await adminFetch(server, "/api/admin/reports")).json()).reports.find((entry) => entry.id === report.id);
+    assert.equal(still.status, "resolved", "the report itself stays");
+  });
+});
+
+test("11. Deleting a board keeps its flag evidence and its chat audit log", async () => {
+  await withAccounts(LIMITS, async ({ box, clients }) => {
+    const server = box.server;
+    const { client, code } = await newBoard(server, clients, "tok_alice");
+    const report = await flagWithEvidence(server, client, code);
+    client.sendChat("we drew a castle");
+    const chatLog = join(server.dataDir, ".chatlog", `${code}.jsonl`);
+    await until(() => existsSync(chatLog), { label: "the chat audit line" });
+    await client.close();
+    const del = () => api(server, `/api/me/boards/${code}`, { token: "tok_alice", method: "DELETE" });
+    await until(async () => (await del()).body?.error === "busy", { label: "busy once the owner has left" });
+    assert.deepEqual(await del(), { status: 409, body: { error: "busy" } }, "the flag's report is open");
+    assert.equal((await adminFetch(server, `/api/admin/reports/${report.id}/resolve`, { method: "POST" })).status, 200);
+    const done = await del();
+    assert.equal(done.status, 200);
+    assert.equal(existsSync(roomFileOf(server, code)), false, "the board is gone");
+    assert.equal(existsSync(join(server.dataDir, ".evidence", report.evidence.file)), true, "the evidence file stays");
+    const after = await reportById(server, report.id);
+    assert.equal(after.evidence.file, report.evidence.file, "the report still points at it");
+    assert.equal(after.evidence.dropped, undefined);
+    assert.equal(existsSync(chatLog), true, "the chat audit log stays");
+    assert.match(readFileSync(chatLog, "utf8"), /we drew a castle/);
   });
 });
