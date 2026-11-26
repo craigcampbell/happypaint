@@ -9517,6 +9517,43 @@ app.post('/api/report', (req, res) => {
 // my data"). Called by the client during account deletion while the token is
 // still valid. Redacts by the opaque profileId, the only stable identifier the
 // audit log keeps, replacing name + message with '[deleted]'.
+// Account erasure in every live room: the account's tapback keys, its featured
+// credit, and its chat lines (redactRoomChatAuthor) in the room's buffer and in
+// the copy a moderator reset keeps for Undo (room.lastClearedChat), so an Undo
+// after the deletion cannot bring the name, words or author key back. Lines
+// written from a live socket of this profile are matched by session id too.
+// Idempotent; returns how many chat lines changed.
+function scrubLiveRoomChat(pid) {
+  let scrubbed = 0;
+  const reactKey = `pb_${pid}`;
+  for (const room of rooms.values()) {
+    const sessionIds = new Set(
+      Array.from(room.users.values()).filter((u) => u.profileId === pid).map((u) => u.id),
+    );
+    let roomTouched = false;
+    if (room.featuredContributors?.delete(pid)) roomTouched = true;
+    for (const list of [room.chat, room.lastClearedChat]) {
+      for (const c of Array.isArray(list) ? list : []) {
+        if (!c?.reactions) continue;
+        for (const [emoji, keys] of Object.entries(c.reactions)) {
+          const at = keys.indexOf(reactKey);
+          if (at >= 0) {
+            keys.splice(at, 1);
+            if (!keys.length) delete c.reactions[emoji];
+            roomTouched = true;
+          }
+        }
+      }
+    }
+    const onDoodle = (id) => chatDoodles.delete(id);
+    const redacted = redactRoomChatAuthor(room.chat, pid, { sessionIds, onDoodle })
+      + redactRoomChatAuthor(room.lastClearedChat, pid, { sessionIds, onDoodle });
+    if (redacted) { roomTouched = true; scrubbed += redacted; }
+    if (roomTouched) persistRoom(room.code);
+  }
+  return scrubbed;
+}
+
 app.post('/api/account/scrub-chat', async (req, res) => {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
@@ -9596,36 +9633,9 @@ app.post('/api/account/scrub-chat', async (req, res) => {
       try { writeFileSync(path, out.join('\n')); } catch { /* best effort */ }
     }
   }
-  // 2) in-memory chat buffers of any live room where this profile is connected
-  for (const room of rooms.values()) {
-    const sessionIds = new Set(
-      Array.from(room.users.values()).filter((u) => u.profileId === pid).map((u) => u.id),
-    );
-    // Tapback membership keys are pb_<profileId>, erase them in EVERY room,
-    // whether or not this profile has a live session there.
-    const reactKey = `pb_${pid}`;
-    let roomTouched = false;
-    if (room.featuredContributors?.delete(pid)) roomTouched = true;
-    for (const c of room.chat || []) {
-      if (c.reactions) {
-        for (const [emoji, list] of Object.entries(c.reactions)) {
-          const at = list.indexOf(reactKey);
-          if (at >= 0) {
-            list.splice(at, 1);
-            if (!list.length) delete c.reactions[emoji];
-            roomTouched = true;
-          }
-        }
-      }
-    }
-    // Lines written from a live socket of this profile, and every signed-in line it
-    // wrote (author key `k`), connected or not: name and text become '[deleted]',
-    // the doodle image and the reference go, `k` goes, and reply quotes of those
-    // lines are redacted (they embed a value copy of the name and snippet).
-    const redacted = redactRoomChatAuthor(room.chat, pid, { sessionIds, onDoodle: (id) => chatDoodles.delete(id) });
-    if (redacted) { roomTouched = true; scrubbed += redacted; }
-    if (roomTouched) persistRoom(room.code);
-  }
+  // 2) in-memory chat buffers of every live room (scrubLiveRoomChat), run again
+  //    after the last await below for rooms loaded from disk meanwhile.
+  scrubbed += scrubLiveRoomChat(pid);
   // Doodle images are stamped with their sender's profileId at store time -
   // sweep the whole store so a child's drawings vanish even when their chat
   // line already rolled out of every buffer or they're long disconnected.
@@ -9650,6 +9660,9 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   // cleanup removes the mapping; a Stripe outage leaves a durable retry record
   // that revokes entitlement and retains only the ids needed to cancel later.
   const billingScrubbed = await billing.cancelAndDeleteProfile(pid);
+  // A room loaded from disk during that await was neither in memory for pass 2
+  // nor is it offline for the room-file pass below: sweep the live rooms again.
+  scrubbed += scrubLiveRoomChat(pid);
   try { aiColoring.scrub(pid); }
   catch { return res.status(503).json({ error: 'coloring_erasure_failed' }); }
   try { aiBuddy.scrub(pid); }
@@ -9695,6 +9708,7 @@ app.post('/api/account/scrub-chat', async (req, res) => {
       artistRoomsScrubbed += 1;
     }
   }
+  let roomFileFailed = false;
   try {
     for (const f of readdirSync(ROOM_DIR).filter((name) => name.endsWith('.json') && !name.endsWith('.history.json'))) {
       const id = f.replace(/\.json$/, '');
@@ -9734,10 +9748,13 @@ app.post('/api/account/scrub-chat', async (req, res) => {
           renameSync(`${path}.tmp`, path);
           if (touched) artistRoomsScrubbed += 1;
           scrubbed += chatRedacted;
-        } catch { /* best effort */ }
+        } catch { roomFileFailed = true; }
       }
     }
   } catch { /* no room dir yet */ }
+  // A saved room still holding the account's chat lines or access is not an
+  // erasure: fail closed so the deletion is retried (every step is idempotent).
+  if (roomFileFailed) return res.status(503).json({ error: 'rooms_erasure_failed' });
   // 6b) SKETCHBOOKS: a deleted owner's books leave discovery (public=false -
   //     the same "unpublish, never delete the art" stance as artist studios)
   //     and the deleted account is cut from every OTHER book's artist list,

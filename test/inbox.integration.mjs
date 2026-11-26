@@ -13,7 +13,7 @@ import { join as joinPath } from 'node:path';
 import test, { after, before } from 'node:test';
 
 import { chatAuthorKey } from '../server/chatPipeline.js';
-import { adminFetch, freshCode, rename, sleep, startServer, writeRoomFiles } from './harness/botsServer.mjs';
+import { adminFetch, freshCode, rename, sleep, startServer, watchRoom, writeRoomFiles } from './harness/botsServer.mjs';
 import { SimClient } from './harness/client.mjs';
 import { startMockPocketbase } from './harness/mockPocketbase.mjs';
 
@@ -222,6 +222,39 @@ test('account deletion: the author key k leaves every room chat line on disk, li
   assert.deepEqual(savedChat[0], { id: 1, user: { id: 'old1', name: '[deleted]' }, message: '[deleted]', ts: savedChat[0].ts });
   assert.deepEqual(savedChat[1].replyTo, { id: 1, name: '[deleted]', snippet: '[deleted]' });
   assert.equal(savedChat[1].message, 'a reply');
+});
+
+test('account deletion after a moderator reset: Undo cannot bring the deleted account\'s name, words or k back', async () => {
+  const server = await boot({ CHAT_GATE_ENABLED: 'true' });
+  const call = api(server);
+  const k = chatAuthorKey('kundo1');
+  const code = freshCode('KUN');
+  const gone = await join(server, code, { token: 'tok_kundo1' });
+  const stays = await join(server, code, { token: 'tok_kundopal1' });
+  gone.send({ type: 'chat', message: 'a line from the account that goes', clientId: 'a1b2c3d4e5f60901' });
+  assert.equal((await gone.waitFor((m) => m.type === 'chat_settled' && m.clientId === 'a1b2c3d4e5f60901', { timeoutMs: 8000 })).outcome, 'sent');
+  const goneName = (await stays.waitFor((m) => m.type === 'chat' && m.message === 'a line from the account that goes', { timeoutMs: 5000 })).user.name;
+  assert.ok(goneName);
+  await gone.close();
+  await sleep(200);
+  // The reset moves the chat into the copy kept for the moderator's Undo; then the account is deleted.
+  assert.equal((await adminFetch(server, `/api/admin/rooms/${code}/clear`, { method: 'POST', body: {} })).status, 200);
+  const erased = await call('/api/account/scrub-chat', { token: 'tok_kundo1', method: 'POST' });
+  assert.equal(erased.status, 200, erased.text);
+  const mod = await watchRoom(server, clients, code);
+  const seen = stays.all('chat_history').length;
+  mod.send({ type: 'undo_clear' });
+  let n = 0;
+  const restored = await stays.waitFor((m) => m.type === 'chat_history' && (n += 1) > seen, { timeoutMs: 5000, label: 'chat_history after Undo' });
+  const text = JSON.stringify(restored);
+  assert.equal(text.includes('a line from the account that goes'), false, 'the words came back');
+  assert.equal(text.includes(goneName), false, 'the name came back');
+  assert.ok(text.includes('[deleted]'), text);
+  await stays.close();
+  await server.stop({ keep: true });
+  const file = readFileSync(joinPath(server.dataDir, '.rooms', `${code}.json`), 'utf8');
+  assert.equal(file.includes(k), false, 'the author key is on disk');
+  assert.equal(file.includes('a line from the account that goes'), false, 'the words are on disk');
 });
 
 test('invitations go between accepted friends only, from a room the sender is in; the unread count adds everything', async () => {
