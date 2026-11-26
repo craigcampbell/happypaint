@@ -148,6 +148,7 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
   const logRef = useRef(null);
   const headingRef = useRef(null);
   const panelRef = useRef(null);
+  const composeRef = useRef(null);
   const atBottom = useRef(true);
   const mounted = useRef(false);
   const name = friend?.name || summary?.name || "your friend";
@@ -209,6 +210,9 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
   useEffect(() => { headingRef.current?.focus(); }, []);
   // An opened Report or Remove panel is brought into view inside the thread (which scrolls as one box then).
   useEffect(() => { if (panel) panelRef.current?.scrollIntoView?.({ block: "nearest" }); }, [panel]);
+  // A refusal or a "words were hidden" note sits just above the composer and can push it below the thread box on a
+  // short screen (a phone with the keyboard open). Bring the composer back into view, the note above it.
+  useEffect(() => { if (alert || status) composeRef.current?.scrollIntoView?.({ block: "nearest" }); }, [alert, status]);
 
   useEffect(() => {
     mounted.current = true;
@@ -408,7 +412,7 @@ function Thread({ token, code, summary, onBack, onLeave, onChanged, onRead, onFa
     {status ? <p className="messages-status" role="status">{status}</p> : null}
 
     {/* The composer is put away while the Report or Remove panel is open, so the conversation keeps its room. */}
-    {panel ? null : canMessage ? <form className="messages-compose" onSubmit={send}>
+    {panel ? null : canMessage ? <form className="messages-compose" onSubmit={send} ref={composeRef}>
       <div className="friends-input-action">
         <input type="text" value={draft} maxLength={TEXT_LIMIT} enterKeyHint="send" autoComplete="off" aria-label={"Message " + name}
           aria-describedby="messages-compose-hint" onChange={(event) => setDraft(event.target.value)} disabled={!loaded} />

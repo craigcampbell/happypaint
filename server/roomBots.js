@@ -2522,7 +2522,10 @@ export function createRoomBots(deps) {
       }
       markOp(run.grid, op, PAINT);
       const points = op && op.kind === 'draw' && Array.isArray(op.points) ? op.points : null;
-      const last = points && points.length > 0 ? points[points.length - 1] : (op && (op.end || op.point)) || null;
+      // Where the op was made: a stroke's newest point, a shape's end, a text's
+      // point, a fill's tapped point.
+      const spot = op && op.kind === 'fill' ? { x: op.x, y: op.y } : op && (op.end || op.point);
+      const last = points && points.length > 0 ? points[points.length - 1] : spot || null;
       if (last && finiteNumber(last.x) && finiteNumber(last.y)) {
         run.recent.push({ x: last.x, y: last.y, at: now });
         if (run.recent.length > 64) {

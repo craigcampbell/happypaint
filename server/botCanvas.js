@@ -21,7 +21,7 @@
 
 import { performance } from 'node:perf_hooks';
 import { isGameBotId } from '../src/utils/botIdentity.js';
-import { normalizeSymmetry, transformPointsBySymmetry } from '../src/utils/symmetry.js';
+import { normalizeSymmetry, transformPointsBySymmetry, transformSymmetryPoint } from '../src/utils/symmetry.js';
 
 export const CELL = 25;
 export const GRID_W = 160;
@@ -532,9 +532,20 @@ function longestMarkRun(text) {
   return longest;
 }
 
-// The box a shape, image or text op can paint in, as [x0, y0, x1, y1]; null
-// when it paints nothing; UNREADABLE when its numbers cannot be trusted.
+// The box a shape, image, text or fill op can paint in, as [x0, y0, x1, y1];
+// null when it paints nothing; UNREADABLE when its numbers cannot be trusted.
 function boxOf(op) {
+  if (op.kind === 'fill') {
+    // A flood fill (src/utils/fill.js) carries the box its painter's fill
+    // covered, and every client clips its flood to that box, so nothing a
+    // fill paints is ever outside it. Without a readable box (no such op is
+    // stored: the server refuses it) the whole page could hold its paint.
+    const box = op.box;
+    if (Array.isArray(box) && box.length === 4 && finite(box[0], box[1], box[2], box[3]) && box[2] > 0 && box[3] > 0) {
+      return [box[0], box[1], box[0] + box[2], box[1] + box[3]];
+    }
+    return [0, 0, PAGE_W, PAGE_H];
+  }
   if (op.kind === 'shape') {
     const { start, end } = op;
     const opts = isObject(op.opts) ? op.opts : {};
@@ -597,6 +608,34 @@ function boxOf(op) {
   return UNREADABLE;
 }
 
+// Every box an op can paint in: boxOf's box, and for a shape made in a
+// symmetry room (opts.symmetry, src/utils/shapes.js drawShapeSymmetric) the
+// box of each copy too. A radial copy is turned, so the copy's box is the box
+// around all four turned corners. Null / UNREADABLE as boxOf.
+function boxesOf(op) {
+  const box = boxOf(op);
+  if (!box || box === UNREADABLE) {
+    return box;
+  }
+  const symmetry = op.kind === 'shape' && isObject(op.opts) && op.opts.symmetry ? normalizeSymmetry(op.opts.symmetry) : null;
+  if (!symmetry || symmetry.copies < 2) {
+    return [box];
+  }
+  const corners = [
+    { x: box[0], y: box[1] }, { x: box[2], y: box[1] },
+    { x: box[2], y: box[3] }, { x: box[0], y: box[3] },
+  ];
+  const boxes = [box];
+  for (let i = 1; i < symmetry.copies; i += 1) {
+    const turned = corners.map((corner) => transformSymmetryPoint(corner, symmetry, i, PAGE_W, PAGE_H));
+    boxes.push([
+      Math.min(...turned.map((p) => p.x)), Math.min(...turned.map((p) => p.y)),
+      Math.max(...turned.map((p) => p.x)), Math.max(...turned.map((p) => p.y)),
+    ]);
+  }
+  return boxes;
+}
+
 function strokeKey(op) {
   return `${op.userId}:${op.strokeId}`;
 }
@@ -644,11 +683,17 @@ export function opBounds(op, settings = null, from = null) {
     return WHOLE_PAGE;
   }
   if (op.kind !== 'draw') {
-    const box = boxOf(op);
-    if (box === UNREADABLE) {
+    const boxes = boxesOf(op);
+    if (boxes === UNREADABLE) {
       return WHOLE_PAGE;
     }
-    return box && { x0: box[0], y0: box[1], x1: box[2], y1: box[3] };
+    if (!boxes) {
+      return null;
+    }
+    return {
+      x0: Math.min(...boxes.map((b) => b[0])), y0: Math.min(...boxes.map((b) => b[1])),
+      x1: Math.max(...boxes.map((b) => b[2])), y1: Math.max(...boxes.map((b) => b[3])),
+    };
   }
   const points = pointsOf(op);
   const used = isObject(op.settings) ? op.settings : settings;
@@ -674,6 +719,50 @@ export function opBounds(op, settings = null, from = null) {
   const r = paintRadius(used);
   const grow = r + Math.max(CELL / 2, r / 4) + CELL;
   return { x0: x0 - grow, y0: y0 - grow, x1: x1 + grow, y1: y1 + grow };
+}
+
+/**
+ * opBounds one box per copy: a stroke or shape made in a symmetry room paints
+ * one copy per mirror or turn, and each copy gets its own box here (opBounds
+ * is the box around all of them). Same slack and same answers otherwise: an
+ * array of { x0, y0, x1, y1 }, null when the op changes nothing, the whole
+ * page for an op that cannot be read.
+ */
+export function opCopyBoxes(op, settings = null, from = null) {
+  if (!isObject(op)) {
+    return [WHOLE_PAGE];
+  }
+  if (op.kind !== 'draw') {
+    const boxes = boxesOf(op);
+    if (boxes === UNREADABLE) {
+      return [WHOLE_PAGE];
+    }
+    return boxes ? boxes.map((b) => ({ x0: b[0], y0: b[1], x1: b[2], y1: b[3] })) : null;
+  }
+  const points = pointsOf(op);
+  const used = isObject(op.settings) ? op.settings : settings;
+  if (!points || !isObject(used)) {
+    return [WHOLE_PAGE];
+  }
+  const paths = pathsOf(points, used, from);
+  if (paths.length === 0) {
+    return null;
+  }
+  const r = paintRadius(used);
+  const grow = r + Math.max(CELL / 2, r / 4) + CELL;
+  return paths.map((path) => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const point of path) {
+      x0 = Math.min(x0, point.x);
+      y0 = Math.min(y0, point.y);
+      x1 = Math.max(x1, point.x);
+      y1 = Math.max(y1, point.y);
+    }
+    return { x0: x0 - grow, y0: y0 - grow, x1: x1 + grow, y1: y1 + grow };
+  });
 }
 
 /** opBounds for an op about to be folded: its stroke's settings and last point come from the grid. */
@@ -750,11 +839,13 @@ function foldOp(grid, op, value) {
     foldDraw(grid, op, value);
     return;
   }
-  const box = boxOf(op);
-  if (box === UNREADABLE) {
+  const boxes = boxesOf(op);
+  if (boxes === UNREADABLE) {
     grid.blind = true;
-  } else if (box) {
-    markAround(grid.cells, box[0], box[1], box[2], box[3], 0, value);
+  } else if (boxes) {
+    for (const box of boxes) {
+      markAround(grid.cells, box[0], box[1], box[2], box[3], 0, value);
+    }
   }
 }
 
@@ -765,7 +856,8 @@ function foldOp(grid, op, value) {
  * | draw, any brush but eraser | the path grown by paintRadius, every symmetry copy, joined |
  * |                            | to the stroke's previous op                                |
  * | draw, eraser               | nothing (erasers never free cells)                         |
- * | shape, image, text         | its box (see boxOf)                                        |
+ * | shape, image, text         | its box (see boxOf); a shape's every symmetry copy too     |
+ * | fill                       | its box (every client clips its flood to it)               |
  * | anything else, or numbers  | grid.blind = true: no free space until the history changes |
  * | that cannot be trusted     |                                                            |
  *

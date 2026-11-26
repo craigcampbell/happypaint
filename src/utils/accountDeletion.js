@@ -11,12 +11,14 @@
 //      Supabase auth is configured we ALSO file it server-side (best-effort).
 //   2. WIPE every local store the app uses (IndexedDB + localStorage): draft,
 //      gallery, paint space, economy, AI consent + generations, replay
-//      snapshots, brush packs + moderation queues, event/social state.
+//      snapshots, brush packs + moderation queues, event/social state, the
+//      device key, profile and streak (the full list is in ./wipeLists).
 //   3. Sign out (if signed in). The caller shows confirmation.
 //
 // Local-only by default (no live backend). Everything here is sync-ready.
 
-import { idbClearDrafts, idbDeleteKV, isIdbAvailable } from "./idb";
+import { idbClearDrafts, idbDeleteKV, idbDeleteKVPrefix, isIdbAvailable } from "./idb";
+import { IDB_KV_KEYS, IDB_KV_PREFIXES, LOCAL_STORAGE_KEYS, LOCAL_STORAGE_PREFIXES } from "./wipeLists";
 import { isCloudConfigured, getSession, getPocketBase, signOut } from "./auth";
 
 // Mirror of account_deletion_requests, persisted locally so the UI can show the
@@ -27,44 +29,8 @@ export const DELETION_REQUEST_STORAGE_KEY = "happypaint:account-deletion:v1";
 // immediate; this models the schema's scheduled_purge_at).
 const PURGE_GRACE_DAYS = 30;
 
-// Every localStorage key the app writes. Kept in one place so the wipe is total.
-const LOCAL_STORAGE_KEYS = [
-  "happypaint:draft:v3",
-  "happypaint:gallery:v2",
-  "happypaint:studio-pass:v1",
-  "happypaint:paintspace:v1",
-  "happypaint:economy:v1",
-  "happypaint:ai-consent:v1",
-  "happypaint:ai-generations:v1",
-  "happypaint:ai-moderation-actions:v1",
-  "happypaint:brush-packs:v1",
-  "happypaint:asset-moderation-queue:v1",
-  "happypaint:asset-moderation-actions:v1",
-  "happypaint:asset-uses:v1",
-  "happypaint:event-profile:v1",
-  "happypaint:event-votes:v1",
-  "happypaint:social-profile:v1",
-  "happypaint:social-sessions:v1",
-  "happypaint:welcomed:v1",
-  "happypaint:recent-rooms:v1",
-  "happypaint:notifications:v1",
-  "happypaint:studio-rail:v1", // desktop tool-rail open/closed preference
-  "happypaint:pen-pressure:v1", // learned stylus pressure ceiling (utils/penInput)
-  "happypaint:input-prefs:v1", // handedness + pen-only touch mode (utils/inputPrefs)
-  "drawesome:age-attestation:v1", // signup age/parent attestation
-  "drawesome:guestbook:v1", // unsaved (guest) sketchbook save token (utils/guestSketchbook)
-];
-
-// Drafts are keyed per room (draft:v4:<ROOM>) plus a legacy un-suffixed key, so
-// the wipe clears the ENTIRE "drafts" store rather than one key.
-// IndexedDB "kv" store keys (gallery, paint space, economy, AI consent, replay).
-const IDB_KV_KEYS = [
-  "gallery:v2",
-  "paintspace:v1",
-  "economy:v1",
-  "ai-consent:v1",
-  "replay:v1:current",
-];
+// Every browser store the app writes, and how the wipe clears each one, lives in
+// ./wipeLists (pure data, checked by test/account-wipe-lists.test.mjs).
 
 function readDeletionRequest() {
   try {
@@ -165,13 +131,12 @@ export async function wipeLocalData() {
     }
   }
 
-  // Per-room localStorage draft fallbacks (happypaint:draft:v3:<ROOM>), sweep by
-  // prefix since the room set is dynamic.
+  // Keys with a dynamic suffix (per-room draft fallbacks happypaint:draft:v3:<ROOM>,
+  // the device-key-named migration flag), swept by prefix.
   try {
-    const draftPrefix = "happypaint:draft:v3";
     for (let i = window.localStorage.length - 1; i >= 0; i -= 1) {
       const key = window.localStorage.key(i);
-      if (key && key.startsWith(draftPrefix)) {
+      if (key && LOCAL_STORAGE_PREFIXES.some((prefix) => key.startsWith(prefix))) {
         window.localStorage.removeItem(key);
         cleared.push(`localStorage:${key}`);
       }
@@ -192,6 +157,15 @@ export async function wipeLocalData() {
       try {
         await idbDeleteKV(key);
         cleared.push(`idb:kv:${key}`);
+      } catch {
+        // keep going
+      }
+    }
+    for (const prefix of IDB_KV_PREFIXES) {
+      try {
+        // Per-room timelapse series (replay:v2:<ROOM>) and their index.
+        await idbDeleteKVPrefix(prefix);
+        cleared.push(`idb:kv:${prefix}*`);
       } catch {
         // keep going
       }

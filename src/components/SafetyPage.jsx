@@ -21,7 +21,7 @@ const SAFETY = [
   {
     icon: "⭐",
     title: "Hosts have moderation tools",
-    body: "Room hosts can lock or clear the canvas, mute or remove a painter, and review flags. In rooms that allow guest hosting, the temporary host role can pass to another painter when the guest host leaves. A host role does not verify someone's age or identity. Hosts can also call the paint bots into a private room and send them home again. Anyone in a private room can send them home.",
+    body: "Room hosts can lock or clear the canvas, mute or remove a painter, and review flags. In rooms that allow guest hosting, the first painter in the room is its temporary host; if they leave, the role goes to the next painter who joins, not to someone already in the room. A host role does not verify someone's age or identity. Hosts can also call the paint bots into a private room and send them home again. Anyone in a private room can send them home.",
   },
   {
     icon: "🔒",

@@ -168,6 +168,13 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           // pending | approved | revoked | already.
           setPaintStatus(typeof data.status === "string" ? data.status : null);
           break;
+        case "rename_rejected":
+          // The server refused our new name and kept the old one (it echoes
+          // it): undo sendRename's optimistic badge. The App shows the reason.
+          if (typeof data.name === "string" && data.name) {
+            setSelf((current) => (current ? { ...current, name: data.name } : current));
+          }
+          break;
         case "userList":
           setUsers(data.users || []);
           break;

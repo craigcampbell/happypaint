@@ -1,6 +1,7 @@
 import { createStrokeBuffer } from "./strokeBuffer";
 import { FAMILIES, SPRITE_PX, SPRITE_UNIT, getCarryScratch, getPaperTile, getSmudgeScratch, getSoftMaskInverse, getTintedSprite, packRgb5, spriteFamilyIndex } from "./brushSprites";
-import { LATENT_SIZE, latentToRgb, mixLatent, rgbToLatent } from "./pigment";
+import { LATENT_SIZE, latentToLinear, latentToRgb, mixLatent, rgbToLatent } from "./pigment";
+import { byteToOklab, bytesToLatent, labOf, tintKeepChroma, tintLab, vividize } from "./paintMix";
 
 // Sprite lifecycle hooks (App.jsx: idle prebuild of the fixed-seed atlases
 // after the studio mounts, pass the IdleDeadline through so the build paces
@@ -537,7 +538,7 @@ export function normalizeInlineDab(dab) {
     bleed: clampNumber(dab.bleed, 0, 0, 0.3),
     granulation: clampNumber(dab.granulation, 0, 0, 0.75),
     laneCull: clampInt(dab.laneCull, 0, 0, 1),
-    mixModel: dab.mixModel === "km" ? "km" : "",
+    mixModel: dab.mixModel === "km" ? "km" : dab.mixModel === "vivid" ? "vivid" : "",
     mix: clampNumber(dab.mix, 0, 0, 0.9),
     drag: clampNumber(dab.drag, 0.15, 0, 0.5),
     // Stage 5 physics: absent on every pre-Stage-5 op -> 0 -> off, byte-
@@ -1319,7 +1320,11 @@ export function makeStrokeRenderer(settings, getMix) {
   // one `mix` (0 = never samples: watercolor's multiply glaze is its dry
   // mixing). Stamp tips are excluded: their tint cache is keyed per color
   // string, and a varying color would grow it per dab.
-  const kmModel = dab.mixModel === "km";
+  // "vivid" (paintMix.js) samples exactly when, where and as often as "km"
+  // and runs the same three K-M mixes; it then lifts the chroma K-M lost
+  // back in OKLab, and tints `loaded` ribbons keeping chroma.
+  const vivid = dab.mixModel === "vivid";
+  const kmModel = dab.mixModel === "km" || vivid;
   const wetPickup = !kmModel && settings.wet && sampler ? pickupK : 0;
   const kmShare = kmModel && sampler && dab.shape !== "stamp" ? (settings.wet ? pickupK : dab.mix || 0) : 0;
   const kmActive = kmShare > 0;
@@ -1405,12 +1410,41 @@ export function makeStrokeRenderer(settings, getMix) {
   const kmRgb = [0, 0, 0]; // latentToRgb scratch
   const kmRaw = kmActive ? parseColorRgb(color) : null;
   const kmRawKey5 = kmRaw ? packRgb5(kmRaw[0], kmRaw[1], kmRaw[2]) : -1;
+  // Vivid state, used by vividSample: the carried OKLab statistics (mean a,
+  // b and mean chroma of what the bristles hold), the brush color's, and the
+  // under-paint's (re-derived with kmUnder, only when the sampled color
+  // changes). Plain lerps with the same nominal shares as the K-M steps.
+  let vA = 0;
+  let vB = 0;
+  let vC = 0;
+  let bA = 0;
+  let bB = 0;
+  let bC = 0;
+  let uA = 0;
+  let uB = 0;
+  let uC = 0;
+  const vLab = vivid ? new Float64Array(3) : null; // byteToOklab scratch
+  const vLin = vivid ? new Float64Array(3) : null; // latentToLinear scratch
+  const vividDragS = settings.wet ? dragK : dragK * 0.35; // the share kmDragT maps from
   const ensureKmState = () => {
-    kmCarry = rgbToLatent(kmRaw[0], kmRaw[1], kmRaw[2], new Float64Array(LATENT_SIZE));
+    // vivid builds its latents through the literal sRGB table (no Math.pow,
+    // the same bits in every engine); km stays bit-exact on rgbToLatent.
+    kmCarry = vivid
+      ? bytesToLatent(kmRaw[0], kmRaw[1], kmRaw[2], new Float64Array(LATENT_SIZE))
+      : rgbToLatent(kmRaw[0], kmRaw[1], kmRaw[2], new Float64Array(LATENT_SIZE));
     kmBrush = new Float64Array(LATENT_SIZE);
     kmBrush.set(kmCarry);
     kmUnder = new Float64Array(LATENT_SIZE);
     kmOut = new Float64Array(LATENT_SIZE);
+    if (vivid) {
+      byteToOklab(kmRaw[0], kmRaw[1], kmRaw[2], vLab);
+      bA = vLab[1];
+      bB = vLab[2];
+      bC = Math.sqrt(bA * bA + bB * bB);
+      vA = bA;
+      vB = bB;
+      vC = bC;
+    }
   };
   // `loaded` lanes are baked per VARIANT, so a coherent streak along the
   // stroke needs ONE variant per stroke, rolled here from the seed like the
@@ -1465,8 +1499,10 @@ export function makeStrokeRenderer(settings, getMix) {
         entry.tint *= LOADED_TINT_GAIN; // after the roll: the dice order stays frozen
       }
       // Pre-built string for the dry path; the legacy wet path re-tints per
-      // dab, the sprite / km paths re-tint `wetColor` per color bucket.
-      entry.color = shiftLightness(color, entry.tint);
+      // dab, the sprite / km paths re-tint `wetColor` per color bucket. A
+      // vivid `loaded` stroke moves OKLab lightness and keeps chroma (the
+      // frozen `bristle` branch and km keep the sRGB white/black tint).
+      entry.color = vivid && isLoaded ? tintKeepChroma(dryR, dryG, dryB, entry.tint) : shiftLightness(color, entry.tint);
       entry.wetColor = entry.color;
       bristleTable.push(entry);
     }
@@ -1602,6 +1638,85 @@ export function makeStrokeRenderer(settings, getMix) {
     ? getTintedSprite(shape, variant, dryR, dryG, dryB, true)
     : getTintedSprite(shape, variant, wetR, wetG, wetB));
 
+  // The vivid dab color (mixModel "vivid", paintMix.js). The SAME three K-M
+  // steps with the same t as kmSample, so a vivid stroke samples and mixes
+  // exactly when a km one does; alongside each, the carried OKLab statistics
+  // move by the same nominal share (drag toward the under-paint, reload
+  // toward the brush color, the deposit read-only). vividize() then keeps
+  // K-M's hue and lightness and lifts the chroma K-M lost (red + blue goes
+  // plum, not gray); a mix K-M already keeps colorful lands as the K-M bytes.
+  // Over blank paper the carry relaxes as in kmSample and snaps back to the
+  // exact raw color (spec P4). No allocation, no libm: + - * /, sqrt, tables.
+  const vividSample = (sampled) => {
+    if (sampled) {
+      if (!kmCarry) {
+        ensureKmState();
+      }
+      const key = (sampled[0] << 16) | (sampled[1] << 8) | sampled[2];
+      if (key !== kmUnderKey) {
+        kmUnderKey = key;
+        bytesToLatent(sampled[0], sampled[1], sampled[2], kmUnder);
+        byteToOklab(sampled[0], sampled[1], sampled[2], vLab);
+        uA = vLab[1];
+        uB = vLab[2];
+        uC = Math.sqrt(uA * uA + uB * uB);
+      }
+      mixLatent(kmCarry, kmUnder, kmDragT, kmCarry);
+      vA += (uA - vA) * vividDragS;
+      vB += (uB - vB) * vividDragS;
+      vC += (uC - vC) * vividDragS;
+      mixLatent(kmCarry, kmBrush, KM_RELOAD_T, kmCarry);
+      vA += (bA - vA) * KM_RELOAD;
+      vB += (bB - vB) * KM_RELOAD;
+      vC += (bC - vC) * KM_RELOAD;
+      mixLatent(kmCarry, kmUnder, kmPickupT, kmOut);
+      latentToLinear(kmOut, vLin);
+      vividize(vLin[0], vLin[1], vLin[2], vA + (uA - vA) * kmShare, vB + (uB - vB) * kmShare, vC + (uC - vC) * kmShare, kmRgb);
+      kmDirty = true;
+    } else if (kmDirty) {
+      mixLatent(kmCarry, kmBrush, KM_RELOAD_T, kmCarry);
+      vA += (bA - vA) * KM_RELOAD;
+      vB += (bB - vB) * KM_RELOAD;
+      vC += (bC - vC) * KM_RELOAD;
+      latentToLinear(kmCarry, vLin);
+      vividize(vLin[0], vLin[1], vLin[2], vA, vB, vC, kmRgb);
+    } else {
+      dabExact = true;
+      return;
+    }
+    const key5 = packRgb5(kmRgb[0], kmRgb[1], kmRgb[2]);
+    dabExact = key5 === kmRawKey5;
+    if (dabExact) {
+      if (!sampled) {
+        // Relaxed back into the raw bucket: canonical state (latent AND
+        // statistics), no more mixing until the next sample.
+        kmCarry.set(kmBrush);
+        vA = bA;
+        vB = bB;
+        vC = bC;
+        kmDirty = false;
+      }
+      return;
+    }
+    wetR = kmRgb[0];
+    wetG = kmRgb[1];
+    wetB = kmRgb[2];
+    if (key5 !== wetKey5) {
+      wetKey5 = key5;
+      wetColor = rgbString(wetR, wetG, wetB);
+      if (bristleTable) {
+        // labOf + tintLab = tintKeepChroma(wetR, wetG, wetB, tint), same
+        // bits, one OKLab conversion per bucket change instead of per lane.
+        if (isLoaded) {
+          labOf(wetR, wetG, wetB);
+        }
+        for (let i = 0; i < bristleTable.length; i += 1) {
+          bristleTable[i].wetColor = isLoaded ? tintLab(bristleTable[i].tint) : tintRgbString(wetR, wetG, wetB, bristleTable[i].tint);
+        }
+      }
+    }
+  };
+
   // The km dab color: Stage 3. `sampled` is the dab's ONE shared under-
   // paint read (Stage 5 hoisted it out of here so the color paths and the
   // wash's diffuse physics share a single mix-map read per dab, the same
@@ -1621,6 +1736,10 @@ export function makeStrokeRenderer(settings, getMix) {
   // array is the mix map's reused one, read before the next sample, never
   // kept).
   const kmSample = (sampled) => {
+    if (vivid) {
+      vividSample(sampled);
+      return;
+    }
     if (sampled) {
       if (!kmCarry) {
         ensureKmState();

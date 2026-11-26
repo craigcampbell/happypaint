@@ -21,53 +21,18 @@ import { createMixMap } from "../utils/mixMap";
 import { CANVAS_WIDTH, CANVAS_HEIGHT } from "../utils/layers";
 // The op interpreter lives in utils/opReplay now, shared byte-for-byte with
 // the production film renderer, one parity-tested replay path for both.
-import { applyOp } from "../utils/opReplay";
+import { applyOp, replayFillPlanFor } from "../utils/opReplay";
 import { orderedFrameDecoder, supportsGzipFrames } from "../utils/wsInflate";
 import { sheetFullUrl } from "../utils/sheetAssets";
+import { FULL_PAGE, createContentTracker, cropFor, lerpCrop, nextCrop } from "../utils/liveCrop";
 
 // Strokes whose end-op never arrives are committed by the idle sweep after this long.
 const STROKE_IDLE_MS = 8000;
 
-// Bounding box of drawn content (world coords), padded, clamped to the page -
-// so we frame the preview on the art instead of the whole empty mural.
-function boundsOf(ops) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let any = false;
-  const ext = (x, y) => {
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
-    any = true;
-  };
-  for (const op of ops) {
-    if (op.kind === "draw") for (const p of op.points || []) ext(p.x, p.y);
-    else if (op.kind === "shape") {
-      if (op.start) ext(op.start.x, op.start.y);
-      if (op.end) ext(op.end.x, op.end.y);
-    } else if (op.kind === "text" && op.point) ext(op.point.x, op.point.y);
-    else if (op.kind === "image") {
-      ext(op.x, op.y);
-      ext(op.x + op.w, op.y + op.h);
-    }
-  }
-  if (!any) return null;
-  const w = maxX - minX;
-  const h = maxY - minY;
-  const padX = Math.max(60, w * 0.14);
-  const padY = Math.max(60, h * 0.14);
-  const x = Math.max(0, minX - padX);
-  const y = Math.max(0, minY - padY);
-  return {
-    x,
-    y,
-    w: Math.min(CANVAS_WIDTH - x, Math.max(240, w + padX * 2)),
-    h: Math.min(CANVAS_HEIGHT - y, Math.max(240, h + padY * 2)),
-  };
-}
+// Framing to the drawn content (world coords): utils/liveCrop.js. The crop
+// counts every symmetry copy and grows, with a short eased move, when art
+// lands outside it; a history rebuild or a clear starts over.
+const CROP_MOVE_MS = 450;
 
 export default function LiveRoomCanvas({
   roomCode,
@@ -169,6 +134,32 @@ export default function LiveRoomCanvas({
     let sheetRect = null;
     let hasSheet = false;
 
+    // What has been drawn (content box) and where the view is heading
+    // (cropTarget; boundsRef holds the crop shown right now, which differs
+    // only while an eased move runs). null = no art yet: the whole page.
+    const content = createContentTracker();
+    let cropTarget = null;
+    let cropAnim = null;
+    let cropPending = false; // snapshot mode: grow at the next flush
+    const reduceMotion = (() => {
+      try {
+        return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      } catch {
+        return false;
+      }
+    })();
+    const stopCropMove = () => {
+      if (cropAnim) window.cancelAnimationFrame(cropAnim.raf);
+      cropAnim = null;
+    };
+    // Jump straight to a crop (history rebuilds, clears, sheets).
+    const setCropNow = (crop) => {
+      stopCropMove();
+      cropTarget = crop;
+      boundsRef.current = crop;
+      cropPending = false;
+    };
+
     const sizeVisible = () => {
       const vis = visRef.current;
       if (!vis) return;
@@ -255,6 +246,36 @@ export default function LiveRoomCanvas({
       }
     };
 
+    // New art landed: grow the crop to take it in, with an eased move from
+    // the crop on screen (a jump when motion is reduced or nobody can see it).
+    // Never shrinks; a room with no art yet zooms in from the whole page.
+    const growCrop = () => {
+      cropPending = false;
+      if (hasSheet) return false;
+      const next = nextCrop(cropTarget, content.box());
+      if (!next || next === cropTarget) return false;
+      const from = boundsRef.current || FULL_PAGE;
+      cropTarget = next;
+      stopCropMove();
+      if (reduceMotion || document.hidden) {
+        boundsRef.current = next;
+        return true;
+      }
+      const start = window.performance.now();
+      const anim = { raf: 0 };
+      const step = (now) => {
+        if (cropAnim !== anim) return;
+        const t = Math.min(1, (now - start) / CROP_MOVE_MS);
+        boundsRef.current = t >= 1 ? next : lerpCrop(from, next, 1 - (1 - t) ** 3);
+        blit();
+        if (t < 1) anim.raf = window.requestAnimationFrame(step);
+        else cropAnim = null;
+      };
+      cropAnim = anim;
+      anim.raf = window.requestAnimationFrame(step);
+      return true;
+    };
+
     // Snapshot mode: copy the settled paper into the displayed snapshot and
     // repaint. Called on the interval tick (when dirty), and IMMEDIATELY on
     // history rebuilds / clear so removed art never survives for a whole
@@ -265,6 +286,9 @@ export default function LiveRoomCanvas({
       snapCtx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
       snapCtx.drawImage(off, 0, 0);
       snapDirty = false;
+      // The art the new snapshot shows may lie outside the crop: grow now,
+      // with the pixels, never ahead of them.
+      if (cropPending) growCrop();
       blit();
     };
 
@@ -274,12 +298,15 @@ export default function LiveRoomCanvas({
       if (!id) {
         sheetImg = null;
         sheetRect = null;
+        // The view stays on the whole page it showed for the sheet (it grows
+        // from there, so it stays put) until the next history rebuild.
+        if (hasSheet) setCropNow(FULL_PAGE);
         hasSheet = false;
         blit();
         return;
       }
       hasSheet = true;
-      boundsRef.current = null;
+      setCropNow(null);
       const apply = (src) => {
         const img = new Image();
         img.crossOrigin = "anonymous";
@@ -353,25 +380,30 @@ export default function LiveRoomCanvas({
           mix.markAllDirty(); // the paper was rebuilt wholesale
           lastMapRef.current = new Map();
           dropStrokes(); // stale live buffers, the replay re-delivers their points
+          // Frame the whole history at once, before the replay (the gallery
+          // preview samples the replay through this crop). With a sheet, the
+          // whole page.
+          content.reset();
+          for (const op of data.ops || []) content.add(op);
+          setCropNow(hasSheet ? null : cropFor(content.box()));
           // Snapshot mode: an inline image op's <img> can decode AFTER the
           // immediate flush below, mark dirty so the next tick picks it up.
           if (preview) {
             if (previewTimer) window.clearTimeout(previewTimer);
             previewSamples = []; previewReplaying = true; previewHasArt = !!data.ops?.length;
             onReplayFrames(null);
-            boundsRef.current = hasSheet ? null : boundsOf(data.ops || []);
           }
           const sampleEvery = Math.max(1, Math.ceil((data.ops || []).length / 10));
-          for (const [index, op] of (data.ops || []).entries()) {
-            applyOp(offCtx, op, lastMapRef.current, strokes, snap ? markSnapDirty : blit, mix, deferred);
+          const planned = replayFillPlanFor(data.ops || []); // a run of recolours fills once
+          for (const [index, listed] of (data.ops || []).entries()) {
+            const op = planned(listed);
+            if (op) applyOp(offCtx, op, lastMapRef.current, strokes, snap ? markSnapDirty : blit, mix, deferred);
             if (preview && (index + 1) % sampleEvery === 0 && previewSamples.length < 10) {
               blit(); previewSamples.push(capturePreview());
             }
           }
           commitAllStrokes(); // legacy / cut-off strokes with no end marker
           previewReplaying = false;
-          // With a sheet, show the whole page; otherwise frame to the drawn content.
-          boundsRef.current = hasSheet ? null : boundsOf(data.ops || []);
           // History is a wholesale rebuild (initial catch-up, moderation
           // hide/remove, undo-clear): invalidate the snapshot NOW, not at the
           // next tick, settled art must never linger after it's gone.
@@ -385,8 +417,16 @@ export default function LiveRoomCanvas({
           // paper dirty for the next tick (no continual display work).
           previewHasArt = true;
           applyOp(offCtx, data.op, lastMapRef.current, strokes, snap ? markSnapDirty : blit, mix, deferred);
-          if (snap) markSnapDirty();
-          else blit();
+          // Art outside the crop: grow it (it used to stay frozen at the
+          // crop of the first history, so later art was never shown).
+          content.add(data.op);
+          if (snap) {
+            cropPending = true;
+            markSnapDirty();
+          } else {
+            growCrop(); // an eased move blits every frame; this op shows at once too
+            blit();
+          }
           onOps?.([data.op]);
         } else if (data.type === "sheet") {
           loadSheet(data.sheetId);
@@ -397,7 +437,8 @@ export default function LiveRoomCanvas({
           mix.clear(); // blank paper, empty the wet-mix mirror too
           lastMapRef.current = new Map();
           dropStrokes(); // in-progress strokes are wiped with the mural
-          boundsRef.current = null;
+          content.reset();
+          setCropNow(null);
           if (snap) flushSnapshot(); // a wipe invalidates the thumbnail at once
           else blit();
         } else if (data.type === "chat" || data.type === "chat_history" || data.type === "hype") {
@@ -510,6 +551,7 @@ export default function LiveRoomCanvas({
       window.clearInterval(sweep);
       if (previewTimer) window.clearTimeout(previewTimer);
       if (snapTimer) window.clearInterval(snapTimer);
+      stopCropMove();
       dropStrokes();
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       document.removeEventListener("visibilitychange", onVisibility);
