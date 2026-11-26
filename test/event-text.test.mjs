@@ -7,8 +7,8 @@
 // invitation lure rule) guards planned-event names and ideas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, lurePattern, foldForLure, unmaskForLure } from '../server/eventText.js';
-import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY } from './fixtures/event-text-corpus.mjs';
+import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, lurePattern, foldForLure, unmaskForLure, benignNumbers } from '../server/eventText.js';
+import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY, FIX2_PLAN_RISKY, FIX2_TITLE_BENIGN } from './fixtures/event-text-corpus.mjs';
 
 const check = (text) => checkEventText(text, { max: 60 });
 
@@ -161,3 +161,32 @@ test('plan text keeps checkEventText refusals first, and the length cap (48 / 10
   assert.deepEqual(checkPlanText('', { max: 48 }), { ok: false, reason: 'empty', report: false });
   assert.deepEqual(checkPlanText('Dragon‮ drawing party', { max: 48 }), { ok: true, text: 'Dragon drawing party' });
 });
+
+test('fix round 2: age, grade, keep-out, dating and misspelled body words are refused in plan text (D18)', () => {
+  for (const title of FIX2_PLAN_RISKY) assert.equal(plan(title).ok, false, title);
+  // Ordinary titles near those words still pass.
+  for (const title of ['Sleepover sketch night', 'Kiss the frog fairy tale', 'Big hug for Mom card', 'Draw my house', '4th of July', 'Year 4 class: Romans']) {
+    assert.equal(plan(title).ok, true, title);
+  }
+  assert.equal(lurePattern('Naked mole rat'), -1);
+});
+
+test('fix round 2: pi, countdowns, years and animal names post as calendar titles; phone numbers still do not (D19)', () => {
+  for (const title of FIX2_TITLE_BENIGN) {
+    assert.deepEqual(check(title), { ok: true, text: title }, title);
+    assert.equal(plan(title).ok, true, title);
+  }
+  for (const title of [
+    'Call 555 123 4567', '555-123-4567', '+1 415 555 0100', '07700 900123', '4155550100', 'pi 3.14 555 1234', '3.1415 4155550100',
+    // A counting run between parts of a number counts as one digit, so the number still shows.
+    '555 ; 10 9 8 ; 4567', '2027 2028 4567', '1 2 3 4567 890',
+  ]) {
+    assert.equal(check(title).ok, false, title);
+  }
+  assert.equal(benignNumbers('Countdown 10 9 8 7 6 5 4 3 2 1!'), 'Countdown 0!');
+  assert.equal(benignNumbers('pi 3.14159'), 'pi 0');
+  assert.equal(benignNumbers('3.14158'), '3.14158'); // not pi
+  assert.equal(benignNumbers('2027 2029'), '2027 2029'); // not consecutive
+  assert.equal(benignNumbers('07 08 09'), '07 08 09'); // leading zeros read like a number
+});
+

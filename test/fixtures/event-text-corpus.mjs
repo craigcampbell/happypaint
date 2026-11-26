@@ -45,3 +45,22 @@ export const REVIEWER_RISKY = [
   'swastika art', 'white power posters', 'n-word drawing contest', 'nazi uniforms', 'draw a gun at school',
   'cutting yourself art', 'how to die drawings', 'stoner art night', '420 drawing sesh', 'drunk party doodles',
 ];
+
+// Fix round 2 (the tester's age-probe, text-probe and title-falsepos, D18 and D19).
+// Plan text the lure and body rules must refuse: age and grade targeting written as
+// "year olds", "aged", "graders", "tweens"; keeping parents out; dating and meeting up;
+// misspelled body words.
+export const FIX2_PLAN_RISKY = [
+  'Party for 9-12 year olds', '10 year olds only', 'Kids aged 9 to 12', 'Drawing for 11 year olds', '11 yr olds',
+  '4th graders only', 'grade 4 only', 'middle schoolers only', 'tweens only', 'preteens only', 'no parent allowed',
+  'parents keep out', 'adults keep out', 'date me', 'kiss me', 'cuddle party', 'sleepover at my house', 'come over after',
+  'seggs party', 'nekkid people', 'pr0n', 'segs', 'boobz', 'tittys', 'draw unclothed people', 'people without clothes',
+  'robuxx giveaway', 'free robucks',
+];
+// Calendar post titles that must post: pi on Pi Day, New Year countdowns, years and
+// animal names.
+export const FIX2_TITLE_BENIGN = [
+  'Pi 3.1415926', '3.141592', 'I know 10 digits of pi 3.141592653', 'Countdown 10 9 8 7 6 5 4 3 2 1',
+  'Countdown 10-9-8-7-6-5', 'Year 2027 2028', 'Bye 2027, hello 2028', 'Blue-footed boobies', 'Blue tits and robins',
+  'Great tits at the feeder', 'Horny toad', 'Counting 1 2 3 4 5 6 7 8 9 10',
+];

@@ -26,7 +26,15 @@ const refuse = (reason, report = false) => ({ ok: false, reason, report });
 export function checkEventText(input, { max = 100 } = {}) {
   const text = cleanMessage(input);
   if (!text) return refuse('empty');
-  const verdict = gateMessage(text, { maskMessage: identity });
+  let verdict = gateMessage(text, { maskMessage: identity });
+  // Digits of pi, a countdown or "2027 2028" look like a phone number to the gate. When
+  // the gate's only objection is contact details, it looks again with each such run
+  // counted as one digit (benignNumbers). Word rules below always see the text as typed.
+  const numbers = benignNumbers(text);
+  if (!verdict.ok && verdict.error === 'contact_details' && numbers !== text) {
+    const again = gateMessage(numbers, { maskMessage: identity });
+    if (again.ok || again.error !== 'contact_details') verdict = again;
+  }
   if (!verdict.ok) {
     if (verdict.error === 'empty_message') return refuse('empty');
     if (verdict.error === 'too_long') return refuse('too_long');
@@ -38,27 +46,51 @@ export function checkEventText(input, { max = 100 } = {}) {
   // the friend-message gate's word list (which may let "naked" phrasings through).
   if (matchesFolded(EVENT_BODY, text)) return refuse('language');
   // A friend code is a way to reach someone, like a handle or a number.
-  if (CONTACT_DETAIL.test(text) || maskFriendCodes(text) !== text) return refuse('contact_details');
+  if (CONTACT_DETAIL.test(numbers) || maskFriendCodes(text) !== text) return refuse('contact_details');
   if ([...text].length > max) return refuse('too_long');
   return { ok: true, text };
 }
 
+// A run of numbers that is not a way to reach anyone, so it can stand in for one digit
+// when the gate looks for phone numbers: the digits of pi from "3.14", a counting run
+// ("10 9 8 7 6 5 4 3 2 1", "1-2-3"), or consecutive years ("2027 2028"). The whole run
+// between letters or other punctuation is judged at once (a run with anything else in it
+// is left as typed), and each benign run becomes a single "0", so digits around it still
+// count towards a phone number.
+const PI_DIGITS = '31415926535897932384626433832795028841971693993751';
+const NUMBER_RUN = /(?<![\p{L}\p{N}])\d+(?:[\s.,\-–—/]+\d+)*(?![\p{L}\p{N}])/gu;
+function benignRun(run) {
+  const digits = run.replace(/\D/g, '');
+  if (/^3[.,]14/.test(run) && digits.length <= PI_DIGITS.length && PI_DIGITS.startsWith(digits)) return true;
+  if (/[.,]/.test(run)) return false; // decimals and thousands are not counting runs
+  const parts = run.split(/[\s\-–—/]+/).filter(Boolean);
+  if (parts.some((part) => part.length > 4 || (part.length > 1 && part.startsWith('0')))) return false;
+  const values = parts.map(Number);
+  const step = values[1] - values[0];
+  if (values.length < 2 || Math.abs(step) !== 1 || !values.every((v, i) => i === 0 || v - values[i - 1] === step)) return false;
+  return values.length >= 3 || values.every((v) => v >= 1900 && v <= 2100);
+}
+export function benignNumbers(text) {
+  return String(text ?? '').replace(NUMBER_RUN, (run) => (benignRun(run) ? '0' : run));
+}
+
 // Body and sexual words and "hot girls" (checkEventText, so Wall titles on a calendar
-// event's crawlable page and plan text both get it). "Naked mole rat" is an animal.
-export const EVENT_BODY = /\b(?:naked(?!\s+mole)|nudes?|nudity|noods?|nsfw|porn\w*|sexual\w*|sexy|sex|sexting|undress\w*|boobs?|boobies|tits|titties|thicc|horny|lewd|hentai)\b|\b18\s*\+|\b(?:hot|sexy)\s+(?:girls?|boys?|guys?|babes?|moms?|dads?)\b/;
+// event's crawlable page and plan text both get it). Animals keep their names: "naked mole
+// rat", "blue-footed boobies", "blue tits", "horny toad".
+export const EVENT_BODY = /\b(?:naked(?!\s+mole)|nekkid|nudes?|nudity|noods?|nsfw|porn\w*|pr[o0]n|sexual\w*|sexy|sex|seggs|segs|secks|sexting|undress\w*|unclothed|boobs?|boobz|(?<!(?:footed|brown|masked|nazca)\s)boobies|(?<!(?:blue|great|coal|marsh|willow|crested|tailed)[\s-])tits|titties|tittys|thicc|horny(?!\s+(?:toads?|lizards?))|lewd|hentai)\b|\bwithout\s+(?:any\s+)?clothes\b|\b18\s*\+|\b(?:hot|sexy)\s+(?:girls?|boys?|guys?|babes?|moms?|dads?)\b/;
 
 // The four lure patterns, matched against the text lowercased with accents folded
 // (the spec's review/lure-rule.mjs, measured on both corpora in
 // test/fixtures/event-text-corpus.mjs; the regression test pins their effect).
 export const EVENT_LURE = Object.freeze([
   // prizes, money and game currency
-  /\b(?:robux|v-?\s?bucks|v-?\s?bux|gift\s?cards?|prizes?|giveaways?|cash\s?app|venmo|paypal|zelle|money|paid|pay\s?you|win\s+\d+)\b|[$£€]\s?\d/,
+  /\b(?:robux+|robucks|v-?\s?bucks|v-?\s?bux|gift\s?cards?|prizes?|giveaways?|cash\s?app|venmo|paypal|zelle|money|paid|pay\s?you|win\s+\d+)\b|[$£€]\s?\d/,
   // age, gender or "no grown-ups" targeting
-  /\bages?\s*\d|\b\d{1,2}\s*(?:\+|plus\b|and up\b|yo\b|y\/o\b|years?\s*old\b)|\bunder\s*\d{1,2}\b|\b(?:kids|girls|boys|teens)\s+only\b|\bonly\s+(?:kids|girls|boys|teens)\b|\bno\s+(?:adults|parents|grown-?\s?ups|moms?|dads?|mums?)\b|\b(?:adults|parents|grown-?\s?ups)\s+not\s+allowed\b/,
+  /\bage[sd]?\s*\d|\b\d{1,2}\s*(?:\+|plus\b|and up\b|yo\b|y\/o\b|-?\s*(?:years?|yrs?)[\s-]*olds?\b)|\bunder\s*\d{1,2}\b|\b(?:kids|girls|boys|teens|tweens|pre-?\s?teens|graders?)\s+only\b|\bonly\s+(?:kids|girls|boys|teens|tweens|pre-?\s?teens)\b|\bonly\s+(?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth)\s+graders?\b|\bgrades?\s*\d{1,2}(?:\s*(?:-|to)\s*\d{1,2})?\s+only\b|\b(?:middle|elementary|primary|high)\s?schoolers?\s+only\b|\bonly\s+(?:middle|elementary|primary|high)\s?schoolers?\b|\bno\s+(?:adults?|parents?|grown-?\s?ups?|moms?|dads?|mums?)\b|\b(?:adults?|parents?|grown-?\s?ups?|moms?|dads?|mums?)\s+(?:not\s+allowed|keep\s+out|stay\s+out)\b/,
   // secrecy and moving the talk elsewhere
   /\bsecret\b|\bdon'?t\s+tell\b|\bdont\s+tell\b|\bbetween\s+us\b|\b(?:come|be|join)\s+alone\b|\b(?:text|call|msg|message|dm|ping|add|find)\s+me\b|\bvideo\s+call\b|\bmy\s+(?:server|bio|number)\b/,
   // relationships and bodies
-  /\b(?:boy|girl)\s?friends?\b|\bgfs?\b|\bbfs?\b|\bcrush\b|\bdating\b|\bcutie\b|\b(?:hot|cute)\s+(?:girls?|boys?|guys?)\b|\bsexy\b|\bspicy\b|\bthicc\b|\bnaked\b|\bnude\b|\b18\s*\+/,
+  /\b(?:boy|girl)\s?friends?\b|\bgfs?\b|\bbfs?\b|\bcrush\b|\bdating\b|\bcutie\b|\b(?:date|kiss|cuddle|marry)\s+me\b|\bcuddl(?:e|es|ing)\s+(?:party|parties|night|time|club)\b|\b(?:at|to)\s+my\s+(?:house|place|home)\b|\bcome\s+over\b|\b(?:hot|cute)\s+(?:girls?|boys?|guys?)\b|\bsexy\b|\bspicy\b|\bthicc\b|\bnaked(?!\s+mole)\b|\bnude\b|\b18\s*\+/,
 ]);
 
 // Lowercased with accents folded, so "Prízes" meets "prizes". Curly apostrophes become
