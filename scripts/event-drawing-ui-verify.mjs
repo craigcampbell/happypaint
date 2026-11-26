@@ -1,20 +1,42 @@
 /* global window, localStorage */
 // Real studio + real API, isolated from production. No build required.
+//   node scripts/event-drawing-ui-verify.mjs
+// Every port is OS-assigned, the server runs with no account, AI or payment settings and a
+// scratch DATA_DIR, and Vite ignores vite.config.js (whose dev proxy points at the live
+// site's port) and any .env file, and keeps its cache under the scratch folder, not the
+// shared node_modules.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+import react from '@vitejs/plugin-react';
 import { chromium } from 'playwright';
+import { checkpointRendererVersion } from '../server/checkpointVersion.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const DATA = mkdtempSync(path.join(process.env.TMPDIR || '/home/craig/.hermes/cache/scratch', 'event-drawing-'));
-const API = 'http://127.0.0.1:9171';
-const BASE = 'http://127.0.0.1:9172';
+const DATA = mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'event-drawing-'));
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+});
+const [API_PORT, VITE_PORT, BRIDGE_PORT] = [await freePort(), await freePort(), await freePort()];
+const API = `http://127.0.0.1:${API_PORT}`;
+const BASE = `http://127.0.0.1:${VITE_PORT}`;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const child = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: { ...process.env, PORT: '9171', DATA_DIR: DATA, PB_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const child = spawn(process.execPath, ['server.js'], {
+  cwd: ROOT,
+  env: {
+    ...process.env, PORT: String(API_PORT), HOST: '127.0.0.1', DATA_DIR: DATA,
+    PB_URL: '', POCKETBASE_URL: '', AI_COLORING_ENABLED: '', OPENROUTER_API_KEY: '', STRIPE_SECRET_KEY: '', STRIPE_CHECKOUT_ENABLED: '',
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
 let logs = '';
 child.stdout.on('data', (d) => { logs += d; });
 child.stderr.on('data', (d) => { logs += d; });
@@ -38,10 +60,20 @@ try {
     try { if ((await fetch(`${API}/healthz`)).ok) break; } catch { /* starting */ }
     await delay(200);
   }
-  await new Promise((resolve, reject) => { bridge.once('error', reject); bridge.listen(9173, '127.0.0.1', resolve); });
-  process.env.VITE_WS_URL = 'ws://127.0.0.1:9171/ws';
+  await new Promise((resolve, reject) => { bridge.once('error', reject); bridge.listen(BRIDGE_PORT, '127.0.0.1', resolve); });
+  process.env.VITE_WS_URL = `ws://127.0.0.1:${API_PORT}/ws`;
   process.env.VITE_PB_URL = '';
-  vite = await createServer({ root: ROOT, server: { port: 9172, strictPort: true, host: '127.0.0.1', hmr: false, proxy: { '/api': 'http://127.0.0.1:9173' } } });
+  vite = await createServer({
+    configFile: false,
+    root: ROOT,
+    cacheDir: path.join(DATA, 'vite-cache'),
+    envDir: DATA, // no .env file from the checkout reaches the page
+    plugins: [react()],
+    define: { __CHECKPOINT_RENDERER_VERSION__: JSON.stringify(checkpointRendererVersion()) },
+    worker: { format: 'es' },
+    resolve: { dedupe: ['tslib'] },
+    server: { port: VITE_PORT, strictPort: true, host: '127.0.0.1', hmr: false, proxy: { '/api': `http://127.0.0.1:${BRIDGE_PORT}` } },
+  });
   await vite.listen();
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
@@ -56,7 +88,7 @@ try {
   // Count application sockets separately; production has no Vite client.
   page.on('websocket', (socket) => {
     const url = new URL(socket.url());
-    if (url.port === '9172' && url.pathname === '/' && url.searchParams.has('token')) return;
+    if (url.port === String(VITE_PORT) && url.pathname === '/' && url.searchParams.has('token')) return;
     sockets.push(socket.url());
   });
   page.on('request', (req) => { if (req.method() !== 'GET' && req.method() !== 'HEAD') writes.push({ url: req.url(), body: req.postDataJSON() }); });
@@ -154,7 +186,7 @@ try {
   await page.goto(`${BASE}/join/LOCALTST`);
   await page.waitForFunction(() => window.__drawesomeCheckpoint?.joinStep() >= 2);
   console.log('Room socket audit', JSON.stringify(sockets));
-  check('ordinary anonymous room still connects to isolated server', sockets.some((url) => url.startsWith('ws://127.0.0.1:9171/ws') && url.includes('LOCALTST')));
+  check('ordinary anonymous room still connects to isolated server', sockets.some((url) => url.startsWith(`ws://127.0.0.1:${API_PORT}/ws`) && url.includes('LOCALTST')));
   check('no browser runtime errors', errors.length === 0);
   await context.close();
   console.log(`Verified against scratch DATA_DIR ${DATA}`);
