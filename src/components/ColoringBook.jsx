@@ -165,6 +165,13 @@ export default function ColoringBook({ token, onUse, onCreate, inRoom = false, r
       : <div className="book-message">
         <h3>Your first page starts in a room</h3>
         <p>Generate an outline in a private Art Jam you own. It will appear here automatically.</p>
+        {response.access === "credits" && !response.paidUntil && <>
+          <p>My Coloring Book opens with a paid Jam Pass or page credits.</p>
+          <div className="book-message-links">
+            <a href="/jam-pass" target="_blank" rel="noopener">See Jam Pass</a>
+            <a href="/credits" target="_blank" rel="noopener">Add page credits</a>
+          </div>
+        </>}
         {onCreate && <button type="button" className="book-primary" onClick={onCreate}>Make a coloring page</button>}
       </div>}
     {response.total > PAGE_SIZE && <nav aria-label="Coloring book pages" className="book-pagination">
