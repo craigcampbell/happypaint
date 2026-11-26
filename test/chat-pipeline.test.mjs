@@ -10,7 +10,7 @@ import {
   CHAT_COOL_OFF_LONG_MS, CHAT_COOL_OFF_MS, CHAT_COOL_OFF_WINDOW_MS, createChatCoolOffs,
 } from '../server/chatCoolOffs.js';
 import {
-  CHAT_PRE_GATE, chatAuthorKey, createChatPipeline, createOrderedRelease, redactRoomChatAuthor,
+  CHAT_PRE_GATE, chatAuthorKey, createChatPipeline, createOrderedRelease, maskPrivateCodes, redactRoomChatAuthor,
 } from '../server/chatPipeline.js';
 
 const FIXTURE = new URL('./fixtures/chatGateTestWorker.mjs', import.meta.url);
@@ -44,13 +44,13 @@ function fakeGate({ delay = () => 0, resting = () => null } = {}) {
 }
 
 // A pipeline over fake hooks: every settle, delivery and side effect is recorded.
-function harness({ gate = fakeGate(), coolOffs = null, check = null, publicRoom = true, round = false, intercept = () => null, deliver = null, rateOk } = {}) {
+function harness({ gate = fakeGate(), coolOffs = null, check = null, publicRoom = true, round = false, intercept = () => null, deliver = null, rateOk, maskPublic = (text) => text } = {}) {
   const log = { settled: [], delivered: [], refused: [], coolOffs: [], intercepts: [] };
   const hooks = {
     senderKeys: (user) => (user.profileId ? [`pb:${user.profileId}`] : user.deviceKey ? [`dev:${user.deviceKey}`] : [`ip:${user.ip}`]),
     roomNames: (room) => room.names || [],
     isPublic: () => publicRoom,
-    maskPublic: (text) => text,
+    maskPublic,
     liveRound: () => round,
     intercept: (msg, text) => { log.intercepts.push(text); return intercept(msg, text); },
     flood: () => true,
@@ -354,4 +354,23 @@ test('account deletion redacts every line with the author key, live socket or no
   assert.equal(redactRoomChatAuthor(chat, 'kid1', { sessionIds: new Set(['s7']) }), 0);
   assert.equal(redactRoomChatAuthor(undefined, 'kid1'), 0);
   assert.equal(redactRoomChatAuthor([{ id: 9, user: { id: 'x', name: 'A' }, message: 'm' }], null), 0);
+});
+
+test('a correct guess typed in capitals is scored in a public room before the code mask, in both states', async () => {
+  for (const state of [FILTERS, CHECKED]) {
+    const checked = [];
+    const check = (r, u, text) => { checked.push(text); return Promise.resolve({ verdict: 'ok', category: 'none' }); };
+    const intercept = (msg, text) => (text.toLowerCase() === 'banana' ? 'correct' : null);
+    const { pipeline, log } = harness({ check, intercept, round: true, maskPublic: (text) => maskPrivateCodes(text, new Set(['KTZ7QP'])) });
+    const u = user();
+    pipeline.submit(msgOf(room(), u, 'BANANA', 1, state));
+    pipeline.submit(msgOf(room(), u, 'come to ktz7qp', 2, state));
+    await until(() => log.settled.length === 2);
+    assert.deepEqual(log.intercepts, ['BANANA', 'come to ktz7qp'], state.mode);
+    assert.equal(log.settled[0].msgId, null, 'the guess is swallowed, never shown');
+    assert.deepEqual(checked, state === CHECKED ? ['come to ktz7qp'] : [], 'no check is spent on a correct guess');
+    // What is delivered still goes through the public masks.
+    assert.equal(log.delivered.length, 1);
+    assert.equal(log.delivered[0].text, 'come to ******');
+  }
 });

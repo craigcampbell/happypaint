@@ -9,8 +9,8 @@
 //   7.  the gate, in its worker (server/chatGate.js), reads a mention-aware copy (chatGateInput) and returns the
 //       masked and the clean text; a private room delivers the clean text only while the AI check runs;
 //   8.  public rooms mask friend codes and private room codes (hooks.maskPublic, maskPrivateCodes);
-//   9.  the Draw & Guess intercept and the flood guard run as soon as the gate answers, so a correct guess is scored
-//       at once even while the sender's earlier lines are still being checked;
+//   9.  the Draw & Guess intercept (on the gate's clean text, before the masks) and the flood guard run as soon as the
+//       gate answers, so a correct guess is scored at once even while the sender's earlier lines are still being checked;
 //   10. the AI check (hooks.check), only in the `checked` state;
 //   11. finished messages are released in the order the sender sent them: delivered (hooks.deliver), refused or
 //       handed back (hooks.settle), with their side effects (hooks.refused, hooks.delivered).
@@ -279,8 +279,10 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
         checked = publicRoom ? strict : clean;
       }
     }
-    // 9. The intercept reads what this state would deliver.
-    const intercepted = hooks.intercept(msg, checking ? checked : strict);
+    // 9. The intercept reads the gate's clean text, before the public rooms' code masks: a correct guess typed in
+    // capitals ("BANANA") is shaped like a room code and would otherwise reach it as "******". It only scores or
+    // swallows a line, never delivers one, so the masks still apply to everything that is shown.
+    const intercepted = hooks.intercept(msg, clean);
     if (intercepted === 'gone') return { drop: 'gone' };
     if (intercepted) return { swallowed: intercepted };
     if (!hooks.flood(msg)) return { refused: 'slow_down' };
