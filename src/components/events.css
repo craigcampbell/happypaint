@@ -122,7 +122,8 @@
   .admin-events-layout.has-panel { grid-template-columns: minmax(0, 1fr) minmax(380px, 520px); }
   .admin-events-panel { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
 }
-.admin-events-scroll { max-width: 100%; overflow-x: auto; }
+.admin-events-layout > * { min-width: 0; }
+.admin-events-scroll { position: relative; max-width: 100%; overflow-x: auto; }
 .admin-events table { width: 100%; border-collapse: collapse; background: #fffdf5; }
 .admin-events :is(th, td) { padding: 6px 8px; border-bottom: 1px solid #b4b1a0; text-align: left; vertical-align: middle; }
 .admin-events th { font-size: .82rem; text-transform: uppercase; letter-spacing: .04em; }

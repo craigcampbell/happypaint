@@ -478,6 +478,7 @@ export default function LiveAdmin({ onNavigate }) {
             People
           </button>
           <button type="button" onClick={() => onNavigate("/admin/curator")}>Curator · Page headers</button>
+          <button type="button" onClick={() => onNavigate("/admin/events")}>Events calendar</button>
           <button type="button" onClick={() => onNavigate("/admin/gallery")}>
             Gallery saves
           </button>

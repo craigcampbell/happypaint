@@ -4,8 +4,8 @@
 // services, and the calendar clock moved through EVENTS_CLOCK_FILE (NODE_ENV=test).
 //   npm run build && node scripts/events-ui-verify.mjs
 //
-// Items covered (the spec's numbering): 1 to 8; also the Event Jam card on /rooms (spec
-// step 4's check). Not yet (planning arrives with spec steps 10 and 11): items 10 to 16.
+// Items covered (the spec's numbering): 1 to 9; also the Event Jam card on /rooms (spec
+// step 4's check) and publishing a draft from /admin/events (spec step 8's check). Not yet (planning arrives with spec steps 10 and 11): items 10 to 16.
 // Phone widths (375, 390) run items 1 to 5, 7 and 8; item 6 uses the desktop studio
 // menu, where the Wall button lives. The calendar pages use the viewer's own date, so
 // their browser contexts get a fixed clock that matches the server's EVENTS_CLOCK_FILE.
@@ -286,6 +286,74 @@ try {
     check('6: an ordinary post lands on /wall/<id>, with no calendar event', (stored.post || stored).calendarEvent === null);
     check('6: no page errors', errors.length === 0, errors.join(' | '));
     await context.close();
+  }
+  // Item 9: /admin/events. Two admin tabs (separate contexts, each signed in with the
+  // test-only ADMIN_KEY); the second one's save is stale and shows the conflict.
+  setClock('2027-02-14T18:00:00Z');
+  {
+    const adminTab = async (viewport) => {
+      const tab = await calendarContext(viewport, '2027-02-14T18:00:00Z');
+      await tab.page.goto(`${BASE}/admin/events`);
+      await tab.page.getByPlaceholder('admin key').fill(ADMIN_KEY);
+      await tab.page.keyboard.press('Enter');
+      await tab.page.getByRole('heading', { name: 'Next 13 months', exact: true }).waitFor();
+      return tab;
+    };
+    const panelOf = (page) => page.locator('#admin-events-panel');
+    const a = await adminTab({ width: 1280, height: 800 });
+    const b = await adminTab({ width: 1280, height: 800 });
+    await a.page.getByRole('button', { name: 'Edit Pi Day', exact: true }).click();
+    await panelOf(a.page).getByLabel(/^Title/).fill('Pi Day Circles');
+    await panelOf(a.page).getByRole('button', { name: 'Save', exact: true }).click();
+    await a.page.getByRole('status').filter({ hasText: 'Saved “Pi Day Circles”' }).waitFor();
+    check('9: an edited title saves', true);
+    {
+      const { context, page } = await calendarContext({ width: 390, height: 844 }, '2027-02-14T18:00:00Z');
+      await page.goto(`${BASE}/events`);
+      await page.locator('.events-row', { hasText: 'Pi Day Circles' }).waitFor();
+      check('9: the new title is on /events', true);
+      await context.close();
+    }
+    await b.page.getByRole('button', { name: 'Edit World Bee Day', exact: true }).click();
+    await panelOf(b.page).getByLabel(/^Title/).fill('World Bee Day Party');
+    await panelOf(b.page).getByRole('button', { name: 'Save', exact: true }).click();
+    const conflict = b.page.getByRole('alert').filter({ hasText: 'Someone else changed the schedule' });
+    await conflict.waitFor();
+    check('9: a stale save in a second tab shows the conflict', await panelOf(b.page).getByLabel(/^Title/).inputValue() === 'World Bee Day Party'
+      && await panelOf(b.page).getByRole('button', { name: 'Save', exact: true }).isDisabled());
+    const bee = await adminApi('/api/admin/event-calendar');
+    check('9: the stale edit was not written', bee.body.series.find((x) => x.id === 'world-bee-day').title === 'World Bee Day');
+
+    // Spec step 8's check: publish a draft film week from the page, then see it on /events.
+    await a.page.getByRole('button', { name: 'Edit Spider Hero Week', exact: true }).click();
+    const published = panelOf(a.page).getByLabel('Published', { exact: true });
+    check('8 (admin): a film week cannot be published before its date check is recorded', await published.isDisabled());
+    await panelOf(a.page).getByLabel(/^Where did you check the date\?/).fill('https://example.org/checked-release-date');
+    await published.check();
+    await panelOf(a.page).getByRole('button', { name: 'Save', exact: true }).click();
+    await a.page.getByRole('status').filter({ hasText: 'Saved “Spider Hero Week”' }).waitFor();
+    {
+      const { context, page } = await calendarContext({ width: 375, height: 812 }, '2027-02-14T18:00:00Z');
+      await page.goto(`${BASE}/events`);
+      await page.locator('.events-row', { hasText: 'Spider Hero Week' }).waitFor();
+      check('8 (admin): the published draft is on /events', true);
+      await page.goto(`${BASE}/events/spider-hero-week`);
+      await page.locator('.event-page-disclaimer').waitFor();
+      check('8 (admin): its page shows the fan disclaimer', true);
+      await context.close();
+    }
+    check('9: no page errors in the admin tabs', a.errors.length === 0 && b.errors.length === 0, [...a.errors, ...b.errors].join(' | '));
+    await a.context.close();
+    await b.context.close();
+
+    // The admin page at phone width: no side scroll, and the edit panel opens.
+    const phone = await adminTab({ width: 375, height: 812 });
+    check('9: /admin/events has no horizontal scroll at 375 px', await noSideScroll(phone.page));
+    await phone.page.getByRole('button', { name: 'Edit Pi Day Circles', exact: true }).click();
+    await panelOf(phone.page).getByLabel(/^Title/).waitFor();
+    check('9: the edit panel opens at 375 px without side scroll', await noSideScroll(phone.page) && await panelOf(phone.page).getByRole('button', { name: 'Reset to the original words' }).isVisible());
+    check('9: no page errors at 375 px', phone.errors.length === 0, phone.errors.join(' | '));
+    await phone.context.close();
   }
   console.log(`\n${passed} checks passed`);
 } finally {
