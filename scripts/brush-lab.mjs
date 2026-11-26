@@ -10,7 +10,8 @@
 //
 //   node scripts/brush-lab.mjs [--out <dir>] [--brushes a,b,c] [--port 5199]
 //   node scripts/brush-lab.mjs --golden            # guard + fixture --check + mixPrefetch equivalence + golden replay vs golden.json
-//   node scripts/brush-lab.mjs --golden-record     # guard + fixture --check + golden replay, REWRITE golden.json (all groups)
+//   node scripts/brush-lab.mjs --golden-record     # first baseline only: refuses when golden.json exists (see below)
+//   node scripts/brush-lab.mjs --golden-record --force-golden-record   # REWRITE every group of an existing golden.json (keeps appends[])
 //   node scripts/brush-lab.mjs --golden-append     # like --golden, then ADD missing groups to golden.json (existing entries kept)
 //   node scripts/brush-lab.mjs --golden --allow-baseline-drift a,b   # report named known mismatches as DRIFT, not FAIL
 //   node scripts/brush-lab.mjs --guard             # static dab-path guard only (no browser)
@@ -36,6 +37,11 @@
 // golden.json exists; `--groups a,b` narrows the replay. Every run that
 // replays the fixture first proves the committed golden-ops.json is what
 // make-golden-ops.mjs --check regenerates (fixture / engine drift fails).
+//
+// --golden-record refuses (exit 1, before any replay) when golden.json
+// exists: it is for a first baseline. Re-recording every group on purpose
+// takes --force-golden-record as well; it keeps the appends[] provenance and
+// adds a record of the re-record to it.
 //
 // Recording is append-only in practice: --golden-record rewrites golden.json
 // wholesale from whatever this machine paints, which would silently replace
@@ -173,6 +179,11 @@ if (mode === "golden-append" && groupFilter.length) {
 }
 if ((mode === "golden-append" || mode === "golden-record") && useGpu) {
   fail(`${mode} needs the software renderer (drop --gpu): golden.json is the software renderer's bytes`);
+}
+// tester D3: a re-record would drop the appends[] provenance and replace the
+// baselines recorded on other machines with this one's bytes.
+if (mode === "golden-record" && fs.existsSync(GOLDEN_FILE) && !args.includes("--force-golden-record")) {
+  fail("--golden-record refuses: scripts/lab/golden.json exists (it holds baselines recorded on other machines and the appends[] provenance). Add new groups with --golden-append; re-record every group only on purpose, with --force-golden-record");
 }
 if (mode === "golden-append" && !fs.existsSync(GOLDEN_FILE)) {
   fail("--golden-append needs an existing scripts/lab/golden.json to append to (a first baseline is --golden-record)");
@@ -455,6 +466,8 @@ function verifyGolden(result, { mode: runMode, failures }) {
   }
   const fixtureSha = sha1Text(FIXTURE_FILE);
   const engine = Object.fromEntries(engineFiles.map((f) => [f, sha1Text(path.join(ROOT, f))]));
+  // A forced re-record still reads the old file, to carry its appends[].
+  const previous = record ? readGolden() : null;
   const golden = record ? null : readGolden();
   const rows = [];
   if (append && !golden) {
@@ -541,6 +554,13 @@ function verifyGolden(result, { mode: runMode, failures }) {
         Object.entries(result.report).map(([name, g]) => [name, goldenEntry(g)]),
       ),
     };
+    if (previous) {
+      // --force-golden-record over an existing file: keep the provenance
+      // trail and say that every group was re-recorded here.
+      const appends = Array.isArray(previous.appends) ? previous.appends.slice() : [];
+      appends.push({ at: out.recordedAt, fixture: fixtureSha, previousFixture: previous.fixture, rerecorded: Object.keys(out.groups), previousRecordedAt: previous.recordedAt, engine });
+      out.appends = appends;
+    }
     fs.writeFileSync(GOLDEN_FILE, `${JSON.stringify(out, null, 2)}\n`);
   }
   // Append: every existing key and group entry kept as stored, new groups
