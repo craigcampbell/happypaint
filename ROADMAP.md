@@ -17,6 +17,42 @@ same backend later.
 - **Nothing precious is lost**: room murals persist; signed-in art syncs to a
   per-account gallery.
 
+## Current status (updated 2026-11-26) 📍
+Production runs `main` at `06b3cfe` (deployed 2026-11-25). Design specs for
+shipped and upcoming work are in [docs/specs/](docs/specs/).
+
+**Live:** the redesigned site and pen path tool; shape previews that follow the
+view; labelled room paint bots (private rooms; public-room doodles off until an
+admin turns them on in `/admin`); the Messy Bots clean-up game and the
+`/play/messy-bots` practice room; the homepage poster painting the Mona Lisa and
+two coloring pages; sharing art to X and Instagram; Wall link preview cards;
+reserved bot/staff nicknames; friend codes masked in public chat.
+
+**Built but switched off (env flags):** the AI paint buddy (`AI_BUDDY_ENABLED`,
+needs the owner's real-key trial first), social handles
+(`SOCIAL_HANDLES_ENABLED`), friend messages (`FRIEND_MESSAGES_ENABLED`; staying
+off: the word filter alone missed about half of realistic risky messages in
+testing).
+
+**On branches, being verified:** `wip/bugs` (two-finger pinches leave no paint,
+fills shared with the room, 8:5 replays and thumbnails, the `/live` spectator
+crop, account-deletion wipe lists, symmetric shapes, smaller view fixes);
+`wip/gate` (stronger word filter for friend messages).
+
+**Being designed (specs in docs/specs/ once reviewed):** an editable pen path
+with Done/Cancel and corner handles; paint mixing that stays colourful (oil,
+palette knife); footer contrast, a "What's new" page, a free-plan saved-board
+limit and "Your rooms"; an events calendar; always-on AI-checked chat for every
+room (no switch, hard $20/month OpenRouter cap) plus an inbox; coloring-page
+credits (real-money purchase path off until the owner approves the AGENTS.md
+rule change). After those: an evaluation of turning on Google ads.
+
+**Waiting on the owner:** a separate Stripe account for Drawesome (checkout shows
+the other business's name); purging `https://drawesome.art/sw.js` in Cloudflare
+(an 85-day-old copy is cached at the edge); the buddy's real-key trial; whether
+to switch on social handles; a legal review before relying on chat moderation
+(COPPA, UK Children's Code and Online Safety Act).
+
 ## Status, what's built ✅
 - **Realtime multiplayer** on one shared canvas (op relay + history replay); rooms
   persist across restarts; public `MAIN` + private invite rooms.
@@ -61,9 +97,8 @@ same backend later.
   auth or subprotocol), register the message listener synchronously, keep the token
   in a ref so hourly refresh doesn't force a reconnect, and add a full owner-reclaim
   path beyond auto-unlock. (#40)
-- **Watermark swap**, the 6,294 sheets carry the owner's old "DirectColoring.com"
-  watermark; once logo/domain are final, a batch job replaces it + regenerates
-  thumbnails. (#41)
+- **Watermark swap (done)**: all 6,294 sheets carry the site's own drawesome.art
+  mark. (#41)
 
 ## Deferred / future 🔭
 - **Apple sign-in**: PocketBase supports it; needs the $99/yr Apple Developer
@@ -86,5 +121,5 @@ same backend later.
   **service names** (`app:8787`, `pocketbase:8090`), not `localhost`.
 - **Filenames, not a classifier**, the coloring-sheet filenames are descriptive
   English, so search is free and instant; no vision model needed.
-- **Owner-confirmed content**, the 6,294 sheets are the owner's; we keep the
-  existing watermark (don't strip third-party marks) pending a deliberate swap.
+- **Owner-confirmed content**, the 6,294 sheets are the owner's and carry the
+  site's own drawesome.art mark.
