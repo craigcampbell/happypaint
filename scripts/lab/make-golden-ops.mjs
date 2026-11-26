@@ -687,9 +687,6 @@ const v3GooGroup = () => {
   return ops;
 };
 
-// ---- Assemble ------------------------------------------------------------------------
-// Group notes are fixture text: golden-ops.json embeds them and golden.json
-// pins that file's hash, so a note is frozen once its group is recorded. Two
 // ---- brushmix group -------------------------------------------------------------
 // (v) Vivid pigment mixing (mixModel "vivid", paintMix.js), every dab from the
 // frozen VIVID_DABS literals. For each of the seven mixing presets: a DRY red
@@ -736,6 +733,9 @@ const v3VividGroup = () => {
   return ops;
 };
 
+// ---- Assemble ------------------------------------------------------------------------
+// Group notes are fixture text: golden-ops.json embeds them and golden.json
+// pins that file's hash, so a note is frozen once its group is recorded. Two
 // notes keep the dash the committed fixture carries (written as \u2014),
 // because the 2026-10-02 dash pass edited them here without regenerating
 // the fixture, which left --check failing.
