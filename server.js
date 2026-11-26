@@ -5662,7 +5662,6 @@ wss.on('connection', async (ws, req) => {
   notePeak();
   presence.mark(ws.visitorHash, KIND_PAINT);
   analyticsStartSession(roomId, user, req);
-  if (user.profileId) { recentRooms.note(String(user.profileId), roomId, Date.now()); myRoomsCache.delete(String(user.profileId)); }
   ws.roomId = roomId;
   ws.userId = id;
 
@@ -5686,6 +5685,14 @@ wss.on('connection', async (ws, req) => {
     room.ownerProfileId = user.profileId;
     boards.add(user.profileId, roomId, room); // counted only when it is a board (server/boards.js)
     persistRoom(roomId);
+  }
+  // "Rooms you've been in" (server/recentRooms.js), after the claim above: a
+  // room this account owns goes in the store's own bucket, so its boards and
+  // Messy Bots games never push a room it visited out of the 30 visit slots.
+  if (user.profileId) {
+    const pid = String(user.profileId);
+    recentRooms.note(pid, roomId, Date.now(), { owned: String(room.ownerProfileId || '') === pid });
+    myRoomsCache.delete(pid);
   }
   // Private rooms don't require a signed-in owner, but SOMEONE must be able to
   // moderate, the first person in an ownerless, non-public room becomes its
@@ -11258,7 +11265,11 @@ function computeMyRooms(pid, ownedBoards = boards.owned(pid)) {
   rooms.forEach((room, code) => {
     if (String(room.ownerProfileId || '') === pid || (room.coHosts || []).map(String).includes(pid)) candidates.set(code, null);
   });
-  for (const [code, at] of recentRooms.list(pid)) candidates.set(code, at || null);
+  const ownBucket = new Map(); // code -> true when the store has the visit in its own-rooms bucket
+  for (const [code, at, own] of recentRooms.list(pid)) {
+    candidates.set(code, at || null);
+    ownBucket.set(code, own === true);
+  }
   const out = [];
   for (const [code, lastVisit] of candidates) {
     const facts = myRoomFacts(code, pid, now);
@@ -11271,6 +11282,12 @@ function computeMyRooms(pid, ownedBoards = boards.owned(pid)) {
       && !FEATURED_CODES.has(code) && !isFlagRoom(code)) {
       recentRooms.hide(pid, code);
       continue;
+    }
+    // A visit filed in the wrong bucket (recorded before owned rooms had their
+    // own, or the room was claimed since) moves over, keeping its time, so it
+    // stops taking one of the 30 slots for rooms this account visited.
+    if (lastVisit && ownBucket.has(code) && ownBucket.get(code) !== facts.owned) {
+      recentRooms.note(pid, code, lastVisit, { owned: facts.owned });
     }
     // Current privacy wins over historical visits. canReadSourceBook re-reads
     // the room file for its book reference; a dormant room's cached meta

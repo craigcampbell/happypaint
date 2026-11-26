@@ -757,3 +757,94 @@ test("17. After a restart, the idle sweep's rebuild keeps a live film's dormant 
     await accounts.close();
   }
 });
+
+test("18. 25 Messy Bots games and 10 new boards after visiting a friend's room: the friend's room stays listed and in the store", async () => {
+  const accounts = await startMockPocketbase();
+  const env = { PB_URL: accounts.url }; // the production default: the free limit is off
+  const server = await startServer(env);
+  const clients = [];
+  try {
+    const friends = freshCode("FV");
+    const { client: friend } = await join(server, clients, friends, { token: "tok_maker", name: "maker" });
+    friend.sendOp(personOp());
+    await join(server, clients, friends, { token: "tok_gamer", name: "gamer" });
+    await closeAll(clients);
+    const games = [];
+    for (let i = 0; i < 25; i += 1) {
+      const userKey = `gamer-device-key-${Math.floor(i / 6)}`; // 6 game rooms per device per 10 minutes
+      const opened = await api(server, "/api/bots/messy-room", { method: "POST", body: { userKey } });
+      assert.equal(opened.status, 200, `game ${i + 1}: ${JSON.stringify(opened.body)}`);
+      const { connected } = await join(server, clients, opened.body.code, { token: "tok_gamer", name: "gamer", userKey });
+      assert.equal(connected.isOwner, true, "a signed-in player owns the game room");
+      games.push(opened.body.code);
+      await closeAll(clients);
+    }
+    const boards = [];
+    for (let i = 0; i < 10; i += 1) {
+      const code = freshCode("GB");
+      const { client } = await join(server, clients, code, { token: "tok_gamer", name: "gamer" });
+      client.sendOp(personOp());
+      boards.push(code);
+      await sleep(30);
+      await closeAll(clients);
+    }
+    const list = await myRooms(server, "tok_gamer");
+    assert.equal(roomOf(list, friends)?.role, "visited", "the friend's room is still listed after 35 rooms of its own");
+    assert.ok(roomOf(list, friends).lastVisit > 0);
+    assert.deepEqual(codesOf(list.filter((room) => room.board)).sort(), [...boards].sort(), "every new board is listed");
+    assert.equal(list.filter((room) => room.role === "owner" && !room.board).length, 25, "every game room is listed");
+    assert.ok(roomOf(list, boards[9]).lastVisit > 0, "an owned room keeps its \"You were here\" time");
+    await server.stop({ keep: true });
+    const saved = JSON.parse(readFileSync(storeFile(server, "gamer"), "utf8"));
+    assert.deepEqual(saved.rooms.map(([code]) => code), [friends], "the visit bucket holds only the room it visited");
+    assert.equal(saved.own.length, 30, "its own rooms fill their own bucket of 30");
+    assert.equal(saved.own[0][0], boards[9], "newest first");
+  } finally {
+    await closeAll(clients);
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test("18a. A store written before owned rooms had their own bucket: reading the list moves them over, so new visits keep the old ones", async () => {
+  const accounts = await startMockPocketbase();
+  const env = { PB_URL: accounts.url };
+  const server0 = await startServer(env);
+  const { dataDir } = server0;
+  await server0.stop({ keep: true });
+  const now = Date.now();
+  // healer's old store: 29 of its own boards, newest, and one friend's room, oldest.
+  const own = Array.from({ length: 29 }, (_, i) => `HOWN${String(i).padStart(2, "0")}`);
+  for (const code of own) {
+    writeRoomFiles(dataDir, code, { meta: { audience: "friends", ownerProfileId: "healer", opCount: 2, createdAt: now - 86_400_000 } });
+  }
+  writeRoomFiles(dataDir, "HFRIEND", { meta: { audience: "friends", ownerProfileId: "someone", opCount: 2, createdAt: now - 86_400_000 } });
+  seedStore(dataDir, "healer", [...own.map((code, i) => [code, now - 1000 - i]), ["HFRIEND", now - 600_000]]);
+  const server = await startServer(env, { dataDir });
+  const clients = [];
+  try {
+    assert.equal(roomOf(await myRooms(server, "tok_healer"), "HFRIEND")?.role, "visited");
+    // Five more rooms of other accounts: before, the 31st to 35th visit pushed the friend's room out for good.
+    for (let i = 0; i < 5; i += 1) {
+      const code = freshCode("HV");
+      const { client } = await join(server, clients, code, { token: `tok_other${i}`, name: "other" });
+      client.sendOp(personOp());
+      await join(server, clients, code, { token: "tok_healer", name: "healer" });
+      await closeAll(clients);
+    }
+    await sleep(10_200); // past the 10 s list cache
+    const list = await myRooms(server, "tok_healer");
+    assert.equal(roomOf(list, "HFRIEND")?.role, "visited", "the oldest visit is still there");
+    assert.equal(list.filter((room) => room.role === "visited").length, 6);
+    assert.equal(list.filter((room) => room.board).length, 29);
+    assert.ok(roomOf(list, own[0]).lastVisit > 0, "a moved entry keeps its visit time");
+    await server.stop({ keep: true });
+    const saved = JSON.parse(readFileSync(storeFile(server, "healer"), "utf8"));
+    assert.equal(saved.rooms.length, 6);
+    assert.deepEqual(saved.own.map(([code]) => code).sort(), [...own].sort());
+  } finally {
+    await closeAll(clients);
+    await server.stop();
+    await accounts.close();
+  }
+});

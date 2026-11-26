@@ -213,3 +213,65 @@ test("importFromAnalytics imports once (marker) and merges idempotently without 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("rooms the account owns go in their own bucket of 30, so they never push out a room it visited", () => {
+  const dataDir = scratch();
+  try {
+    const { rooms, tick } = store(dataDir);
+    rooms.note("alice", "FRIEND1", tick());
+    for (let i = 0; i < 40; i += 1) rooms.note("alice", `OWN${i}`, tick(), { owned: true });
+    const list = rooms.list("alice");
+    assert.equal(list.length, 31, "30 of its own and the 1 it visited");
+    assert.deepEqual(list.at(-1), ["FRIEND1", 1_800_000_001_000], "the visit is kept, as [code, at]");
+    assert.deepEqual(list[0], ["OWN39", 1_800_000_041_000, true], "an own-bucket entry carries true");
+    assert.equal(list.filter((entry) => entry[2] === true).length, 30);
+    for (let i = 1; i < list.length; i += 1) assert.ok(list[i - 1][1] >= list[i][1], "newest first across buckets");
+    // 30 more visits fill the visit bucket alone; the oldest visit goes, no owned room does.
+    for (let i = 0; i < 30; i += 1) rooms.note("alice", `VISIT${i}`, tick());
+    const after = rooms.list("alice");
+    assert.equal(after.filter((entry) => entry[2] !== true).length, 30);
+    assert.equal(after.some(([code]) => code === "FRIEND1"), false, "the 31st visit pushes out the oldest visit");
+    assert.equal(after.filter((entry) => entry[2] === true).length, 30, "its own rooms are untouched");
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a code moves between buckets when noted the other way; hide removes it from either; the file keeps both", () => {
+  const dataDir = scratch();
+  try {
+    const { rooms, tick } = store(dataDir);
+    rooms.note("alice", "ROOM1", tick());
+    rooms.note("alice", "ROOM1", 5, { owned: true }); // claimed since: moves over with the time given
+    assert.deepEqual(rooms.list("alice"), [["ROOM1", 5, true]]);
+    rooms.note("alice", "ROOM1", 6); // and back
+    assert.deepEqual(rooms.list("alice"), [["ROOM1", 6]]);
+    rooms.note("alice", "MINE1", 7, { owned: true });
+    assert.equal(rooms.hide("alice", "MINE1"), true);
+    assert.equal(rooms.hide("alice", "MINE1"), false);
+    rooms.note("alice", "MINE2", 8, { owned: true });
+    rooms.persistNow();
+    const saved = JSON.parse(readFileSync(fileOf(dataDir, "alice"), "utf8"));
+    assert.deepEqual(saved, { v: 1, rooms: [["ROOM1", 6]], own: [["MINE2", 8]] });
+    assert.deepEqual(store(dataDir).rooms.list("alice"), [["MINE2", 8, true], ["ROOM1", 6]], "both buckets read back");
+    rooms.note("bob", "ONLY1", 9);
+    rooms.persistNow();
+    assert.deepEqual(JSON.parse(readFileSync(fileOf(dataDir, "bob"), "utf8")), { v: 1, rooms: [["ONLY1", 9]] }, "no own bucket when it is empty");
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("an old file without an own bucket reads as visits; a code in both buckets is kept once, as a visit", () => {
+  const dataDir = scratch();
+  try {
+    mkdirSync(join(dataDir, ".recent-rooms"), { recursive: true });
+    writeFileSync(fileOf(dataDir, "alice"), JSON.stringify({ v: 1, rooms: [["AAA111", 5], ["BBB222", 3]] }));
+    writeFileSync(fileOf(dataDir, "bob"), JSON.stringify({ v: 1, rooms: [["AAA111", 5]], own: [["AAA111", 9], ["CCC333", 4], "junk"] }));
+    const { rooms } = store(dataDir);
+    assert.deepEqual(rooms.list("alice"), [["AAA111", 5], ["BBB222", 3]]);
+    assert.deepEqual(rooms.list("bob"), [["AAA111", 5], ["CCC333", 4, true]]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

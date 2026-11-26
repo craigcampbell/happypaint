@@ -2,12 +2,21 @@
 // joined in the studio, newest first (docs/specs/site.md 3.4 and 5.4).
 //
 // One file per account under DATA_DIR/.recent-rooms/<profileId>.json, mode
-// 0600:   { "v": 1, "rooms": [["K7QW2M", 1795674062620], ["MAIN", 1795600000000]] }
+// 0600:   { "v": 1, "rooms": [["K7QW2M", 1795674062620], ["MAIN", 1795600000000]],
+//           "own": [["BRD123", 1795674000000]] }
 //
 // Product data, not analytics: analytics keeps only the most recently seen
 // visitors and sessions, so a returning child's list used to empty without
 // warning. This store keeps each account's own 30 most recent rooms until the
 // account is deleted (scrub, called by the erasure route) or a room is hidden.
+//
+// Two buckets of up to 30 each: "rooms" for rooms the account visited, "own"
+// for rooms it owns. A room you own is listed from the board index anyway
+// (server/boards.js), so its visit only keeps the "You were here" time; in a
+// bucket of their own, your boards and Messy Bots games never push a friend's
+// room you visited out of the list (an owned room cannot be removed from it).
+// Old files have no "own" bucket; server.js moves an owned room's entry over
+// when it reads the list.
 //
 // Writes are batched: an account's file is written a few seconds after its
 // last change (tmp + rename), and persistNow() writes every pending account at
@@ -37,21 +46,31 @@ function cleanTime(at) {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-// A stored list, checked entry by entry: newest first, one entry per code.
-function cleanList(raw, max) {
+// A stored list, checked entry by entry: newest first, one entry per code
+// (and none of the codes in `skip`).
+function cleanList(raw, max, skip = null) {
   if (!Array.isArray(raw)) return [];
   const seen = new Set();
   const out = [];
   for (const entry of raw) {
     if (!Array.isArray(entry)) continue;
     const code = cleanCode(entry[0]);
-    if (!code || seen.has(code)) continue;
+    if (!code || seen.has(code) || (skip && skip.has(code))) continue;
     seen.add(code);
     out.push([code, cleanTime(entry[1])]);
   }
   out.sort((a, b) => b[1] - a[1]);
   return out.slice(0, max);
 }
+
+// Both buckets from a parsed file; a code in both is kept as a visit.
+function cleanBuckets(data, max) {
+  const rooms = cleanList(data && data.rooms, max);
+  const own = cleanList(data && data.own, max, new Set(rooms.map((entry) => entry[0])));
+  return { rooms, own };
+}
+
+const without = (list, code) => list.filter((entry) => entry[0] !== code);
 
 export function createRecentRooms(dataDir, {
   max = 30,
@@ -61,7 +80,7 @@ export function createRecentRooms(dataDir, {
   log = (message) => console.warn(message),
 } = {}) {
   const dir = join(dataDir, '.recent-rooms');
-  const cache = new Map(); // pid -> [[code, at]], least recently used first
+  const cache = new Map(); // pid -> { rooms, own } ([[code, at]] each), least recently used first
   const dirty = new Set(); // pids whose list differs from their file
   const timers = new Map(); // pid -> pending write timer
 
@@ -73,10 +92,9 @@ export function createRecentRooms(dataDir, {
 
   function readFile(pid) {
     try {
-      const data = JSON.parse(readFileSync(fileOf(pid), 'utf8'));
-      return cleanList(data && data.rooms, max);
+      return cleanBuckets(JSON.parse(readFileSync(fileOf(pid), 'utf8')), max);
     } catch {
-      return []; // missing or corrupt: an empty list, overwritten on the next note
+      return { rooms: [], own: [] }; // missing or corrupt: empty, overwritten on the next note
     }
   }
 
@@ -85,8 +103,8 @@ export function createRecentRooms(dataDir, {
     const timer = timers.get(pid);
     if (timer) clearTimeout(timer);
     timers.delete(pid);
-    const list = cache.get(pid);
-    if (!list) {
+    const lists = cache.get(pid);
+    if (!lists) {
       dirty.delete(pid);
       return true;
     }
@@ -94,7 +112,9 @@ export function createRecentRooms(dataDir, {
       ensureDir();
       const path = fileOf(pid);
       const tmp = `${path}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ v: 1, rooms: list }), { mode: 0o600 });
+      const data = { v: 1, rooms: lists.rooms };
+      if (lists.own.length) data.own = lists.own;
+      writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
       renameSync(tmp, path);
       dirty.delete(pid);
       return true;
@@ -112,49 +132,60 @@ export function createRecentRooms(dataDir, {
     timers.set(pid, timer);
   }
 
-  // The account's list, loaded on first use and kept most recently used last.
+  // The account's lists, loaded on first use and kept most recently used last.
   function load(pid) {
-    let list = cache.get(pid);
-    if (list) {
+    let lists = cache.get(pid);
+    if (lists) {
       cache.delete(pid);
     } else {
-      list = readFile(pid);
+      lists = readFile(pid);
     }
-    cache.set(pid, list);
+    cache.set(pid, lists);
     while (cache.size > cacheSize) {
       const oldest = cache.keys().next().value;
       if (oldest === pid) break;
       if (dirty.has(oldest)) writeNow(oldest); // never drop a change that is not on disk
       cache.delete(oldest);
     }
-    return list;
+    return lists;
   }
 
-  // A signed-in member joined a room: put it at the top of their list.
-  function note(pid, code, at = now()) {
+  // A signed-in member joined a room: put it at the top of their list, in the
+  // "own" bucket when `owned` (the account owns the room), else in "rooms".
+  function note(pid, code, at = now(), { owned = false } = {}) {
     const room = cleanCode(code);
     if (!validId(pid) || !room) return false;
-    const list = load(pid);
-    const next = [[room, cleanTime(at)], ...list.filter((entry) => entry[0] !== room)].slice(0, max);
-    cache.set(pid, next);
+    const lists = load(pid);
+    const entry = [room, cleanTime(at)];
+    const rooms = without(lists.rooms, room);
+    const own = without(lists.own, room);
+    if (owned) own.unshift(entry);
+    else rooms.unshift(entry);
+    cache.set(pid, { rooms: rooms.slice(0, max), own: own.slice(0, max) });
     scheduleWrite(pid);
     return true;
   }
 
-  // [[code, at]], newest first (a copy).
+  // [[code, at]] from both buckets, newest first (a copy); an entry from the
+  // "own" bucket carries a third item, true: [code, at, true].
   function list(pid) {
     if (!validId(pid)) return [];
-    return load(pid).map((entry) => [entry[0], entry[1]]);
+    const lists = load(pid);
+    return [
+      ...lists.rooms.map((entry) => [entry[0], entry[1]]),
+      ...lists.own.map((entry) => [entry[0], entry[1], true]),
+    ].sort((a, b) => b[1] - a[1]);
   }
 
   // Remove one room from the account's own list. True when it was there.
   function hide(pid, code) {
     const room = cleanCode(code);
     if (!validId(pid) || !room) return false;
-    const current = load(pid);
-    const next = current.filter((entry) => entry[0] !== room);
-    if (next.length === current.length) return false;
-    cache.set(pid, next);
+    const lists = load(pid);
+    const rooms = without(lists.rooms, room);
+    const own = without(lists.own, room);
+    if (rooms.length === lists.rooms.length && own.length === lists.own.length) return false;
+    cache.set(pid, { rooms, own });
     scheduleWrite(pid);
     return true;
   }
@@ -207,7 +238,8 @@ export function createRecentRooms(dataDir, {
       if (!userKey.startsWith('pb:')) continue;
       const pid = userKey.slice(3);
       if (!validId(pid) || !record || !record.rooms || typeof record.rooms !== 'object') continue;
-      const merged = new Map(load(pid));
+      const current = load(pid);
+      const merged = new Map(current.rooms);
       for (const raw of Object.keys(record.rooms)) {
         const code = cleanCode(raw);
         if (!code) continue;
@@ -217,8 +249,8 @@ export function createRecentRooms(dataDir, {
         }
         if (at >= (merged.get(code) ?? -1)) merged.set(code, at);
       }
-      const next = cleanList([...merged.entries()], max);
-      cache.set(pid, next);
+      const rooms = cleanList([...merged.entries()], max);
+      cache.set(pid, { rooms, own: cleanList(current.own, max, new Set(rooms.map((entry) => entry[0]))) });
       dirty.add(pid);
       if (!writeNow(pid)) throw new Error('recent rooms import could not be written');
       imported += 1;
