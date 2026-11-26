@@ -661,4 +661,21 @@ async function planningChecks() {
     await guest.context.close();
     await cousin.context.close();
   }
+
+  // Story 9: a moderator restores (or removes) the held plan from /admin/events.
+  {
+    const { context, page, errors } = await personContext({ viewport: { width: 1280, height: 800 }, timezoneId: 'UTC' });
+    await page.goto(`${PBASE}/admin/events`);
+    await page.getByPlaceholder('admin key').fill(ADMIN_KEY);
+    await page.keyboard.press('Enter');
+    const section = page.locator('section', { has: page.getByRole('heading', { name: 'Reported plans' }) });
+    const row = section.locator('tr', { hasText: 'Cookie dragons party' });
+    await row.waitFor();
+    check('15 (admin): the held plan is listed with its two reports', (await row.innerText()).includes('held (reports)') && (await row.locator('td').nth(4).innerText()) === '2');
+    await row.getByRole('button', { name: 'Restore' }).click();
+    await section.locator('tr', { hasText: 'Cookie dragons party' }).filter({ hasText: 'scheduled' }).waitFor().catch(() => {});
+    check('15 (admin): Restore brings the plan back', (await api(`/api/plans/${planId}`)).body.plan.title === 'Cookie dragons party');
+    check('15 (admin): no page errors', errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
 }

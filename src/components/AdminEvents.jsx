@@ -131,6 +131,60 @@ function RuleEditor({ draft, locked, onChange, onDatesText }) {
   </div>;
 }
 
+// Section 5: planned events people reported (/api/admin/plans). The second distinct
+// reporter holds a plan; a moderator removes it or restores it here.
+function ReportedPlans({ token }) {
+  const [list, setList] = useState(null);
+  const [info, setInfo] = useState(null);
+  const [error, setError] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    fetch("/api/admin/plans?filter=reported", { cache: "no-store", headers: { "x-admin-key": token } })
+      .then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (!active) return;
+        if (!response.ok || !Array.isArray(data?.plans)) { setError(`Reported plans could not load (${response.status}).`); return; }
+        setList(data.plans); setInfo({ total: data.total, cap: data.cap, enabled: data.enabled }); setError("");
+      })
+      .catch(() => { if (active) setError("Reported plans could not load."); });
+    return () => { active = false; };
+  }, [token, attempt]);
+  const act = async (id, action) => {
+    setBusyId(id);
+    try {
+      const response = await fetch(`/api/admin/plans/${encodeURIComponent(id)}/${action}`, { method: "POST", cache: "no-store", headers: { "x-admin-key": token } });
+      if (!response.ok) throw new Error(String(response.status));
+      setAttempt((n) => n + 1);
+    } catch (err) {
+      setError(`That didn’t work (${err.message}). Try again.`);
+    } finally {
+      setBusyId("");
+    }
+  };
+  const when = (ms) => new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  return <section aria-labelledby="admin-events-plans"><h2 id="admin-events-plans">Reported plans</h2>
+    <p className="admin-events-hint">Events people planned for their own rooms, link-only. {info ? `${info.total} of at most ${info.cap} plans on the server; planning is ${info.enabled ? "on" : "off"}.` : ""}</p>
+    {error ? <p role="alert" className="admin-events-error">{error}</p> : null}
+    {!list ? <p role="status">Loading reported plans…</p> : !list.length ? <p>No reported plans.</p> : <div className="admin-events-scroll"><table>
+      <thead><tr><th scope="col">Starts</th><th scope="col">Title</th><th scope="col">Idea</th><th scope="col">Room</th><th scope="col">Reports</th><th scope="col">Status</th><th scope="col"><span className="events-sr">Actions</span></th></tr></thead>
+      <tbody>{list.map((plan) => <tr key={plan.id}>
+        <td>{when(plan.startsAt)}</td>
+        <td>{plan.title}</td>
+        <td>{plan.theme}</td>
+        <td><a href={`/watch/${encodeURIComponent(plan.room)}`}>{plan.room}</a></td>
+        <td>{plan.reports}</td>
+        <td>{plan.status}{plan.statusReason ? ` (${plan.statusReason})` : ""}{plan.ownerBlocked ? " · owner blocked" : ""}</td>
+        <td><div className="admin-events-actions">
+          {plan.status !== "removed" ? <button type="button" disabled={busyId === plan.id} onClick={() => act(plan.id, "remove")}>Remove</button> : null}
+          {plan.status === "held" || plan.status === "removed" ? <button type="button" disabled={busyId === plan.id} onClick={() => act(plan.id, "restore")}>Restore</button> : null}
+        </div></td>
+      </tr>)}</tbody>
+    </table></div>}
+  </section>;
+}
+
 export default function AdminEvents({ onNavigate }) {
   const [token, setToken] = useState(getAdminToken);
   const [doc, setDoc] = useState(null);
@@ -343,6 +397,7 @@ export default function AdminEvents({ onNavigate }) {
               <p className="admin-events-hint">It starts as a draft. Fill in its words, then save.</p>
             </form>
           </section>
+          <ReportedPlans token={token} />
         </div>
         {draft ? <section id="admin-events-panel" className="admin-events-panel" aria-labelledby="admin-events-edit-title">
           <h2 id="admin-events-edit-title">Edit {draft.emoji} {candidate.title || draft.id}</h2>
