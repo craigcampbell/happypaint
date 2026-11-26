@@ -112,13 +112,16 @@ export function publishInboxCount(token, count) {
 // learns of new items from the room socket's inbox_hint instead.
 export function useInboxCount(session, { poll: polling = true } = {}) {
   const token = isCloudConfigured ? session?.access_token || "" : "";
-  const [state, setState] = useState(() => (token && cache.token === token ? cache.value : token ? PENDING : OFF));
+  // The state remembers the token it belongs to: on the render where a session arrives (or changes), the last state
+  // is another token's ("off" while signed out), and passing it on would let the caller start useUnreadMessages for
+  // one request before this hook says "pending" (chat focus round 2, N5).
+  const [held, setHeld] = useState(() => ({ token, value: token && cache.token === token ? cache.value : token ? PENDING : OFF }));
 
   useEffect(() => {
     if (!token) return undefined;
     adoptToken(token);
-    setState(cache.value);
-    const listener = (from, value) => { if (from === token) setState(value); };
+    setHeld({ token, value: cache.value });
+    const listener = (from, value) => { if (from === token) setHeld({ token, value }); };
     listeners.set(listener, polling);
     if (listeners.size === 1) window.addEventListener("focus", onFocus);
     poll(!cache.at).then(schedule); // the first answer for a session is asked at once, even in a hidden tab
@@ -132,7 +135,9 @@ export function useInboxCount(session, { poll: polling = true } = {}) {
     };
   }, [token, polling]);
 
-  return token ? state : OFF;
+  if (!token) return OFF;
+  if (held.token === token) return held.value;
+  return cache.token === token ? cache.value : PENDING;
 }
 
 // The one fetch helper for /api/inbox (the inbox page and the invite sheet). On a non-2xx answer it throws an Error

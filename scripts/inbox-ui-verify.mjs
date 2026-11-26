@@ -378,6 +378,22 @@ async function inviteSheet(server, size, data) {
   await context.close();
 }
 
+// One poller per page (focus round 2, N5): with the inbox on, a signed-in site page asks the inbox and never friend
+// messages, not even once while the session is first read.
+async function onePoller(server, size, data) {
+  const tag = `[${size.name}] one poller`;
+  for (const path of ['/me', '/']) {
+    const { page, errors, context, requests } = await newPage(size, data.ids.bob);
+    await page.goto(`${server.base}${path}`, { waitUntil: 'domcontentloaded' });
+    await until(async () => requests.includes('/api/inbox/unread'), `${path} to ask the inbox`, 20_000);
+    await sleep(1500);
+    const asked = { inbox: requests.filter((p) => p === '/api/inbox/unread').length, messages: requests.filter((p) => p === '/api/messages/unread').length };
+    check(`${tag}: ${path} asks the inbox once and never friend messages`, asked.inbox === 1 && asked.messages === 0, JSON.stringify(asked));
+    check(`${tag}: no page errors on ${path}`, errors.length === 0, errors.join(' | '));
+    await context.close();
+  }
+}
+
 async function inboxOff(server, size) {
   const tag = `[${size.name}] inbox off`;
   const call = api(server);
@@ -412,6 +428,7 @@ try {
   for (const size of SIZES) {
     const data = await inboxPage(on, size);
     await inviteSheet(on, size, data);
+    await onePoller(on, size, data);
     await inboxOff(off, size);
   }
 } catch (error) {
