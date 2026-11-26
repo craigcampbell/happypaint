@@ -377,6 +377,8 @@ test("6. fork_private from a public room: fork_ready and counted under the limit
     hall.client.send({ type: "fork_private" });
     const denied = await hall.client.waitFor((message) => message.type === "fork_denied", { label: "the second fork" });
     assert.equal(denied.reason, "board_limit");
+    assert.equal(denied.limit, 2, "the refusal carries the limit for the toast");
+    assert.equal(denied.plan, "free");
     assertBoardLimit(await knock(server, clients, freshCode("NO"), { token: "tok_alice" }), { owned: 2, limit: 2, plan: "free" });
   });
 });

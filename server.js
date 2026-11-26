@@ -3277,8 +3277,8 @@ const FORK_MAX_OPS = 6000;
 function denyWipe(user, reason) {
   if (user.ws.readyState === 1) user.ws.send(JSON.stringify({ type: 'wipe_denied', reason }));
 }
-function denyFork(user, reason) {
-  if (user.ws.readyState === 1) user.ws.send(JSON.stringify({ type: 'fork_denied', reason }));
+function denyFork(user, reason, extra = null) {
+  if (user.ws.readyState === 1) user.ws.send(JSON.stringify({ ...(extra || {}), type: 'fork_denied', reason }));
 }
 
 // The 3-day cycle covers listed public rooms EXCEPT those that already blank
@@ -6508,7 +6508,10 @@ wss.on('connection', async (ws, req) => {
         if (room.locked && !isHost(room, user)) { denyFork(user, 'locked'); break; }
         // A private copy is a new board: refused at the board limit (before the
         // rate limit, so a full account does not use up its fork budget).
-        if (user.profileId && boards.quota(user.profileId).full) { denyFork(user, 'board_limit'); break; }
+        if (user.profileId) {
+          const quota = boards.quota(user.profileId);
+          if (quota.full) { denyFork(user, 'board_limit', { limit: quota.limit, plan: quota.plan }); break; }
+        }
         // Keyed on IP, not the per-socket user.id: reconnecting must not mint a
         // fresh budget. Each fork copies a full history and writes a room file
         // (a synchronous stringify), so this is a real amplifier.
