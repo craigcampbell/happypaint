@@ -1,9 +1,10 @@
-/* global document, getComputedStyle, NodeFilter, scrollX, scrollY, innerWidth, innerHeight */
+/* global document, getComputedStyle, NodeFilter, scrollX, scrollY, innerWidth, innerHeight, localStorage */
 // Measure the WCAG 2.x contrast of every visible text on the public pages (or only in the site footer),
 // at phone and desktop width, in the light and dark color schemes, and optionally the keyboard focus rings.
 //
 //   node scripts/contrast-verify.mjs http://127.0.0.1:<port> [--scope footer|page] [--light-only|--dark-only]
-//        [--focus] [--out report.json] [route ...]
+//        [--focus] [--out report.json] [--local-storage state.json] [--allow-origin http://127.0.0.1:<port>]
+//        [route ...]
 //
 // Point it at a scratch server built from this checkout (npm run build, then node server.js with its own
 // PORT and DATA_DIR), never at the live site.
@@ -19,6 +20,10 @@
 // (WCAG 1.4.11 asks 3:1). With --scope footer only rings inside the footer can fail. Elements with no outline,
 // the browser's own "auto" ring, or a ring over an image are listed as "check" (they may use a border or a
 // shadow) and do not fail.
+//
+// --local-storage: a JSON file of { key: string value } written into localStorage before every page loads
+// (a signed-in session shim, for example). --allow-origin: one more loopback origin whose requests are not
+// aborted (a local mock account service); every other cross-origin request is.
 //
 // Exits 1 on any failure, 2 on bad usage.
 import fs from 'node:fs';
@@ -36,7 +41,7 @@ const TABS = 70;
 
 function usage(msg) {
   if (msg) console.error(msg);
-  console.error('usage: node scripts/contrast-verify.mjs http://127.0.0.1:<scratch port> [--scope footer|page] [--light-only|--dark-only] [--focus] [--out report.json] [route ...]');
+  console.error('usage: node scripts/contrast-verify.mjs http://127.0.0.1:<scratch port> [--scope footer|page] [--light-only|--dark-only] [--focus] [--out report.json] [--local-storage state.json] [--allow-origin http://127.0.0.1:<port>] [route ...]');
   process.exit(2);
 }
 
@@ -48,6 +53,8 @@ let scope = 'page';
 let schemes = ['light', 'dark'];
 let focus = false;
 let out = null;
+let storage = null;
+const allowed = new Set();
 const routes = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -56,6 +63,15 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--dark-only') schemes = ['dark'];
   else if (a === '--focus') focus = true;
   else if (a === '--out') out = args[++i];
+  else if (a === '--local-storage') {
+    try { storage = JSON.parse(fs.readFileSync(args[++i], 'utf8')); } catch { usage('--local-storage needs a readable JSON file'); }
+    if (!storage || typeof storage !== 'object' || Array.isArray(storage)) usage('--local-storage is a JSON object of key: value');
+  } else if (a === '--allow-origin') {
+    let extra = null;
+    try { extra = new URL(args[++i]); } catch { usage('--allow-origin needs a URL'); }
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(extra.hostname) || /^(8787|8090|8931)$/.test(extra.port)) usage('--allow-origin is a loopback scratch origin only');
+    allowed.add(extra.origin);
+  }
   else if (a.startsWith('--')) usage(`unknown option ${a}`);
   else routes.push(a.startsWith('/') ? a : `/${a}`);
 }
@@ -278,7 +294,8 @@ for (const route of routes) {
   for (const [vpName, vp] of VIEWPORTS) {
     for (const scheme of schemes) {
       const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 1, colorScheme: scheme, reducedMotion: 'reduce' });
-      await ctx.route((url) => url.origin !== ORIGIN, (r) => r.abort());
+      await ctx.route((url) => url.origin !== ORIGIN && !allowed.has(url.origin), (r) => r.abort());
+      if (storage) await ctx.addInitScript((pairs) => { for (const [k, v] of Object.entries(pairs)) localStorage.setItem(k, String(v)); }, storage);
       const page = await ctx.newPage();
       await load(page, route);
       await page.evaluate(() => document.querySelector('footer.site-footer')?.scrollIntoView());
