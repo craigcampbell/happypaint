@@ -57,9 +57,13 @@ room checked by the word gate and an AI model, no switch, a hard $20/month
 budget, strict filters as the fallback and the default until the dedicated key
 is set; plus an inbox), `wip/brushmix-b` (paint mixing part B: the seven mixing
 brushes and the paint bots switch to the vivid model, approved by the owner on
-2026-11-26; deploy no earlier than 2026-11-28 12:13 UTC). Design under way: a
-follow-up so wet Watercolor, Wet Wash and Smudge stop turning gray too (part B
-leaves them mostly gray when many colors pile up). Research under way for the
+2026-11-26; deploy no earlier than 2026-11-28 12:13 UTC). Designed and reviewed
+([docs/specs/wetfix.md](docs/specs/wetfix.md)): wet Watercolor and Wet Wash stop
+turning gray (16 strokes of 8 colors: median 6.5 % and 1 % gray instead of about 58 %
+and 83 %; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
+dab field, engine first after part B, presets 48 hours later, earliest
+2026-11-30, waiting for the owner's yes. Smudge is held for one more design round
+(its best prototype fixes orange into blue but still grays 8-color drags). Research under way for the
 Google ads evaluation: done, see
 [docs/ads-readiness-2026-11-26.md](docs/ads-readiness-2026-11-26.md) (not yet: chat check, a
 COPPA privacy rewrite, the third-party coloring sheets, ad placement off the drawing screens
