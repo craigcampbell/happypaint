@@ -27,7 +27,8 @@
 //         button's Pen, the taper box, Freehand; the eight-item quick bar at
 //         360 px), 18, 19, 20 and 28 at 375, 36 (a tap that chooses a point
 //         never presses the chip it grows), 37 (the chrome-row dock on a
-//         cramped /draw band), 22 (finger-paint room), 29
+//         cramped /draw band), 38 (a room note without data-pen-avoid, and
+//         one that grows), 22 (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot,undo,touch] [--base=<rev>] [--keep] [--shots=<dir>]
@@ -1849,6 +1850,46 @@ async function touchItems(server) {
         g.where !== 'row' && g.fit === '' && g.clear && /^Cancel path:\d+\|✓ Done:\d+$/.test(g.labels) && g.chip.b <= g.zoom.t, JSON.stringify(g));
     }
     check(37, `${w}x${h}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 38 (fix round 2, D9). The room note at the top of the canvas
+  // (.room-prompt-chip) without data-pen-avoid, as wip/events' RoomNoteChip
+  // renders it: the chip still keeps clear of it (found by its class), and
+  // when the note grows over the chip (opened to show all its words) the chip
+  // moves without waiting for a tap (a ResizeObserver re-measures).
+  {
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PN')}`, { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    await until(() => T(page, () => !!document.querySelector('.room-prompt-chip')), 'the room note', 10_000);
+    await T(page, () => { for (const el of document.querySelectorAll('.room-prompt-chip')) el.removeAttribute('data-pen-avoid'); });
+    const rect = await T(page, () => window.__T.rect());
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    for (const [fx, fy] of [[0.3, 0.35], [0.6, 0.4]]) { await page.touchscreen.tap(Math.round(rect.x + rect.w * fx), Math.round(rect.y + rect.h * fy)); await sleep(500); }
+    const geo = () => T(page, () => {
+      const box = (el) => { const r = el.getBoundingClientRect(); return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom) }; };
+      const chip = box(document.querySelector('.canvas-paper .pen-chip'));
+      const notes = [...document.querySelectorAll('.room-prompt-chip')].map(box);
+      // The obstacles the studio measured (A11), back in client px.
+      const ref = window.__T.findRef((c) => c && typeof c === 'object' && Array.isArray(c.obstacles) && 'chipSig' in c);
+      const b = document.querySelector('.overlay-canvas').getBoundingClientRect();
+      const measured = ref.current.obstacles.map((o) => ({ l: Math.round(o.l + b.left), t: Math.round(o.t + b.top), r: Math.round(o.r + b.left), b: Math.round(o.b + b.top) }));
+      return {
+        chip,
+        notes,
+        noteMeasured: notes.every((n) => measured.some((m) => Math.abs(m.l - n.l) <= 1 && Math.abs(m.t - n.t) <= 1 && Math.abs(m.r - n.r) <= 1 && Math.abs(m.b - n.b) <= 1)),
+        clear: notes.every((n) => chip.r <= n.l || chip.l >= n.r || chip.b <= n.t || chip.t >= n.b),
+      };
+    });
+    const g1 = await geo();
+    check(38, '375 room: with the note\'s data-pen-avoid gone, the studio still measures the room note as chrome to keep clear of, and the chip is clear of it',
+      g1.notes.length > 0 && g1.noteMeasured && g1.clear, JSON.stringify(g1));
+    // Grow the first note down past the chip's top (as an opened note would).
+    await T(page, (to) => { const n = document.querySelector('.room-prompt-chip'); n.style.minHeight = `${to - n.getBoundingClientRect().top}px`; }, g1.chip.t + 20);
+    await sleep(500);
+    const g2 = await geo();
+    check(38, '375 room: when the note grows over the chip, the chip moves clear of it with no tap', g2.notes[0].b > g1.chip.t && g2.noteMeasured && g2.clear, JSON.stringify(g2));
+    check(38, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

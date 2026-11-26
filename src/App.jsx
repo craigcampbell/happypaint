@@ -5910,6 +5910,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (pen.inking) {
       return;
     }
+    // The chrome may have changed since the last measure without a state
+    // change A11 watches (a note that came or went): measure it again
+    // before this press moves the chip.
+    penMeasureRef.current?.();
     const sp = penScreenPoint(event);
     const pointerType = event.pointerType || "mouse";
     const down = { t: event.timeStamp || performance.now(), x: sp.x, y: sp.y, pointerType, finishable: false };
@@ -12661,14 +12665,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   }, [historyCount, redoCount]);
 
   // A11: measure the chip and the chrome it keeps clear of (the elements
-  // marked data-pen-avoid, and the chat pill) in pen canvas px, whenever the
-  // chip's content or the layout changes (or a room note at the top of the
-  // canvas comes or goes), then let the guide loop place it.
+  // marked data-pen-avoid, the chat pill and the room notes at the top of
+  // the canvas) in pen canvas px, whenever the chip's content or the layout
+  // changes, a room note comes or goes, any of them changes size (a note
+  // opened to show all its words), or a pen press starts; then let the guide
+  // loop place it. The notes are also found by their class, which a note
+  // component that does not pass data-pen-avoid through still renders.
   useLayoutEffect(() => {
     if (!penMode) {
       penMeasureRef.current = null;
       return undefined;
     }
+    let resized = null;
     const measure = () => {
       const canvas = penCanvasRef.current;
       if (!canvas) {
@@ -12677,7 +12685,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       const box = canvas.getBoundingClientRect();
       const chip = penChipRef.current;
       const obstacles = [];
-      for (const el of document.querySelectorAll("[data-pen-avoid], .cc-pill")) {
+      for (const el of document.querySelectorAll("[data-pen-avoid], .cc-pill, .room-prompt-chip")) {
+        resized?.observe(el);
         if (!el.getClientRects().length) {
           continue; // not rendered (display: none on this tier)
         }
@@ -12723,9 +12732,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       penRef.current.dirty = true;
     };
     penMeasureRef.current = measure;
+    resized = typeof ResizeObserver === "function" ? new ResizeObserver(() => measure()) : null;
     measure();
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      resized?.disconnect();
+    };
   }, [penMode, penUi, layoutTier, toolsOpen, showChat, inputPrefs.penTips, penHintFading, promptDismissed, privateNoticeDismissed]);
 
   useEffect(() => {
