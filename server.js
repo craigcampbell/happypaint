@@ -13465,10 +13465,16 @@ app.get('/sitemap.xml', (_req, res) => {
 app.use((req, res, next) => {
   const path = req.path.replace(/\/+$/, '') || '/';
   const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path);
-  if (invalidEvent || path === '/coloring-book' || path === '/credits' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
+  if (invalidEvent || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
     res.set('X-Robots-Tag', 'noindex, nofollow');
     if (invalidEvent) res.status(404);
   }
+  next();
+});
+// The page credits page is an account page, never a landing (its own middleware
+// keeps this out of the shared line above, which other features also extend).
+app.use((req, res, next) => {
+  if (/^\/credits\/*$/.test(req.path)) res.set('X-Robots-Tag', 'noindex, nofollow');
   next();
 });
 

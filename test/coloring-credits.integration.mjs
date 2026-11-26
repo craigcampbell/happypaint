@@ -357,6 +357,11 @@ test('1. accounts unset: nothing about credits is reachable and no model is call
     const signedIn = await enter(server, 'MAIN', 'nobody');
     assert.equal(signedIn.connected.coloringCredits, false, 'a token means nothing without accounts');
     assert.deepEqual([anon.connected.aiPages, signedIn.connected.aiPages], [false, false]);
+    // The page credits page is never indexed (fix D18); a discovery landing still is.
+    for (const path of ['/credits', '/credits/', '/credits?pack=pages_10', '/credits#history']) {
+      assert.equal((await api(server, 'GET', path)).headers.get('x-robots-tag'), 'noindex, nofollow', path);
+    }
+    assert.equal((await api(server, 'GET', '/jam-pass')).headers.get('x-robots-tag'), null);
     assert.equal((await status(server, 'nobody', 'MAIN')).status, 401);
     assert.equal((await generate(server, 'nobody', 'MAIN', { funding: 'credit' })).status, 401);
     assert.equal((await api(server, 'GET', '/api/me/coloring-book', { id: 'nobody' })).status, 401);
