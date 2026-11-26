@@ -12237,7 +12237,9 @@ function passUsage(profile, room) {
 // What the generator can do next for this owner: `next` is the funding the
 // button would spend ('pass', 'credit' or null with a `reason`). Jam Pass pages
 // come first; a review hold also pauses them.
-function coloringStatus(profile, room) {
+// `withPage: false` leaves out the newest page picture (the picker's quiet
+// refetch only reads the line, and a page is a large data URL).
+function coloringStatus(profile, room, { withPage = true } = {}) {
   const live = liveColoringMember(room, profile);
   const pass = roomHasPaidColoring(room);
   const usage = passUsage(profile, room);
@@ -12259,7 +12261,7 @@ function coloringStatus(profile, room) {
     if (reason === 'cooling_off' || reason === 'review_hold') hold = view?.hold || null;
   } else if (passOpen) next = 'pass';
   else reason = aiColoringEnabled && pass ? 'pass_used' : 'unavailable';
-  const recent = aiColoringEnabled && aiColoring.latest(profile, room.code);
+  const recent = withPage && aiColoringEnabled && aiColoring.latest(profile, room.code);
   return { enabled: aiColoringEnabled, ...usage, pass, credits, next, reason, hold, page: recent ? aiColoring.page(recent) : null };
 }
 
@@ -12294,9 +12296,10 @@ function notChargedReason(err) {
   return 'failed';
 }
 
-app.get(coloringRoute, (_req, res) => {
+app.get(coloringRoute, (req, res) => {
   try {
-    res.json(coloringStatus(res.locals.coloringProfile, res.locals.coloringRoom));
+    const status = coloringStatus(res.locals.coloringProfile, res.locals.coloringRoom, { withPage: req.query.page !== '0' });
+    res.json(status);
   } catch {
     res.status(503).json({ error: 'unavailable' });
   }

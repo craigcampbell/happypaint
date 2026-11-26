@@ -670,6 +670,8 @@ test('3 to 11, 13, 14, 16 and /api/credits/me: spending page credits', async (t)
       const empty = await api(server, 'GET', '/api/me/coloring-book', { id: 'nopages' });
       assert.equal(empty.status, 200);
       assert.deepEqual([empty.body.total, empty.body.access], [0, 'credits']);
+      // Fix D9: the book says how many credits the account holds and whether packs are on sale.
+      assert.deepEqual(empty.body.credits, { balance: 0, purchases: false });
       // After a restart the credit sheet is still shown to a guest joining the cold room.
       await server.stop({ keep: true });
       server = await startServer({}, { dataDir: server.dataDir });
@@ -712,6 +714,15 @@ test('3 to 11, 13, 14, 16 and /api/credits/me: spending page credits', async (t)
       assert.equal(book.body.access, 'pass');
       assert.equal(book.body.items.length, 6);
       assert.equal(book.body.items[0].funding, 'credit');
+      assert.deepEqual(book.body.credits, { balance: 1, purchases: false });
+      // Fix D14: the status carries the newest page, except when the quiet refetch asks for page=0.
+      const full = (await status(server, 'jammer', 'JAM-ROOM')).body;
+      assert.match(full.page?.image || '', /^data:image\/png;base64,/);
+      const quiet = await api(server, 'GET', coloringPath('JAM-ROOM') + '?page=0', { id: 'jammer' });
+      assert.equal(quiet.status, 200);
+      assert.equal(quiet.body.page, null);
+      assert.deepEqual([quiet.body.next, quiet.body.credits.balance, quiet.body.remaining], [full.next, full.credits.balance, full.remaining]);
+      assert.ok(quiet.text.length < full.page.image.length, 'the quiet answer leaves the picture out');
       router.take();
     });
 

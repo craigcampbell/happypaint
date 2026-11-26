@@ -122,7 +122,8 @@ export default function FamilyColoringPicker({ roomCode, token, onApply, removed
     if (!refresh) return undefined;
     const controller = new AbortController();
     const version = generationNumber.current;
-    fetch(url, {
+    // page=0: the server leaves out the newest page picture, which this check never shows.
+    fetch(url + "?page=0", {
       headers: { Authorization: "Bearer " + token }, cache: "no-store", signal: controller.signal,
     }).then(async response => {
       if ([401, 403, 404].includes(response.status)) return { enabled: false };
