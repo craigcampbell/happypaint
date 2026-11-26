@@ -51,6 +51,7 @@ import { maskFriendCodes } from './server/messageGate.js';
 import { createEventCalendar, eventsRoomCodeFree, clockFromFile } from './server/eventCalendar.js';
 import { CALENDAR_ROOMS } from './src/data/eventCalendar.js';
 import { checkEventText } from './server/eventText.js';
+import { createPlannedEvents } from './server/plannedEvents.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
@@ -410,6 +411,19 @@ const eventCalendar = createEventCalendar({
   roomTitle: (code) => FEATURED_ROOMS[FEATURED_INDEX.get(code)]?.title || null,
   roomAvailable: (code) => FEATURED_CODES.has(code),
   siteOrigin: () => SITE_ORIGIN,
+});
+// Planned events (server/plannedEvents.js): a host plans an event for their own private
+// room or studio and shares its link. Off unless accounts are configured and
+// EVENT_PLANNING_ENABLED is exactly "true" (the Connect convention); friend invites also
+// need friend messages. PLANS_MAX_FILES is read only in tests.
+const plannedEvents = createPlannedEvents({
+  dataDir: DATA_DIR,
+  now: eventsNow,
+  enabled: ACCOUNTS_CONFIGURED && process.env.EVENT_PLANNING_ENABLED === 'true',
+  accountsConfigured: ACCOUNTS_CONFIGURED,
+  invitesEnabled: FRIEND_MESSAGES_ENABLED,
+  siteOrigin: () => SITE_ORIGIN,
+  ...(process.env.NODE_ENV === 'test' && Number(process.env.PLANS_MAX_FILES) > 0 ? { maxFiles: Number(process.env.PLANS_MAX_FILES) } : {}),
 });
 
 // ---- Health instrumentation -----------------------------------------------
@@ -2555,12 +2569,16 @@ function dailyPromptFor(featured) {
 // The prompt a room shows right now, for the member handshake, the spectator
 // handshake and the calendar push alike, so the three never disagree: a sketchbook
 // page keeps its own pinned prompt, an Inktober studio the live event prompt, and
-// otherwise a theme-vote winner beats the featured (or calendar) or flag prompt.
+// otherwise a theme-vote winner beats a planned event's theme (private rooms only, see
+// plannedEvents.liveTheme), which beats the featured (or calendar) or flag prompt.
 function roomPromptNow(room, roomId) {
   if (room.sketchbook) return room.sketchbook.prompt;
   if (isArtistRoom(room) && room.inktober) return inktoberState().prompt;
   const featured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
-  return room.customPrompt || (featured ? dailyPromptFor(featured) : null) || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
+  return room.customPrompt
+    || plannedEvents.liveTheme(roomId, eventsNow(), room.audience)
+    || (featured ? dailyPromptFor(featured) : null)
+    || (flagCodeOf(roomId) ? flagRoomPrompt(flagCodeOf(roomId)) : null);
 }
 
 function getRoom(roomId) {
@@ -3025,6 +3043,8 @@ function roomLastSavedMs(roomId, data) {
 // Tear a room down: disconnect anyone in it, drop it from memory, delete its file.
 // Used by the admin "delete room" action and the idle auto-close sweep.
 function closeRoom(roomId, reason) {
+  plannedEvents.roomClosed(roomId); // its scheduled plans are cancelled ('room_closed')
+  planThemeRooms.delete(roomId);
   featuredRooms?.scrubSources((code) => code === roomId);
   const room = rooms.get(roomId);
   if (!room || room.ownerProfileId) {
@@ -3091,6 +3111,7 @@ function autoCloseSweep() {
     // but only while the film still exists: an orphaned segment (manifest lost)
     // ages out normally instead of leaking forever.
     if (room.productionId && getProduction(room.productionId)) return;
+    if (plannedEvents.holdsRoom(id, eventsNow())) return; // an upcoming planned event keeps its room
     if (now - (room.lastActivity || now) > allowedIdleMs(room)) {
       closeRoom(id, 'inactive');
     }
@@ -3107,6 +3128,7 @@ function autoCloseSweep() {
       // legacy file with the history still inline costs a big parse here.
       const data = JSON.parse(readFileSync(path, 'utf8'));
       if (data.productionId && getProduction(data.productionId)) continue; // only live films are exempt
+      if (plannedEvents.holdsRoom(id, eventsNow())) continue; // an upcoming planned event keeps its room
       const lastSaved = roomLastSavedMs(id, data);
       const pseudo = { opCount: Number.isFinite(data.opCount) ? data.opCount : (data.history || []).length, userSeconds: Number(data.userSeconds) || 0, ownerProfileId: data.ownerProfileId || null, audience: typeof data.audience === 'string' ? data.audience : null, sketchbook: normalizeSketchbookRef(data.sketchbook) };
       if (now - lastSaved > allowedIdleMs(pseudo)) {
@@ -3226,26 +3248,36 @@ if (inktoberRolloverTimer.unref) inktoberRolloverTimer.unref();
 // the holiday; the art is never wiped. Connected members and spectators get the new
 // prompt as seasonal_prompt (with calendarEvent, never `event`, so the client's
 // Inktober state is untouched). Settled on contact (join, spectate) and once a minute.
+// A private room during a planned event (server/plannedEvents.js) gets the plan's theme
+// the same way, from 30 minutes before it starts, and its usual prompt back at the end.
 const CALENDAR_TICK_MS = process.env.NODE_ENV === 'test' && Number(process.env.EVENTS_TICK_MS) > 0
   ? Number(process.env.EVENTS_TICK_MS) : 60_000;
+const planThemeRooms = new Set(); // rooms whose last pushed prompt carried a plan's theme
 function refreshCalendarRoom(room, code) {
-  if (!room || !FEATURED_CODES.has(code) || !CALENDAR_ROOMS.includes(code)) return;
-  const calendarEvent = eventCalendar.roomEvent(code);
-  const eventId = calendarEvent ? calendarEvent.id : null;
-  if (room.calendarEventId !== eventId) {
-    room.calendarEventId = eventId;
-    if (room.customPrompt) {
-      room.customPrompt = null; // a theme vote never outlives the calendar event
-      persistRoom(code);
+  if (!room) return;
+  const calendarRoom = FEATURED_CODES.has(code) && CALENDAR_ROOMS.includes(code);
+  const planLive = !calendarRoom && !!plannedEvents.liveTheme(code, eventsNow(), room.audience);
+  if (!calendarRoom && !planLive && !planThemeRooms.has(code)) return;
+  const calendarEvent = calendarRoom ? eventCalendar.roomEvent(code) : null;
+  if (calendarRoom) {
+    const eventId = calendarEvent ? calendarEvent.id : null;
+    if (room.calendarEventId !== eventId) {
+      room.calendarEventId = eventId;
+      if (room.customPrompt) {
+        room.customPrompt = null; // a theme vote never outlives the calendar event
+        persistRoom(code);
+      }
     }
-  }
+  } else if (planLive) planThemeRooms.add(code);
+  else planThemeRooms.delete(code);
   const prompt = roomPromptNow(room, code);
   if (room.calendarPushed === prompt) return;
   room.calendarPushed = prompt;
   broadcast(code, { type: 'seasonal_prompt', prompt, calendarEvent });
 }
 function ensureCalendarFresh() {
-  for (const code of CALENDAR_ROOMS) {
+  const codes = new Set([...CALENDAR_ROOMS, ...plannedEvents.liveRooms(eventsNow()), ...planThemeRooms]);
+  for (const code of codes) {
     const room = rooms.get(code);
     if (room && (room.users.size || room.spectators.size)) refreshCalendarRoom(room, code);
   }
@@ -5342,6 +5374,8 @@ wss.on('connection', async (ws, req) => {
     prompt: roomPrompt,
     // The calendar event holding this room now (calendar rooms only), or null.
     calendarEvent: eventCalendar.roomEvent(roomId),
+    // May this person plan an event for this room (its signed-in host, planning on)?
+    canPlan: plannedEvents.enabled && !!user.profileId && canPlanFor(roomId, user.profileId).ok,
     // Ink & Pencil room: the client restricts itself to ink/pencil tools, and
     // the same derived event state /api/inktober serves rides the handshake.
     // An Inktober-opted-in artist studio reports the same state and enforces
@@ -7669,9 +7703,15 @@ async function resolveArtOwner(req) {
   return key;
 }
 
-// Public calendar and admin schedule routes; their own small JSON parser, above the 16 MB one.
-// Planning is not built yet, so the calendar reports it as off.
-eventCalendar.registerRoutes(app, { adminGuard, rateOk, clientIp, planning: () => false });
+// Public calendar and admin schedule routes, and planned events; their own small JSON
+// parsers, above the 16 MB one.
+eventCalendar.registerRoutes(app, { adminGuard, rateOk, clientIp, planning: () => plannedEvents.enabled });
+plannedEvents.registerRoutes(app, {
+  identity: (req) => verifyAccessToken(bearerToken(req)), isBlocked: accountBlocked, ip: clientIp, rateOk, fileReport, adminGuard,
+  canPlanFor, roomInfo: planRoomInfo, myRooms: myRoomsFor,
+  friends: { friend: (id, code) => friendDirectory.friend(id, code, accountBlocked), friendsOf: (id) => friendDirectory.friendsOf(id, accountBlocked) },
+  calendarLabel: (id) => eventCalendar.postLabel(id),
+});
 const curator = createCurator({ dataDir: DATA_DIR });
 curator.registerRoutes(app, adminGuard);
 featuredRooms = createFeaturedRooms({ dataDir: DATA_DIR, getRoomEligibility: featuredSource });
@@ -8628,6 +8668,12 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   catch { return res.status(503).json({ error: 'coloring_erasure_failed' }); }
   try { aiBuddy.scrub(pid); }
   catch { return res.status(503).json({ error: 'buddy_erasure_failed' }); }
+  // Planned events: the account's plans, saved list, invitations and report keys, and the
+  // plan titles quoted in @PLANS reports (server/plannedEvents.js).
+  try {
+    const gone = plannedEvents.scrub(pid);
+    if (plannedEvents.redactPlanReports(reports, gone) > 0 && !persistReports()) throw new Error('reports not saved');
+  } catch { return res.status(503).json({ error: 'plans_erasure_failed' }); }
   // 5) ARTIST STUDIOS: unpublish every studio this account owns and cut the
   //    account from every painter/co-host ACL: INCLUDING persisted OFFLINE
   //    room files (a restart must not resurrect access). Ownership itself is
@@ -10657,6 +10703,38 @@ function computeMyRooms(pid) {
   out.sort((a, b) => touched(b) - touched(a) || Number(b.role !== 'visited') - Number(a.role !== 'visited'));
   return out.slice(0, MY_ROOMS_MAX);
 }
+// ---- Planned events: who may plan for a room ------------------------------------
+// A plan needs a room that exists, is not featured, a flag room, retired, a sketchbook
+// page or a solo Messy Bots room, whose audience is private (friends) or an artist
+// studio, and whose owner or co-host is `pid`. Never a public kid_safe room.
+// { ok: true, title, kind: 'private'|'studio' } or { ok: false, reason: 'bad_room'|'no_room'|'not_host' }.
+function planRoomFacts(code) {
+  const id = String(code || '').toUpperCase();
+  if (!/^[A-Z0-9_-]{1,16}$/.test(id)) return { reason: 'bad_room' };
+  if (FEATURED_CODES.has(id) || isFlagRoom(id) || RETIRED_ROOM_CODES.has(id) || bookPageIndex.has(id)) return { reason: 'bad_room' };
+  let room = rooms.get(id);
+  if (!room) {
+    try { room = JSON.parse(readFileSync(roomFile(id), 'utf8')); } catch { return { reason: 'no_room' }; }
+  }
+  if (!room || typeof room !== 'object') return { reason: 'no_room' };
+  if (room.sketchbook || (room.botPrefs && typeof room.botPrefs.soloKey === 'string' && room.botPrefs.soloKey)) return { reason: 'bad_room' };
+  const kind = room.audience === 'friends' ? 'private' : room.audience === ARTIST_AUDIENCE ? 'studio' : null;
+  if (!kind) return { reason: 'bad_room' };
+  return { room, kind };
+}
+function canPlanFor(code, pid) {
+  const facts = planRoomFacts(code);
+  if (!facts.room) return { ok: false, reason: facts.reason };
+  const who = String(pid || '');
+  const host = !!who && (String(facts.room.ownerProfileId || '') === who || (facts.room.coHosts || []).map(String).includes(who));
+  if (!host) return { ok: false, reason: 'not_host' };
+  return { ok: true, title: facts.room.title || null, kind: facts.kind };
+}
+function planRoomInfo(code) {
+  const facts = planRoomFacts(code);
+  return facts.room ? { title: facts.room.title || null, kind: facts.kind } : null;
+}
+
 app.get('/api/me/rooms', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const pid = await myRoomsIdentity(req, res);
@@ -13364,6 +13442,7 @@ async function shutdown() {
   clearInterval(roomWipeTimer);
   clearInterval(calendarTimer);
   clearInterval(wallRetentionTimer);
+  plannedEvents.stop();
   aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)
   stopRoomTimers();
   try {

@@ -106,6 +106,8 @@ services:
       # Connect: friends-only messages and social handles. Off unless enabled.
       - FRIEND_MESSAGES_ENABLED=${FRIEND_MESSAGES_ENABLED:-false}
       - SOCIAL_HANDLES_ENABLED=${SOCIAL_HANDLES_ENABLED:-false}
+      # Events calendar: people planning events for their own rooms. Off unless enabled.
+      - EVENT_PLANNING_ENABLED=${EVENT_PLANNING_ENABLED:-false}
       # Google publisher ID for /ads.txt (pub- followed by 16 digits).
       # Empty = /ads.txt serves 404 and no inventory is claimed.
       - GAM_ADS_TXT_PUBLISHER_ID=${GAM_ADS_TXT_PUBLISHER_ID:-}

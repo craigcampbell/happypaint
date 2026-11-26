@@ -5,8 +5,7 @@
 //   npm run build   (once: the page checks need dist/)
 //   node --test test/events.integration.mjs
 //
-// Items covered so far (the spec's numbering): 1 (all but the /api/plans routes, which
-// arrive with planning), 2 to 18.
+// Items covered (the spec's numbering): 1 to 18.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -40,6 +39,17 @@ test('1. without accounts: the calendar works and planning is off; the anonymous
   assert.equal(body.planning, false);
   assert.equal(body.today, '2026-12-01');
   assert.ok(body.occurrences.length > 40);
+  // Planning needs accounts: every plan route says so (the public read says planning is off).
+  const id = 'A'.repeat(22);
+  for (const [path, method, error] of [['/api/plans', 'POST', 'accounts_unconfigured'], [`/api/plans/${id}`, 'GET', 'planning_disabled'],
+    [`/api/plans/${id}`, 'PATCH', 'accounts_unconfigured'], [`/api/plans/${id}`, 'DELETE', 'accounts_unconfigured'],
+    [`/api/plans/${id}/event.ics`, 'GET', 'accounts_unconfigured'], [`/api/plans/${id}/save`, 'PUT', 'accounts_unconfigured'],
+    [`/api/plans/${id}/report`, 'POST', 'accounts_unconfigured'], ['/api/plans/rooms', 'GET', 'accounts_unconfigured'],
+    ['/api/me/plans', 'GET', 'accounts_unconfigured']]) {
+    const planRes = await fetch(`${s.base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' });
+    assert.equal(planRes.status, 503, `${method} ${path}`);
+    assert.deepEqual(await planRes.json(), { error }, `${method} ${path}`);
+  }
   if (!BUILT) {
     t.diagnostic('dist/ is missing: run npm run build to check the pages');
     return;
