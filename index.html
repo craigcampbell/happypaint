@@ -109,7 +109,12 @@
           // Storage blocked (private mode, hardened browser): measure normally
           // rather than silently dropping every visitor into the same bucket.
         }
+        // A planned event's link is its only key: no analytics on a plan page, nor on a
+        // page whose address carries one (the sign-in page's ?return=/plan/<id>).
         if (window.location.pathname.indexOf("/plan/") === 0) skip = true;
+        var query = String(window.location.search || "") + String(window.location.hash || "");
+        try { query += " " + decodeURIComponent(query); } catch (err) { /* malformed escapes: the raw text is checked */ }
+        if (/\/plan\/|%2fplan%2f/i.test(query)) skip = true;
         gtag("js", new Date());
         if (skip) {
           window["ga-disable-" + GA_ID] = true;

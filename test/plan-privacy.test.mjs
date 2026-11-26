@@ -26,12 +26,12 @@ function runGtag(pathname, { storageThrows = false, search = '' } = {}) {
   const storage = storageThrows
     ? { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); } }
     : { data: {}, getItem(k) { return this.data[k] ?? null; }, setItem(k, v) { this.data[k] = String(v); }, removeItem(k) { delete this.data[k]; } };
-  const window = { location: { pathname, search, hostname: 'drawesome.art' }, localStorage: storage };
+  const window = { location: { pathname, search, hash: '', hostname: 'drawesome.art' }, localStorage: storage };
   const document = {
     createElement: () => ({}),
     head: { appendChild: (el) => appended.push(el) },
   };
-  vm.runInNewContext(code, { window, document, URLSearchParams, Date });
+  vm.runInNewContext(code, { window, document, URLSearchParams, Date, decodeURIComponent });
   return { loaded: appended.some((el) => String(el.src || '').includes('googletagmanager.com')), disabled: Object.keys(window).some((k) => k.startsWith('ga-disable-') && window[k] === true) };
 }
 
@@ -39,6 +39,17 @@ test('index.html: the analytics tag is never fetched on a /plan/ page, even when
   assert.deepEqual(runGtag('/plan/Qm9vQmFyQmF6UXV4eXp6eQ'), { loaded: false, disabled: true });
   assert.deepEqual(runGtag('/plan/Qm9vQmFyQmF6UXV4eXp6eQ', { storageThrows: true }), { loaded: false, disabled: true });
   assert.deepEqual(runGtag('/plan/Qm9vQmFyQmF6UXV4eXp6eQ', { search: '?ga=on' }), { loaded: false, disabled: true });
+  // Nor on a page whose address carries a plan id, such as the plan page's "Sign in to save
+  // it" link, encoded, unencoded or encoded twice (fix round 1, D2).
+  for (const search of [
+    '?mode=login&return=%2Fplan%2FQm9vQmFyQmF6UXV4eXp6eQ', '?mode=login&return=/plan/Qm9vQmFyQmF6UXV4eXp6eQ',
+    '?mode=login&return=%252Fplan%252FQm9vQmFyQmF6UXV4eXp6eQ', '?return=%2Fplan%2Fx&bad=%E0%A4%A',
+  ]) {
+    assert.deepEqual(runGtag('/signup', { search }), { loaded: false, disabled: true }, search);
+    assert.deepEqual(runGtag('/signup', { search, storageThrows: true }), { loaded: false, disabled: true }, search);
+  }
+  assert.equal(runGtag('/signup', { search: '?mode=login&return=%2Fevents' }).loaded, true);
+  assert.equal(runGtag('/signup', { search: '?return=%2Fplanet' }).loaded, true);
   // Everywhere else it behaves as before.
   assert.equal(runGtag('/events').loaded, true);
   assert.equal(runGtag('/planet').loaded, true);
