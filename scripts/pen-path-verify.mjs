@@ -772,6 +772,21 @@ async function chipItems(server) {
     // (The site's own reduced-motion rule turns every duration to 1e-06s.)
     const none = (d) => typeof d === 'string' && parseFloat(d) < 0.01;
     check(17, 'reduced motion: no fade on the chip or the tips', none(chip?.transition) && none(hint?.transition), `${chip?.transition} / ${hint?.transition}`);
+    // A tap on the tips' words reaches the canvas under them (a point goes
+    // there), and the ✕ takes a 44 px target (fix round 1, D4).
+    const pill = hint.box;
+    const words = { x: Math.round(pill.x0 + (pill.x1 - pill.x0) * 0.3), y: Math.round((pill.y0 + pill.y1) / 2) };
+    const under = await T(page, (p) => { const e = document.elementFromPoint(p.x, p.y); return e ? `${e.tagName.toLowerCase()}.${[...e.classList].join('.')}` : null; }, words);
+    await page.touchscreen.tap(words.x, words.y); await sleep(450);
+    const through = (await T(page, () => window.__T.state())).nodes.length;
+    const xTarget = await T(page, () => {
+      const b = document.querySelector('.canvas-paper .pen-hint button[aria-label="Hide tips"]').getBoundingClientRect();
+      const cx = b.left + b.width / 2; const cy = b.top + b.height / 2;
+      return [[cx - 19, cy], [cx + 19, cy], [cx, cy - 19], [cx, cy + 19]].every(([x, y]) => document.elementFromPoint(x, y)?.closest?.('button[aria-label="Hide tips"]'));
+    });
+    check(17, 'phone: a tap on the tips\' words places a point under them; the tips\' ✕ answers 19 px out from its centre (a 44 px target)',
+      under?.startsWith('canvas.') && through === 2 && xTarget, `under the words: ${under}; points ${through}; 44 px ✕ ${xTarget}`);
+    await page.locator('.mobile-quickbar .qb-undo').tap(); await sleep(250); // back to one point
     // The tips' ✕: the three steps give way to the editing line (shown from
     // the second point), whose ✕ ends the tips.
     await page.locator('.canvas-paper .pen-hint button[aria-label="Hide tips"]').tap(); await sleep(150);
