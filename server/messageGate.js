@@ -936,6 +936,19 @@ export function contactDetail(text, deep = deepReadings(text)) {
 const SCAN_SAFE = /\bcock[\s-]*a[\s-]*doodle[\s-]*do+\b|\bpussy[\s-]*(?:cats?|willows?)\b|\bpuss in boots\b/giu;
 const DIGITS_ONLY = /(?<![\p{L}\p{N}])\p{N}+(?![\p{L}\p{N}])/gu;
 const forScan = (clean) => speak(clean).replace(SCAN_SAFE, ' ').replace(DIGITS_ONLY, ' ');
+// The severe list holds singular words, matched whole: "niggers", "faggots", "r e t a r d s" read as other words. A
+// second, severe-only reading folds plurals ("-s", "-z", "-ies" to "-y") after the spaced letters are joined. The
+// singular of every word it could fold into is refused on its own already.
+const singularOf = (text) => text
+  .replace(/(?<![a-z])([a-z]{2,})ies(?![a-z])/g, '$1y')
+  .replace(/(?<![a-z])([a-z]{3,})[sz](?![a-z])/g, '$1');
+function severePlural(scanText) {
+  const joined = normalize(scanText);
+  const singular = singularOf(joined);
+  if (singular === joined) return null;
+  const verdict = scan(singular);
+  return verdict.severity === 'severe' ? verdict : null;
+}
 // The room-chat mask, word by word, never on a token of digits.
 const maskWords = (clean, maskMessage) => clean.split(/(\s+)/).map((tok) => (/^\s*$/.test(tok) || /^\p{N}+[.,!?]*$/u.test(tok) ? tok : maskMessage(tok))).join('');
 
@@ -954,6 +967,8 @@ export function gateMessage(input, { maskMessage }) {
   const readings = readingsOf(clean, deep);
   const verdict = scan(forScan(clean));
   if (verdict.severity === 'severe') return { ok: false, error: 'language', report: true, terms: verdict.terms.slice(0, 6), strong: true };
+  const plural = severePlural(forScan(clean));
+  if (plural) return { ok: false, error: 'language', report: true, terms: plural.terms.slice(0, 6), strong: true };
   const refused = refuseHit(readings);
   if (refused) return { ok: false, error: 'language', report: true, terms: [refused.text], strong: !refused.weak };
   const { alerts, soft, strong } = alertsIn(readings);

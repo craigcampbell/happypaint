@@ -497,3 +497,15 @@ test('friend codes in public room chat are masked; other tokens are not', () => 
   assert.equal(maskFriendCodes('drawesome.art/friends?add=ABCDEFGH2345'), 'drawesome.art/friends?add=************');
   for (const text of ['extravaganza', 'ABCDEFGHJKLM', '222222222222', 'room ABCD2345 now', 'ABCDEFGH23456', 'A1CDEFGH2345', 'ABCD EFGH 2345']) assert.equal(maskFriendCodes(text), text);
 });
+
+test('plurals of the severe words are refused like the words, spaced out too; ordinary plurals are not', () => {
+  for (const text of ['niggas', 'niggaz', 'niggers', 'faggots', 'retards', 'whores', 'pussies', 'n i g g a s are ruining this drawing', 'f a g g o t s']) {
+    const v = gate(text);
+    assert.equal(v.ok, false, text);
+    assert.equal(v.error, 'language', text);
+    assert.equal(v.report, true, text);
+  }
+  for (const text of ['grapes and glasses', 'my classes are fun', 'drapes', 'therapists help', 'cumulus clouds', 'passes', 'Dickens novels', 'I love pancakes']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
