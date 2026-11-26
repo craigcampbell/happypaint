@@ -224,6 +224,10 @@ async function stripAndOwnLine(gated, size) {
   check(`[${size.name}] the strip is 12 px`, lines && lines.fontSize === '12px');
   check(`[${size.name}] the composer is in view with the strip`, await inView(page, '.cc-panel .cc-form'));
   check(`[${size.name}] the doodle button is still there`, (await page.locator('.cc-form button[aria-label="Doodle reply"]').count()) === 1);
+  // The private-room chip does not contradict the strip: chat is checked here too, only drawings differ.
+  const chip = await page.locator('.room-prompt-chip').allTextContents();
+  check(`[${size.name}] the private-room chip says only drawings are not auto-checked`,
+    chip.length === 1 && /Drawings in private rooms aren't auto-checked/.test(chip[0]) && !/not auto-moderated/.test(chip[0]), JSON.stringify(chip));
   // The panel's controls (chat bubbles are buttons too, for tapbacks: not counted).
   const controls = () => page.locator('.cc-panel button:not(.cc-bubble):not(.cc-tapback):not(.cc-name)').evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-label') || n.textContent.trim()));
   const formButtons = await controls();
@@ -308,6 +312,8 @@ async function legacy(server, size) {
   const { page } = handle;
   await openStudio(handle, server.base, code);
   check(`[${size.name}] legacy: no strip`, (await page.locator('.cc-notice').count()) === 0);
+  const chip = await page.locator('.room-prompt-chip').allTextContents();
+  check(`[${size.name}] legacy: the private-room chip keeps today's words`, chip.length === 1 && /not auto-moderated like public rooms/.test(chip[0]), JSON.stringify(chip));
   handle.hold();
   await send(page, 'hello in the old world');
   await sleep(300);

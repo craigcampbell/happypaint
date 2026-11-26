@@ -13194,7 +13194,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 <span>
                   {soloRoom
                     ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
-                    : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
+                    // While chat is checked in every room (mp.chatNotice), only drawings differ from public rooms.
+                    : mp.chatNotice
+                      ? "🔓 Drawings in private rooms aren't auto-checked like public rooms. Only invite people you know."
+                      : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
                 </span>
                 <button type="button" onClick={() => setPrivateNoticeDismissed(true)} aria-label="Dismiss">
                   ✕
