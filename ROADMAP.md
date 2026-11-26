@@ -51,9 +51,16 @@ people planning events for their own rooms (`EVENT_PLANNING_ENABLED`; event
 titles refuse body-word bird names without filing a report).
 
 **Being built (one branch each, deployed as each passes its checks):**
-`wip/pen` (an editable pen path with Done/Cancel and corner handles), `wip/chat` (every chat message in every room checked by the word gate
-and an AI model, no switch, a hard $20/month budget, strict filters as the
-fallback; plus an inbox). After those: an evaluation of turning on Google ads.
+`wip/pen` (an editable pen path with Done/Cancel and corner handles; on phones
+its buttons dock in the bottom row), `wip/chat` (every chat message in every
+room checked by the word gate and an AI model, no switch, a hard $20/month
+budget, strict filters as the fallback and the default until the dedicated key
+is set; plus an inbox), `wip/brushmix-b` (paint mixing part B: the seven mixing
+brushes and the paint bots switch to the vivid model, approved by the owner on
+2026-11-26; deploy no earlier than 2026-11-28 12:13 UTC). Design under way: a
+follow-up so wet Watercolor, Wet Wash and Smudge stop turning gray too (part B
+leaves them mostly gray when many colors pile up). Research under way for the
+Google ads evaluation, finished after chat ships.
 
 **Waiting on the owner:** a Drawesome Stripe account (receipts and card
 statements still name the other business); a dedicated OpenRouter
