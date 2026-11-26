@@ -87,6 +87,22 @@
   .canvas-paper .pen-chip .pen-chip-sep { display: none; }
 }
 
+/* A cramped phone band (A11 sets data-fit="row"): the plain chip docks in a
+   gap of the bottom chrome row, so it is kept narrow: Cancel and Put back are
+   drawn as icons (their aria-labels name them; the text stays in the DOM)
+   and Done drops its tick. */
+.canvas-paper .pen-chip[data-fit="row"] { gap: 4px; padding: 4px; }
+.canvas-paper .pen-chip[data-fit="row"] .pen-chip-leave {
+  width: 44px;
+  min-width: 44px;
+  padding: 0;
+  font-size: 0;
+}
+.canvas-paper .pen-chip[data-fit="row"] .pen-chip-leave::before { content: "✕"; font-size: 15px; }
+.canvas-paper .pen-chip[data-fit="row"] .pen-chip-leave.is-putback::before { content: "↩"; }
+.canvas-paper .pen-chip[data-fit="row"] .pen-chip-done { padding: 0 8px; }
+.canvas-paper .pen-chip[data-fit="row"] .pen-chip-tick { display: none; }
+
 /* ---- The tips -------------------------------------------------------------- */
 /* Centred with left/right + auto margins (left: 50% would cap the
    shrink-to-fit width at half the box and force an overflow on phones). */

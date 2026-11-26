@@ -38,6 +38,12 @@ const CHIP_STAY_BONUS = 0.15; // a kept spot wins a near-tie in the fallbacks
 // radius from its centre (a new spot must clear the whole ring), so the chip
 // does not hop on every point.
 const CHIP_KEEP_RING = 0.8;
+// A drawing band (the box between the chrome along its top and along its
+// bottom) shorter than this is cramped: a phone's /draw page, where the page
+// card above the canvas leaves under 300 px. Wherever the chip sits in such a
+// band, some drawing's next press lands on it (fix round 2, D1), so there it
+// docks in a gap of the bottom chrome row instead (placeChip's `rowDock`).
+export const PEN_CRAMPED_BAND_PX = 330;
 
 // Screen-px reach per pointer type (point, handle, line), the slop a press
 // must travel before it becomes a drag, and the double-click distance. A
@@ -510,7 +516,7 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
     const b = screen[nodes.length - 1];
     step = hyp(b.x - a.x, b.y - a.y);
     if (chosen == null && !path.closed) {
-      zones.push({ x: b.x + (b.x - a.x), y: b.y + (b.y - a.y), r: Math.max(LOOK_AHEAD_MIN_PX, step * 0.75), strong: true });
+      zones.push({ x: b.x + (b.x - a.x), y: b.y + (b.y - a.y), r: Math.max(LOOK_AHEAD_MIN_PX, step * 0.75), strong: true, ahead: true });
     }
   }
   const floor = NEXT_PRESS_PX[pointerType] || NEXT_PRESS_PX.mouse;
@@ -525,6 +531,41 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
   return zones;
 }
 
+// The drawing band of a canvas box: between the lowest obstacle in the top
+// half and the highest one in the bottom half (canvas box CSS px).
+//   -> { t, b, h }
+export function drawingBand(box, obstacles = []) {
+  let t = 0;
+  let b = box.h;
+  for (const o of obstacles) {
+    if ((o.t + o.b) / 2 > box.h / 2) b = Math.min(b, o.t);
+    else t = Math.max(t, o.b);
+  }
+  return { t, b, h: Math.max(0, b - t) };
+}
+
+// Spots for the chip in the gaps of the bottom chrome row (say between the
+// reactions button and the zoom pill): for each obstacle below the band, the
+// gap to the nearest obstacle on its left on the same row, when the chip
+// fits with CHIP_MARGIN on both sides; the chip is centred in the gap and on
+// that obstacle's row. Widest gap first.
+function chromeRowSpots(box, obstacles, chip) {
+  const band = drawingBand(box, obstacles);
+  const lower = obstacles.filter((o) => o.t >= band.b - 0.5);
+  const spots = [];
+  for (const right of lower) {
+    let left = null;
+    for (const o of lower) {
+      if (o !== right && o.r <= right.l && o.t < right.b && o.b > right.t && (!left || o.r > left.r)) left = o;
+    }
+    if (!left) continue;
+    const room = right.l - left.r - 2 * CHIP_MARGIN;
+    if (room < chip.w) continue;
+    spots.push({ x: left.r + CHIP_MARGIN + (room - chip.w) / 2, y: (right.t + right.b) / 2 - chip.h / 2, room });
+  }
+  return spots.sort((a, b) => b.room - a.room);
+}
+
 // Where the Done / Cancel chip goes, in the canvas box's CSS px.
 //   bounds     screenBounds of the path { l, t, r, b }
 //   chip       its size { w, h }; box: the canvas box { w, h }
@@ -535,6 +576,13 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 //   keep       keepClearZones circles; obstacles: rects { l, t, r, b } of the
 //              studio chrome (quick bar, zoom pill, hint, ...)
 //   previous   the last placement, to keep it still while it is allowed
+//   rowDock    true on the touch tiers: when the drawing band is cramped
+//              (PEN_CRAMPED_BAND_PX), a gap of the bottom chrome row the chip
+//              fits in comes before every other spot, unless it would cover a
+//              point, a handle or the focus point. The next-press rings and
+//              the look-ahead do not count there: the row sits among the
+//              bottom chrome, out of the band, and reads as part of it.
+//              where: "row".
 // A spot is out when it leaves the box (8 px margin) or overlaps an obstacle.
 // Spots, in order: the previous one (unless it was docked or at the side,
 // only while within 96 px of the path); centred above the path; centred
@@ -550,7 +598,7 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 // touches its worst circle least. A kept spot wins near-ties, so the chip
 // does not hop. Only if every spot leaves the box or covers chrome: the
 // bottom dock.
-//   -> { x, y, where: "kept" | "above" | "below" | "dock" | "top", base, side? }
+//   -> { x, y, where: "row" | "kept" | "above" | "below" | "dock" | "top", base, side? }
 // `base` is the fresh placement a kept chip came from and `side` marks a spot
 // at the side of the box, so a kept dock or side spot stays one on the next
 // call.
@@ -564,6 +612,7 @@ export function placeChip({
   keep = [],
   obstacles = [],
   previous = null,
+  rowDock = false,
 }) {
   const M = CHIP_MARGIN;
   const clampX = (x) => Math.max(M, Math.min(box.w - chip.w - M, x));
@@ -586,6 +635,11 @@ export function placeChip({
     const dy = Math.max(bounds.t - (p.y + chip.h), 0, p.y - bounds.b);
     return hyp(dx, dy) <= CHIP_STICKY_PX;
   };
+  if (rowDock && drawingBand(box, obstacles).h < PEN_CRAMPED_BAND_PX) {
+    for (const p of chromeRowSpots(box, obstacles, chip)) {
+      if (!out(p) && worst(p, (k) => !k.ring && !k.ahead) >= 1) return { x: p.x, y: p.y, where: "row", base: "row" };
+    }
+  }
   const spots = [];
   if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.y)) {
     const base = previous.base || previous.where;

@@ -26,7 +26,8 @@
 //         and 1024 x 768 touch (Size pill, Draw with, Pen path, the Paint
 //         button's Pen, the taper box, Freehand; the eight-item quick bar at
 //         360 px), 18, 19, 20 and 28 at 375, 36 (a tap that chooses a point
-//         never presses the chip it grows), 22 (finger-paint room), 29
+//         never presses the chip it grows), 37 (the chrome-row dock on a
+//         cramped /draw band), 22 (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot,undo,touch] [--base=<rev>] [--keep] [--shots=<dir>]
@@ -1754,21 +1755,29 @@ async function touchItems(server) {
     await context.close();
   }
 
-  // 36 (fix round 2, D8). Touch: tap a point lying to the right of the plain
-  // chip, at its row, to choose it. The chip grows its point tools in the
-  // same commit; a touch click hit-tests after pointerup, so before the fix it
-  // pressed the grown chip's ✓ Done and inked the path. The tester's drawing
-  // (375 x 667 /draw, the canvas top at 233 px there), then each point in turn.
+  // 36 (fix round 2, D8). Touch: tap each point to choose it. The chip grows
+  // its point tools in that tap's commit; a touch click hit-tests after
+  // pointerup, so before the fix it pressed whatever grown button now sat
+  // under the finger (often ✓ Done, inking the path). The chip must already
+  // be settling when that click arrives, the click must reach the canvas,
+  // and the point is chosen. In a 375 x 667 room (the tester's walk); on a
+  // cramped /draw band the plain chip now sits in the chrome row (item 37).
   {
-    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PD')}`, { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
     const rect = await T(page, () => window.__T.rect());
     await openBrushMenu(page);
     await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
-    const walk = [[331, 117], [295, 75], [294, 153], [241, 209], [268, 123]].map(([x, y]) => ({ x: Math.round(rect.x + x), y: Math.round(rect.y + y) }));
+    const walk = [[331, 117], [295, 75], [294, 153], [241, 209], [268, 123]].map(([x, y]) => ({ x: Math.round(rect.x + x), y: Math.round(rect.y + 90 + y) }));
     for (const p of walk) { await page.touchscreen.tap(p.x, p.y); await sleep(600); }
-    const chip0 = await T(page, () => {
-      const r = document.querySelector('.canvas-paper .pen-chip')?.getBoundingClientRect();
-      return r ? { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom) } : null;
+    await T(page, () => {
+      window.__d8 = [];
+      const sig = () => [...(document.querySelector('.canvas-paper .pen-chip')?.querySelectorAll('button') || [])].map((b) => b.textContent.trim()).join('|');
+      let down = '';
+      document.addEventListener('pointerdown', () => { down = sig(); }, true);
+      document.addEventListener('click', (e) => {
+        const chip = document.querySelector('.canvas-paper .pen-chip');
+        window.__d8.push({ grew: sig() !== down, settling: !!chip?.classList.contains('is-settling'), onChip: !!(chip && chip.contains(e.target)) });
+      }, true);
     });
     const h0 = (await T(page, () => window.__T.history())) || 0;
     const picks = [];
@@ -1782,12 +1791,64 @@ async function touchItems(server) {
       await T(page, () => window.__T.acts().deselect()); await sleep(450);
     }
     const h1 = (await T(page, () => window.__T.history())) || 0;
-    const p1 = walk[1];
-    check(36, '375 touch: the 2nd point sits right of the plain chip at its row (the case that pressed ✓ Done)',
-      chip0 && p1.x > chip0.r && p1.y > chip0.t && p1.y < chip0.b, `chip ${JSON.stringify(chip0)}, point ${p1.x},${p1.y}`);
-    check(36, '375 touch: a tap on each point chooses it (the chip shows Sharp | Smooth); no chip button is pressed, nothing is inked',
+    const clicks = await T(page, () => window.__d8);
+    check(36, '375 room, touch: a tap on each point chooses it (the chip shows Sharp | Smooth); nothing is inked',
       picks.join(',') === '1:5/1/tools,2:5/2/tools,3:5/3/tools,4:5/4/tools' && h1 === h0, `${picks.join(',')}, history ${h0} -> ${h1}`);
+    check(36, '375 room, touch: each choose tap\'s click found the grown chip already settling, and went to the canvas, not a chip button',
+      clicks.length === 4 && clicks.every((c) => c.grew && c.settling && !c.onChip), JSON.stringify(clicks));
     check(36, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 37 (fix round 2, D1). A cramped band (/draw on a 375 x 667 or 360 x 640
+  // phone, under 330 px between the chrome): the plain chip docks in the gap
+  // of the bottom chrome row between the reactions button and the zoom pill,
+  // drawn narrow (✕ | Done); its ✕ and Done still work. A roomy band (390 x
+  // 844) keeps it beside the path at full size.
+  for (const [w, h] of [[375, 667], [360, 640], [390, 844]]) {
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    const rect = await T(page, () => window.__T.rect());
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const two = [{ x: Math.round(rect.x + rect.w * 0.3), y: Math.round(rect.y + 60) }, { x: Math.round(rect.x + rect.w * 0.6), y: Math.round(rect.y + 90) }];
+    for (const p of two) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
+    const g = await T(page, () => {
+      const chip = document.querySelector('.canvas-paper .pen-chip');
+      const box = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+      const c = box(chip);
+      const others = ['.reaction-picker', '.zoom-controls', '.mobile-quickbar', '.canvas-paper .pen-hint'].map((s) => document.querySelector(s)).filter((el) => el && el.getClientRects().length).map(box);
+      return {
+        where: chip.dataset.where,
+        fit: chip.dataset.fit || '',
+        chip: c,
+        clear: others.every((o) => c.r <= o.l || c.l >= o.r || c.b <= o.t || c.t >= o.b),
+        emoji: box(document.querySelector('.reaction-picker')),
+        zoom: box(document.querySelector('.zoom-controls')),
+        labels: [...chip.querySelectorAll('button')].map((b) => `${b.getAttribute('aria-label') || b.textContent.trim()}:${Math.round(b.getBoundingClientRect().width)}`).join('|'),
+      };
+    });
+    if (w < 390) {
+      check(37, `${w}x${h} /draw: the plain chip docks in the chrome row between the reactions button and the zoom pill, clear of all chrome, as ✕ | Done`,
+        g.where === 'row' && g.fit === 'row' && g.clear && g.chip.l >= g.emoji.r && g.chip.r <= g.zoom.l && g.chip.t < g.zoom.b && g.chip.b > g.zoom.t
+        && /^Cancel path:44\|✓ Done:\d+$/.test(g.labels), JSON.stringify(g));
+      // Taps on it after it settled: ✕ throws the path away (the toast), and
+      // on a new two-point path Done inks it.
+      await sleep(350);
+      await page.locator('.canvas-paper .pen-chip button[aria-label="Cancel path"]').tap(); await sleep(300);
+      const gone = await T(page, () => ({ n: window.__T.state().nodes.length, toast: document.querySelector('.save-toast')?.textContent || '' }));
+      for (const p of two) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
+      const h0 = (await T(page, () => window.__T.history())) || 0;
+      await sleep(350);
+      await page.locator('.canvas-paper .pen-chip .pen-chip-done').tap();
+      await inked(page);
+      const h1 = (await T(page, () => window.__T.history())) || 0;
+      check(37, `${w}x${h} /draw: the docked chip's ✕ throws the path away and its Done inks a path`,
+        gone.n === 0 && gone.toast.includes('Path thrown away') && h1 === h0 + 1, `after ✕ ${gone.n} points, toast "${gone.toast}"; history ${h0} -> ${h1}`);
+    } else {
+      check(37, `${w}x${h} /draw: a roomy band keeps the chip beside the path, full size (Cancel | ✓ Done)`,
+        g.where !== 'row' && g.fit === '' && g.clear && /^Cancel path:\d+\|✓ Done:\d+$/.test(g.labels) && g.chip.b <= g.zoom.t, JSON.stringify(g));
+    }
+    check(37, `${w}x${h}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

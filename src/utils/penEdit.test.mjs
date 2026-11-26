@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { samplePenPath } from "./penPath.js";
 import {
+  PEN_CRAMPED_BAND_PX,
   PEN_MAX_ANCHORS,
   PEN_MAX_SAMPLES,
   PEN_REACH,
@@ -13,6 +14,7 @@ import {
   closePath,
   deleteAnchor,
   dragHandle,
+  drawingBand,
   hitTest,
   insertAnchor,
   isDoubleDown,
@@ -612,6 +614,20 @@ const STUDIO_BOXES = {
     free: { x0: 0, x1: 375, y0: 0, y1: 294 },
     obstacles: [{ l: 12, t: 306, r: 56, b: 350 }, { l: 203, t: 296, r: 367, b: 350 }, { l: 9, t: 364, r: 366, b: 424 }],
     below: 36,
+    // A cramped band: the chip is fitted for the chrome row (data-fit="row":
+    // Cancel drawn as ✕, Done without its tick), measured in Chrome after fix
+    // round 2.
+    chip: [{ w: 109, h: 54 }, { w: 292, h: 56 }],
+    doneW: 51,
+  },
+  "draw 360x640": {
+    pointerType: "touch",
+    box: { w: 360, h: 407 },
+    free: { x0: 0, x1: 360, y0: 0, y1: 269 },
+    obstacles: [{ l: 12, t: 279, r: 56, b: 323 }, { l: 188, t: 269, r: 352, b: 323 }, { l: 9, t: 337, r: 351, b: 397 }],
+    below: 36,
+    chip: [{ w: 109, h: 54 }, { w: 292, h: 56 }],
+    doneW: 51,
   },
   "room 375x667": {
     pointerType: "touch",
@@ -692,6 +708,8 @@ function replayStudio(g, drawings) {
   const [plain, chosenChip] = g.chip || CHIP_SIZES[g.pointerType];
   let taps = 0;
   const hits = [];
+  const chosenHits = [];
+  const wheres = {};
   for (const { name, pts } of drawings) {
     const path = { nodes: [], closed: false };
     let selected = null;
@@ -702,7 +720,10 @@ function replayStudio(g, drawings) {
       if (i > 0) {
         taps += 1;
         if (rect && p.x >= rect.x && p.x <= rect.x + rect.w && p.y >= rect.y && p.y <= rect.y + rect.h) {
-          hits.push(`${name} tap ${i + 1}`);
+          // Done is the chip's last button, inside its 5 px padding and
+          // border (g.doneW wide: measured; 75 px covers the wider chips).
+          const onDone = p.x >= rect.x + rect.w - 5 - (g.doneW || 75) ? " on Done" : "";
+          (selected != null ? chosenHits : hits).push(`${name} tap ${i + 1}${onDone}`);
           break; // that press would have gone to the chip
         }
       }
@@ -717,11 +738,24 @@ function replayStudio(g, drawings) {
       else addAnchor(path, p);
       const chip = selected != null ? chosenChip : plain;
       const keep = keepClearZones(path, ident, { pointerType: g.pointerType, selected });
-      prev = placeChip({ bounds: screenBounds(path, ident), chip, box: g.box, gap: 14, below: g.below, keep, obstacles: g.obstacles, previous: prev });
+      prev = placeChip({
+        bounds: screenBounds(path, ident),
+        chip,
+        box: g.box,
+        gap: 14,
+        below: g.below,
+        keep,
+        obstacles: g.obstacles,
+        previous: prev,
+        rowDock: g.pointerType !== "mouse", // as the studio passes it (touch tiers)
+      });
+      wheres[prev.where] = (wheres[prev.where] || 0) + 1;
       rect = { x: prev.x, y: prev.y, w: chip.w, h: chip.h };
     }
   }
-  return { taps, hits };
+  // `hits`: the plain chip (adding points); `chosenHits`: the chosen-point
+  // chip, after a tap chose a point the drawing came back to.
+  return { taps, hits, chosenHits, wheres };
 }
 
 test("the tester's natural drawings rarely put the chip under the next tap, from the first point", (t) => {
@@ -734,7 +768,7 @@ test("the tester's natural drawings rarely put the chip under the next tap, from
         const drawings = testerDrawings(g.free, seed, step0, range, g.box);
         const r = replayStudio(g, drawings);
         taps += r.taps;
-        hits.push(...r.hits.map((h) => `${label} seed ${seed}: ${h}`));
+        hits.push(...[...r.hits, ...r.chosenHits].map((h) => `${label} seed ${seed}: ${h}`));
         // Item 30's old phone zigzag: its 4th tap pressed Done before this fix;
         // item 31's wide tablet zigzag pressed Cancel on the first try at it.
         for (const shape of ["zigzag6", "zigwide", "hatch"]) {
@@ -750,6 +784,143 @@ test("the tester's natural drawings rarely put the chip under the next tap, from
   // with them: 3 of 2,574 (two are the star's 200 px jump on the smallest box).
   assert.ok(taps > 2500, `${taps} taps`);
   assert.ok(hits.length <= 5, `${hits.length} of ${taps} next taps landed on the chip`);
+});
+
+test("drawing band: between the chrome in the top half and the chrome in the bottom half", () => {
+  assert.deepEqual(drawingBand({ w: 375, h: 434 }, STUDIO_BOXES["draw 375x667"].obstacles), { t: 0, b: 296, h: 296 });
+  assert.deepEqual(drawingBand({ w: 375, h: 667 }, STUDIO_BOXES["room 375x667"].obstacles), { t: 52, b: 529, h: 477 });
+  assert.deepEqual(drawingBand({ w: 375, h: 400 }, []), { t: 0, b: 400, h: 400 });
+  assert.ok(drawingBand({ w: 375, h: 434 }, STUDIO_BOXES["draw 375x667"].obstacles).h < PEN_CRAMPED_BAND_PX);
+  assert.ok(drawingBand({ w: 390, h: 628 }, STUDIO_BOXES["draw 390x844"].obstacles).h >= PEN_CRAMPED_BAND_PX);
+});
+
+test("chip placement: on a cramped band the plain chip docks in the bottom chrome row's gap", () => {
+  const g = STUDIO_BOXES["draw 375x667"];
+  const [plain, chosenChip] = g.chip;
+  const [emoji, zoom] = g.obstacles;
+  // A path in the middle of the band: the chip sits between the reactions
+  // button and the zoom pill, centred on the zoom pill's row.
+  const path = { nodes: [sharp(120, 120), sharp(200, 160)], closed: false };
+  const args = (over = {}) => ({
+    bounds: screenBounds(path, ident),
+    chip: plain,
+    box: g.box,
+    gap: 14,
+    below: 36,
+    keep: keepClearZones(path, ident, { pointerType: "touch" }),
+    obstacles: g.obstacles,
+    rowDock: true,
+    ...over,
+  });
+  const at = placeChip(args());
+  assert.equal(at.where, "row");
+  assert.ok(at.x >= emoji.r + 8 && at.x + plain.w <= zoom.l - 8, `x ${at.x}`);
+  assert.equal(at.y, (zoom.t + zoom.b) / 2 - plain.h / 2);
+  for (const o of g.obstacles) assert.ok(!overlapsRect(at, plain, o));
+  // Not on the desktop (rowDock false), nor on a roomy band.
+  assert.notEqual(placeChip(args({ rowDock: false })).where, "row");
+  const g390 = STUDIO_BOXES["draw 390x844"];
+  assert.notEqual(placeChip(args({ box: g390.box, obstacles: g390.obstacles })).where, "row");
+  // The full-size chip (148 px) does not fit the 147 px gap with its margins,
+  // and neither does the chosen-point chip. The 360 px phone's gap (132 px)
+  // takes the fitted chip too.
+  const g360 = STUDIO_BOXES["draw 360x640"];
+  assert.equal(placeChip(args({ box: g360.box, obstacles: g360.obstacles })).where, "row");
+  assert.notEqual(placeChip(args({ chip: { w: 148, h: 56 } })).where, "row");
+  assert.notEqual(placeChip(args({ chip: chosenChip })).where, "row");
+  // A newest point heading down into the row (its look-ahead reaches it)
+  // still gets the row; a point lying in the row does not.
+  const down = { nodes: [sharp(130, 170), sharp(130, 240)], closed: false };
+  const ahead = keepClearZones(down, ident, { pointerType: "touch" }).find((k) => k.ahead);
+  assert.ok(ahead.y + ahead.r > 296, "the look-ahead reaches into the row");
+  assert.equal(placeChip(args({ bounds: screenBounds(down, ident), keep: keepClearZones(down, ident, { pointerType: "touch" }) })).where, "row");
+  const inRow = { nodes: [sharp(130, 250), sharp(130, 322)], closed: false };
+  const r = placeChip(args({ bounds: screenBounds(inRow, ident), keep: keepClearZones(inRow, ident, { pointerType: "touch" }) }));
+  assert.notEqual(r.where, "row");
+});
+
+// Fix round 2 (D1): the round-2 tester's drawings, which the round-1 fix was
+// not tuned on (scratchpad replay2.mjs): a spiral, a heart, an S, a small and
+// a tall zigzag, a square closed on its first point, a letter E, a fish, a
+// tree, a lightning bolt, a smile, a house with its door, and 24 seeded walks.
+function round2Drawings(free, seed, step0, stepRange) {
+  let s = seed;
+  const rnd = () => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return s / 2147483648;
+  };
+  const M = 22;
+  const [fx0, fx1, fy0, fy1] = [free.x0 + M, free.x1 - M, free.y0 + M, free.y1 - M];
+  const [fw, fh] = [fx1 - fx0, fy1 - fy0];
+  const clampP = (p) => ({ x: Math.round(Math.max(fx0, Math.min(fx1, p.x))), y: Math.round(Math.max(fy0, Math.min(fy1, p.y))) });
+  const at = (list) => list.map(([a, b]) => clampP({ x: fx0 + fw * a, y: fy0 + fh * b }));
+  const [cx, cy, m] = [(fx0 + fx1) / 2, (fy0 + fy1) / 2, Math.min(fw, fh)];
+  const out = [
+    { name: "spiral", pts: Array.from({ length: 10 }, (_, i) => clampP({ x: cx + Math.cos(i * 0.9) * m * (0.45 - i * 0.035), y: cy + Math.sin(i * 0.9) * m * (0.45 - i * 0.035) })) },
+    { name: "heart", pts: at([[0.5, 0.3], [0.65, 0.12], [0.85, 0.2], [0.85, 0.42], [0.5, 0.85], [0.15, 0.42], [0.15, 0.2], [0.35, 0.12], [0.5, 0.3]]) },
+    { name: "S", pts: at([[0.75, 0.15], [0.45, 0.1], [0.25, 0.3], [0.5, 0.5], [0.75, 0.7], [0.55, 0.9], [0.25, 0.85]]) },
+    { name: "zigsmall", pts: Array.from({ length: 8 }, (_, i) => clampP({ x: fx0 + fw * 0.2 + i * 30, y: cy + (i % 2 ? -18 : 18) })) },
+    { name: "zigtall", pts: Array.from({ length: 7 }, (_, i) => clampP({ x: cx + (i % 2 ? 60 : -60), y: fy1 - 10 - (i * (fh - 20)) / 6 })) },
+    { name: "square-close", pts: at([[0.3, 0.25], [0.7, 0.25], [0.7, 0.75], [0.3, 0.75], [0.3, 0.25]]) },
+    { name: "E", pts: at([[0.7, 0.15], [0.3, 0.15], [0.3, 0.5], [0.6, 0.5], [0.3, 0.5], [0.3, 0.85], [0.7, 0.85]]) },
+    { name: "fish", pts: at([[0.15, 0.5], [0.35, 0.3], [0.6, 0.35], [0.75, 0.5], [0.9, 0.3], [0.9, 0.7], [0.75, 0.5], [0.6, 0.65], [0.35, 0.7], [0.15, 0.5]]) },
+    { name: "tree", pts: at([[0.45, 0.9], [0.45, 0.6], [0.2, 0.6], [0.5, 0.1], [0.8, 0.6], [0.55, 0.6], [0.55, 0.9]]) },
+    { name: "bolt", pts: at([[0.6, 0.05], [0.3, 0.5], [0.55, 0.5], [0.35, 0.95]]) },
+    { name: "smile", pts: at([[0.2, 0.45], [0.35, 0.7], [0.5, 0.78], [0.65, 0.7], [0.8, 0.45]]) },
+    { name: "house-door", pts: at([[0.2, 0.9], [0.2, 0.45], [0.5, 0.1], [0.8, 0.45], [0.8, 0.9], [0.2, 0.9]]) },
+  ];
+  for (let w = 0; w < 24; w += 1) {
+    const pts = [clampP({ x: fx0 + rnd() * fw, y: fy0 + rnd() * fh })];
+    let ang = rnd() * Math.PI * 2;
+    for (let i = 1; i < 8; i += 1) {
+      ang += (rnd() - 0.5) * 1.6;
+      const step = step0 + rnd() * stepRange;
+      let p = { x: pts[i - 1].x + Math.cos(ang) * step, y: pts[i - 1].y + Math.sin(ang) * step };
+      if (p.x < fx0 || p.x > fx1 || p.y < fy0 || p.y > fy1) {
+        ang += Math.PI;
+        p = { x: pts[i - 1].x + Math.cos(ang) * step, y: pts[i - 1].y + Math.sin(ang) * step };
+      }
+      pts.push(clampP(p));
+    }
+    out.push({ name: `walk${w}`, pts });
+  }
+  return out;
+}
+
+test("unseen drawings and 60 unseen seeds: the plain chip rarely sits under the next tap, per layout", (t) => {
+  const seeds = Array.from({ length: 60 }, (_, i) => 4242 + i * 7919);
+  for (const [label, g] of Object.entries(STUDIO_BOXES)) {
+    let taps = 0;
+    const hits = [];
+    const chosenHits = [];
+    const wheres = {};
+    for (const seed of seeds) {
+      const r = replayStudio(g, round2Drawings(g.free, seed, 45, 50));
+      taps += r.taps;
+      hits.push(...r.hits.map((h) => `seed ${seed}: ${h}`));
+      chosenHits.push(...r.chosenHits.map((h) => `seed ${seed}: ${h}`));
+      for (const [k, v] of Object.entries(r.wheres)) wheres[k] = (wheres[k] || 0) + v;
+    }
+    t.diagnostic(`${label}: plain chip ${hits.length} of ${taps}, chosen-point chip ${chosenHits.length}; placements ${JSON.stringify(wheres)}; ${hits.slice(0, 4).join("; ")}`);
+    assert.ok(taps > 14000, `${label}: ${taps} taps`);
+    // Spec 10.1's bound (4 of 4,400, 0.09%), per layout.
+    assert.ok(hits.length / taps <= 0.0009, `${label}: the plain chip under ${hits.length} of ${taps} next taps`);
+    // The heart, the tall zigzag and the E hit on every seed at 375 /draw
+    // before the row dock.
+    for (const shape of ["heart", "zigtall", "E"]) {
+      assert.ok(!hits.some((h) => h.includes(`: ${shape} `)), `${label}: the ${shape} put the plain chip under a tap`);
+    }
+    // After a tap chose a point (a drawing that comes back to one of its
+    // points), the wide chosen-point chip still sits in the band, which a
+    // cramped phone band cannot keep it clear of: measured 72 of 14,384 at
+    // 375 /draw (the E retracing its middle bar is 60 of them) and 92 of
+    // 14,338 at 360 /draw, none elsewhere. Those presses land on Sharp /
+    // Smooth, the bin or ✕ (all undoable); on Done 0 times at 375 and 2 at
+    // 360 (/draw: Undo reopens an inked path).
+    assert.ok(chosenHits.length / taps <= 0.007, `${label}: the chosen-point chip under ${chosenHits.length} of ${taps} next taps`);
+    const onDone = chosenHits.filter((h) => h.endsWith(" on Done"));
+    assert.ok(onDone.length <= 2, `${label}: ${onDone.length} presses landed on the chosen-point chip's Done: ${onDone.join("; ")}`);
+  }
 });
 
 test("double down: time, distance and pointer type", () => {

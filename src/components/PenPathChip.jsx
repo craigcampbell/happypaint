@@ -12,6 +12,10 @@ import "./pen-path.css";
 //   one chosen    Sharp | Smooth · 🗑 · ✕ · ✓ Done
 //   reopened line Put back instead of Cancel, ↩ instead of ✕
 //   inking        one disabled "Inking…"
+// On a cramped phone band the studio sets data-fit="row" on the root before
+// measuring it, and the CSS draws Cancel / Put back as ✕ / ↩ and Done
+// without its tick, so the chip fits a gap of the bottom chrome row (penEdit
+// placeChip's rowDock; 111 px wide, for the 116 px a 360 px phone leaves).
 export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutBack, onKind, onDelete }) {
   if (!ui.count) {
     return null;
@@ -43,7 +47,7 @@ export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutB
           </button>
         )
         : (
-          <button type="button" onClick={press(onPutBack)} title="Put the line back as it was (Redo)">
+          <button type="button" className="pen-chip-leave is-putback" onClick={press(onPutBack)} aria-label="Put back the line" title="Put the line back as it was (Redo)">
             Put back
           </button>
         )
@@ -54,7 +58,7 @@ export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutB
           </button>
         )
         : (
-          <button type="button" onClick={press(onCancel)} title="Throw this path away (Esc)">
+          <button type="button" className="pen-chip-leave" onClick={press(onCancel)} aria-label="Cancel path" title="Throw this path away (Esc)">
             Cancel
           </button>
         );
@@ -94,7 +98,7 @@ export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutB
           onClick={press(onDone)}
           title={canInk ? "Ink it with your brush (Enter or double-click)" : "Add one more point"}
         >
-          ✓ Done
+          <span className="pen-chip-tick">✓ </span>Done
         </button>
       </>
     );

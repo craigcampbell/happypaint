@@ -38,6 +38,7 @@ import { drawShapeSymmetric, drawText, isZeroLengthShape } from "./utils/shapes"
 import { constrainAngle, samplePenPath } from "./utils/penPath";
 import { drawPenGuide } from "./utils/penGuide";
 import {
+  PEN_CRAMPED_BAND_PX,
   PEN_MAX_ANCHORS,
   PEN_MAX_SAMPLES,
   PEN_PAST_MAX,
@@ -46,6 +47,7 @@ import {
   closePath,
   deleteAnchor,
   dragHandle,
+  drawingBand,
   hitTest,
   insertAnchor,
   isDoubleDown,
@@ -1084,7 +1086,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const penChipRef = useRef(null); // the Done / Cancel chip (PenPathChip)
   // The chip's size and the studio chrome it keeps clear of, in pen canvas
   // px, measured when the chip's content or the layout changes (A11).
-  const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], layout: "", boxW: 0, boxH: 0 });
+  const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], rowDock: false, layout: "", boxW: 0, boxH: 0 });
   const penSettleRef = useRef({ timer: 0 }); // the chip's settling timer (settlePenChip)
   const penMeasureRef = useRef(null);
   const penHintTimerRef = useRef(0);
@@ -12595,6 +12597,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // The chip: beside the path, clear of every point, of the focus point
       // and of where the next point is likely to go, and of the studio
       // chrome; it stays put after an edit while that spot is still allowed.
+      // On a cramped phone band it docks in the bottom chrome row instead.
       const el = penChipRef.current;
       if (el !== chipEl) {
         chipEl = el;
@@ -12621,6 +12624,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         keep: keepClearZones(pen, toScreen, { pointerType: chipType, selected: pen.selected }),
         obstacles: measured.obstacles,
         previous: fresh ? null : pen.chipAt,
+        rowDock: measured.rowDock,
       });
       const x = Math.round(at.x);
       const y = Math.round(at.y);
@@ -12682,6 +12686,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           obstacles.push({ l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top });
         }
       }
+      // A cramped band on the touch tiers (a phone's /draw page): the chip
+      // docks in a gap of the bottom chrome row (penEdit rowDock), drawn
+      // narrow for it (data-fit="row" in pen-path.css), so it is measured so.
+      const rowDock = layoutTier !== "desktop"
+        && drawingBand({ w: canvas.clientWidth, h: canvas.clientHeight }, obstacles).h < PEN_CRAMPED_BAND_PX;
+      if (chip) {
+        if (rowDock) {
+          chip.dataset.fit = "row";
+        } else {
+          delete chip.dataset.fit;
+        }
+      }
       // The chip changed its buttons or its size in place (a point chosen,
       // Done enabled, Inking…): settle it now, in this commit, before the
       // tap that caused it delivers its click. The guide loop only settles
@@ -12699,7 +12715,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         chip: chip ? { w: chip.offsetWidth, h: chip.offsetHeight } : null,
         chipSig,
         obstacles,
-        layout: `${layoutTier}|${toolsOpen}|${showChat}|${window.innerWidth}x${window.innerHeight}`,
+        rowDock,
+        layout: `${layoutTier}|${toolsOpen}|${showChat}|${rowDock}|${window.innerWidth}x${window.innerHeight}`,
         boxW: canvas.clientWidth,
         boxH: canvas.clientHeight,
       };
