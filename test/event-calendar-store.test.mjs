@@ -338,6 +338,7 @@ test('crawl helpers: seoFor, sitemap, landing HTML and the upcoming list', async
   assert.match(html, /Draw a kindness card for someone\./);
   assert.match(html, /Sunday, February 14, 2027/);
   assert.match(html, /&lt;b&gt;Card&lt;\/b&gt;/);
+  assert.doesNotMatch(html, /Ana/, 'artist names stay out of the crawlable page');
   assert.doesNotMatch(html, /Not this one/);
   assert.equal(f.calendar.renderLanding('/events/superhero-week', []), '');
   const upcoming = f.calendar.upcomingForLanding(3);
