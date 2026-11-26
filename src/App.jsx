@@ -9117,13 +9117,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     (data) => {
       lastFillRef.current = null; // the next fill is no recolour of anything here
       const full = data.reason === "fill_full";
+      // Hidden fills count against the budget too (the room says when some do).
+      const hiddenNote = data.hidden === true ? " Hidden fills count too: a host can remove them." : "";
       const list = sentFillsRef.current;
       const index = typeof data.ref === "number" ? list.findIndex((sent) => sent.ref === data.ref) : list.length - 1;
       const refused = index >= 0 ? list[index] : null;
       if (index >= 0) list.splice(index, 1);
-      const stayedHere = () => showToast(full
+      const stayedHere = () => showToast((full
         ? "🪣 That fill stayed on your screen only: this picture is full of fills."
-        : "🪣 That fill stayed on your screen only: this picture already has lots of big fills.");
+        : "🪣 That fill stayed on your screen only: this picture already has lots of big fills.") + hiddenNote);
       const history = historyRef.current;
       const at = refused?.entry && Date.now() - refused.at < 20000 ? history.indexOf(refused.entry) : -1;
       if (at < 0) {
@@ -9160,9 +9162,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
       updateHistoryCounts();
       refreshActiveThumbnail();
-      showToast(full
+      showToast((full
         ? "🪣 This picture is full of fills, so that one didn't stick. Use the brush, or clear the page to fill again."
-        : "🪣 This picture already has lots of big fills, so that one didn't stick. Small fills still work, or use the brush.");
+        : "🪣 This picture already has lots of big fills, so that one didn't stick. Small fills still work, or use the brush.") + hiddenNote);
     },
     [applySnapshot, bumpFrameStamp, invalidateCompositeCache, markMixDirty, refreshActiveThumbnail, renderDisplay, showToast, updateHistoryCounts],
   );

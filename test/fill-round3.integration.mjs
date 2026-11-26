@@ -1,9 +1,13 @@
 /* eslint-env node */
-// Fill fix round 3 against a real server:
+// Fill fix round 3 (D1, D2, D3) against a real server:
 //   - every fill a socket sends spends its fill budget before the room weighs
 //     it, refused or not (D1);
 //   - a fill poured into an outline whose first ops the history cap had
-//     already trimmed goes when the rest of that outline is trimmed (D2).
+//     already trimmed goes when the rest of that outline is trimmed (D2);
+//   - hidden fills count against the frame's fill budget, so hide, fill
+//     again, restore cannot take a frame past it, and the refusal says so;
+//     "bring it back" after a frame's clear brings the cleared fills back only
+//     while the budget allows (D3).
 //
 //   node --test test/fill-round3.integration.mjs
 //
@@ -110,6 +114,71 @@ test("a fill made after its outline's first ops were trimmed goes when the rest 
     await sleep(2500);
     assert.equal(readRoomHistory(server.dataDir, room).some((op) => op.opId === fillId), false, "not in the stored history either");
     assert.equal(ops.some((op) => op.opId === backgroundId), true, "the background fill stays");
+  } finally {
+    await Promise.all(clients.map((client) => client.close().catch(() => {})));
+    await server.stop();
+  }
+});
+
+test("hidden fills count: hide, fill again, restore cannot pass the budget, and the refusal says so (D3)", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const room = freshCode("R3H");
+    const host = await joinRoom(server, clients, room, { name: "host" });
+    const friend = await joinRoom(server, clients, room, { name: "friend" });
+    await fillBigBudget(host, friend);
+    const first = fillsOf(friend).map((op) => op.opId);
+    assert.equal(first.length, FILL_BIG_PAGES_PER_FRAME);
+    host.modHide(first);
+    await friend.waitFor((message) => message.type === "history" && message.ops.every((op) => !first.includes(op.opId)), { label: "hidden" });
+    await sleep(Math.ceil((FILL_RATE_SERVER.burst / FILL_RATE_SERVER.perSec) * 1000));
+    host.sendOp({ ...PAGE_FILL, color: "#f4a261", ref: 7 });
+    const denied = await host.waitFor((message) => message.type === "fill_denied" && message.ref === 7, { label: "fill_denied" });
+    assert.equal(denied.reason, "fill_cap");
+    assert.equal(denied.hidden, true, "it says hidden fills count too");
+    await settle(host, friend);
+    assert.equal(fillsOf(friend).length, FILL_BIG_PAGES_PER_FRAME, "no fill was added while they were hidden");
+    host.modRestore(first);
+    const restored = await friend.waitFor((message) => message.type === "history" && message.restored === true, { label: "restored" });
+    assert.equal(restored.ops.filter((op) => op.kind === "fill").length, FILL_BIG_PAGES_PER_FRAME, "the frame holds its budget, no more");
+    // Removing them for good makes room again.
+    host.modRemove(first);
+    await friend.waitFor((message) => message.type === "history" && message.ops.every((op) => op.kind !== "fill"), { label: "removed" });
+    host.sendOp({ ...PAGE_FILL, color: "#e9c46a", ref: 8 });
+    await settle(host, friend);
+    assert.equal(fillsOf(friend).filter((op) => op.color === "#e9c46a").length, 1, "a big fill fits after the remove");
+  } finally {
+    await Promise.all(clients.map((client) => client.close().catch(() => {})));
+    await server.stop();
+  }
+});
+
+test("bring it back after a frame's clear brings cleared fills back only while the budget allows (D3)", async () => {
+  const server = await startServer();
+  const clients = [];
+  try {
+    const room = freshCode("R3U");
+    const host = await joinRoom(server, clients, room, { name: "host" });
+    const friend = await joinRoom(server, clients, room, { name: "friend" });
+    host.send({ type: "set_animation", enabled: true });
+    await host.waitFor((message) => message.type === "room_animation" && message.enabled === true, { label: "animation on" });
+    const frameId = host.last("history").frames[0].id;
+    await fillBigBudget(host, friend, { frameId });
+    host.send({ type: "clear", frameId });
+    await friend.waitFor((message) => message.type === "clear" && message.frameId === frameId, { label: "frame cleared" });
+    await sleep(Math.ceil((FILL_RATE_SERVER.burst / FILL_RATE_SERVER.perSec) * 1000));
+    const before = fillsOf(friend).length;
+    await fillBigBudget(host, friend, { frameId });
+    assert.equal(fillsOf(friend).length - before, FILL_BIG_PAGES_PER_FRAME, "the cleared frame takes a new budget's worth");
+    host.send({ type: "undo_clear" });
+    const notice = await host.waitFor((message) => message.type === "layer_denied" && /stayed cleared/.test(message.reason), { label: "notice" });
+    assert.match(notice.reason, new RegExp(`${FILL_BIG_PAGES_PER_FRAME} fills stayed cleared`));
+    await sleep(800);
+    const late = await joinRoom(server, clients, room, { name: "late" });
+    const history = late.last("history").ops.filter((op) => (op.frameId || frameId) === frameId);
+    assert.equal(history.filter((op) => op.kind === "fill").length, FILL_BIG_PAGES_PER_FRAME, "the frame still holds one budget of big fills");
+    assert.equal(history.filter((op) => op.strokeId?.startsWith("between-")).length, FILL_BIG_PAGES_PER_FRAME * 2, "every stroke came back");
   } finally {
     await Promise.all(clients.map((client) => client.close().catch(() => {})));
     await server.stop();

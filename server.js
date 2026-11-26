@@ -2658,7 +2658,39 @@ function fillFitsFrame(room, fill, frameId) {
   const ledger = fillLedgerFor(room);
   const { counted, chained } = ledger.plan([fill]);
   if (chained) return { ok: true, chain: true, reason: null };
-  return { ...fillBudgetVerdict(ledger.cost(frameId), counted), chain: false };
+  const verdict = { ...fillBudgetVerdict(ledger.cost(frameId), counted), chain: false };
+  // Refused while the frame holds hidden fills: say they count too (a host
+  // can remove them for good to make room).
+  if (!verdict.ok && room.hiddenOpIds.size) {
+    verdict.hidden = ledger.fillsOfFrame(frameId).some((op) => room.hiddenOpIds.has(op.opId));
+  }
+  return verdict;
+}
+
+// "Bring it back" after a frame's clear puts the cleared ops back in front of
+// whatever was drawn on the frame since. Fills drawn since already use the
+// frame's fill budget, so the cleared fills come back oldest first only while
+// it allows; the rest stay cleared (fix round 3, D3: otherwise clear, fill,
+// bring back, again and again, would grow a frame past any budget).
+function clearedFillsThatFit(room, frameId, ops) {
+  if (!ops.some((op) => op && op.kind === 'fill')) return { ops, dropped: [] };
+  const base = fillLedgerFor(room).cost(frameId);
+  const back = createFillLedger(opLayerKeyFn(room), (op) => opFrameId(room, op));
+  const kept = [];
+  const dropped = [];
+  for (const op of ops) {
+    if (op && op.kind === 'fill') {
+      const { counted } = back.plan([op]);
+      const now = back.cost(frameId);
+      if (counted.length && !fillBudgetVerdict({ total: base.total + now.total, big: base.big + now.big }, counted).ok) {
+        dropped.push(op);
+        continue;
+      }
+    }
+    back.append(op);
+    kept.push(op);
+  }
+  return { ops: kept, dropped };
 }
 
 // A fill poured into an outline the history cap just cut off would flood its
@@ -5973,7 +6005,7 @@ wss.on('connection', async (ws, req) => {
           if (!(user.fillBudget || (user.fillBudget = createFillBudget(FILL_RATE_SERVER))).spend()) break;
           const fit = fillFitsFrame(room, data.op, countKey);
           if (!fit.ok) {
-            ws.send(JSON.stringify({ type: 'fill_denied', reason: fit.reason, ref: fillRef }));
+            ws.send(JSON.stringify({ type: 'fill_denied', reason: fit.reason, ref: fillRef, ...(fit.hidden ? { hidden: true } : {}) }));
             break;
           }
           if (data.op.chain && !fit.chain) {
@@ -8574,7 +8606,17 @@ function moderateUndoClear(room, actor) {
       // Per-frame restore: merge the backup in and re-sort by opId so replay
       // order stays globally monotonic.
       if (room.frames.some((f) => f.id === room.lastClearedFrameId)) {
-        room.history = room.history.concat(room.lastCleared).sort((a, b) => (a.opId || 0) - (b.opId || 0));
+        const back = clearedFillsThatFit(room, room.lastClearedFrameId, room.lastCleared);
+        room.history = room.history.concat(back.ops).sort((a, b) => (a.opId || 0) - (b.opId || 0));
+        if (back.dropped.length) {
+          for (const op of back.dropped) {
+            room.hiddenOpIds.delete(op.opId);
+            room.hiddenWith?.delete(op.opId);
+          }
+          room.hiddenGen = (room.hiddenGen || 0) + 1;
+          const notice = `${back.dropped.length === 1 ? 'One fill' : `${back.dropped.length} fills`} stayed cleared: this frame has as many big fills as it can hold.`;
+          if (actor.user?.ws?.readyState === 1) actor.user.ws.send(JSON.stringify({ type: 'layer_denied', reason: notice }));
+        }
       }
       room.lastClearedFrameId = null;
     } else {
