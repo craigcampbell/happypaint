@@ -8929,7 +8929,11 @@ async function scanPrivateRoomCodes() {
         const data = JSON.parse(await fsp.readFile(join(ROOM_DIR, files[i]), 'utf8'));
         // A file with no audience is a private room, as loadRoom reads it.
         if (!rooms.has(code)) notePrivateCode(code, (data && data.audience) || (code === DEFAULT_PUBLIC_ROOM ? 'kid_safe' : 'friends'));
-      } catch { /* unreadable: the ALL-CAPS rule still covers its code */ }
+      } catch {
+        // Unreadable: masked as a private room's code (fail closed). The capitals rule of maskPrivateCodes covers
+        // only a code with a digit (focus round 1, D4), so a letters-only code would otherwise go unmasked.
+        if (!rooms.has(code)) notePrivateCode(code, code === DEFAULT_PUBLIC_ROOM ? 'kid_safe' : 'friends');
+      }
     }
     if (i % 50 === 49) await new Promise((resolve) => setImmediate(resolve));
   }

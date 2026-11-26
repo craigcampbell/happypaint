@@ -7,7 +7,7 @@
 // Every server listens on a port the OS hands out, keeps its data in a scratch folder under the OS temp folder, runs
 // without accounts (PB_URL='') and with every paid or outside service switched off (test/harness/botsServer.mjs).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
 import test, { after } from 'node:test';
 import { WebSocket } from 'ws';
@@ -153,6 +153,8 @@ test('2. the gate on, no accounts: anonymous chat, contact details refused, mask
   const dataDir = scratchDataDir();
   // A private room saved by an earlier run: the boot scan must find its code.
   writeRoomFiles(dataDir, 'HJKM23', { meta: { audience: 'friends' } });
+  // A room file the scan cannot read (focus round 2, N7): its letters-only code is masked all the same (fail closed).
+  writeFileSync(joinPath(dataDir, '.rooms', 'QWZXPT.json'), '{ not json');
   const server = await boot(GATE_ON, { dataDir });
   const room = freshCode('GT');
   const a = await join(server, room, { caps: NEW });
@@ -196,6 +198,7 @@ test('2. the gate on, no accounts: anonymous chat, contact details refused, mask
   assert.equal(await said('come to kpzt4r'), 'come to ******');
   assert.equal(await said('purple banana garden'), 'purple banana garden');
   assert.equal(await said('or hjkm23 from yesterday'), 'or ****** from yesterday', 'the boot scan found the saved private room');
+  assert.equal(await said('or QWZXPT later'), 'or ****** later', 'an unreadable room file counts as a private room');
   assert.equal(await said('meet me in ZXCV7N'), 'meet me in ******', 'ALL CAPS with a digit, as the studio shows codes');
   // Shouting is not a code (focus round 1): letters-only capitals are masked only when a private room has that code.
   // (Sent by the other player: one socket's flood guard allows 8 lines in 10 s.)
