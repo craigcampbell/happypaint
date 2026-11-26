@@ -39,6 +39,7 @@ function useCopy() {
 function Plan({ session, onNavigate }) {
   const [config, setConfig] = useState(null);
   const [creditsEnabled, setCreditsEnabled] = useState(false);
+  const [creditsOnSale, setCreditsOnSale] = useState(false);
   const [billing, setBilling] = useState(null);
   const [credits, setCredits] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -52,6 +53,7 @@ function Plan({ session, onNavigate }) {
         if (!active) return;
         setConfig(value?.configured ? value : null);
         setCreditsEnabled(isCloudConfigured && value?.coloringCredits?.enabled === true);
+        setCreditsOnSale(isCloudConfigured && value?.coloringCredits?.purchases === true);
       }).catch(() => {});
     return () => { active = false; };
   }, []);
@@ -106,7 +108,7 @@ function Plan({ session, onNavigate }) {
             : <p>Draw in any room for free. Free rooms show one small ad.{config?.display?.monthly ? ` Jam Pass removes ads for you and your guests for ${config.display.monthly}.` : ""}</p>}
         {creditsEnabled && credits && Number.isSafeInteger(credits.balance) && (
           <p className="studio-credits"><span>Page credits: <strong>{credits.balance}</strong></span>
-            <a className="studio-link" href="/credits" onClick={go("/credits")}>Add page credits</a>{" "}
+            {creditsOnSale && <><a className="studio-link" href="/credits" onClick={go("/credits")}>Add page credits</a>{" "}</>}
             <a className="studio-link" href="/credits#history" onClick={go("/credits#history")}>History</a>
           </p>
         )}
