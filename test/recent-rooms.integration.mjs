@@ -284,7 +284,7 @@ test("4. Migration: the first boot imports analytics visits and writes the marke
 
 // ---- 5. Account deletion --------------------------------------------------------------------
 
-test("5. Erasure: POST /api/account/scrub-chat removes the account's recent rooms file", async () => {
+test("5. Erasure: POST /api/account/scrub-chat removes the account's recent rooms file, and a join right after it writes none", async () => {
   const accounts = await startMockPocketbase();
   const env = { PB_URL: accounts.url };
   const server = await startServer(env);
@@ -302,6 +302,15 @@ test("5. Erasure: POST /api/account/scrub-chat removes the account's recent room
     assert.equal(existsSync(storeFile(server, "alice")), false, "alice's file is gone");
     assert.deepEqual(await myRooms(server, "tok_alice"), [], "and so is her list in memory");
     assert.equal(existsSync(storeFile(server, "bob")), true, "bob's list is untouched");
+    // The client removes the account at the account service right after this
+    // route answers. Another device of alice's that joins a room in between
+    // must not write her file again (a stop writes every pending list).
+    const board = freshCode("RE");
+    await join(server, clients, board, { token: "tok_alice" });
+    await join(server, clients, "MAIN", { token: "tok_alice" });
+    await closeAll(clients);
+    await server.stop({ keep: true });
+    assert.equal(existsSync(storeFile(server, "alice")), false, "no file again after a join right after the erasure");
   } finally {
     await closeAll(clients);
     await server.stop();

@@ -77,12 +77,18 @@ export function createRecentRooms(dataDir, {
   now = () => Date.now(),
   writeDelayMs = 5000,
   cacheSize = 2000,
+  erasedForMs = 10 * 60 * 1000,
   log = (message) => console.warn(message),
 } = {}) {
   const dir = join(dataDir, '.recent-rooms');
   const cache = new Map(); // pid -> { rooms, own } ([[code, at]] each), least recently used first
   const dirty = new Set(); // pids whose list differs from their file
   const timers = new Map(); // pid -> pending write timer
+  // Accounts erased lately (pid -> until). Account deletion calls the erasure
+  // route first and removes the account at the account service right after,
+  // so another device of the account can still join a room in between; its
+  // visit must not write the file again for an account that is going away.
+  const erased = new Map();
 
   const fileOf = (pid) => join(dir, `${pid}.json`);
 
@@ -96,6 +102,14 @@ export function createRecentRooms(dataDir, {
     } catch {
       return { rooms: [], own: [] }; // missing or corrupt: empty, overwritten on the next note
     }
+  }
+
+  function isErased(pid) {
+    const until = erased.get(pid);
+    if (until == null) return false;
+    if (until > now()) return true;
+    erased.delete(pid);
+    return false;
   }
 
   // Write one account's list now. Returns true when it reached the disk.
@@ -152,9 +166,10 @@ export function createRecentRooms(dataDir, {
 
   // A signed-in member joined a room: put it at the top of their list, in the
   // "own" bucket when `owned` (the account owns the room), else in "rooms".
+  // Refused for an account erased in the last few minutes (see `erased`).
   function note(pid, code, at = now(), { owned = false } = {}) {
     const room = cleanCode(code);
-    if (!validId(pid) || !room) return false;
+    if (!validId(pid) || !room || isErased(pid)) return false;
     const lists = load(pid);
     const entry = [room, cleanTime(at)];
     const rooms = without(lists.rooms, room);
@@ -190,11 +205,14 @@ export function createRecentRooms(dataDir, {
     return true;
   }
 
-  // Account deletion: the file and the memory entry go. Throws when the file
-  // cannot be removed, so the erasure route answers 503 before the account is
-  // deleted (nothing is left behind silently).
+  // Account deletion: the file and the memory entry go, and for erasedForMs
+  // (10 minutes) a visit by the same account writes nothing (note refuses).
+  // Throws when the file cannot be removed, so the erasure route answers 503
+  // before the account is deleted (nothing is left behind silently).
   function scrub(pid) {
     if (!validId(pid)) return false;
+    for (const [id, until] of erased) if (until <= now()) erased.delete(id); // keep the map small
+    erased.set(pid, now() + erasedForMs);
     const timer = timers.get(pid);
     if (timer) clearTimeout(timer);
     timers.delete(pid);

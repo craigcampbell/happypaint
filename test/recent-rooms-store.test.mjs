@@ -275,3 +275,23 @@ test("an old file without an own bucket reads as visits; a code in both buckets 
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("after a scrub, the same account's visits write nothing for 10 minutes", () => {
+  const dataDir = scratch();
+  try {
+    const { rooms, tick } = store(dataDir);
+    rooms.note("alice", "AAA111", tick());
+    rooms.persistNow();
+    rooms.scrub("alice");
+    assert.equal(rooms.note("alice", "MAIN", tick()), false, "a join right after the erasure route is not recorded");
+    assert.equal(rooms.note("alice", "OWN1", tick(), { owned: true }), false);
+    assert.equal(rooms.persistNow(), true);
+    assert.equal(existsSync(fileOf(dataDir, "alice")), false, "the file is not written again");
+    assert.deepEqual(rooms.list("alice"), []);
+    assert.equal(rooms.note("bob", "MAIN", tick()), true, "other accounts are not affected");
+    tick(10 * 60 * 1000);
+    assert.equal(rooms.note("alice", "MAIN", tick()), true, "after the window an account with this id records again");
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
