@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, rmSync,
 import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'crypto';
 import { isIP } from 'net';
 import { promises as dnsPromises } from 'dns';
-import { monitorEventLoopDelay } from 'perf_hooks';
+import { monitorEventLoopDelay, performance } from 'perf_hooks';
 import { buildGzippedHistoryFrame } from './server/historyFrame.js';
 import { createCatchup } from './server/catchup.js';
 import { createPresence, KIND_PAGE, KIND_PAINT, KIND_WATCH, F_VIEWS, F_JOINS, F_STROKES, F_CHATS } from './server/presence.js';
@@ -45,6 +45,10 @@ import { dailyChallenge } from './server/dailyChallenges.js';
 import { COMMUNITY_EVENTS, getCommunityEvent } from './src/data/communityEvents.js';
 import { getDiscoverySeo, getPageSeo, DISCOVERY_PATHS } from './src/data/discoverySeo.js';
 import { renderDiscoveryLanding } from './server/discoverySeo.js';
+import { renderNewsLanding } from './server/newsSeo.js';
+import { NEWS_META } from './src/data/news.js';
+import { createBoards } from './server/boards.js';
+import { createRecentRooms } from './server/recentRooms.js';
 import { applyPosterSwitch } from './server/posterSwitch.js';
 import { drawingPrompts } from './server/drawingPrompts.js';
 import { createCurator } from './server/curator.js';
@@ -274,6 +278,20 @@ const AUTO_CLOSE_ARTIST_MAX_MS = Number(process.env.AUTO_CLOSE_ARTIST_MAX_MS || 
 // Artist-studio creation is bounded per account so gallery/storage growth
 // stays finite even before moderation.
 const ARTIST_ROOMS_PER_ACCOUNT = Number(process.env.ARTIST_ROOMS_PER_ACCOUNT || 5);
+// Saved boards (docs/specs/site.md 3.3 and 9): how many private boards an
+// account may own at once. The free limit is OFF unless the deployment sets
+// FREE_BOARD_LIMIT above 0 (the owner switches it on at deploy, planned value
+// 10), and even then only where accounts and the Jam Pass catalog exist. It
+// only ever stops a NEW board; nothing is deleted. A Jam Pass keeps up to
+// JAM_PASS_BOARD_LIMIT (0 = no cap). Negative or junk values read as 0.
+function boardLimitFromEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw == null || String(raw).trim() === '') return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+const FREE_BOARD_LIMIT = boardLimitFromEnv('FREE_BOARD_LIMIT', 0);
+const JAM_PASS_BOARD_LIMIT = boardLimitFromEnv('JAM_PASS_BOARD_LIMIT', 100);
 // Paint-access requests: session-targeted, expiring, bounded per room.
 const ARTIST_REQUEST_TTL_MS = Number(process.env.ARTIST_REQUEST_TTL_MS || 10 * 60 * 1000);
 const ARTIST_REQUEST_MAX = Number(process.env.ARTIST_REQUEST_MAX || 25);
@@ -393,8 +411,41 @@ const billing = createBilling({
   verifyAccessToken,
   onEntitlementChange: refreshFamilyRoomEntitlement,
   creditPacks,
+  // Read lazily: `boards` is created just below.
+  boardLimits: () => (boards.enforced() ? { free: FREE_BOARD_LIMIT, pass: JAM_PASS_BOARD_LIMIT } : null),
 });
 billing.registerWebhook(app);
+// Saved boards: the in-memory index of private boards each account owns
+// (server/boards.js, docs/specs/site.md 3.3). Rooms, room files and the
+// friends directory are read through callbacks, so their later definitions
+// are fine; the index is built once before the server listens (see the end
+// of this file) and kept up to date where ownership changes or rooms go away.
+// The limit itself is enforced only with accounts, the Jam Pass catalog in the
+// environment and FREE_BOARD_LIMIT above 0. Two test-only knobs, read only
+// under NODE_ENV=test (never passed through docker-compose.yml):
+// BOARD_LIMIT_TEST_PLAN=1 stands in for the catalog, and
+// BOARDS_TEST_NOW_OFFSET_MS moves the board module's clock (the one-day rule
+// for empty boards).
+const BOARDS_TEST_MODE = process.env.NODE_ENV === 'test';
+const BOARD_LIMIT_ENFORCED = Boolean(ACCOUNTS_CONFIGURED && FREE_BOARD_LIMIT > 0
+  && (billing.planConfigured() || (BOARDS_TEST_MODE && process.env.BOARD_LIMIT_TEST_PLAN === '1')));
+const BOARDS_NOW_OFFSET_MS = BOARDS_TEST_MODE ? (Number(process.env.BOARDS_TEST_NOW_OFFSET_MS) || 0) : 0;
+const boards = createBoards({
+  liveRooms: () => rooms,
+  dormantMetas: () => dormantRoomMetas(),
+  dormantMeta: (code) => dormantRoomMeta(code),
+  peopleOps: (room) => peopleOpCount(room),
+  now: () => Date.now() + BOARDS_NOW_OFFSET_MS,
+  isPairRoom: (code) => friendDirectory.roomPair(code) !== null,
+  isEntitled: (profileId) => billing.isProfileEntitled(profileId),
+  enforced: () => BOARD_LIMIT_ENFORCED,
+  freeLimit: FREE_BOARD_LIMIT,
+  passLimit: JAM_PASS_BOARD_LIMIT,
+});
+// "Rooms you've been in": each signed-in account's own capped list of the rooms
+// it joined (server/recentRooms.js, DATA_DIR/.recent-rooms/, erased with the
+// account). Imported once from analytics before the server listens.
+const recentRooms = createRecentRooms(DATA_DIR);
 
 // Server-authoritative Drops wallet + append-only ledger. Balances used to
 // live only in the browser (IndexedDB), which made them forgeable; real money
@@ -3369,8 +3420,12 @@ function roomLastSavedMs(roomId, data) {
 }
 
 // Tear a room down: disconnect anyone in it, drop it from memory, delete its file.
-// Used by the admin "delete room" action and the idle auto-close sweep.
-function closeRoom(roomId, reason) {
+// Used by the admin "delete room" action, the idle auto-close sweep and an
+// owner deleting their own board. keepEvidence leaves moderation's frozen flag
+// images in place (an owner's delete must not wipe what a report points at);
+// they still expire through the evidence TTL sweep once resolved.
+function closeRoom(roomId, reason, { keepEvidence = false } = {}) {
+  boards.drop(roomId); // a closed room is nobody's board any more
   featuredRooms?.scrubSources((code) => code === roomId);
   const room = rooms.get(roomId);
   if (!room || room.ownerProfileId) {
@@ -3422,7 +3477,7 @@ function closeRoom(roomId, reason) {
   try { unlinkSync(opLogFile(roomId)); } catch { /* no op log */ }
   try { unlinkSync(snapshotFile(roomId)); } catch { /* no snapshot */ }
   try { unlinkSync(thumbFile(roomId)); } catch { /* no thumbnail */ }
-  dropRoomEvidence(roomId); // frozen flag-evidence images die with their room
+  if (!keepEvidence) dropRoomEvidence(roomId); // frozen flag-evidence images die with their room
 }
 
 // Periodic cleanup of idle rooms: in-memory empties + abandoned files on disk.
@@ -3443,16 +3498,30 @@ function autoCloseSweep() {
   });
   let files = [];
   try { files = readdirSync(ROOM_DIR).filter((f) => f.endsWith('.json')); } catch { return; }
+  // The board index is rebuilt at the end from the facts this loop already
+  // parses (no second read of any file; server/boards.js). Every file the
+  // sweep keeps goes into it, the ones it never sweeps included, so the
+  // rebuild holds what the boot build holds (a live film's dormant parts
+  // were dropped here once, and with them from their owner's room list).
+  const keptFiles = [];
   for (const f of files) {
     if (f.endsWith('.history.json')) continue; // a room's history base rides with its meta file below
     const id = f.replace(/\.json$/, '');
-    if (FEATURED_CODES.has(id) || RETIRED_ROOM_CODES.has(id) || isFlagRoom(id) || rooms.has(id)) continue;
+    if (rooms.has(id)) continue; // live rooms come from `rooms` below
+    if (FEATURED_CODES.has(id) || RETIRED_ROOM_CODES.has(id) || isFlagRoom(id)) {
+      const meta = dormantRoomMeta(id, join(ROOM_DIR, f)); // cached by mtime, as the boot build reads it
+      if (meta) keptFiles.push(meta);
+      continue;
+    }
     try {
       const path = join(ROOM_DIR, f);
       // The meta file is small once a room has been saved by this build; only a
       // legacy file with the history still inline costs a big parse here.
       const data = JSON.parse(readFileSync(path, 'utf8'));
-      if (data.productionId && getProduction(data.productionId)) continue; // only live films are exempt
+      if (data.productionId && getProduction(data.productionId)) { // only live films are exempt
+        keptFiles.push({ id, ...dormantMetaOf(id, data) });
+        continue;
+      }
       const lastSaved = roomLastSavedMs(id, data);
       const pseudo = { opCount: Number.isFinite(data.opCount) ? data.opCount : (data.history || []).length, userSeconds: Number(data.userSeconds) || 0, ownerProfileId: data.ownerProfileId || null, audience: typeof data.audience === 'string' ? data.audience : null, sketchbook: normalizeSketchbookRef(data.sketchbook) };
       if (now - lastSaved > allowedIdleMs(pseudo)) {
@@ -3462,9 +3531,13 @@ function autoCloseSweep() {
         try { unlinkSync(opLogFile(id)); } catch { /* no op log */ }
         try { unlinkSync(snapshotFile(id)); } catch { /* no snapshot */ }
         try { unlinkSync(thumbFile(id)); } catch { /* no thumbnail */ }
+        boards.drop(id);
+      } else {
+        keptFiles.push({ id, ...dormantMetaOf(id, data) });
       }
     } catch { /* ignore unreadable file */ }
   }
+  boards.rebuildFrom(rooms, keptFiles);
 }
 if (AUTO_CLOSE_ENABLED) {
   const sweepTimer = setInterval(autoCloseSweep, AUTO_CLOSE_SWEEP_MS);
@@ -3605,8 +3678,8 @@ const FORK_MAX_OPS = 6000;
 function denyWipe(user, reason) {
   if (user.ws.readyState === 1) user.ws.send(JSON.stringify({ type: 'wipe_denied', reason }));
 }
-function denyFork(user, reason) {
-  if (user.ws.readyState === 1) user.ws.send(JSON.stringify({ type: 'fork_denied', reason }));
+function denyFork(user, reason, extra = null) {
+  if (user.ws.readyState === 1) user.ws.send(JSON.stringify({ ...(extra || {}), type: 'fork_denied', reason }));
 }
 
 // The 3-day cycle covers listed public rooms EXCEPT those that already blank
@@ -5556,6 +5629,29 @@ wss.on('connection', async (ws, req) => {
     return;
   }
 
+  // Saved boards (docs/specs/site.md 4.1): a signed-in account at its board
+  // limit cannot START a new board. Only a brand-new room is refused (nobody
+  // in it, nothing drawn, never joined, not on disk); a room that already has
+  // art or people in it is entered as today but not claimed, so nobody is
+  // locked out of a friend's canvas. Rooms that never count (game rooms,
+  // friend-pair rooms, sketchbook pages) are not touched. A film counts as one
+  // board: an unowned part of a film this account has no part of yet is entered
+  // without claiming it when full. No await between here and the claim below,
+  // so two tabs cannot both pass.
+  let boardClaimAllowed = true;
+  if (identity && identity.profileId && !room.ownerProfileId && room.audience === 'friends'
+    && boards.enforced() && boards.wouldCount(room, roomId, identity.profileId)) {
+    const quota = boards.quota(identity.profileId);
+    if (quota.full) {
+      if (boards.isBrandNewBoard(room, roomId)) {
+        ws.send(JSON.stringify({ type: 'room_blocked', reason: 'board_limit', owned: quota.owned, limit: quota.limit, plan: quota.plan }));
+        ws.close(1008, 'board limit');
+        return;
+      }
+      boardClaimAllowed = false;
+    }
+  }
+
   // Re-check capacity AFTER the first-frame auth wait: the pre-wait check can
   // pass for many concurrent joiners who then all self-add, so the authoritative
   // gate is here, immediately before room.users grows.
@@ -5647,10 +5743,20 @@ wss.on('connection', async (ws, req) => {
     !room.ownerProfileId &&
     room.audience !== 'kid_safe' &&
     room.audience !== ARTIST_AUDIENCE &&
-    !FEATURED_CODES.has(roomId)
+    !FEATURED_CODES.has(roomId) &&
+    boardClaimAllowed // a full account enters a room with art without claiming it
   ) {
     room.ownerProfileId = user.profileId;
+    boards.add(user.profileId, roomId, room); // counted only when it is a board (server/boards.js)
     persistRoom(roomId);
+  }
+  // "Rooms you've been in" (server/recentRooms.js), after the claim above: a
+  // room this account owns goes in the store's own bucket, so its boards and
+  // Messy Bots games never push a room it visited out of the 30 visit slots.
+  if (user.profileId) {
+    const pid = String(user.profileId);
+    recentRooms.note(pid, roomId, Date.now(), { owned: String(room.ownerProfileId || '') === pid });
+    myRoomsCache.delete(pid);
   }
   // Private rooms don't require a signed-in owner, but SOMEONE must be able to
   // moderate, the first person in an ownerless, non-public room becomes its
@@ -6908,6 +7014,12 @@ wss.on('connection', async (ws, req) => {
         if (!wipesOnCycle(room, roomId)) { denyFork(user, 'not_forkable'); break; }
         if (user.muted) { denyFork(user, 'muted'); break; }
         if (room.locked && !isHost(room, user)) { denyFork(user, 'locked'); break; }
+        // A private copy is a new board: refused at the board limit (before the
+        // rate limit, so a full account does not use up its fork budget).
+        if (user.profileId) {
+          const quota = boards.quota(user.profileId);
+          if (quota.full) { denyFork(user, 'board_limit', { limit: quota.limit, plan: quota.plan }); break; }
+        }
         // Keyed on IP, not the per-socket user.id: reconnecting must not mint a
         // fresh budget. Each fork copies a full history and writes a room file
         // (a synchronous stringify), so this is a real amplifier.
@@ -6950,6 +7062,7 @@ wss.on('connection', async (ws, req) => {
           : null;
         recountFrameOps(fork);
         if (user.profileId) fork.ownerProfileId = user.profileId;
+        if (user.profileId) boards.add(user.profileId, forkCode, fork); // a private copy is a board
         persistRoom(forkCode);
         if (user.ws.readyState === 1) {
           user.ws.send(JSON.stringify({ type: 'fork_ready', code: forkCode, title: fork.title }));
@@ -7548,6 +7661,9 @@ wss.on('connection', async (ws, req) => {
         productions.set(production.id, production);
         saveProduction(production);
         room.productionId = production.id;
+        // A board turned into a film is still one board: the film counts once,
+        // all its parts together (server/boards.js).
+        if (room.ownerProfileId) boards.add(room.ownerProfileId, roomId, room);
         if (!room.title) room.title = 'Part 1';
         persistRoom(roomId);
         broadcastProduction(production);
@@ -7571,8 +7687,15 @@ wss.on('connection', async (ws, req) => {
         segmentRoom.title = `Part ${production.segments.length + 1}`;
         segmentRoom.productionId = production.id;
         // The creating host directs the new part too (session-scoped until
-        // someone joins it; ownership rules unchanged).
-        if (user.profileId) segmentRoom.ownerProfileId = user.profileId;
+        // someone joins it; ownership rules unchanged). A film counts as one
+        // board (server/boards.js), so a part of a film the host already has a
+        // part of costs nothing; a host whose boards are full is not given a
+        // part of a film it has no part of yet (the part stays unowned, as one
+        // an anonymous host adds does).
+        const partOwner = user.profileId && (!boards.enforced() || boards.ownsFilm(user.profileId, production.id)
+          || !boards.quota(user.profileId).full) ? user.profileId : null;
+        if (partOwner) segmentRoom.ownerProfileId = partOwner;
+        if (partOwner) boards.add(partOwner, code, segmentRoom); // one board per film
         persistRoom(code);
         production.segments.push(code);
         saveProduction(production);
@@ -9004,6 +9127,12 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   let featuredScrubbed;
   try {
     const related = new Set(computeMyRooms(pid).map((room) => room.code));
+    // Every room in the account's own visit list, and every room analytics
+    // still credits it with, so the move of the list out of analytics never
+    // narrows what this erasure reaches.
+    for (const [code] of recentRooms.list(pid)) related.add(code);
+    for (const code of boards.ownedRooms(pid)) related.add(code); // the list above stops at 30
+    for (const code of Object.keys(analytics.users[`pb:${pid}`]?.rooms || {})) related.add(code);
     for (const [code, room] of rooms) if (room.ownerProfileId === pid || (room.painters || []).includes(pid) || room.featuredContributors?.has(pid)) related.add(code);
     featuredScrubbed = featuredRooms.scrubProfile(pid, related);
   } catch { return res.status(503).json({ error: 'featured_erasure_failed' }); }
@@ -9114,6 +9243,8 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   // The page-credit balance and history: forfeited on deletion (the account panel warns first).
   try { coloringCredits.scrub(pid); }
   catch { return res.status(503).json({ error: 'credits_erasure_failed' }); }
+  try { recentRooms.scrub(pid); myRoomsCache.delete(pid); }
+  catch { return res.status(503).json({ error: 'recent_rooms_erasure_failed' }); }
   // 5) ARTIST STUDIOS: unpublish every studio this account owns and cut the
   //    account from every painter/co-host ACL: INCLUDING persisted OFFLINE
   //    room files (a restart must not resurrect access). Ownership itself is
@@ -9361,6 +9492,133 @@ function roomOwnerInfo(ownerProfileId) {
 // almost none of them. One small meta read per room, cached by mtime, a poll
 // costs a readdir plus a stat per dormant room.
 const dormantMetaCache = new Map(); // id -> { mtimeMs, meta }
+// The meta of one room file, from its parsed JSON. Also used by the idle sweep,
+// which parses every room file itself (the board index is rebuilt from those
+// facts with no second read).
+function dormantMetaOf(id, data) {
+  const prefs = normalizeBotPrefs(data.botPrefs);
+  return {
+    title: typeof data.title === 'string' ? data.title : null,
+    // Same default getRoom applies: an undecided audience is private.
+    audience: typeof data.audience === 'string' ? data.audience : (id === DEFAULT_PUBLIC_ROOM ? 'kid_safe' : 'friends'),
+    listed: typeof data.listed === 'boolean' ? data.listed : null,
+    ownerProfileId: data.ownerProfileId || null,
+    // Artist-studio publication state, so the gallery + quota see
+    // persisted offline rooms exactly like live ones.
+    gallery: normalizeGallery(data.gallery),
+    inktober: data.inktober === true,
+    // Sketchbook page back-reference, so dormant page rooms still
+    // resolve to their book for the banner + gallery.
+    sketchbook: normalizeSketchbookRef(data.sketchbook),
+    // Any book reference at all, damaged ones included (canReadSourceBook
+    // treats a damaged one as restricted), so a list can skip that full check
+    // for the many rooms that have none.
+    bookRef: data.sketchbook != null,
+    opCount: Number.isFinite(data.opCount) ? data.opCount : (Array.isArray(data.history) ? data.history.length : 0),
+    userSeconds: Number(data.userSeconds) || 0,
+    chats: Array.isArray(data.chat) ? data.chat.length : 0,
+    hiddenOps: Array.isArray(data.hiddenOpIds) ? data.hiddenOpIds.length : 0,
+    animation: !!data.animation,
+    productionId: typeof data.productionId === 'string' ? data.productionId : null,
+    // Messy Bots marks, so the board index can leave game rooms out for
+    // dormant files too (server/boards.js).
+    solo: Boolean(prefs.soloKey),
+    gameRoom: prefs.gameRoom,
+    createdAt: Number(data.createdAt) || 0,
+    savedAt: Number(data.savedAt) || 0,
+  };
+}
+const DORMANT_CAPABILITY_MAX_BYTES = 1024 * 1024;
+const CAPABILITY_KEYS_MAX = 500;
+const capabilityKeysCache = new Map(); // id -> { mtimeMs, keys }
+// One room file's meta, cached by mtime: { id, ...meta }, or null when the file
+// is missing or unreadable. Reads the file whether or not the room is live.
+// The capability check (below) passes wantKeys to get the room's mention-key
+// pairs from the same parse.
+function dormantRoomMeta(id, path = roomFile(id), { wantKeys = false } = {}) {
+  let stat;
+  try {
+    stat = statSync(path);
+  } catch {
+    dormantMetaCache.delete(id);
+    return null;
+  }
+  const { mtimeMs } = stat;
+  let hit = dormantMetaCache.get(id);
+  if (!hit || hit.mtimeMs !== mtimeMs) {
+    try {
+      const data = JSON.parse(readFileSync(path, 'utf8'));
+      const keys = Array.isArray(data.mentionKeys) && data.mentionKeys.length ? new Map(data.mentionKeys) : null;
+      hit = {
+        mtimeMs,
+        meta: dormantMetaOf(id, data),
+        // Kept beside the meta, never in it, so no admin view sees them: the
+        // room's coloring sheet (the picture gate) and, only for a file the
+        // capability check will not parse (over 1 MB, rare legacy files), its
+        // mention-key pairs. Every other file's pairs are read when a device
+        // asks (capabilityKeysOf), so the cache every admin and board scan
+        // fills does not hold every room's pairs.
+        keys: stat.size > DORMANT_CAPABILITY_MAX_BYTES ? keys : undefined,
+        sheetId: typeof data.sheetId === 'string' ? data.sheetId : null,
+      };
+      if (wantKeys && hit.keys === undefined) rememberCapabilityKeys(id, mtimeMs, keys);
+    } catch {
+      return null; // unreadable / mid-write, it shows up on the next poll
+    }
+    dormantMetaCache.set(id, hit);
+  }
+  return { id, ...hit.meta };
+}
+// The mention-key pairs of the dormant rooms devices have asked about lately,
+// by mtime, in a small LRU (Map order: oldest first).
+function rememberCapabilityKeys(id, mtimeMs, keys) {
+  capabilityKeysCache.delete(id);
+  capabilityKeysCache.set(id, { mtimeMs, keys });
+  while (capabilityKeysCache.size > CAPABILITY_KEYS_MAX) capabilityKeysCache.delete(capabilityKeysCache.keys().next().value);
+}
+// One dormant room's pairs (a Map, or null for none), or undefined when they
+// cannot be read: an over-1 MB file whose pairs are not already cached is never
+// parsed for this.
+function capabilityKeysOf(id, path, stat, hit) {
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.keys !== undefined) return hit.keys;
+  const known = capabilityKeysCache.get(id);
+  if (known && known.mtimeMs === stat.mtimeMs) {
+    rememberCapabilityKeys(id, known.mtimeMs, known.keys); // most recently used
+    return known.keys;
+  }
+  if (stat.size > DORMANT_CAPABILITY_MAX_BYTES) return undefined;
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8'));
+    const keys = Array.isArray(data.mentionKeys) && data.mentionKeys.length ? new Map(data.mentionKeys) : null;
+    rememberCapabilityKeys(id, stat.mtimeMs, keys);
+    return keys;
+  } catch {
+    return undefined;
+  }
+}
+// The capability check of a dormant room for an anonymous caller: its meta
+// when (name, key) is a pair the room issued, else null. The key can only be
+// compared after a parse, so a file over 1 MB (an old room file with its
+// history inline) is never parsed for this unless its pairs are already
+// cached: anyone could otherwise make the server parse big files by naming
+// known public room codes with junk keys.
+function dormantRoomCapability(id, name, key) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n || !key) return null;
+  const path = roomFile(id);
+  let stat;
+  try { stat = statSync(path); } catch { return null; }
+  let hit = dormantMetaCache.get(id);
+  if (!hit || hit.mtimeMs !== stat.mtimeMs) {
+    if (stat.size > DORMANT_CAPABILITY_MAX_BYTES) return null; // never parsed for this
+    if (!dormantRoomMeta(id, path, { wantKeys: true })) return null;
+    hit = dormantMetaCache.get(id);
+    if (!hit) return null;
+  }
+  const keys = capabilityKeysOf(id, path, { mtimeMs: hit.mtimeMs, size: stat.size }, hit);
+  if (!keys || keys.get(n) !== key) return null;
+  return { meta: { id, ...hit.meta }, sheetId: hit.sheetId };
+}
 function dormantRoomMetas() {
   let files = [];
   try { files = readdirSync(ROOM_DIR).filter((f) => f.endsWith('.json') && !f.endsWith('.history.json')); } catch { return []; }
@@ -9370,41 +9628,8 @@ function dormantRoomMetas() {
     const id = f.slice(0, -5);
     if (rooms.has(id)) continue;
     seen.add(id);
-    try {
-      const path = join(ROOM_DIR, f);
-      const mtimeMs = statSync(path).mtimeMs;
-      let hit = dormantMetaCache.get(id);
-      if (!hit || hit.mtimeMs !== mtimeMs) {
-        const data = JSON.parse(readFileSync(path, 'utf8'));
-        hit = {
-          mtimeMs,
-          meta: {
-            title: typeof data.title === 'string' ? data.title : null,
-            // Same default getRoom applies: an undecided audience is private.
-            audience: typeof data.audience === 'string' ? data.audience : (id === DEFAULT_PUBLIC_ROOM ? 'kid_safe' : 'friends'),
-            listed: typeof data.listed === 'boolean' ? data.listed : null,
-            ownerProfileId: data.ownerProfileId || null,
-            // Artist-studio publication state, so the gallery + quota see
-            // persisted offline rooms exactly like live ones.
-            gallery: normalizeGallery(data.gallery),
-            inktober: data.inktober === true,
-            // Sketchbook page back-reference, so dormant page rooms still
-            // resolve to their book for the banner + gallery.
-            sketchbook: normalizeSketchbookRef(data.sketchbook),
-            opCount: Number.isFinite(data.opCount) ? data.opCount : (Array.isArray(data.history) ? data.history.length : 0),
-            userSeconds: Number(data.userSeconds) || 0,
-            chats: Array.isArray(data.chat) ? data.chat.length : 0,
-            hiddenOps: Array.isArray(data.hiddenOpIds) ? data.hiddenOpIds.length : 0,
-            animation: !!data.animation,
-            productionId: typeof data.productionId === 'string' ? data.productionId : null,
-            createdAt: Number(data.createdAt) || 0,
-            savedAt: Number(data.savedAt) || 0,
-          },
-        };
-        dormantMetaCache.set(id, hit);
-      }
-      out.push({ id, ...hit.meta });
-    } catch { /* unreadable / mid-write, it shows up on the next poll */ }
+    const meta = dormantRoomMeta(id, join(ROOM_DIR, f));
+    if (meta) out.push(meta);
   }
   for (const id of [...dormantMetaCache.keys()]) if (!seen.has(id)) dormantMetaCache.delete(id);
   return out;
@@ -11005,82 +11230,169 @@ function bearerToken(req) {
 // codes are passwords, so a room only ever appears here if this account owns
 // it or has already been inside it. Expired rooms simply drop out (a stale
 // "Continue" would otherwise mint a fresh empty room under the same code).
+// MY_ROOMS_MAX caps the rooms you co-host or visited, and separately the
+// rooms you own that are not boards (game rooms, friend pairs, studios). Your
+// boards are never cut: "My boards" must show every board the counter counts,
+// each with its Delete (the board limit bounds them).
 const MY_ROOMS_MAX = 30;
-async function myRoomsIdentity(req, res) {
+// Rate limits for these routes are per verified account, each kind of request
+// with its own budget, under a much higher ceiling per address: a class behind
+// one address, each child opening the homepage (one list plus up to four
+// pictures), My studio or a board pre-check, must not run out a budget they
+// all share. Tokens that fail to verify are limited per address before the
+// account service is asked again.
+const MY_ROOMS_BUDGETS = { list: 60, quota: 60, thumb: 240 }; // per account, per minute
+const MY_ROOMS_IP_CEILING = 900; // per address, per minute, all kinds together
+const MY_ROOMS_BAD_TOKENS = 60; // failed verifications per address, per minute
+async function myRoomsIdentity(req, res, kind = 'list') {
   const token = bearerToken(req);
   if (!token) { res.status(401).json({ error: 'signin_required' }); return null; }
-  if (!rateOk(`merooms:${clientIp(req)}`, 60, 60_000)) { res.status(429).json({ error: 'rate_limited' }); return null; }
+  const ip = clientIp(req);
+  if (rateRetryAfterMs(`merooms-bad:${ip}`, MY_ROOMS_BAD_TOKENS, 60_000) > 0
+    || !rateOk(`merooms-ip:${ip}`, MY_ROOMS_IP_CEILING, 60_000)) {
+    res.status(429).json({ error: 'rate_limited' });
+    return null;
+  }
   const identity = await verifyAccessToken(token);
-  if (!identity || !identity.profileId) { res.status(401).json({ error: 'signin_required' }); return null; }
-  return String(identity.profileId);
+  if (!identity || !identity.profileId) {
+    rateOk(`merooms-bad:${ip}`, MY_ROOMS_BAD_TOKENS, 60_000);
+    res.status(401).json({ error: 'signin_required' });
+    return null;
+  }
+  const pid = String(identity.profileId);
+  const budget = MY_ROOMS_BUDGETS[kind] || MY_ROOMS_BUDGETS.list;
+  if (!rateOk(`merooms:${kind}:${pid}`, budget, 60_000)) { res.status(429).json({ error: 'rate_limited' }); return null; }
+  return pid;
 }
 // A card grid asks for the list and then a dozen thumbnails, each re-checking
 // membership, so remember one account's answer briefly (a stat per dormant
 // room adds up across a grid).
 const myRoomsCache = new Map(); // pid -> { at, rooms }
-function myRoomsFor(pid) {
+function myRoomsFor(pid, ownedBoards, ownedFilms) {
   const hit = myRoomsCache.get(pid);
-  if (hit && Date.now() - hit.at < 10_000) return hit.rooms.filter((r) => canReadSourceBook(r.code, pid));
-  const rooms = computeMyRooms(pid);
-  if (myRoomsCache.size > 500) myRoomsCache.clear();
-  myRoomsCache.set(pid, { at: Date.now(), rooms });
-  return rooms;
-}
-function computeMyRooms(pid) {
-  const now = Date.now();
-  const record = analytics.users[`pb:${pid}`] || null;
-  const visits = (record && record.rooms) || {};
-  // Last time we saw this account in each room (the session log is capped, so
-  // older visits fall back to the room's own activity).
-  const lastVisit = new Map();
-  for (const s of analytics.sessions) {
-    if (!s || String(s.profileId || '') !== pid || !s.room) continue;
-    const at = Number(s.lastSeen || s.leftAt || s.joinedAt) || 0;
-    if (at > (lastVisit.get(s.room) || 0)) lastVisit.set(s.room, at);
+  if (hit && Date.now() - hit.at < 10_000) {
+    const now = Date.now();
+    // A host kick or a privacy change since the list was made still applies.
+    return hit.rooms.filter((r) => canReadSourceBook(r.code, pid)
+      && !(Number(rooms.get(r.code)?.kickedProfiles?.get(pid)) > now));
   }
-  const info = new Map(); // code -> facts about a room that still exists
-  rooms.forEach((room, code) => {
-    if (isPhantomRoom(room, code)) return;
-    info.set(code, {
+  const list = computeMyRooms(pid, ownedBoards || boards.owned(pid), ownedFilms || boards.films(pid));
+  if (myRoomsCache.size > 500) myRoomsCache.clear();
+  myRoomsCache.set(pid, { at: Date.now(), rooms: list });
+  return list;
+}
+// Facts about one room in someone's list, from the live room or else its
+// room file (the cached per-file reader); null when the room no longer exists.
+function myRoomFacts(code, pid, now) {
+  const room = rooms.get(code);
+  if (room && !isPhantomRoom(room, code)) {
+    const kickedUntil = room.kickedProfiles instanceof Map ? Number(room.kickedProfiles.get(pid)) || 0 : 0;
+    return {
       title: room.title || null,
       audience: room.audience,
       owned: String(room.ownerProfileId || '') === pid,
       coHost: (room.coHosts || []).map(String).includes(pid),
+      solo: Boolean(normalizeBotPrefs(room.botPrefs).soloKey),
+      kicked: kickedUntil > now,
+      live: true,
       users: room.users.size,
       strokes: peopleOpCount(room), // people's ops only, never a paint bot's
       lastActivity: roomRecency(room, code),
       animation: !!room.animationEnabled,
+      createdAt: Number(room.createdAt) || 0,
       expiresInMs: room.users.size > 0 || room.audience === 'kid_safe' || (room.productionId && getProduction(room.productionId))
         ? null
         : Math.max(0, allowedIdleMs(room) - (now - (room.lastActivity || now))),
-    });
-  });
-  for (const meta of dormantRoomMetas()) {
-    const lastSaved = roomLastSavedMs(meta.id, meta);
-    info.set(meta.id, {
-      title: meta.title,
-      audience: meta.audience,
-      owned: String(meta.ownerProfileId || '') === pid,
-      coHost: false,
-      users: 0,
-      strokes: meta.opCount,
-      lastActivity: lastSaved,
-      animation: meta.animation,
-      expiresInMs: meta.audience === 'kid_safe' || (meta.productionId && getProduction(meta.productionId))
-        ? null
-        : Math.max(0, allowedIdleMs(meta) - (now - lastSaved)),
-    });
+    };
   }
-  const codes = new Set(Object.keys(visits));
-  for (const [code, facts] of info) if (facts.owned || facts.coHost) codes.add(code);
+  if (room) return null; // a phantom: nothing to go back to
+  const meta = dormantRoomMeta(code);
+  if (!meta) return null;
+  const lastSaved = roomLastSavedMs(code, meta);
+  return {
+    title: meta.title,
+    audience: meta.audience,
+    owned: String(meta.ownerProfileId || '') === pid,
+    coHost: false,
+    solo: meta.solo === true,
+    kicked: false, // a host kick lives in memory with the live room only
+    live: false,
+    bookRef: meta.bookRef === true,
+    users: 0,
+    strokes: meta.opCount,
+    lastActivity: lastSaved,
+    animation: meta.animation,
+    createdAt: Number(meta.createdAt) || 0,
+    expiresInMs: meta.audience === 'kid_safe' || (meta.productionId && getProduction(meta.productionId))
+      ? null
+      : Math.max(0, allowedIdleMs(meta) - (now - lastSaved)),
+  };
+}
+// v2 (docs/specs/site.md 5.3): only the candidate codes are looked at, never
+// every room file: the boards this account owns (the board index), every other
+// room it owns (the index's any-kind half: artist studios, public rooms it
+// made), live rooms it owns or co-hosts, and the rooms it joined
+// (server/recentRooms.js). Solo
+// Messy Bots rooms, sketchbook pages it cannot read and rooms it is under a
+// live host kick from are left out. A picture is offered only for a private
+// room (audience 'friends'): room pictures are baked by one member's browser
+// and not checked against the canvas, so a public room's could be anything
+// (7.5).
+function computeMyRooms(pid, ownedBoards = boards.owned(pid), ownedFilms = boards.films(pid)) {
+  const now = Date.now();
+  const candidates = new Map(); // code -> this account's last visit (null: never noted)
+  const owned = new Map(); // board code -> usesSlot (verified on read by the index)
+  for (const { code, usesSlot } of ownedBoards) {
+    owned.set(code, usesSlot);
+    candidates.set(code, null);
+  }
+  // A film counts as one board: the part that stands for it (its oldest) is a
+  // board row with the film's usesSlot; its other parts are listed as owned
+  // rooms, as before.
+  const filmRows = new Map(); // code -> usesSlot of the film it stands for
+  for (const film of ownedFilms) {
+    filmRows.set(film.code, film.usesSlot);
+    for (const code of film.parts) candidates.set(code, null);
+  }
+  for (const code of boards.ownedRooms(pid)) candidates.set(code, null);
+  rooms.forEach((room, code) => {
+    if (String(room.ownerProfileId || '') === pid || (room.coHosts || []).map(String).includes(pid)) candidates.set(code, null);
+  });
+  const ownBucket = new Map(); // code -> true when the store has the visit in its own-rooms bucket
+  for (const [code, at, own] of recentRooms.list(pid)) {
+    candidates.set(code, at || null);
+    ownBucket.set(code, own === true);
+  }
   const out = [];
-  for (const code of codes) {
-    const facts = info.get(code);
-    if (!facts || !canReadSourceBook(code, pid)) continue; // Current privacy wins over historical visits.
+  for (const [code, lastVisit] of candidates) {
+    const facts = myRoomFacts(code, pid, now);
+    if (!facts || facts.solo || facts.kicked) continue;
+    // A visit is to one room, not to a code: a room opened at this code after
+    // the visit (the old one was deleted or faded, and someone reopened the
+    // code) is someone else's room. Leave it out and forget the stale visit.
+    // Featured and flag rooms keep their code for good, so they are exempt.
+    if (lastVisit && !facts.owned && !facts.coHost && Number(facts.createdAt) > lastVisit
+      && !FEATURED_CODES.has(code) && !isFlagRoom(code)) {
+      recentRooms.hide(pid, code);
+      continue;
+    }
+    // A visit filed in the wrong bucket (recorded before owned rooms had their
+    // own, or the room was claimed since) moves over, keeping its time, so it
+    // stops taking one of the 30 slots for rooms this account visited.
+    if (lastVisit && ownBucket.has(code) && ownBucket.get(code) !== facts.owned) {
+      recentRooms.note(pid, code, lastVisit, { owned: facts.owned });
+    }
+    // Current privacy wins over historical visits. canReadSourceBook re-reads
+    // the room file for its book reference; a dormant room's cached meta
+    // already says whether it has one, so only those (and rooms the book
+    // index reserves) pay for the full check.
+    loadSketchbooks();
+    if ((facts.live || facts.bookRef || bookPageIndex.has(code)) && !canReadSourceBook(code, pid)) continue;
     // The person's own most recent line here (the durable log carries the
     // profileId; the tail cache keeps this to a stat per room).
     let myLastChat = null;
-    const tail = chatTail(chatLogFile(code));
+    const chatFile = chatLogFile(code);
+    const tail = existsSync(chatFile) ? chatTail(chatFile) : [];
     for (let i = tail.length - 1; i >= 0; i -= 1) {
       const line = tail[i];
       if (String(line.profileId || '') !== pid || line.blocked) continue;
@@ -11088,50 +11400,245 @@ function computeMyRooms(pid) {
       break;
     }
     const featured = FEATURED_ROOMS.find((r) => r.code === code);
-    let thumb = false;
-    try { thumb = statSync(thumbFile(code)).size > 0; } catch { thumb = false; }
+    const role = facts.owned ? 'owner' : facts.coHost ? 'cohost' : 'visited';
+    // A board is an owned private room that is not a game, a friend pair, a
+    // film part or a sketchbook page, or the part that stands for a film;
+    // usesSlot says whether it counts towards the saved-board limit
+    // (server/boards.js). A film's row has no Delete (film: true).
+    const film = role === 'owner' && !owned.has(code) && filmRows.has(code);
+    const board = role === 'owner' && (owned.has(code) || film);
     out.push({
       code,
       title: facts.title || (featured ? featured.title : null),
       emoji: featured ? featured.emoji : null,
       private: facts.audience !== 'kid_safe',
-      role: facts.owned ? 'owner' : facts.coHost ? 'cohost' : 'visited',
-      visits: Number(visits[code]) || 0,
+      role,
+      board,
+      film,
+      usesSlot: board && (film ? filmRows.get(code) : owned.get(code)) === true,
+      visits: 0, // an analytics count; no page reads it
       users: facts.users,
       strokes: facts.strokes,
       animation: facts.animation,
       lastActivity: facts.lastActivity,
-      lastVisit: lastVisit.get(code) || null,
+      lastVisit,
       expiresInMs: facts.expiresInMs,
       myLastChat,
-      thumb,
+      thumb: facts.audience === 'friends', // settled below, for the rows kept
     });
   }
   // Most recently touched by THIS person first; your own rooms break ties.
   const touched = (r) => Math.max(r.lastVisit || 0, r.myLastChat ? r.myLastChat.ts : 0, r.role !== 'visited' ? r.lastActivity : 0);
   out.sort((a, b) => touched(b) - touched(a) || Number(b.role !== 'visited') - Number(a.role !== 'visited'));
-  return out.slice(0, MY_ROOMS_MAX);
+  // Every board stays; the other rooms you own, and the rooms you co-host or
+  // visited, are each capped at MY_ROOMS_MAX (an owned game room can't be
+  // removed from the list, so it must never push out a room you visited).
+  const kept = [];
+  let ownedOthers = 0;
+  let others = 0;
+  for (const row of out) {
+    if (row.board) kept.push(row);
+    else if (row.role === 'owner') { if (ownedOthers++ < MY_ROOMS_MAX) kept.push(row); }
+    else if (others++ < MY_ROOMS_MAX) kept.push(row);
+  }
+  for (const row of kept) {
+    if (!row.thumb) continue;
+    try { row.thumb = statSync(thumbFile(row.code)).size > 0; } catch { row.thumb = false; }
+  }
+  return kept;
 }
+// ---- Saved boards: the account's own count, and deleting a board ------------
+// docs/specs/site.md 4.2 and 7.3. GET answers { owned, limit, enforced, full,
+// plan } (limit null while the limit is off). DELETE removes a board for good:
+// the owner only (any other code answers the same 404), never while anyone is
+// in it, and never while a moderator is watching it, a write of it is in
+// flight, or a report that is not resolved names it (a neutral 409 busy; the
+// page never says why). Moderation's frozen evidence and the chat audit log
+// are kept.
+app.get('/api/me/boards', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const pid = await myRoomsIdentity(req, res, 'quota');
+  if (!pid) return;
+  const started = BOARDS_TEST_MODE ? performance.now() : 0;
+  const quota = boards.quota(pid);
+  if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
+  res.json(quota);
+});
+app.delete('/api/me/boards/:code', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const pid = await myRoomsIdentity(req, res);
+  if (!pid) return;
+  if (!rateOk(`board-delete:${pid}`, 20, 10 * 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  const code = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+  const facts = code && !FEATURED_CODES.has(code) ? boards.factsFor(code) : null;
+  if (!facts || String(facts.ownerProfileId || '') !== pid || !boards.isBoardFacts(code, facts)) {
+    return res.status(404).json({ error: 'not_found' });
+  }
+  const room = rooms.get(code);
+  if (room && room.users.size > 0) return res.status(409).json({ error: 'in_use' });
+  if ((room && room.mods && room.mods.size > 0) || persistInFlight.has(code)
+    || reports.some((r) => r.room === code && r.status !== 'resolved')) {
+    return res.status(409).json({ error: 'busy' });
+  }
+  closeRoom(code, 'deleted by its owner', { keepEvidence: true });
+  myRoomsCache.clear(); // no "My rooms" list may still offer it
+  res.json({ ok: true, ...boards.quota(pid) });
+});
 app.get('/api/me/rooms', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const pid = await myRoomsIdentity(req, res);
   if (!pid) return;
-  res.json({ rooms: myRoomsFor(pid) });
+  const started = BOARDS_TEST_MODE ? performance.now() : 0;
+  // The board index is verified once for both the list and the count.
+  const ownedBoards = boards.owned(pid);
+  const ownedFilms = boards.films(pid);
+  const list = myRoomsFor(pid, ownedBoards, ownedFilms);
+  const quota = boards.quota(pid, ownedBoards, ownedFilms);
+  // Tests only (NODE_ENV=test): how long the list took on the server.
+  if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
+  res.json({ rooms: list, boards: quota });
+});
+// "Remove from this list": hide a room you only visited from your own list
+// (the room itself is untouched; a new visit brings it back). A room you own
+// is deleted, not hidden, and a room you co-host is listed because of that
+// role, so both are refused.
+app.delete('/api/me/rooms/:code', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const pid = await myRoomsIdentity(req, res);
+  if (!pid) return;
+  const code = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+  if (!code) return res.status(404).json({ error: 'not_found' });
+  const live = rooms.get(code);
+  const owner = live ? live.ownerProfileId : dormantRoomMeta(code)?.ownerProfileId;
+  if (String(owner || '') === pid) return res.status(409).json({ error: 'owned' });
+  if (live && (live.coHosts || []).map(String).includes(pid)) return res.status(409).json({ error: 'cohost' });
+  if (!recentRooms.hide(pid, code)) return res.status(404).json({ error: 'not_found' });
+  myRoomsCache.delete(pid);
+  res.json({ ok: true });
 });
 // A room's card picture, only for a room that is in this person's own list
 // (the same gate as the list itself; admin thumbnails stay admin-only).
 app.get('/api/me/rooms/:code/thumb', async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
-  const pid = await myRoomsIdentity(req, res);
+  const pid = await myRoomsIdentity(req, res, 'thumb');
   if (!pid) return;
   const code = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
   if (!myRoomsFor(pid).some((r) => r.code === code)) return res.status(404).json({ error: 'not_found' });
+  // Pictures are baked by one member's browser and not checked against the
+  // canvas, so only a private room's (whose members are invited) is shown;
+  // a public room's could be anything a guest sent (docs/specs/site.md 7.5).
+  const audience = rooms.has(code) ? rooms.get(code).audience : dormantRoomMeta(code)?.audience;
+  if (audience !== 'friends') return res.status(404).json({ error: 'no_thumbnail' });
   try {
     const room = rooms.get(code) || JSON.parse(readFileSync(roomFile(code), 'utf8'));
     if (room.sheetId?.startsWith('ai_') && !aiSheetAccessible(room, room.sheetId)) {
       return res.status(404).json({ error: 'no_thumbnail' });
     }
     res.type('image/jpeg').send(readFileSync(thumbFile(code)));
+  } catch {
+    res.status(404).json({ error: 'no_thumbnail' });
+  }
+});
+
+// ---- "Rooms you've been in" for a device with no account -----------------------
+// docs/specs/site.md 2.6, 4.2 and 7.2. A device proves it was in a room with the
+// mention key the room issued to it on join (src/utils/recentRooms.js keeps it
+// with the entry). A wrong key, an unknown code and a room that is gone or
+// about to be swept all get the same nothing; no chat, names or member lists
+// are ever returned. On a deployment with accounts a private room answers only
+// that it is private (the device must sign in to see it), and a picture is
+// only ever served for a private room on a deployment without accounts.
+function roomCapabilityFacts(rawCode, rawName, rawKey) {
+  const code = String(rawCode || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+  const name = typeof rawName === 'string' ? rawName.trim().slice(0, 40) : '';
+  const key = typeof rawKey === 'string' ? rawKey.slice(0, 64) : '';
+  if (!code || !name || !key) return null;
+  const now = Date.now();
+  const live = rooms.get(code);
+  let facts;
+  if (live) {
+    if (isPhantomRoom(live, code) || !mentionKeyValid(live, name, key)) return null;
+    facts = {
+      audience: live.audience,
+      title: live.title || null,
+      ownerProfileId: live.ownerProfileId || null,
+      sheetId: live.sheetId || null,
+      solo: Boolean(normalizeBotPrefs(live.botPrefs).soloKey),
+      bookRef: true, // a live room always takes the full book check below
+      users: live.users.size, // people only: paint bots are never in room.users
+      lastActivity: roomRecency(live, code),
+      expiresInMs: live.users.size > 0 || live.audience === 'kid_safe' || (live.productionId && getProduction(live.productionId))
+        ? null
+        : Math.max(0, allowedIdleMs(live) - (now - (live.lastActivity || now))),
+    };
+  } else {
+    const found = dormantRoomCapability(code, name, key);
+    if (!found) return null;
+    const { meta } = found;
+    const lastSaved = roomLastSavedMs(code, meta);
+    facts = {
+      audience: meta.audience,
+      title: meta.title,
+      ownerProfileId: meta.ownerProfileId,
+      sheetId: found.sheetId,
+      solo: meta.solo === true,
+      bookRef: meta.bookRef === true,
+      users: 0,
+      lastActivity: lastSaved,
+      expiresInMs: meta.audience === 'kid_safe' || (meta.productionId && getProduction(meta.productionId))
+        ? null
+        : Math.max(0, allowedIdleMs(meta) - (now - lastSaved)),
+    };
+  }
+  if (facts.expiresInMs === 0) return null; // the idle sweep takes it on its next pass
+  if (facts.solo) return null; // a solo Messy Bots room is one device's game, not a room to go back to
+  loadSketchbooks();
+  if ((facts.bookRef || bookPageIndex.has(code)) && !canReadSourceBook(code, null)) return null; // private sketchbook pages
+  const featured = FEATURED_ROOMS.find((r) => r.code === code);
+  return { ...facts, code, title: facts.title || (featured ? featured.title : null), emoji: featured ? featured.emoji : null };
+}
+// Whether a private room's stored picture may be shown: it exists, and the
+// AI-coloring gate of /api/me/rooms/:code/thumb agrees.
+function capabilityThumbAllowed(facts) {
+  if (facts.audience !== 'friends') return false;
+  if (facts.sheetId && facts.sheetId.startsWith('ai_')
+    && (!roomHasPaidColoring(facts) || !aiColoring.belongs(facts.sheetId, facts.ownerProfileId))) return false;
+  try { return statSync(thumbFile(facts.code)).size > 0; } catch { return false; }
+}
+app.post('/api/rooms/recent', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  // Two levels, like the Messy Bots room route: a classroom behind one address
+  // is thirty children with thirty device keys.
+  const ip = String(clientIp(req) || '');
+  const device = typeof body.userKey === 'string' ? sanitizeKey(body.userKey) : '';
+  if (!rateOk(`rooms-recent:dev:${device || `none:${ip}`}`, 30, 60_000) || !rateOk(`rooms-recent:ip:${ip}`, 120, 60_000)) {
+    return res.status(429).json({ error: 'rate_limited' });
+  }
+  const started = BOARDS_TEST_MODE ? performance.now() : 0;
+  const out = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(body.rooms) ? body.rooms.slice(0, 8) : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const facts = roomCapabilityFacts(entry.code, entry.name, entry.key);
+    if (!facts || seen.has(facts.code)) continue;
+    seen.add(facts.code);
+    const shown = { code: facts.code, title: facts.title, emoji: facts.emoji, users: facts.users, lastActivity: facts.lastActivity, expiresInMs: facts.expiresInMs };
+    if (facts.audience !== 'friends') out.push({ ...shown, private: false, thumb: false });
+    else if (ACCOUNTS_CONFIGURED) out.push({ code: facts.code, private: true, signin: true });
+    else out.push({ ...shown, private: true, thumb: capabilityThumbAllowed(facts) });
+  }
+  if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
+  res.json({ rooms: out });
+});
+app.post('/api/rooms/recent-thumb', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (!rateOk(`rooms-recent-thumb:${clientIp(req)}`, 60, 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const facts = ACCOUNTS_CONFIGURED ? null : roomCapabilityFacts(body.code, body.name, body.key);
+  if (!facts || !capabilityThumbAllowed(facts)) return res.status(404).json({ error: 'no_thumbnail' });
+  try {
+    res.type('image/jpeg').send(readFileSync(thumbFile(facts.code)));
   } catch {
     res.status(404).json({ error: 'no_thumbnail' });
   }
@@ -11179,6 +11686,14 @@ app.post('/api/rooms', async (req, res) => {
   if (!rateOk(`room:${rlKey}`)) {
     return res.status(429).json({ error: 'rate_limited' });
   }
+  // A private room made here is a new board: refused at the board limit
+  // (docs/specs/site.md 4.2). Public rooms and artist studios are not boards.
+  if (audience === 'friends' && identity && identity.profileId) {
+    const quota = boards.quota(identity.profileId);
+    if (quota.full) {
+      return res.status(409).json({ error: 'board_limit', owned: quota.owned, limit: quota.limit, plan: quota.plan });
+    }
+  }
   // Artist-studio text is gallery-bound: bounded plain text through the
   // moderation pipeline, and a per-account quota so storage stays bounded.
   let artistFields = null;
@@ -11203,6 +11718,7 @@ app.post('/api/rooms', async (req, res) => {
   room.listed = audience === 'kid_safe' ? body.listed !== false : false;
   room.title = typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 40) : null;
   if (identity) room.ownerProfileId = identity.profileId;
+  if (identity) boards.add(identity.profileId, code, room); // only a 'friends' room is a board
   if (audience === ARTIST_AUDIENCE) {
     room.title = artistFields.title;
     // Creating a studio does NOT list it, publishing is a separate explicit
@@ -13817,6 +14333,7 @@ const PAGE_META = {
   '/privacy': { title: 'Privacy: Drawesome', description: 'What stays in your browser, what reaches our servers even when drawing as a guest, what others can see, and the scope and limits of deletion options.' },
   '/contact': { title: 'Contact the Drawesome team | Drawesome', description: 'Send a private message to the Drawesome team about drawing rooms, Jam Pass, safety, privacy, or a problem with the site.' },
   '/signup': { title: 'Save your art: Drawesome', description: 'An optional free account adds gallery sync across devices where accounts are available. You can keep drawing as a guest.' },
+  '/news': { title: NEWS_META.title, description: NEWS_META.description },
 };
 
 const FAQ_JSON_LD = {
@@ -14021,7 +14538,7 @@ if (existsSync(distPath)) {
     recordPageView(req); // server-side traffic, the number to reconcile GA against
     const over = seoOverridesFor(req.path);
     let html = over ? renderShell(shellHtml, over) : shellHtml;
-    const landing = renderDiscoveryLanding(req.path, [...wallPosts.values()].filter(wallPublished), curator.published().pages);
+    const landing = renderDiscoveryLanding(req.path, [...wallPosts.values()].filter(wallPublished), curator.published().pages) || renderNewsLanding(req.path);
     if (landing) html = html.replace(/<div id="root">[\s\S]*?<\/div>/, () => `<div id="root">${landing}</div>`);
     res.type('html').send(html);
   });
@@ -14033,6 +14550,22 @@ if (existsSync(distPath)) {
 // wifi should not be offering an unmoderated server (and its admin login) to the
 // LAN. Containers and LAN testing opt in with HOST=0.0.0.0 (the Dockerfile does).
 const HOST = process.env.HOST || '127.0.0.1';
+// The saved-board index, built once from the rooms in memory and every room
+// file before the first request (server/boards.js). Nothing serves until it
+// is built, so no live canvas waits on it.
+{
+  // "Rooms you've been in" moves out of analytics once (the marker file stops
+  // a repeat); a failure is logged and retried on the next boot.
+  try {
+    const imported = recentRooms.importFromAnalytics(analytics,
+      (code) => Number(analytics.rooms && analytics.rooms[code] && analytics.rooms[code].lastSeen) || dormantRoomMeta(code)?.savedAt || 0);
+    if (imported) console.log(`[recent-rooms] imported ${imported} accounts from analytics`);
+  } catch (error) {
+    console.error(`[recent-rooms] import from analytics failed: ${error && error.message ? error.message : error}`);
+  }
+  const ms = boards.rebuild();
+  console.log(`[boards] index built: ${boards.size()} boards, ${Math.round(ms)} ms`);
+}
 server.listen(PORT, HOST, () => {
   console.log(`Drawesome server on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}  (ws path /ws)`);
   // The admin key is intentionally NOT logged. Read it on this host from
@@ -14095,6 +14628,7 @@ async function shutdown() {
     persistPeak();
     presence.persistNow(); // keep "today so far" across a deploy
     adminAuth.persistNow(); // admin sessions outlive the restart too
+    recentRooms.persistNow(); // "Rooms you've been in" changes still waiting for their batched write
     if (shutdownPersistenceFailed) throw new Error('A room save failed during shutdown.');
     clearTimeout(deadline);
     process.exit(0);

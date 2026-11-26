@@ -176,6 +176,8 @@ import { SOUNDTRACK_MAX_BYTES, decodeSoundtrack, fileToDataUrl, playSoundtrack, 
 import { VIDEO_TRACE_MAX_BYTES, createVideoTrace, disposeVideoTrace, drawVideoTrace, framesToCoverClip, seekVideoTrace } from "./utils/videoTrace";
 import ArtPostcard from "./components/ArtPostcard";
 import ShareInviteSheet from "./components/ShareInviteSheet";
+import BoardLimitCard from "./components/BoardLimitCard";
+import { fetchBoardQuota } from "./utils/boardsApi";
 import ShareArtSheet from "./components/ShareArtSheet";
 import SketchbookRoomBanner from "./components/SketchbookRoomBanner";
 import { openSketchbookPrompt } from "./utils/sketchbookApi";
@@ -1271,6 +1273,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [signinGate, setSigninGate] = useState(null); // server says this room needs a real account
   const [roomFull, setRoomFull] = useState(false); // server said the room is at capacity
   const [roomBlocked, setRoomBlocked] = useState(false); // server refused this room
+  // { reason: "board_limit", owned, limit, plan, fromLink } while the board limit card is up, else null.
+  const [roomBlockedInfo, setRoomBlockedInfo] = useState(null);
   // Join curtain: how far this room has got hooking up, as milestones rather
   // than a timer: 0 opening the socket, 1 socket open, 2 handshake in,
   // 3 the shared history is on the canvas. RoomLoadingCurtain paints the bar.
@@ -9338,6 +9342,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             data.roomTitle || null,
             Date.now(),
             data.mentionKey ? { name: data.userName, key: data.mentionKey } : undefined,
+            { private: data.audience ? data.audience === "friends" : undefined },
           );
           // Mute is re-applied by the server on (re)connect for signed-in users,
           // so trust the handshake rather than optimistically clearing it.
@@ -10712,7 +10717,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 : data.reason === "locked" ? "A host locked this room."
                   : data.reason === "muted" ? "You're muted by a host right now."
                     : data.reason === "not_forkable" ? "This room doesn't refresh, so there's nothing to rescue."
-                      : "Couldn't make your copy, try again in a bit.",
+                      : data.reason === "board_limit" ? `Your ${data.limit ? `${data.limit} ` : ""}${data.plan === "jam_pass" ? "Jam Pass" : "free"} boards are full. Delete one in My studio to make a private copy.`
+                        : "Couldn't make your copy, try again in a bit.",
           );
           break;
         case "fork_ready":
@@ -10736,6 +10742,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "room_blocked":
           mpRef.current?.disconnect?.();
           setRoomBlocked(true);
+          setRoomBlockedInfo(data.reason === "board_limit" ? { ...data, fromLink: true } : null);
           setStatus("This room isn't available.");
           break;
         case "room_closed":
@@ -12187,7 +12194,19 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     ) : null;
 
   // Create a fresh private (invite-only) room with a random code and go there.
-  const createPrivateRoom = () => {
+  // Signed in, ask first whether the boards are full: if so, show the board
+  // limit card here instead of leaving for a room the server would refuse. If
+  // the server can't be asked, go anyway and let its door decide.
+  const createPrivateRoom = async () => {
+    if (isCloudConfigured && session?.access_token) {
+      try {
+        const quota = await fetchBoardQuota(session.access_token);
+        if (quota.enforced && quota.full) {
+          setRoomBlockedInfo({ reason: "board_limit", owned: quota.owned, limit: quota.limit, plan: quota.plan, fromLink: false });
+          return;
+        }
+      } catch { /* the server decides */ }
+    }
     // The code is the room's only secret from non-members: mint it from the
     // crypto RNG (32 symbols divides 256 evenly, so the byte → symbol map is
     // unbiased), never Math.random.
@@ -13508,6 +13527,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             }}
             onToast={showToast}
             onClose={() => setShowLobby(false)}
+            onBoardLimit={(info) => {
+              setShowLobby(false);
+              setRoomBlockedInfo({ reason: "board_limit", owned: info.owned, limit: info.limit, plan: info.plan, fromLink: false });
+            }}
           />
         ) : null}
 
@@ -14757,7 +14780,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         </div>
       ) : null}
 
-      {roomFull || roomBlocked ? (
+      {roomBlockedInfo?.reason === "board_limit" ? (
+        <BoardLimitCard
+          info={roomBlockedInfo}
+          code={roomId}
+          fromLink={roomBlockedInfo.fromLink === true}
+          onMyStudio={() => { window.location.href = "/me#studio-boards-title"; }}
+          onPublicRoom={() => {
+            setRoomBlockedInfo(null);
+            setRoomFull(false);
+            setRoomBlocked(false);
+            setShowLobby(true);
+          }}
+          onDrawAlone={() => { window.location.href = "/draw"; }}
+          onClose={roomFull || roomBlocked ? null : () => setRoomBlockedInfo(null)}
+        />
+      ) : roomFull || roomBlocked ? (
         <div className="modal-backdrop" role="presentation">
           <section className="studio-modal" role="dialog" aria-modal="true">
             <h2>{roomFull ? "This room is packed! 🎨" : "This room isn't available"}</h2>

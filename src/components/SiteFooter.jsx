@@ -26,6 +26,7 @@ export default function SiteFooter({ onNavigate }) {
     {
       title: "Around the studio",
       links: [
+        { href: "/news", label: "What's new" },
         { href: "/gallery", label: "Community gallery" },
         { href: "/wall", label: "The Fridge Wall" },
         { href: "/studios", label: "Artist studios" },

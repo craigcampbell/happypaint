@@ -144,6 +144,9 @@ export function createBilling({
   aiColoringEnabled = false,
   aiBuddyEnabled = false,
   creditPacks = null,
+  // Saved-board limits for /api/billing/config: () => ({ free, pass }) while
+  // the free-plan board limit is on, else null (server.js, server/boards.js).
+  boardLimits = () => null,
 }) {
   const secretKey = process.env.STRIPE_SECRET_KEY || '';
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
@@ -760,6 +763,7 @@ export function createBilling({
           : null,
         termsVersion,
         ...(creditPacks ? { coloringCredits: await creditPacks.publicConfig() } : {}),
+        boards: currentBoardLimits(),
       });
     });
 
@@ -1164,9 +1168,22 @@ export function createBilling({
     setInterval(() => { runMaintenance().catch(() => {}); }, 30 * 60000).unref?.();
   }
 
+  function currentBoardLimits() {
+    try {
+      return boardLimits() || null;
+    } catch {
+      return null;
+    }
+  }
+
   return {
     registerWebhook,
     registerRoutes,
+    // The Jam Pass catalog is set in the environment (no network, no Stripe
+    // call). The saved-board limit needs it; STRIPE_CHECKOUT_ENABLED is
+    // deliberately not part of it, so pausing new purchases never lifts the
+    // free limit for a day (docs/specs/site.md 5.6).
+    planConfigured: () => Boolean(secretKey && familyProductId && prices.monthly && prices.yearly),
     isProfileEntitled: (profileId) => Boolean(profileId && publicStatus(profileId).active),
     isProfilePaidForAiColoring: (profileId) => Boolean(aiColoringPaidUntil(profileId)),
     aiColoringPaidUntil,

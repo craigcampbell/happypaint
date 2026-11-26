@@ -37,6 +37,7 @@ const GROUPS = [
       { href: "/wall", label: "The Wall" },
       { href: "/inktober", label: "Inktober" },
       { href: "/planet", label: "Painted Planet" },
+      { href: "/news", label: "What's new" },
     ],
   },
   {
