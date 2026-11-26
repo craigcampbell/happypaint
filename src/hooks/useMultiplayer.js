@@ -118,6 +118,13 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
   const [chatNotes, setChatNotes] = useState([]);
   const chatSettlesRef = useRef(false);
   const selfIdRef = useRef(null); // our id in this connection, to recognise our own delivered lines
+  // Chat line ids this room has shown us, the placeholders the last socket left,
+  // and that socket's user id: a line it delivered while we were reconnecting
+  // arrives only in the new socket's chat_history, under the old id (its
+  // chat_settled went to the old socket; a guest's name can change on reconnect).
+  const chatSeenIdsRef = useRef(new Set());
+  const chatLeftoverRef = useRef(new Set());
+  const chatLeftoverAuthorsRef = useRef(new Set());
   // The placeholders' source of truth, updated synchronously: a chat_settled can
   // arrive before React renders the placeholder it settles.
   const chatPendingRef = useRef([]);
@@ -151,6 +158,9 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
   useEffect(() => {
     setPending([]);
     setChatNotes([]);
+    chatSeenIdsRef.current = new Set();
+    chatLeftoverRef.current = new Set();
+    chatLeftoverAuthorsRef.current = new Set();
   }, [roomId, setPending]);
   useEffect(() => () => {
     for (const timer of chatTimersRef.current) window.clearTimeout(timer);
@@ -194,6 +204,8 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           setFamilyRoom(data.familyRoom === true);
           setAiColoringPaid(data.aiColoringPaid === true);
           setSelf({ id: data.userId, name: data.userName, color: data.userColor });
+          // The last socket's id, while it left placeholders (see chat_history).
+          if (chatPendingRef.current.length && selfIdRef.current) chatLeftoverAuthorsRef.current.add(selfIdRef.current);
           selfIdRef.current = data.userId;
           // Artist-studio handshake: paint permission + the room's public
           // profile. Other audiences send canPaint:true / roomProfile:null,
@@ -212,6 +224,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           // whatever is still unsettled.
           if (chatPendingRef.current.length) {
             const leftover = new Set(chatPendingRef.current.map((p) => p.clientId));
+            chatLeftoverRef.current = new Set(leftover);
             const timer = window.setTimeout(() => {
               chatTimersRef.current.delete(timer);
               settleChatLocally(leftover, "given_back", "unchecked");
@@ -263,6 +276,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           // Keep the whole line (msgId keys tapbacks/replies). Arrival time
           // drives the ambient overlay's fade, the server ts can lag it.
           setChat((current) => [...current.slice(-79), { ...data, arrivedAt: Date.now() }]);
+          if (data.msgId != null) chatSeenIdsRef.current.add(data.msgId);
           // Our own line, delivered as typed: it replaces its placeholder now
           // (its chat_settled follows in the same tick and finds nothing left).
           if (data.user && data.user.id === selfIdRef.current && chatPendingRef.current.length) {
@@ -274,6 +288,27 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           // Server catch-up on join: seed the log with recent messages (no
           // arrivedAt, history shouldn't flash through the ambient overlay).
           setChat(Array.isArray(data.messages) ? data.messages.slice(-50) : []);
+          {
+            // A placeholder the last socket left, delivered meanwhile: a line we had
+            // not seen, from that socket, as typed. It is sent, not handed back.
+            const lines = Array.isArray(data.messages) ? data.messages : [];
+            const seen = chatSeenIdsRef.current;
+            const leftover = chatLeftoverRef.current;
+            const authors = chatLeftoverAuthorsRef.current;
+            if (leftover.size && authors.size && chatPendingRef.current.length) {
+              const fresh = lines.filter((m) => m && !m.system && m.msgId != null && !seen.has(m.msgId)
+                && m.user && authors.has(m.user.id));
+              let pending = chatPendingRef.current;
+              for (const line of fresh) {
+                const mine = pending.find((p) => leftover.has(p.clientId) && p.message === line.message && p.doodle === Boolean(line.doodle));
+                if (!mine) continue;
+                leftover.delete(mine.clientId);
+                pending = pending.filter((p) => p !== mine);
+              }
+              if (pending !== chatPendingRef.current) setPending(pending);
+            }
+            chatSeenIdsRef.current = new Set(lines.filter((m) => m && m.msgId != null).map((m) => m.msgId));
+          }
           break;
         case "chat_react": {
           // A tapback count changed on one bubble. Bail with the SAME array

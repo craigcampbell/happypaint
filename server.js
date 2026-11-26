@@ -8636,12 +8636,19 @@ function currentChatSender(room, roomId, user) {
   if (user.profileId) for (const u of room.users.values()) if (u.profileId === user.profileId) return u;
   return null;
 }
+// Every socket of the sender in the room: the same account, or for a guest the
+// same device key (a phone that switched networks reconnects while its old,
+// half-open socket still looks present, and the line it sent there must settle
+// on the new one rather than be handed back and sent twice).
 function chatSenderSockets(room, roomId, user) {
   const out = [];
   if (user.ws && user.ws.readyState === 1) out.push(user.ws);
-  if (user.profileId && rooms.get(roomId) === room) {
+  if (rooms.get(roomId) !== room) return out;
+  const same = user.profileId ? (u) => u.profileId === user.profileId
+    : user.deviceKey ? (u) => !u.profileId && u.deviceKey === user.deviceKey : null;
+  if (same) {
     for (const u of room.users.values()) {
-      if (u !== user && u.profileId === user.profileId && u.ws.readyState === 1 && !out.includes(u.ws)) out.push(u.ws);
+      if (u !== user && same(u) && u.ws.readyState === 1 && !out.includes(u.ws)) out.push(u.ws);
     }
   }
   return out;
@@ -8655,7 +8662,8 @@ function sendPersonalChatLine(user, message, extra = {}) {
 }
 
 // Tells the sender how one message settled. A new bundle sent a clientId and
-// gets chat_settled (on every socket of the same account in the room); an old
+// gets chat_settled (on every socket of the same account, or of a guest's same
+// device, in the room: chatSenderSockets); an old
 // cached bundle gets what it already understands.
 const CHAT_BLOCKED_SHOWN = new Set(['slow_down', 'doodle', 'contact_details', 'resting', 'daily_limit', 'network_limit', 'cooling_off']);
 function settleRoomChat(msg, outcome, reason = null, msgId = null) {

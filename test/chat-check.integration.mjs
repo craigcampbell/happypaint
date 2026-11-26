@@ -820,6 +820,26 @@ test('18. reconnect: a signed-in sender drops while a line is held; it is delive
   assert.equal(lines(viewer, 'sent from a tunnel')[0].user.id, back.connected.userId, 'under the new socket');
 });
 
+test('18b. a guest\'s half-open old socket: the line it delivers settles on the new socket of the same device too', async () => {
+  router.reset();
+  const server = await boot();
+  const room = freshCode('RG');
+  // The old socket stays open on the server (a phone that switched networks); the page reconnects with the same
+  // device key. Another guest on another device never hears about the line's settling.
+  const old = await join(server, room, { userKey: 'halfopenguest1dev' });
+  const stranger = await join(server, room, { userKey: 'halfopenstranger1dev' });
+  router.rules.push(forText('sent before the switch', { holdMs: 900 }));
+  const id = say(old, 'sent before the switch');
+  await waitForCall('sent before the switch');
+  const back = await join(server, room, { userKey: 'halfopenguest1dev' });
+  const s = await settled(back, id, 5000);
+  assert.equal(s.outcome, 'sent');
+  await stranger.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId);
+  await sleep(200);
+  assert.equal(stranger.all('chat_settled').some((m) => m.clientId === id), false, 'another device');
+  assert.equal(lines(stranger, 'sent before the switch').length, 1, 'delivered once');
+});
+
 test('19. the room in-flight cap: a full room hands the next line back as busy, never slow_down', async () => {
   router.reset();
   const server = await boot();

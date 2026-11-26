@@ -478,6 +478,70 @@ async function aiNotes(runtime, size) {
   }
 }
 
+// A guest's phone switches networks right after sending: the page's socket dies while the server's end of it stays
+// open (no heartbeat), the line is delivered under the old socket and its chat_settled is lost with it. The page
+// reconnects: the delivered line is not handed back (no "Couldn't check", nothing back in the box, no second copy).
+// A line the old socket never got delivered is still handed back.
+async function halfOpenReconnect(runtime, size) {
+  const server = await startServer(runtime, {
+    CHAT_CHECK_OPENROUTER_API_KEY: MODEL_KEY, OPENROUTER_TEST_ORIGIN: model.origin, CHAT_CHECK_FALLBACK_MODEL: '',
+  }, ['--import', join(ROOT, 'test', 'fixtures', 'openrouter-redirect.mjs')]);
+  const tag = `[${size.name}] half-open reconnect`;
+  try {
+    const context = await browser.newContext({ viewport: size.viewport, isMobile: size.isMobile, hasTouch: size.hasTouch });
+    contexts.push(context);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    const sockets = [];
+    await page.routeWebSocket(/\/ws\?room=/, (ws) => {
+      const upstream = ws.connectToServer();
+      const conn = { ws, deaf: false };
+      sockets.push(conn);
+      ws.onMessage((message) => upstream.send(message));
+      upstream.onMessage((message) => { if (!conn.deaf) ws.send(message); });
+      ws.onClose(() => {}); // the server's end stays open
+      upstream.onClose(() => { try { ws.close(); } catch { /* gone */ } });
+    });
+    const code = freshCode('CZ');
+    await openStudio({ page, size }, server.base, code);
+    const observer = new SimClient(server.ws, { room: code, name: 'observer', caps: ['chat2'], userKey: `halfopenobs${size.name}dev` });
+    await observer.connect();
+    const drop = async (text) => {
+      const before = sockets.length;
+      await sendKey(page, text);
+      await sleep(60);
+      sockets.at(-1).deaf = true;
+      sockets.at(-1).ws.close();
+      await until(() => sockets.length > before, 'the page to reconnect', 15_000);
+    };
+    // 1. Delivered under the old socket.
+    const delivered = `delivered before the switch ${size.name}`;
+    model.rules.set(delivered, { v: 'ok', c: 'none', holdMs: 300 });
+    await drop(delivered);
+    await observer.waitFor((m) => m.type === 'chat' && m.message === delivered, { timeoutMs: 8000 });
+    await sleep(6500); // past the 5 s grace
+    const notes = await page.locator('.cc-note').allTextContents();
+    check(`${tag}: a delivered line is not handed back`, !notes.some((n) => n.includes(CHAT_GIVEN_BACK_COPY.unchecked)), JSON.stringify(notes));
+    check(`${tag}: nothing goes back in the box`, (await composer(page).inputValue()) === '');
+    check(`${tag}: the line shows once in the log`, (await page.locator('.cc-log .cc-text', { hasText: delivered }).count()) === 1);
+    await page.screenshot({ path: join(SHOTS, `chat-half-open-${size.name}.png`) });
+    // 2. Never delivered: the model hands it back after its deadline, so the old socket settles it as given back.
+    const lost = `lost in the switch ${size.name}`;
+    model.rules.set(lost, { v: 'ok', c: 'none', holdMs: 8000 });
+    await drop(lost);
+    await until(async () => (await page.locator('.cc-note').allTextContents()).some((n) => n.includes(CHAT_GIVEN_BACK_COPY.unchecked)), 'the hand-back note', 12_000);
+    check(`${tag}: a line that was not delivered is still handed back`, true);
+    check(`${tag}: the observer saw the delivered line once and the lost one never`,
+      observer.all('chat').filter((m) => m.message === delivered).length === 1 && !observer.all('chat').some((m) => m.message === lost));
+    check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+    await observer.close();
+    await context.close();
+  } finally {
+    await server.stop();
+  }
+}
+
 // ---- /admin (step 11) ----------------------------------------------------------------------------------------
 
 const ADMIN_KEY = 'chat-ui-admin-key-not-a-secret';
@@ -615,6 +679,7 @@ try {
   if (!args.only || args.only === 'ai') {
     await startModel();
     for (const size of SIZES) await aiNotes(runtime, size);
+    for (const size of SIZES.filter((s) => s.name === '375')) await halfOpenReconnect(runtime, size);
   }
   if (!args.only || args.only === 'admin') {
     for (const level of [50, 80, 100]) await adminCard(runtime, level);
