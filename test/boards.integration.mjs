@@ -10,7 +10,7 @@
 //
 // The items are numbered as in the spec's test plan.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -632,4 +632,59 @@ test("11. Deleting a board keeps its flag evidence and its chat audit log", asyn
     assert.equal(existsSync(chatLog), true, "the chat audit log stays");
     assert.match(readFileSync(chatLog, "utf8"), /we drew a castle/);
   });
+});
+
+// ---- 12. Perf -----------------------------------------------------------------------------
+
+test("12. Perf: with 5,000 room files, /api/me/boards takes under 1 ms and /api/me/rooms under 5 ms on the server", async () => {
+  const dataDir = scratchDataDir();
+  const dir = join(dataDir, ".rooms");
+  mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  // 4,960 rooms that are nobody's in particular, then alice's 10 boards and the
+  // 30 public rooms she has been in (40 candidates, as the spec's budget assumes).
+  for (let i = 0; i < 4960; i += 1) {
+    const owner = i % 3 === 0 ? `someone${i % 97}` : null;
+    writeFileSync(join(dir, `FILL${String(i).padStart(5, "0")}.json`), JSON.stringify({
+      audience: i % 2 ? "friends" : "kid_safe", ownerProfileId: owner, opCount: i % 50, createdAt: now - 3_600_000, savedAt: now - 60_000,
+    }));
+  }
+  const owner = (who) => Array.from({ length: 10 }, (_, i) => `${who.slice(0, 2).toUpperCase()}B${i}`);
+  const visited = [];
+  for (let i = 0; i < 30; i += 1) {
+    writeRoomFiles(dataDir, `PUB${i}`, { meta: { audience: "kid_safe", opCount: 3 } });
+    visited.push([`PUB${i}`, now - i * 1000]);
+  }
+  mkdirSync(join(dataDir, ".recent-rooms"), { recursive: true });
+  for (const who of ["bob", "alice"]) {
+    for (const code of owner(who)) {
+      writeRoomFiles(dataDir, code, { meta: { audience: "friends", ownerProfileId: who, opCount: 5, createdAt: now - 3_600_000 } });
+    }
+    writeFileSync(join(dataDir, ".recent-rooms", `${who}.json`), JSON.stringify({ v: 1, rooms: visited }));
+  }
+  writeFileSync(join(dataDir, ".recent-rooms", ".imported"), "test\n");
+  await withAccounts({}, async ({ box }) => {
+    const server = box.server;
+    let fillerBoards = 0;
+    for (let i = 0; i < 4960; i += 1) if (i % 3 === 0 && i % 2) fillerBoards += 1;
+    assert.deepEqual(indexBuilds(server), [20 + fillerBoards], "one boot build over every file");
+    const timed = async (path, token) => {
+      const answer = await fetch(`${server.base}${path}`, { headers: { authorization: `Bearer ${token}` } });
+      return { body: await answer.json(), ms: Number(answer.headers.get("x-compute-ms")) };
+    };
+    // bob's calls are the first this fresh process runs (cold code); alice's,
+    // with the same shape of account, are the budget: her list is not cached,
+    // so it is computed in full.
+    const cold = { boards: await timed("/api/me/boards", "tok_bob"), rooms: await timed("/api/me/rooms", "tok_bob") };
+    const warm = { boards: await timed("/api/me/boards", "tok_alice"), rooms: await timed("/api/me/rooms", "tok_alice") };
+    console.log(`# perf: /api/me/boards ${cold.boards.ms} ms cold, ${warm.boards.ms} ms; /api/me/rooms ${cold.rooms.ms} ms cold, ${warm.rooms.ms} ms`);
+    for (const run of [cold, warm]) {
+      assert.equal(run.boards.body.owned, 10);
+      assert.equal(run.rooms.body.rooms.length, 30, "the list is capped at 30");
+      assert.equal(run.rooms.body.boards.owned, 10);
+      assert.ok(Number.isFinite(run.boards.ms) && Number.isFinite(run.rooms.ms));
+    }
+    assert.ok(warm.boards.ms < 1, `/api/me/boards took ${warm.boards.ms} ms`);
+    assert.ok(warm.rooms.ms < 5, `/api/me/rooms took ${warm.rooms.ms} ms`);
+  }, { dataDir });
 });

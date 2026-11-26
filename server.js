@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, rmSync,
 import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'crypto';
 import { isIP } from 'net';
 import { promises as dnsPromises } from 'dns';
-import { monitorEventLoopDelay } from 'perf_hooks';
+import { monitorEventLoopDelay, performance } from 'perf_hooks';
 import { buildGzippedHistoryFrame } from './server/historyFrame.js';
 import { createCatchup } from './server/catchup.js';
 import { createPresence, KIND_PAGE, KIND_PAINT, KIND_WATCH, F_VIEWS, F_JOINS, F_STROKES, F_CHATS } from './server/presence.js';
@@ -44,6 +44,7 @@ import { renderDiscoveryLanding } from './server/discoverySeo.js';
 import { renderNewsLanding } from './server/newsSeo.js';
 import { NEWS_META } from './src/data/news.js';
 import { createBoards } from './server/boards.js';
+import { createRecentRooms } from './server/recentRooms.js';
 import { applyPosterSwitch } from './server/posterSwitch.js';
 import { drawingPrompts } from './server/drawingPrompts.js';
 import { createCurator } from './server/curator.js';
@@ -410,6 +411,10 @@ const boards = createBoards({
   freeLimit: FREE_BOARD_LIMIT,
   passLimit: JAM_PASS_BOARD_LIMIT,
 });
+// "Rooms you've been in": each signed-in account's own capped list of the rooms
+// it joined (server/recentRooms.js, DATA_DIR/.recent-rooms/, erased with the
+// account). Imported once from analytics before the server listens.
+const recentRooms = createRecentRooms(DATA_DIR);
 
 // Server-authoritative Drops wallet + append-only ledger. Balances used to
 // live only in the browser (IndexedDB), which made them forgeable; real money
@@ -5284,6 +5289,7 @@ wss.on('connection', async (ws, req) => {
   notePeak();
   presence.mark(ws.visitorHash, KIND_PAINT);
   analyticsStartSession(roomId, user, req);
+  if (user.profileId) { recentRooms.note(String(user.profileId), roomId, Date.now()); myRoomsCache.delete(String(user.profileId)); }
   ws.roomId = roomId;
   ws.userId = id;
 
@@ -8520,6 +8526,11 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   let featuredScrubbed;
   try {
     const related = new Set(computeMyRooms(pid).map((room) => room.code));
+    // Every room in the account's own visit list, and every room analytics
+    // still credits it with, so the move of the list out of analytics never
+    // narrows what this erasure reaches.
+    for (const [code] of recentRooms.list(pid)) related.add(code);
+    for (const code of Object.keys(analytics.users[`pb:${pid}`]?.rooms || {})) related.add(code);
     for (const [code, room] of rooms) if (room.ownerProfileId === pid || (room.painters || []).includes(pid) || room.featuredContributors?.has(pid)) related.add(code);
     featuredScrubbed = featuredRooms.scrubProfile(pid, related);
   } catch { return res.status(503).json({ error: 'featured_erasure_failed' }); }
@@ -8627,6 +8638,8 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   catch { return res.status(503).json({ error: 'coloring_erasure_failed' }); }
   try { aiBuddy.scrub(pid); }
   catch { return res.status(503).json({ error: 'buddy_erasure_failed' }); }
+  try { recentRooms.scrub(pid); myRoomsCache.delete(pid); }
+  catch { return res.status(503).json({ error: 'recent_rooms_erasure_failed' }); }
   // 5) ARTIST STUDIOS: unpublish every studio this account owns and cut the
   //    account from every painter/co-host ACL: INCLUDING persisted OFFLINE
   //    room files (a restart must not resurrect access). Ownership itself is
@@ -8892,6 +8905,10 @@ function dormantMetaOf(id, data) {
     // Sketchbook page back-reference, so dormant page rooms still
     // resolve to their book for the banner + gallery.
     sketchbook: normalizeSketchbookRef(data.sketchbook),
+    // Any book reference at all, damaged ones included (canReadSourceBook
+    // treats a damaged one as restricted), so a list can skip that full check
+    // for the many rooms that have none.
+    bookRef: data.sketchbook != null,
     opCount: Number.isFinite(data.opCount) ? data.opCount : (Array.isArray(data.history) ? data.history.length : 0),
     userSeconds: Number(data.userSeconds) || 0,
     chats: Array.isArray(data.chat) ? data.chat.length : 0,
@@ -10553,32 +10570,31 @@ async function myRoomsIdentity(req, res) {
 const myRoomsCache = new Map(); // pid -> { at, rooms }
 function myRoomsFor(pid) {
   const hit = myRoomsCache.get(pid);
-  if (hit && Date.now() - hit.at < 10_000) return hit.rooms.filter((r) => canReadSourceBook(r.code, pid));
-  const rooms = computeMyRooms(pid);
-  if (myRoomsCache.size > 500) myRoomsCache.clear();
-  myRoomsCache.set(pid, { at: Date.now(), rooms });
-  return rooms;
-}
-function computeMyRooms(pid) {
-  const now = Date.now();
-  const record = analytics.users[`pb:${pid}`] || null;
-  const visits = (record && record.rooms) || {};
-  // Last time we saw this account in each room (the session log is capped, so
-  // older visits fall back to the room's own activity).
-  const lastVisit = new Map();
-  for (const s of analytics.sessions) {
-    if (!s || String(s.profileId || '') !== pid || !s.room) continue;
-    const at = Number(s.lastSeen || s.leftAt || s.joinedAt) || 0;
-    if (at > (lastVisit.get(s.room) || 0)) lastVisit.set(s.room, at);
+  if (hit && Date.now() - hit.at < 10_000) {
+    const now = Date.now();
+    // A host kick or a privacy change since the list was made still applies.
+    return hit.rooms.filter((r) => canReadSourceBook(r.code, pid)
+      && !(Number(rooms.get(r.code)?.kickedProfiles?.get(pid)) > now));
   }
-  const info = new Map(); // code -> facts about a room that still exists
-  rooms.forEach((room, code) => {
-    if (isPhantomRoom(room, code)) return;
-    info.set(code, {
+  const list = computeMyRooms(pid);
+  if (myRoomsCache.size > 500) myRoomsCache.clear();
+  myRoomsCache.set(pid, { at: Date.now(), rooms: list });
+  return list;
+}
+// Facts about one room in someone's list, from the live room or else its
+// room file (the cached per-file reader); null when the room no longer exists.
+function myRoomFacts(code, pid, now) {
+  const room = rooms.get(code);
+  if (room && !isPhantomRoom(room, code)) {
+    const kickedUntil = room.kickedProfiles instanceof Map ? Number(room.kickedProfiles.get(pid)) || 0 : 0;
+    return {
       title: room.title || null,
       audience: room.audience,
       owned: String(room.ownerProfileId || '') === pid,
       coHost: (room.coHosts || []).map(String).includes(pid),
+      solo: Boolean(normalizeBotPrefs(room.botPrefs).soloKey),
+      kicked: kickedUntil > now,
+      live: true,
       users: room.users.size,
       strokes: peopleOpCount(room), // people's ops only, never a paint bot's
       lastActivity: roomRecency(room, code),
@@ -10586,34 +10602,65 @@ function computeMyRooms(pid) {
       expiresInMs: room.users.size > 0 || room.audience === 'kid_safe' || (room.productionId && getProduction(room.productionId))
         ? null
         : Math.max(0, allowedIdleMs(room) - (now - (room.lastActivity || now))),
-    });
-  });
-  for (const meta of dormantRoomMetas()) {
-    const lastSaved = roomLastSavedMs(meta.id, meta);
-    info.set(meta.id, {
-      title: meta.title,
-      audience: meta.audience,
-      owned: String(meta.ownerProfileId || '') === pid,
-      coHost: false,
-      users: 0,
-      strokes: meta.opCount,
-      lastActivity: lastSaved,
-      animation: meta.animation,
-      expiresInMs: meta.audience === 'kid_safe' || (meta.productionId && getProduction(meta.productionId))
-        ? null
-        : Math.max(0, allowedIdleMs(meta) - (now - lastSaved)),
-    });
+    };
   }
-  const codes = new Set(Object.keys(visits));
-  for (const [code, facts] of info) if (facts.owned || facts.coHost) codes.add(code);
+  if (room) return null; // a phantom: nothing to go back to
+  const meta = dormantRoomMeta(code);
+  if (!meta) return null;
+  const lastSaved = roomLastSavedMs(code, meta);
+  return {
+    title: meta.title,
+    audience: meta.audience,
+    owned: String(meta.ownerProfileId || '') === pid,
+    coHost: false,
+    solo: meta.solo === true,
+    kicked: false, // a host kick lives in memory with the live room only
+    live: false,
+    bookRef: meta.bookRef === true,
+    users: 0,
+    strokes: meta.opCount,
+    lastActivity: lastSaved,
+    animation: meta.animation,
+    expiresInMs: meta.audience === 'kid_safe' || (meta.productionId && getProduction(meta.productionId))
+      ? null
+      : Math.max(0, allowedIdleMs(meta) - (now - lastSaved)),
+  };
+}
+// v2 (docs/specs/site.md 5.3): only the candidate codes are looked at, never
+// every room file: the boards this account owns (the board index), live rooms
+// it owns or co-hosts, and the rooms it joined (server/recentRooms.js). Solo
+// Messy Bots rooms, sketchbook pages it cannot read and rooms it is under a
+// live host kick from are left out. A picture is offered only for a private
+// room (audience 'friends'): room pictures are baked by one member's browser
+// and not checked against the canvas, so a public room's could be anything
+// (7.5).
+function computeMyRooms(pid) {
+  const now = Date.now();
+  const candidates = new Map(); // code -> this account's last visit (null: never noted)
+  const owned = new Map(); // board code -> usesSlot (verified on read by the index)
+  for (const { code, usesSlot } of boards.owned(pid)) {
+    owned.set(code, usesSlot);
+    candidates.set(code, null);
+  }
+  rooms.forEach((room, code) => {
+    if (String(room.ownerProfileId || '') === pid || (room.coHosts || []).map(String).includes(pid)) candidates.set(code, null);
+  });
+  for (const [code, at] of recentRooms.list(pid)) candidates.set(code, at || null);
   const out = [];
-  for (const code of codes) {
-    const facts = info.get(code);
-    if (!facts || !canReadSourceBook(code, pid)) continue; // Current privacy wins over historical visits.
+  for (const [code, lastVisit] of candidates) {
+    const facts = myRoomFacts(code, pid, now);
+    if (!facts || facts.solo || facts.kicked) continue;
+    // Current privacy wins over historical visits. canReadSourceBook re-reads
+    // the room file for its book reference; a dormant room's cached meta
+    // already says whether it has one, so only those (and rooms the book
+    // index reserves) pay for the full check.
+    loadSketchbooks();
+    if ((facts.live || facts.bookRef || bookPageIndex.has(code)) && !canReadSourceBook(code, pid)) continue;
     // The person's own most recent line here (the durable log carries the
     // profileId; the tail cache keeps this to a stat per room).
     let myLastChat = null;
-    const tail = chatTail(chatLogFile(code));
+    const chatFile = chatLogFile(code);
+    const tail = existsSync(chatFile) ? chatTail(chatFile) : [];
     for (let i = tail.length - 1; i >= 0; i -= 1) {
       const line = tail[i];
       if (String(line.profileId || '') !== pid || line.blocked) continue;
@@ -10622,19 +10669,28 @@ function computeMyRooms(pid) {
     }
     const featured = FEATURED_ROOMS.find((r) => r.code === code);
     let thumb = false;
-    try { thumb = statSync(thumbFile(code)).size > 0; } catch { thumb = false; }
+    if (facts.audience === 'friends') {
+      try { thumb = statSync(thumbFile(code)).size > 0; } catch { thumb = false; }
+    }
+    const role = facts.owned ? 'owner' : facts.coHost ? 'cohost' : 'visited';
+    // A board is an owned private room that is not a game, a friend pair, a
+    // film segment or a sketchbook page; usesSlot says whether it counts
+    // towards the saved-board limit (server/boards.js).
+    const board = role === 'owner' && owned.has(code);
     out.push({
       code,
       title: facts.title || (featured ? featured.title : null),
       emoji: featured ? featured.emoji : null,
       private: facts.audience !== 'kid_safe',
-      role: facts.owned ? 'owner' : facts.coHost ? 'cohost' : 'visited',
-      visits: Number(visits[code]) || 0,
+      role,
+      board,
+      usesSlot: board && owned.get(code) === true,
+      visits: 0, // an analytics count; no page reads it
       users: facts.users,
       strokes: facts.strokes,
       animation: facts.animation,
       lastActivity: facts.lastActivity,
-      lastVisit: lastVisit.get(code) || null,
+      lastVisit,
       expiresInMs: facts.expiresInMs,
       myLastChat,
       thumb,
@@ -10657,7 +10713,10 @@ app.get('/api/me/boards', async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
   const pid = await myRoomsIdentity(req, res);
   if (!pid) return;
-  res.json(boards.quota(pid));
+  const started = BOARDS_TEST_MODE ? performance.now() : 0;
+  const quota = boards.quota(pid);
+  if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
+  res.json(quota);
 });
 app.delete('/api/me/boards/:code', async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
@@ -10683,7 +10742,30 @@ app.get('/api/me/rooms', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const pid = await myRoomsIdentity(req, res);
   if (!pid) return;
-  res.json({ rooms: myRoomsFor(pid) });
+  const started = BOARDS_TEST_MODE ? performance.now() : 0;
+  const list = myRoomsFor(pid);
+  const quota = boards.quota(pid);
+  // Tests only (NODE_ENV=test): how long the list took on the server.
+  if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
+  res.json({ rooms: list, boards: quota });
+});
+// "Remove from this list": hide a room you only visited from your own list
+// (the room itself is untouched; a new visit brings it back). A room you own
+// is deleted, not hidden, and a room you co-host is listed because of that
+// role, so both are refused.
+app.delete('/api/me/rooms/:code', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const pid = await myRoomsIdentity(req, res);
+  if (!pid) return;
+  const code = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+  if (!code) return res.status(404).json({ error: 'not_found' });
+  const live = rooms.get(code);
+  const owner = live ? live.ownerProfileId : dormantRoomMeta(code)?.ownerProfileId;
+  if (String(owner || '') === pid) return res.status(409).json({ error: 'owned' });
+  if (live && (live.coHosts || []).map(String).includes(pid)) return res.status(409).json({ error: 'cohost' });
+  if (!recentRooms.hide(pid, code)) return res.status(404).json({ error: 'not_found' });
+  myRoomsCache.delete(pid);
+  res.json({ ok: true });
 });
 // A room's card picture, only for a room that is in this person's own list
 // (the same gate as the list itself; admin thumbnails stay admin-only).
@@ -13344,6 +13426,15 @@ const HOST = process.env.HOST || '127.0.0.1';
 // file before the first request (server/boards.js). Nothing serves until it
 // is built, so no live canvas waits on it.
 {
+  // "Rooms you've been in" moves out of analytics once (the marker file stops
+  // a repeat); a failure is logged and retried on the next boot.
+  try {
+    const imported = recentRooms.importFromAnalytics(analytics,
+      (code) => Number(analytics.rooms && analytics.rooms[code] && analytics.rooms[code].lastSeen) || dormantRoomMeta(code)?.savedAt || 0);
+    if (imported) console.log(`[recent-rooms] imported ${imported} accounts from analytics`);
+  } catch (error) {
+    console.error(`[recent-rooms] import from analytics failed: ${error && error.message ? error.message : error}`);
+  }
   const ms = boards.rebuild();
   console.log(`[boards] index built: ${boards.size()} boards, ${Math.round(ms)} ms`);
 }
@@ -13409,6 +13500,7 @@ async function shutdown() {
     persistPeak();
     presence.persistNow(); // keep "today so far" across a deploy
     adminAuth.persistNow(); // admin sessions outlive the restart too
+    recentRooms.persistNow(); // "Rooms you've been in" changes still waiting for their batched write
     if (shutdownPersistenceFailed) throw new Error('A room save failed during shutdown.');
     clearTimeout(deadline);
     process.exit(0);
