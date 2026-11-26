@@ -12333,6 +12333,8 @@ app.post(coloringRoute, async (req, res) => {
   }
   const local = checkColoringPrompt(recipe.prompt);
   if (local?.code === 'character_not_allowed') return res.status(422).json({ error: 'character_not_allowed' });
+  // A contact shape never reaches the provider and, like a character, records nothing.
+  if (local?.stage === 'contact') return res.status(422).json({ error: 'content_blocked', stage: 'contact' });
   const isEligible = () => rooms.get(room.code) === room && fundable();
   let entry;
   let hold = null;

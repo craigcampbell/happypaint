@@ -3,10 +3,16 @@
 // no I/O, and it keeps nothing.
 //
 //   null                                          nothing found here
-//   { code: 'content_blocked', stage: 'prompt' }  contact details, the studio
-//       word list, or a short list of words with no innocent reading in a
-//       child's scene. The route records it as an attempt and a safety refusal
-//       but never calls a model.
+//   { code: 'content_blocked', stage: 'prompt' }  the studio word list, or a
+//       short list of words with no innocent reading in a child's scene. The
+//       route records it as an attempt and a safety refusal but never calls a
+//       model.
+//   { code: 'content_blocked', stage: 'contact' } something shaped like a
+//       phone number, an email, a web address or a handle swap. Blocked here
+//       so it never reaches the provider, but recorded as nothing: counting
+//       scenes ("a hopscotch grid with numbers 1 2 3 4 5 6 7 8", "a jersey with
+//       my number 10") share these shapes, and a refusal they earned would
+//       count toward cooling off and a review hold.
 //   { code: 'character_not_allowed' }             a well-known franchise
 //       character or brand: a kind refusal that records nothing.
 //
@@ -60,10 +66,10 @@ export function checkColoringPrompt(text) {
   const clean = cleanMessage(text);
   if (!clean) return { code: 'content_blocked', stage: 'prompt' };
   const shape = normalize(clean).replace(/\s+/g, ' ');
+  // A word-list block wins over a contact shape: it is the one that counts.
+  if (scan(clean).hit || IMAGE_RE.test(shape)) return { code: 'content_blocked', stage: 'prompt' };
   const contact = contactDetail(clean);
-  if (CONTACT_DETAIL.test(clean) || (contact && !NOT_LOCAL.has(contact)) || scan(clean).hit || IMAGE_RE.test(shape)) {
-    return { code: 'content_blocked', stage: 'prompt' };
-  }
+  if (CONTACT_DETAIL.test(clean) || (contact && !NOT_LOCAL.has(contact))) return { code: 'content_blocked', stage: 'contact' };
   if (FRANCHISE_RE.test(shape)) return { code: 'character_not_allowed' };
   return null;
 }

@@ -34,6 +34,7 @@ function problemMessage(code, stage, hold) {
     case "content_blocked":
       if (stage === "image") return "The picture didn’t pass the safety check. Try another scene.";
       if (stage === "prompt") return "That description didn’t pass the safety check. Try a family-friendly scene.";
+      if (stage === "contact") return "Leave out phone numbers, emails, web addresses and long runs of numbers, then try again. Nothing was used.";
       return "This page didn’t pass the safety check. Try a different idea.";
     case "consent_required": return "The generator has changed. Reload the studio to review how it uses your description.";
     case "character_not_allowed": return "We can’t make pages of characters owned by other companies. Describe your own character instead, like a brave robot with a cape.";

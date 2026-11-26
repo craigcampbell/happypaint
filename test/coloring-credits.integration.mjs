@@ -444,7 +444,7 @@ test('3 to 11, 13, 14, 16 and /api/credits/me: spending page credits', async (t)
     seed: (dir) => {
       writeFileSync(join(dir, '.billing.json'), JSON.stringify(billingFile({ paid: ['jammer', 'pal'], lapsed: ['lapsed'] })));
       for (const [id, balance] of [['freebie', 3], ['refuser', 5], ['second', 2], ['shady', 2], ['fan', 2], ['leaver', 10],
-        ['jammer', 2], ['lapsed', 2], ['eraser', 2]]) seedCredits(dir, id, balance);
+        ['jammer', 2], ['lapsed', 2], ['eraser', 2], ['counter', 2]]) seedCredits(dir, id, balance);
       historyPage = seedPage(dir, 'historian', 'HISTORY', CREDIT);
       historyBalance = seedHistory(dir, 'historian', historyPage, seedPage(dir, 'someone-else', 'ELSEWHERE', CREDIT));
       mkdirSync(join(dir, '.coloring-credits'), { recursive: true });
@@ -806,6 +806,27 @@ test('3 to 11, 13, 14, 16 and /api/credits/me: spending page credits', async (t)
       assert.equal(account.history[0].reason, 'character');
       assert.equal(account.dayRefusals, 0);
       assert.equal(account.dayMisses, 0);
+    });
+
+    await t.test('7 (fix D6). a contact shape is blocked locally and records nothing', async () => {
+      router.reset();
+      await enter(server, 'COUNT', 'counter');
+      const entries = entryNames(server).length;
+      const fileBefore = readFileSync(creditsFile(server, 'counter'), 'utf8');
+      for (let i = 0; i < 4; i++) {
+        const blocked = await generate(server, 'counter', 'COUNT', { funding: 'credit', prompt: 'a hopscotch grid with numbers 1 2 3 4 5 6 7 8' });
+        assert.equal(blocked.status, 422);
+        assert.deepEqual(blocked.body, { error: 'content_blocked', stage: 'contact' });
+      }
+      assert.deepEqual(router.take(), [], 'never sent to the provider');
+      assert.equal(entryNames(server).length, entries, 'no attempt recorded');
+      assert.equal(readFileSync(creditsFile(server, 'counter'), 'utf8'), fileBefore, 'nothing written to the account');
+      const shown = (await status(server, 'counter', 'COUNT')).body;
+      assert.equal(shown.next, 'credit', 'four contact blocks start no cooling off');
+      assert.equal(shown.hold, null);
+      const made = await generate(server, 'counter', 'COUNT', { funding: 'credit', prompt: 'a hopscotch grid with numbers one to eight' });
+      assert.equal(made.status, 200);
+      router.take();
     });
 
     await t.test('7a. leaving the room after a billed image: credit back, a miss; eight cool off', async () => {

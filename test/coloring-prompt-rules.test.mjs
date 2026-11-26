@@ -1,7 +1,7 @@
 // The local check on AI coloring page descriptions (server/coloringPromptRules.js)
 // and the shared credit constants (src/data/coloringCredits.js, src/data/aiColoring.js).
-// A local content_blocked counts as a safety refusal, so the innocent list matters
-// as much as the blocked one.
+// A local content_blocked at stage 'prompt' counts as a safety refusal, so the
+// innocent list matters as much as the blocked one; stage 'contact' counts nothing.
 //
 //   node --test test/coloring-prompt-rules.test.mjs
 import assert from 'node:assert/strict';
@@ -17,6 +17,7 @@ import {
 
 const BLOCKED = { code: 'content_blocked', stage: 'prompt' };
 const CHARACTER = { code: 'character_not_allowed' };
+const CONTACT = { code: 'content_blocked', stage: 'contact' };
 
 test('scene descriptions with no local problem pass', () => {
   const innocent = [
@@ -37,16 +38,27 @@ test('scene descriptions with no local problem pass', () => {
   for (const text of innocent) assert.equal(checkColoringPrompt(text), null, text);
 });
 
-test('the image word list, the studio word list and contact details block locally', () => {
+test('the image word list and the studio word list block locally as a safety refusal', () => {
   const blocked = [
     'a naked lady', 'sexy girl in lingerie', 'a nazi flag', 'n4ked woman', 'n a k e d woman', 'a TOPLESS pirate',
     'a pirate drinking vodka', 'a man with a machine gun', 'a decapitated statue', 'a swastika on a wall',
     'a damn big cat', // studio word list (mild words block here, as they did inside the provider)
-    'add me on snap: kiddo22', 'call 555 123 4567', 'email me at kid@example.com', 'visit www.example.com',
-    'my site is drawme.com', 'text me five five five one two three four five six seven',
     'Pikachu and a naked lady', // a franchise name does not soften a safety block
+    'call 555 123 4567 for a naked lady', // a word-list block wins over a contact shape: it is the one that counts
   ];
   for (const text of blocked) assert.deepEqual(checkColoringPrompt(text), BLOCKED, text);
+});
+
+test('contact shapes block locally without a safety refusal (counting scenes share them)', () => {
+  const contact = [
+    'add me on snap: kiddo22', 'call 555 123 4567', 'email me at kid@example.com', 'visit www.example.com',
+    'my site is drawme.com', 'text me five five five one two three four five six seven',
+    // Innocent scenes that share the shapes: blocked, so nothing is sent, but never counted.
+    'a hopscotch grid with numbers 1 2 3 4 5 6 7 8', 'a train with carriages numbered 1 2 3 4 5 6 7 8 9',
+    // ("one two three four five six seven little ducks" too until wip/gate's messageGate lets it through.)
+    'a jersey with my number 10', 'a duck at the dot com bubble party',
+  ];
+  for (const text of contact) assert.deepEqual(checkColoringPrompt(text), CONTACT, text);
 });
 
 test('franchise characters get the friendly refusal', () => {
