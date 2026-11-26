@@ -1896,7 +1896,9 @@ async function touchItems(server) {
       });
       return {
         where: el.dataset.where, l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom),
-        done: `${Math.round(done.left)}..${Math.round(done.right)}`, doneText: el.querySelector('.pen-chip-done').textContent.trim(),
+        // The text on show (innerText leaves out a tick hidden by CSS, as the
+        // round-2 data-fit="row" chip did: D13).
+        done: `${Math.round(done.left)}..${Math.round(done.right)}`, doneText: el.querySelector('.pen-chip-done').innerText.replace(/\s+/g, ' ').trim(),
         labels: [...el.querySelectorAll('button')].map((x) => x.getAttribute('aria-label') || x.textContent.trim()).join('|'),
         under, n: pen.nodes.length, selected: pen.selected, hscroll: document.documentElement.scrollWidth > window.innerWidth,
       };
