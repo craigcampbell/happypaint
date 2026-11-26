@@ -33,7 +33,8 @@
 //         along the row or goes over the quick bar, never over a point), 41
 //         (a quick Done right after the chip changed around it), 42 (a
 //         room's theme vote card clear of the docked chip), 43 (the chip
-//         drawn over a room's ambient chat lines), 22
+//         drawn over a room's ambient chat lines), 44 (a landscape
+//         phone's tips in the bottom row, out of the band), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -1883,8 +1884,8 @@ async function touchItems(server) {
     const tipsBox = () => T(page, () => { const el = document.querySelector('.canvas-paper .pen-hint'); if (!el) return null; const r = el.getBoundingClientRect(); return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom) }; });
     const tips0 = await tipsBox();
     const zoomInRow = w <= 430; // portrait phones: the zoom pill is in the bottom row
-    // Left of the tips' close button (on a landscape phone the tips sit in
-    // the band's middle, their ✕ at about 75% across).
+    // Left of where the tips' close button sat on a landscape phone before
+    // focus round 2 (the band's middle, about 75% across; item 44).
     const pts = [[0.2, 0.55], [0.42, 0.3], [0.64, 0.55]].map(([fx, fy]) => ({ x: Math.round(band.x0 + (band.x1 - band.x0) * fx), y: Math.round(band.y0 + (band.y1 - band.y0) * fy) }));
     for (const p of pts) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
     await sleep(350);
@@ -2299,6 +2300,52 @@ async function touchItems(server) {
       plain.lines >= 3 && (plain.reach || chosen.reach) && plain.buttonsUnder.length === 0 && plain.gridOver === 0 && chosen.buttonsUnder.length === 0 && chosen.gridOver === 0,
       `plain ${JSON.stringify(plain)} chosen ${JSON.stringify(chosen)}`);
     check(43, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 44 (focus round 2, N3). On a landscape phone the drawing band is short
+  // (about 60 to 110 px), and the tips (148 px up on the whole phone tier
+  // since focus round 1) sat in its middle, where their close button's 44 px
+  // hit area took a first-time painter's taps. They now sit in the bottom row (the
+  // zoom pill is top right there, so the row holds only the reactions
+  // button): their bottom on the button's, just right of it, clear of the
+  // docked plain chip, and still when the points land.
+  for (const [w, h, path] of [[667, 375, `/join/${roomCode('PT')}`], [640, 360, `/join/${roomCode('PT')}`], [740, 360, '/draw'], [844, 390, '/draw']]) {
+    const where = `${w}x${h} ${path.startsWith('/join') ? 'room' : '/draw'}`;
+    const { page, context, errors } = await openStudio(server.base, path, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const look = () => T(page, () => {
+      const box = (e) => { const q = e.getBoundingClientRect(); return { l: Math.round(q.left), t: Math.round(q.top), r: Math.round(q.right), b: Math.round(q.bottom) }; };
+      const tips = document.querySelector('.canvas-paper .pen-hint');
+      const x = tips.querySelector('button');
+      const xr = x.getBoundingClientRect();
+      // The close button's real hit area (its 44 px ::after included).
+      let y0 = 1e9; let y1 = -1;
+      for (let yy = xr.top - 14; yy <= xr.bottom + 14; yy += 1) for (let xx = xr.left - 14; xx <= xr.right + 14; xx += 2) { const e = document.elementFromPoint(xx, yy); if (e && (e === x || x.contains(e))) { y0 = Math.min(y0, yy); y1 = Math.max(y1, yy); } }
+      const chip = document.querySelector('.canvas-paper .pen-chip');
+      return { tips: box(tips), react: box(document.querySelector('.reaction-picker')), hit: `${Math.round(y0)}..${Math.round(y1)}`, hitTop: y0, chip: chip && chip.dataset.where ? box(chip) : null, hscroll: document.documentElement.scrollWidth > innerWidth };
+    });
+    const before = await look();
+    // Three taps across the middle of the free band (the longest run of rows
+    // that are bare canvas at 30, 50 and 70% across).
+    const band = await T(page, () => {
+      const r = document.querySelector('.overlay-canvas').getBoundingClientRect();
+      const bare = (y) => [0.3, 0.5, 0.7].every((f) => document.elementFromPoint(r.left + r.width * f, y)?.classList.contains('overlay-canvas'));
+      let best = { y0: 0, y1: 0 }; let s0 = null;
+      for (let y = Math.ceil(Math.max(r.top, 0)); y <= Math.floor(r.bottom); y += 2) { if (bare(y)) { if (s0 == null) s0 = y; if (y - s0 > best.y1 - best.y0) best = { y0: s0, y1: y }; } else s0 = null; }
+      return { x0: r.left, w: r.width, mid: Math.round((best.y0 + best.y1) / 2) };
+    });
+    for (const fx of [0.3, 0.5, 0.7]) { await page.touchscreen.tap(Math.round(band.x0 + band.w * fx), band.mid); await sleep(480); }
+    const after = await look();
+    const n = await T(page, () => window.__T.state().nodes.length);
+    const apart = (a, b) => a.r <= b.l || b.r <= a.l || a.b <= b.t || b.b <= a.t;
+    check(44, `${where}: the tips sit in the bottom row (bottom on the reactions button's, just right of it), their close button's hit area too, out of the band`,
+      Math.abs(before.tips.b - before.react.b) <= 2 && before.tips.l >= before.react.r + 4 && before.hitTop >= before.react.t - 2 && !before.hscroll,
+      JSON.stringify(before));
+    check(44, `${where}: they stay put as three points land, clear of the docked plain chip`,
+      n === 3 && JSON.stringify(after.tips) === JSON.stringify(before.tips) && after.chip && apart(after.tips, after.chip), `${n} points; ${JSON.stringify(after)}`);
+    check(44, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

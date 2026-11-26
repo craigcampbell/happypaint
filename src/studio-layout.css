@@ -233,6 +233,26 @@
 .studio-shell[data-layout="phone"] .canvas-paper .pen-hint {
   bottom: calc(148px + env(safe-area-inset-bottom));
 }
+/* A landscape phone: the drawing band is only 60 to 110px tall, and 148px up
+   put the tips (and their close button's 44px hit area) in its middle, where
+   a first-time painter's taps go. There the zoom pill sits top right, so the
+   bottom row holds only the reactions button: the tips sit in that row (their
+   bottom on the button's), left-aligned just right of it, and end clear of
+   the docked plain chip (right-aligned: 159px + the 8px margin + an 8px gap),
+   so they never move when the first point lands. (The wider chosen-point
+   chip, drawn above them, may cover their end while a point is chosen.) */
+@media (orientation: landscape) {
+  .studio-shell[data-layout="phone"] .canvas-paper .pen-hint {
+    bottom: calc(84px + env(safe-area-inset-bottom));
+    left: 64px;
+    right: auto;
+    margin-inline: 0;
+    max-width: calc(100% - 64px - 175px);
+  }
+  /* Narrower ones (640px) wrap the tips onto two lines: the close button
+     stays at their foot, in the row. */
+  .studio-shell[data-layout="phone"] .canvas-paper .pen-hint button { align-self: flex-end; }
+}
 
 /* ---- Tablet: right-hand side sheet --------------------------------------- */
 .studio-shell[data-layout="tablet"] {
