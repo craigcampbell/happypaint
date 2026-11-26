@@ -56,7 +56,7 @@ export default function NewsPage({ onNavigate }) {
         <header className="news-header">
           <p className="news-kicker">{"What's new"}</p>
           <h1>Drawesome, changed and changing.</h1>
-          <p className="site-lead">{"What we changed, newest first, and the short list of what we're building now."}</p>
+          <p className="site-lead">{COMING_NEXT.length ? "What we changed, newest first, and the short list of what we're building now." : "What we changed, newest first."}</p>
         </header>
 
         <div className="news-layout">

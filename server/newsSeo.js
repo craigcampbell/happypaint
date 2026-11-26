@@ -18,5 +18,5 @@ export function renderNewsLanding(rawPath, { entries = NEWS_ENTRIES, coming = CO
     const link = entry.link && SAFE_HREF.test(String(entry.link.href)) ? `<p><a href="${escape(entry.link.href)}">${escape(entry.link.label)}</a></p>` : '';
     return `<article${id}><time datetime="${escape(entry.date)}">${escape(shortNewsDate(entry.date))}</time><h3>${escape(entry.title)}</h3><p>${escape(entry.body)}</p>${link}</article>`;
   }).join('')}</section>`).join('');
-  return `<main class="route-status" data-news-landing><nav aria-label="Drawesome"><a href="/">Drawesome</a></nav><p>What's new</p><h1>Drawesome, changed and changing.</h1><p>What we changed, newest first, and the short list of what we're building now.</p>${comingHtml}${months}</main>`;
+  return `<main class="route-status" data-news-landing><nav aria-label="Drawesome"><a href="/">Drawesome</a></nav><p>What's new</p><h1>Drawesome, changed and changing.</h1><p>${coming.length ? "What we changed, newest first, and the short list of what we're building now." : 'What we changed, newest first.'}</p>${comingHtml}${months}</main>`;
 }

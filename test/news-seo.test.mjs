@@ -50,4 +50,5 @@ test('only /news renders; a trailing slash and a query still do', () => {
 
 test('no aside when nothing is coming next', () => {
   assert.doesNotMatch(renderNewsLanding('/news', { coming: [] }), /Coming next/);
+  assert.doesNotMatch(renderNewsLanding('/news', { coming: [] }), /what we're building now/, 'the lead only promises a list that is there');
 });
