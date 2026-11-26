@@ -52,6 +52,7 @@ import { createChatGate } from './server/chatGate.js';
 import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
 import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports } from './server/chatPipeline.js';
 import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
+import { createChatCheck, chatCheckAuditField } from './server/chatCheck.js';
 import { sweepChatLogDir } from './server/chatLogRetention.js';
 import { CHAT_NOTICE_ON, CHAT_CAPS, CHAT_PERSONAL_LIMITS, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_OLD_BUNDLE_GIVEN_BACK_LINE, CHAT_REFUSED_COPY, CHAT_SUPPORT_NOTE, CHAT_SUPPORT_LINK, chatHostLabel, chatPausedReason, isChatClientId } from './src/data/chatCheck.js';
 import { registerWallCard } from './server/wallCard.js';
@@ -191,9 +192,12 @@ const SOCIAL_HANDLES_ENABLED = ACCOUNTS_CONFIGURED && process.env.SOCIAL_HANDLES
 // Chat checks (docs/specs/chat.md 5.4). The chat gate runs in every room when
 // CHAT_GATE_ENABLED is exactly "true" (the strict filters); otherwise today's word
 // filter, unchanged (the `legacy` state). Works without accounts. The AI check
-// (a later step) will force the gate on whenever its dedicated key is set (D6).
+// (server/chatCheck.js) runs whenever its dedicated key is set, and the key forces
+// the gate on, CHAT_CHECK_ENABLED=false included, so the operator's outage switch
+// falls back to the strict filters, never to today's word filter (D6).
 const CHAT_GATE_FLAG = process.env.CHAT_GATE_ENABLED === 'true';
-const CHAT_GATE_ON = CHAT_GATE_FLAG;
+const CHAT_CHECK_KEY_SET = Boolean((process.env.CHAT_CHECK_OPENROUTER_API_KEY || '').trim());
+const CHAT_GATE_ON = CHAT_GATE_FLAG || CHAT_CHECK_KEY_SET;
 // Codes of private rooms, for the code mask in public chat (notePrivateCode, spec 5.9).
 const privateRoomCodes = new Set();
 const MAX_WATCHERS = Number(process.env.MAX_WATCHERS || 2); // elected in-browser NSFW watchers per public room
@@ -8552,11 +8556,11 @@ function maskMessage(message) {
 // release in the order each sender sent them. In the `legacy` state none of this
 // runs (the chat case keeps today's path) and no worker is started.
 
-// The site's chat-check state (spec 5.4). Until the AI check service is wired
-// (work breakdown step 9) the gate is the only check: `legacy` with the gate off
-// and no key, otherwise the strict filters.
+// The site's chat-check state (spec 5.4), from the check service: `legacy` with
+// the gate off and no key, `checked` while the AI check runs, otherwise the
+// strict filters with their reason.
 function chatCheckState() {
-  return CHAT_GATE_ON ? { mode: 'filters', reason: 'not_configured' } : { mode: 'legacy', reason: null };
+  return chatCheck.state();
 }
 
 // The private-code set (spec 5.9): codes of rooms whose audience is `friends`,
@@ -8766,6 +8770,7 @@ function roomChatRefused(msg, outcome) {
     // alerts and events of the model's verdicts belong to the check service
     // (work breakdown steps 8 and 9).
     appendChatAudit(roomId, { ...base, message: outcome.refused === 'personal_info' ? null : msg.message, blocked: 'check', refused: { by: 'check', c: outcome.refused } });
+    chatCheck.noteRefused(msg, outcome);
     return;
   }
   const v = outcome.gate || {};
@@ -8779,7 +8784,7 @@ function roomChatRefused(msg, outcome) {
     chatModEvent(room, user.name, text, 'refuse', 'language', 'gate');
     if (v.report) {
       const ctx = roomChatReportCtx(msg, { verdict: 'refuse', category: 'language' });
-      roomChat.reports.report(ctx, 'blocked', v.terms || [], v.strong === true, [roomChatRefusedLine(ctx, text)], v.strong !== false);
+      noteUrgentChatReport(roomChat.reports.report(ctx, 'blocked', v.terms || [], v.strong === true, [roomChatRefusedLine(ctx, text)], v.strong !== false), v.strong === true);
       chatHostAlert(room, user, `Chat message stopped (${chatHostLabel('language')})`);
     }
   } else if (error === 'contact_details') {
@@ -8790,7 +8795,7 @@ function roomChatRefused(msg, outcome) {
     // last line: the moderator needs the words. Otherwise it is only a signal,
     // and the contact detail itself is not kept.
     if (v.alert) {
-      roomChat.reports.report(ctx, 'alert', gateConcern(v, ', refused: contact details'), true, [roomChatRefusedLine(ctx, text)], true);
+      noteUrgentChatReport(roomChat.reports.report(ctx, 'alert', gateConcern(v, ', refused: contact details'), true, [roomChatRefusedLine(ctx, text)], true), true);
       chatHostAlert(room, user, `Chat message stopped (${chatHostLabel('contact_details')})`);
     }
     roomChatSignal(ctx, `rejected ${v.rule || 'contact details'}`, '[contact details removed]');
@@ -8799,20 +8804,30 @@ function roomChatRefused(msg, outcome) {
   try { roomChat.reports.retry(`chat:${roomId}`); } catch { /* the retry timer tries again */ }
 }
 
+// An urgent report the gate filed (or held for later) also posts the content-free
+// webhook sentence, rate-limited inside the check service (spec 5.7).
+function noteUrgentChatReport(filed, urgent) {
+  if (urgent && (filed === 'filed' || filed === 'held')) chatCheck.noteUrgentReport();
+}
+
 // After a delivery: the gate's alert and flag reports, and the support note.
 function roomChatDelivered(msg, entry, outcome) {
+  // The AI check's `report` verdict: its report, event, host alert and support note (server/chatCheck.js).
+  chatCheck.noteDelivered(msg, entry, outcome);
   const v = outcome.gate;
-  if (!v) return; // a doodle with no text; the AI check's verdicts are the check service's (step 9)
+  if (!v) return; // a doodle with no text
   const { room, roomId, user } = msg;
   if (v.alert) {
     const ctx = roomChatReportCtx(msg, { verdict: 'report', category: 'concern' });
-    roomChat.reports.report(ctx, 'alert', gateConcern(v), true, [], Boolean(v.strong));
+    noteUrgentChatReport(roomChat.reports.report(ctx, 'alert', gateConcern(v), true, [], Boolean(v.strong)), true);
     chatModEvent(room, entry.user.name, entry.message, 'report', 'concern', 'gate');
     chatHostAlert(room, user, `Chat message flagged (${chatHostLabel('other')})`);
   } else if (Array.isArray(v.flags) && v.flags.length) {
     roomChatSignal(roomChatReportCtx(msg, { verdict: 'report', category: 'signals' }), `flagged ${v.flags.join(' and ')}`);
   }
-  if (isSelfHarmConcern(v)) sendPersonalChatLine(currentChatSender(room, roomId, user) || user, CHAT_SUPPORT_NOTE, { link: CHAT_SUPPORT_LINK });
+  // One support note: the model's self_harm report already sent it.
+  const modelSentNote = outcome.check?.verdict === 'report' && outcome.check.category === 'self_harm';
+  if (isSelfHarmConcern(v) && !modelSentNote) sendPersonalChatLine(currentChatSender(room, roomId, user) || user, CHAT_SUPPORT_NOTE, { link: CHAT_SUPPORT_LINK });
   try { roomChat.reports.retry(`chat:${roomId}`); } catch { /* the retry timer tries again */ }
 }
 
@@ -8852,14 +8867,18 @@ const roomChatHooks = {
     user.chatTimes.push(now);
     return true;
   },
+  // The AI check (server/chatCheck.js), asked only in the `checked` state.
+  check: (room, user, text, info) => chatCheck.check(room, user, text, info),
   deliver: (msg, text, outcome) => {
     const k = chatAuthorKey(msg.user.profileId);
     const unchecked = outcome.unchecked || null;
-    return deliverChat(msg.room, msg.roomId, msg.user, text, msg.data, {
+    const done = deliverChat(msg.room, msg.roomId, msg.user, text, msg.data, {
       cleanDoodle: msg.cleanDoodle,
       entry: { ...(k ? { k } : {}), ...(unchecked ? { unchecked } : {}) },
-      audit: unchecked ? { unchecked } : {},
+      audit: unchecked ? { unchecked } : chatCheckAuditField(outcome.check),
     });
+    if (done.entry && unchecked) chatCheck.noteUnchecked();
+    return done;
   },
   settle: settleRoomChat,
   refused: roomChatRefused,
@@ -8884,8 +8903,40 @@ if (CHAT_GATE_ON) {
   setInterval(() => { try { roomChat.reports.retry(); } catch { /* next time */ } }, HELD_REPORT_RETRY_MS).unref();
   roomChat.pipeline = createChatPipeline({ gate: roomChat.gate, coolOffs: roomChat.coolOffs, rateOk, hooks: roomChatHooks, log: console });
   setTimeout(() => { scanPrivateRoomCodes().catch(() => {}); }, 0).unref();
-  console.log('[chat-check] gate on (worker); AI check off: no dedicated key (strict filters)');
 }
+
+// The AI check of every typed message in every room (chat spec 5.4 to 5.8), on
+// whenever CHAT_CHECK_OPENROUTER_API_KEY is set. Created in every state:
+// construction does no I/O and starts no timer, `legacy` never calls it, and an
+// account's ledger row can still be erased after an operator removed the key.
+// Under NODE_ENV=test its clock can be moved by an admin route (the breaker and
+// the day share are minutes and hours long); never in any other environment.
+let chatCheckClockOffset = 0;
+const CHAT_CHECK_TEST_CLOCK = process.env.NODE_ENV === 'test';
+const chatCheck = createChatCheck({
+  dataDir: DATA_DIR, env: process.env, isHost,
+  coolOffs: roomChat.coolOffs, senderKeys: chatSenderKeys, liveRound: roomChatHooks.liveRound,
+  reports: roomChat.reports, reportCtx: roomChatReportCtx, refusedLine: roomChatRefusedLine,
+  modEvent: chatModEvent, hostAlert: chatHostAlert,
+  supportNote: (msg) => sendPersonalChatLine(currentChatSender(msg.room, msg.roomId, msg.user) || msg.user, CHAT_SUPPORT_NOTE, { link: CHAT_SUPPORT_LINK }),
+  rooms, rateOk, adminGuard, gateStats: () => roomChat.gate?.stats() ?? null,
+  ...(CHAT_CHECK_TEST_CLOCK ? { now: () => Date.now() + chatCheckClockOffset } : {}),
+  log: console,
+});
+if (chatCheck.gateOn !== CHAT_GATE_ON) console.error('[chat-check] the gate flag and the check service disagree; check CHAT_CHECK_OPENROUTER_API_KEY');
+// GET /api/admin/chat-check, POST /api/admin/chat-check/try and .../cooloff/lift.
+chatCheck.registerRoutes(app);
+if (CHAT_CHECK_TEST_CLOCK) {
+  app.post('/api/admin/chat-check/test-clock', (req, res) => {
+    if (!adminGuard(req, res)) return undefined;
+    const at = Number(req.body?.at);
+    const advance = Number(req.body?.advanceMs);
+    if (Number.isFinite(at)) chatCheckClockOffset = at - Date.now();
+    else if (Number.isFinite(advance)) chatCheckClockOffset += advance;
+    return res.json({ now: Date.now() + chatCheckClockOffset, state: chatCheck.state() });
+  });
+}
+for (const line of chatCheck.bootLines(roomChat.gate?.stats().mode || 'worker')) console.log(line);
 
 // Report snapshots with room chat in them (kind 'chat' and legacy room reports)
 // are emptied 90 days after the report, like friend-message reports (spec 4.7).
@@ -9284,6 +9335,10 @@ app.post('/api/account/scrub-chat', async (req, res) => {
     // change is already in memory, and a retry must still put it on disk.
     if (!persistReports()) throw new Error('reports');
   } catch { return res.status(503).json({ error: 'messages_erasure_failed' }); }
+  // The chat check's ledger row (hashed id, daily counts) and the account's chat
+  // cool-offs; the store throws when the row may remain (chat spec 5.8).
+  try { chatCheck.scrub(pid); }
+  catch { return res.status(503).json({ error: 'chat_check_erasure_failed' }); }
   try { friendDirectory.scrub(pid); }
   catch { return res.status(503).json({ error: 'friends_erasure_failed' }); }
   refreshStudioProfiles(pid); // the handles left the directory; live studio profiles drop them now
@@ -13626,6 +13681,8 @@ app.get('/api/admin/metrics', (req, res) => {
     // The room-chat gate worker (server/chatGate.js): mode, queue, lines served,
     // restarts, hangs. Null in the legacy state, where no worker runs.
     chatGate: roomChat.gate ? roomChat.gate.stats() : null,
+    // The chat check's site state (spec 5.4); the full card is GET /api/admin/chat-check.
+    chatCheck: chatCheck.state(),
     contactOpen: contactInbox.openCount(),
     reports: { open: reports.filter((r) => r.status === 'open').length, total: reports.length },
     sheets: sheets.length,
@@ -14087,6 +14144,9 @@ async function shutdown() {
     console.error('Shutdown timed out before all requests and room saves completed.');
     process.exit(1);
   }, 8000);
+  // Chat held for the AI check is handed back (`resting`) to senders who are still
+  // connected, and the ledger flushed, before anything else closes (at most ~1 s).
+  try { await chatCheck.stop(); } catch { /* the next start charges what the ledger still holds */ }
   const stopRoomTimers = () => {
     roomBots?.stopAll(); // paint bots close their open strokes before the final saves
     for (const room of rooms.values()) {

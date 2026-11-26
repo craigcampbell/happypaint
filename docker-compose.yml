@@ -106,8 +106,21 @@ services:
       # Connect: friends-only messages and social handles. Off unless enabled.
       - FRIEND_MESSAGES_ENABLED=${FRIEND_MESSAGES_ENABLED:-false}
       - SOCIAL_HANDLES_ENABLED=${SOCIAL_HANDLES_ENABLED:-false}
-      # Chat safety: the chat gate in every room (the strict filters). Works without accounts.
+      # Chat safety: the chat gate in every room, and the AI check of every typed message whenever its
+      # dedicated key is set (the key forces the gate on). Works without accounts. See .env.example.
       - CHAT_GATE_ENABLED=${CHAT_GATE_ENABLED:-false}
+      - CHAT_CHECK_ENABLED=${CHAT_CHECK_ENABLED:-true}
+      - CHAT_CHECK_OPENROUTER_API_KEY=${CHAT_CHECK_OPENROUTER_API_KEY:-}
+      - CHAT_CHECK_MODEL=${CHAT_CHECK_MODEL:-anthropic/claude-haiku-5.5}
+      - CHAT_CHECK_FALLBACK_MODEL=${CHAT_CHECK_FALLBACK_MODEL-openai/gpt-oss-safeguard-20b}
+      - CHAT_CHECK_PROVIDER_ORDER=${CHAT_CHECK_PROVIDER_ORDER:-google-vertex,amazon-bedrock}
+      - CHAT_CHECK_GLOBAL_MONTHLY_USD=${CHAT_CHECK_GLOBAL_MONTHLY_USD:-20}
+      - CHAT_CHECK_DAY_FLOOR=${CHAT_CHECK_DAY_FLOOR:-0.5}
+      - CHAT_CHECK_DAILY_PER_ACCOUNT=${CHAT_CHECK_DAILY_PER_ACCOUNT:-600}
+      - CHAT_CHECK_DAILY_PER_GUEST=${CHAT_CHECK_DAILY_PER_GUEST:-400}
+      - CHAT_CHECK_DAILY_PER_IP=${CHAT_CHECK_DAILY_PER_IP:-5000}
+      - CHAT_CHECK_MAX_CHECK_USD=${CHAT_CHECK_MAX_CHECK_USD:-0.001}
+      - MOD_ALERT_WEBHOOK_URL=${MOD_ALERT_WEBHOOK_URL:-}
       # Google publisher ID for /ads.txt (pub- followed by 16 digits).
       # Empty = /ads.txt serves 404 and no inventory is claimed.
       - GAM_ADS_TXT_PUBLISHER_ID=${GAM_ADS_TXT_PUBLISHER_ID:-}
