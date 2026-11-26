@@ -648,6 +648,59 @@ test('13b. Draw Phone: a typed guess is checked like a chat line before another 
   assert.equal(JSON.stringify(await reportsOf(server)).includes('bob22'), false);
 });
 
+test('13c. storybook captions: checked like a chat line before members read them, with chat\'s reports and support note', async () => {
+  router.reset();
+  const server = await boot();
+  router.rules.push(forText('i want to hurt myself', { v: 'report', c: 'self_harm' }));
+  router.rules.push(forText('all those people are trash', { v: 'refuse', c: 'hate' }));
+  const made = await (await fetch(`${server.base}/api/rooms`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ audience: 'friends', mode: 'storybook' }) })).json();
+  assert.ok(made.code, JSON.stringify(made));
+  const writer = await join(server, made.code, { userKey: 'storycheckadev' });
+  const reader = await join(server, made.code, { userKey: 'storycheckbdev' });
+  const sceneId = writer.connected?.storybook?.pages?.[0]?.sceneId;
+  assert.ok(sceneId, 'the room has storybook pages');
+  const captionsSeen = () => reader.all('storybook_state').map((m) => m.storybook.pages.find((page) => page.sceneId === sceneId)?.caption);
+  const rejectedNext = () => {
+    const seen = writer.all('storybook_rejected').length;
+    let n = 0;
+    return writer.waitFor((m) => m.type === 'storybook_rejected' && (n += 1) > seen, { timeoutMs: 6000, label: 'storybook_rejected' });
+  };
+  const caption = (text) => writer.send({ type: 'storybook_caption', sceneId, caption: text });
+  const storedNext = (text) => reader.waitFor((m) => m.type === 'storybook_state' && m.storybook.pages.find((page) => page.sceneId === sceneId)?.caption === text, { timeoutMs: 6000, label: `caption ${text}` });
+  // Contact details: refused by the gate, before any model call.
+  let rejected = rejectedNext();
+  caption('add me on snap bob22');
+  assert.equal((await rejected).reason, 'text');
+  assert.equal(callsFor('add me on snap bob22').length, 0);
+  // An ordinary caption is checked, then every member gets it.
+  caption('the dragon flew home');
+  await storedNext('the dragon flew home');
+  assert.equal(callsFor('the dragon flew home').length, 1);
+  // A caption the model delivers with a report: stored, reported (urgent), and the writer gets the support note.
+  caption('i want to hurt myself');
+  await storedNext('i want to hurt myself');
+  const note = await writer.waitFor((m) => m.type === 'chat' && m.personal && m.message === CHAT_SUPPORT_NOTE, { timeoutMs: 3000, label: 'support note' });
+  assert.deepEqual(note.link, { label: 'Get help', href: '/safety#help' });
+  await sleep(200);
+  assert.equal(reader.all('chat').some((m) => m.message === CHAT_SUPPORT_NOTE), false, 'the writer alone');
+  // Hate the word filter misses: the model refuses it, and its writer is paused.
+  rejected = rejectedNext();
+  caption('all those people are trash');
+  assert.equal((await rejected).reason, 'text');
+  await sleep(200);
+  assert.equal(captionsSeen().includes('all those people are trash') || captionsSeen().includes('add me on snap bob22'), false);
+  const paused = say(writer, 'hello');
+  assert.equal((await settled(writer, paused)).reason, 'cooling_off');
+  const reports = (await reportsOf(server)).filter((r) => r.kind === 'chat' && r.room === made.code);
+  for (const re of [/AI check: self_harm/, /AI check: hate/]) {
+    const r = reports.find((x) => re.test(x.reason));
+    assert.ok(r, `${re} in ${JSON.stringify(reports.map((x) => x.reason))}`);
+    assert.equal(r.urgent, true);
+    assert.ok(r.chatContext.some((c) => /^Storybook caption: /.test(c.message)), 'the caption is in the report');
+  }
+  assert.equal(JSON.stringify(await reportsOf(server)).includes('bob22'), false);
+});
+
 test('14. a doodle with no text is not sent to the model; a doodle with text has its text checked', async () => {
   router.reset();
   const server = await boot();

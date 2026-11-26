@@ -10028,7 +10028,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           }
           break;
         case "storybook_rejected":
-          showToast("That caption needs a kinder rewrite.");
+          showToast(data.reason === "retry" ? "Couldn't check that caption, try again in a moment."
+            : "That caption needs a kinder rewrite.");
           break;
         case "clear": {
           // A room clear wipes the shared frame it names. Without a frameId it

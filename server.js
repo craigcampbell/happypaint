@@ -6703,6 +6703,13 @@ wss.on('connection', async (ws, req) => {
           ws.send(JSON.stringify({ type: 'storybook_rejected', reason: 'text' }));
           break;
         }
+        // While the chat gate (or the AI check) runs, a caption every member reads is
+        // checked like a chat line before it is stored (submitStorybookCaption).
+        const captionState = chatCheckState();
+        if (caption && captionState.mode !== 'legacy' && roomChat.gate) {
+          submitStorybookCaption(room, roomId, user, sceneId, caption, captionState);
+          break;
+        }
         page.caption = caption;
         broadcast(roomId, { type: 'storybook_state', storybook: storybookPayload(room) });
         persistRoom(roomId);
@@ -8713,20 +8720,87 @@ function deliverChat(room, roomId, user, message, data, extra = {}) {
   return { entry, sender };
 }
 
-// A Draw Phone guess while the gate (or the AI check) runs: typed text the next
-// player reads, so it gets what a chat line gets before it is stored. A cool-off
-// or the gate's refusal (contact details, personal information, hate words)
-// rejects it; a public room masks friend codes and room codes; in the `checked`
-// state the AI check reads it too (its refusal rejects it, a hand-back or a
-// daily limit asks for another try, the strict filters' fallback keeps the gate's
-// reading). The legacy severe-word scan has already run. One guess per player is
+// Typed text outside chat that other members read (a Draw Phone guess, a
+// storybook page caption) while the gate (or the AI check) runs: it gets what a
+// chat line gets before it is stored. A cool-off or the gate's refusal (contact
+// details, personal information, hate words) rejects it; a public room masks
+// friend codes and room codes; in the `checked` state the AI check reads it too
+// (its refusal rejects it, a hand-back or a daily limit asks for another try,
+// the strict filters' fallback keeps the gate's reading). The legacy word scan
+// has already run. Side effects are chat's own (roomChatRefused,
+// roomChatDelivered and the check service's notes): a refusal counts toward the
+// cool-off, a delivered text the gate or the model reports files its report
+// (urgent for self-harm and grooming), a self-harm text sends its sender the
+// support note. Report lines name the source ("Draw Phone guess: ...",
+// "Storybook caption: ...") so a moderator can tell them from chat.
+const TYPED_TEXT_LINE = Object.freeze({ phone_guess: 'Draw Phone guess: ', storybook_caption: 'Storybook caption: ' });
+
+// The checks themselves. Returns { shown, refused, gate, check }: `shown` the text
+// to store (null: refused or ask for another try), `refused` a pipeline refusal
+// outcome, `gate`/`check` the verdicts for typedTextDelivered.
+async function checkTypedText(msg) {
+  const { room, user, text, keys, state, via } = msg;
+  const line = TYPED_TEXT_LINE[via] || '';
+  let shown = null;
+  let refused = null;
+  let gateVerdict = null;
+  let check = null;
+  try {
+    const publicRoom = chatPublicRoom(room);
+    const out = await roomChat.gate.run({ text, forGate: text, keys });
+    if (!out || out.resting) throw new Error('gate');
+    const clean = out.clean || '';
+    if (!out.verdict?.ok) refused = { refused: out.verdict?.error || 'other', by: 'gate', gate: out.verdict || null, clean: line + (clean || text) };
+    else {
+      gateVerdict = out.verdict;
+      const masked = typeof out.masked === 'string' ? out.masked : clean;
+      shown = publicRoom ? roomChatHooks.maskPublic(masked, room) : masked;
+      if (state.mode === 'checked') {
+        const result = await chatCheck.check(room, user, text, { publicRoom, liveRound: false });
+        if (result?.verdict === 'refuse') {
+          refused = { refused: result.category || 'other', by: 'check', check: result, gate: gateVerdict, clean: line + (clean || text) };
+          shown = null;
+        } else if (result?.verdict === 'ok' || result?.verdict === 'report') check = result;
+        else if (!result?.fallback) shown = null;
+      }
+    }
+  } catch {
+    shown = null;
+    refused = null;
+  }
+  return { shown, refused, gate: gateVerdict, check };
+}
+// The pipeline's message shape, so chat's report helpers read it as they read a chat line.
+const typedTextMsg = (room, roomId, user, text, state, via) => ({
+  room, roomId, user, keys: roomChatHooks.senderKeys(user), clientId: null, data: {}, state, text, message: text, via,
+});
+// A refusal: the cool-off count (a hate refusal pauses the sender for 30 minutes,
+// three contact details in ten minutes for ten), then chat's refusal reports,
+// host alert and support note (personal information and contact details are
+// never kept, as in chat).
+function typedTextRefused(msg, outcome) {
+  try {
+    const category = outcome.by === 'gate' ? (CHAT_GATE_REFUSALS.includes(outcome.refused) ? outcome.refused : null) : outcome.refused;
+    const started = category && roomChat.coolOffs ? roomChat.coolOffs.noteRefusal(msg.keys, category) : null;
+    roomChatRefused(msg, outcome);
+    if (started) roomChatHooks.coolOffStarted(msg, started, outcome.refused);
+  } catch (err) {
+    console.error(`[chat] ${msg.via} refusal report failed: ${err?.message || err}`);
+  }
+}
+// After the text is stored: the gate's alert and flag reports, the model's report
+// verdict and the support note, as for a delivered chat line. The text is not in
+// room.chat, so it joins the report's context lines as its own line.
+function typedTextDelivered(msg, content, verdicts) {
+  const ts = Date.now();
+  const k = chatAuthorKey(msg.user.profileId);
+  const entry = { user: { name: msg.user.name }, message: (TYPED_TEXT_LINE[msg.via] || '') + content, ts };
+  msg.extraLine = { name: msg.user.name, message: entry.message, ts, ...(k ? { k } : {}) };
+  try { roomChatDelivered(msg, entry, { gate: verdicts.gate, check: verdicts.check }); } catch (err) { console.error(`[chat] ${msg.via} report failed: ${err?.message || err}`); }
+}
+
+// A Draw Phone guess (typed text the next player reads). One guess per player is
 // in flight; the round may move on meanwhile, and then the answer is dropped.
-// Side effects are chat's own (roomChatRefused, roomChatDelivered and the check
-// service's notes): a refusal counts toward the cool-off, a delivered guess the
-// gate or the model reports files its report (urgent for self-harm and grooming)
-// and a self-harm guess sends the sender the support note. Report lines name
-// the guess ("Draw Phone guess: ...") so a moderator can tell it from chat.
-const PHONE_GUESS_LINE = 'Draw Phone guess: ';
 function phoneGuessRejected(room, user, reason) {
   if (currentChatSender(room, room.code, user) && user.ws.readyState === 1) {
     user.ws.send(JSON.stringify({ type: 'phone_rejected', reason }));
@@ -8737,48 +8811,20 @@ async function submitPhoneGuess(room, roomId, user, key, text, state) {
   const round = p.round;
   p.checking = p.checking || new Set();
   if (p.checking.has(key)) return;
-  const keys = roomChatHooks.senderKeys(user);
-  if (roomChat.coolOffs?.coolingOff(keys)) { phoneGuessRejected(room, user, 'text'); return; }
   if (!text) text = '(no guess)';
+  const msg = typedTextMsg(room, roomId, user, text, state, 'phone_guess');
+  if (roomChat.coolOffs?.coolingOff(msg.keys)) { phoneGuessRejected(room, user, 'text'); return; }
   // A guess spends a gate run (and, checked, a model call): a few a minute is plenty.
   if (!rateOk(`phone-guess:${user.id}`, 6, 60_000)) { phoneGuessRejected(room, user, 'retry'); return; }
   p.checking.add(key);
-  // The pipeline's message and outcome shapes, so chat's report helpers read them as they read a chat line.
-  const msg = { room, roomId, user, keys, clientId: null, data: {}, state, text, message: text, phoneGuess: true };
-  let shown = null;
-  let refused = null; // a pipeline refusal outcome
-  let gateVerdict = null;
-  let check = null;
-  try {
-    const publicRoom = chatPublicRoom(room);
-    const out = await roomChat.gate.run({ text, forGate: text, keys });
-    if (!out || out.resting) throw new Error('gate');
-    const clean = out.clean || '';
-    if (!out.verdict?.ok) refused = { refused: out.verdict?.error || 'other', by: 'gate', gate: out.verdict || null, clean: PHONE_GUESS_LINE + (clean || text) };
-    else {
-      gateVerdict = out.verdict;
-      const masked = typeof out.masked === 'string' ? out.masked : clean;
-      shown = publicRoom ? roomChatHooks.maskPublic(masked, room) : masked;
-      if (state.mode === 'checked') {
-        const result = await chatCheck.check(room, user, text, { publicRoom, liveRound: false });
-        if (result?.verdict === 'refuse') {
-          refused = { refused: result.category || 'other', by: 'check', check: result, gate: gateVerdict, clean: PHONE_GUESS_LINE + (clean || text) };
-          shown = null;
-        } else if (result?.verdict === 'ok' || result?.verdict === 'report') check = result;
-        else if (!result?.fallback) shown = null;
-      }
-    }
-  } catch {
-    shown = null;
-  } finally {
-    p.checking?.delete(key);
-  }
-  if (refused) {
-    phoneGuessRefused(msg, refused);
+  let verdicts;
+  try { verdicts = await checkTypedText(msg); } finally { p.checking?.delete(key); }
+  if (verdicts.refused) {
+    typedTextRefused(msg, verdicts.refused);
     phoneGuessRejected(room, user, 'text');
     return;
   }
-  if (shown === null) { phoneGuessRejected(room, user, 'retry'); return; }
+  if (verdicts.shown === null) { phoneGuessRejected(room, user, 'retry'); return; }
   // The round, the seat and the book are read again: they may have moved on.
   if (rooms.get(roomId) !== room || room.phone !== p || !room.phoneEnabled || p.phase !== 'guessing' || p.round !== round) return;
   if (!currentChatSender(room, roomId, user) || user.muted || p.submitted.has(key)) return;
@@ -8786,31 +8832,44 @@ async function submitPhoneGuess(room, roomId, user, key, text, state) {
   if (seat < 0) return;
   const book = p.books[phoneBookForSeat(seat, p.round, p.players.length)];
   if (!book || book.pages.length !== p.round + 1) return;
-  const content = shown.trim() || '(no guess)';
+  const content = verdicts.shown.trim() || '(no guess)';
   book.pages.push({ type: 'guess', by: key, byName: p.names[key] || user.name, content });
   p.submitted.add(key);
   broadcastPhone(roomId);
   checkPhoneRoundComplete(roomId);
-  // The gate's alert and flag reports, the model's report verdict and the support note, as for a delivered chat line.
-  // The guess is not in room.chat, so it joins the report's context lines as its own line.
-  const ts = Date.now();
-  const entry = { user: { name: user.name }, message: PHONE_GUESS_LINE + content, ts };
-  msg.extraLine = { name: user.name, message: entry.message, ts, ...(chatAuthorKey(user.profileId) ? { k: chatAuthorKey(user.profileId) } : {}) };
-  try { roomChatDelivered(msg, entry, { gate: gateVerdict, check }); } catch (err) { console.error(`[chat] phone guess report failed: ${err?.message || err}`); }
+  typedTextDelivered(msg, content, verdicts);
 }
-// A refused guess: the cool-off count (a hate refusal pauses the sender for 30
-// minutes, three contact details in ten minutes for ten), then chat's refusal
-// reports, host alert and support note (personal information and contact
-// details are never kept, as in chat).
-function phoneGuessRefused(msg, outcome) {
-  try {
-    const category = outcome.by === 'gate' ? (CHAT_GATE_REFUSALS.includes(outcome.refused) ? outcome.refused : null) : outcome.refused;
-    const started = category && roomChat.coolOffs ? roomChat.coolOffs.noteRefusal(msg.keys, category) : null;
-    roomChatRefused(msg, outcome);
-    if (started) roomChatHooks.coolOffStarted(msg, started, outcome.refused);
-  } catch (err) {
-    console.error(`[chat] phone guess refusal report failed: ${err?.message || err}`);
+
+// A storybook page caption (every member reads it, and it is saved with the
+// room). One caption per member is checked at a time; the page is looked up
+// again after the checks (it may have been locked or removed meanwhile).
+function storybookCaptionRejected(room, user, reason) {
+  if (currentChatSender(room, room.code, user) && user.ws.readyState === 1) {
+    user.ws.send(JSON.stringify({ type: 'storybook_rejected', reason }));
   }
+}
+async function submitStorybookCaption(room, roomId, user, sceneId, caption, state) {
+  if (user.captionChecking) { storybookCaptionRejected(room, user, 'retry'); return; }
+  const msg = typedTextMsg(room, roomId, user, caption, state, 'storybook_caption');
+  if (roomChat.coolOffs?.coolingOff(msg.keys)) { storybookCaptionRejected(room, user, 'text'); return; }
+  if (!rateOk(`storybook-caption:${user.id}`, 6, 60_000)) { storybookCaptionRejected(room, user, 'retry'); return; }
+  user.captionChecking = true;
+  let verdicts;
+  try { verdicts = await checkTypedText(msg); } finally { user.captionChecking = false; }
+  if (verdicts.refused) {
+    typedTextRefused(msg, verdicts.refused);
+    storybookCaptionRejected(room, user, 'text');
+    return;
+  }
+  if (verdicts.shown === null) { storybookCaptionRejected(room, user, 'retry'); return; }
+  if (rooms.get(roomId) !== room || !room.storybook?.enabled || !currentChatSender(room, roomId, user) || user.muted) return;
+  const page = room.storybook.pages.find((item) => item.sceneId === sceneId);
+  if (!page || (page.locked && !isHost(room, user))) return;
+  const content = verdicts.shown.trim().slice(0, 160);
+  page.caption = content;
+  broadcast(roomId, { type: 'storybook_state', storybook: storybookPayload(room) });
+  persistRoom(roomId);
+  if (content) typedTextDelivered(msg, content, verdicts);
 }
 
 // A message that arrived while the gate (or the AI check) runs: the early exits
@@ -8892,7 +8951,7 @@ const gateConcern = (verdict, refusedAs = '') => (verdict?.concern || []).map(({
 function roomChatRefused(msg, outcome) {
   const { room, roomId, user } = msg;
   if (outcome.by !== 'gate' && outcome.by !== 'check') return;
-  const base = { ts: Date.now(), room: roomId, userId: user.id, profileId: user.profileId || null, name: user.name, ...(msg.phoneGuess ? { phoneGuess: true } : {}) };
+  const base = { ts: Date.now(), room: roomId, userId: user.id, profileId: user.profileId || null, name: user.name, ...(msg.via ? { via: msg.via } : {}) };
   if (outcome.by === 'check') {
     // D15: refused personal information is never stored. The reports, host
     // alerts and events of the model's verdicts belong to the check service
