@@ -31,7 +31,8 @@
 //         one that grows), 39 (a point under the tips fades them), 40 (a
 //         frame through the freed bottom row: the chosen-point chip slides
 //         along the row or goes over the quick bar, never over a point), 41
-//         (a quick Done right after the chip changed around it), 22
+//         (a quick Done right after the chip changed around it), 42 (a
+//         room's theme vote card clear of the docked chip), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2190,6 +2191,63 @@ async function touchItems(server) {
     check(41, `${where}: the chip still settles when it arrives (Done too), and only around Done when Done is enabled in place`,
       arrived && arrived.settling && !arrived.live && enabled && enabled.settling && enabled.live, `arrived ${JSON.stringify(arrived)} enabled ${JSON.stringify(enabled)}`);
     check(41, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 42 (focus round 2, N2). A room's floating theme vote card lives in the
+  // docked chip's corner (right 8px, 84px up) and was lifted above the zoom
+  // pill only up to 430 px wide: on wider phone-tier screens it covered
+  // Cancel and Done for the vote's 45 s, and a tap on Done cast a vote. While
+  // the chip is docked it now sits above the row at every phone width.
+  for (const [w, h] of [[768, 1024], [667, 375], [440, 956]]) {
+    const where = `${w}x${h} room`;
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PV')}`, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    const tier = await T(page, () => document.querySelector('.studio-shell')?.dataset.layout);
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const rect = await T(page, () => window.__T.rect());
+    const top = Math.max(rect.y, 0) + 170;
+    const pts = [[0.25, 0], [0.5, 40], [0.75, 0]].map(([fx, dy]) => ({ x: Math.round(rect.x + rect.w * fx), y: Math.round(top + dy) }));
+    for (const p of pts) { await page.touchscreen.tap(p.x, p.y); await sleep(480); }
+    await T(page, () => window.__T.findRef((c) => c instanceof WebSocket).current.send(JSON.stringify({ type: 'vote_start' })));
+    await until(() => T(page, () => !!document.querySelector('.cc-vote-floating')), 'the vote card', 10_000);
+    await sleep(500);
+    const look = () => T(page, () => {
+      const el = document.querySelector('.canvas-paper .pen-chip');
+      const card = document.querySelector('.cc-vote-floating').getBoundingClientRect();
+      const c = el.getBoundingClientRect();
+      const presses = [...el.querySelectorAll('button')].map((b) => {
+        const q = b.getBoundingClientRect();
+        return el.contains(document.elementFromPoint((q.left + q.right) / 2, (q.top + q.bottom) / 2));
+      });
+      return {
+        where: el.dataset.where, apart: c.bottom <= card.top || card.bottom <= c.top || c.right <= card.left || card.right <= c.left, presses: presses.every(Boolean),
+        chip: `${Math.round(c.left)}..${Math.round(c.right)} x ${Math.round(c.top)}..${Math.round(c.bottom)}`, card: `${Math.round(card.left)}..${Math.round(card.right)} x ${Math.round(card.top)}..${Math.round(card.bottom)}`,
+        cardOnScreen: card.top >= 0 && card.bottom <= innerHeight,
+      };
+    });
+    const plain = await look();
+    const p1 = await T(page, () => window.__T.nodeAt(1));
+    await page.touchscreen.tap(Math.round(p1.x), Math.round(p1.y)); await sleep(500);
+    const chosen = await look();
+    check(42, `${where} (${tier}): with a theme vote running, the vote card is clear of the docked chip, plain and with a point chosen, and on screen`,
+      tier === 'phone' && plain.where === 'row' && plain.apart && plain.presses && chosen.where === 'row' && chosen.apart && chosen.presses && plain.cardOnScreen,
+      `plain ${JSON.stringify(plain)} chosen ${JSON.stringify(chosen)}`);
+    await T(page, () => window.__T.acts().deselect()); await sleep(500);
+    const done = await T(page, () => { const q = document.querySelector('.canvas-paper .pen-chip .pen-chip-done').getBoundingClientRect(); return { x: Math.round((q.left + q.right) / 2), y: Math.round((q.top + q.bottom) / 2) }; });
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    await page.touchscreen.tap(done.x, done.y);
+    // (Not inked() : before the fix this tap cast a vote and nothing inked.)
+    await until(() => T(page, () => !window.__T.penRef().inking && window.__T.penRef().nodes.length === 0), 'the ink', 8_000).catch(() => {});
+    await sleep(150);
+    const after = await T(page, () => ({ h: window.__T.history() || 0, picked: document.querySelector('.cc-vote-floating .vote-option.is-picked')?.textContent || null }));
+    check(42, `${where}: a tap on Done inks the path and casts no vote`, after.h === h0 + 1 && !after.picked, `history ${h0} -> ${after.h}, picked ${after.picked}`);
+    check(42, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

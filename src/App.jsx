@@ -13591,6 +13591,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       data-local={initialLocal ? "true" : undefined}
       data-layout={layoutTier}
       data-hand={inputPrefs.hand}
+      data-pen-dock={penDocked ? "row" : undefined}
       translate="no"
     >
       <NaturalBreakAds enabled={adSupportedRoom} />
