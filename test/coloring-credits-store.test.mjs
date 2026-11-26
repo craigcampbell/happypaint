@@ -275,6 +275,33 @@ test('8. erasure deletes the file; a late settle writes nothing; a malformed fil
   assert.equal(existsSync(fileOf(dir, 'jon')), false, 'an unreadable file is simply unlinked');
 });
 
+test('8c. an erasure that cannot delete the file keeps the account as it is on disk (fix D11)', (t) => {
+  const { s, dir } = store(t);
+  s.grant('kim', pack10('pi_kim'));
+  const r = s.reserve('kim', page());
+  const folder = join(dir, '.coloring-credits');
+  chmodSync(folder, 0o500);
+  try {
+    assert.throws(() => s.scrub('kim'), (err) => err.status === 503 && err.code === 'storage_failed');
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+  assert.equal(existsSync(fileOf(dir, 'kim')), true, 'the file is still there');
+  // The kept account still reads its credits, can spend, and its in-flight hold still settles.
+  assert.equal(s.view('kim').balance, 9);
+  assert.equal(s.view('kim').held, 1);
+  assert.equal(s.check('kim'), null);
+  assert.equal(s.charge(r), 9);
+  assert.equal(s.view('kim').held, 0);
+  const r2 = s.reserve('kim', page());
+  assert.equal(s.release(r2, 'failed'), 9);
+  // A retry after the fault clears erases it.
+  s.scrub('kim');
+  assert.equal(existsSync(fileOf(dir, 'kim')), false);
+  assert.equal(s.view('kim').balance, 0);
+  assert.throws(() => s.grant('kim', pack10('pi_kim2')), (err) => err.status === 410);
+});
+
 test('8b. parsing rebuilds from known fields only', () => {
   const base = {
     v: 1, balance: 3, holds: {}, grants: {}, life: { bought: 3, used: 0, returned: 0, reversed: 0, gifted: 0 },

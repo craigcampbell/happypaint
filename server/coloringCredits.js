@@ -744,16 +744,20 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
 
   // Deletes the account file (an unreadable file is simply unlinked). After
   // this, no settle, grant or test purchase in this process writes for it.
+  // Everything here is synchronous, so nothing writes between the unlink and
+  // marking the owner erased. If the file cannot be deleted the account is
+  // kept (the caller answers 503 and the account is not deleted), so nothing in
+  // memory changes and it still reads as it is on disk.
   function scrub(profileId) {
     const owner = ownerOf(profileId);
+    try { unlinkSync(fileOf(owner)); }
+    catch (err) { if (err.code !== 'ENOENT') throw reject(503, 'storage_failed'); }
     erased.add(owner);
     for (const pageId of Object.keys(cache.get(owner)?.holds || {})) inflight.delete(pageId);
     cache.delete(owner);
     totalsCache = null;
-    for (const path of [fileOf(owner), fileOf(owner) + '.tmp']) {
-      try { unlinkSync(path); }
-      catch (err) { if (err.code !== 'ENOENT') throw reject(503, 'storage_failed'); }
-    }
+    try { unlinkSync(fileOf(owner) + '.tmp'); }
+    catch (err) { if (err.code !== 'ENOENT') throw reject(503, 'storage_failed'); }
   }
 
   // True when the ledger cannot be written (for /admin).
