@@ -40,6 +40,10 @@ export const LEGACY_PAGE_META = {
     "title": "Messages | Drawesome",
     "description": "Private messages between you and friends you have accepted."
   },
+  "/inbox": {
+    "title": "Inbox | Drawesome",
+    "description": "Friend requests, room invitations from friends, and mentions of your name in private rooms."
+  },
   "/faq": {
     "title": "Safety & FAQ: Drawesome",
     "description": "How moderation works, what data we store, how to report, and house rules, written to match how the app actually works."

@@ -16,6 +16,7 @@ import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth"
 import { getDeviceKey } from "../utils/deviceIdentity";
 import { friendsApi } from "../utils/friendsApi";
 import { useUnreadMessages } from "../hooks/useUnreadMessages";
+import { useInboxCount } from "../hooks/useInboxCount";
 import { createInviteCode } from "../utils/social";
 import "./my-studio.css";
 
@@ -291,9 +292,11 @@ function Invites({ session, onNavigate }) {
   </section>;
 }
 
-// Signed in only: one calm row of text links under the page header.
-function QuickLinks({ inbox, onNavigate }) {
+// Signed in only: one calm row of text links under the page header. With the account inbox on, its link (and
+// count, which includes friend messages) takes the Messages link's place; friends' Message links stay below.
+function QuickLinks({ inbox, inboxCount, onNavigate }) {
   const unread = inbox.enabled && !inbox.off ? inbox.count : 0;
+  const inboxOn = inboxCount.state === "on";
   const plain = event => !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0);
   // Scroll to a section on this page without touching the URL; the heading
   // takes focus so a keyboard or screen-reader user lands there too.
@@ -306,8 +309,10 @@ function QuickLinks({ inbox, onNavigate }) {
     target.focus({ preventScroll: true });
   };
   return <nav className="studio-quick" aria-label="Quick links">
-    {inbox.enabled && <a className="studio-link" href="/messages" onClick={event => { if (plain(event)) { event.preventDefault(); onNavigate("/messages"); } }}>
-      Messages{unread > 0 ? ` (${unread > 99 ? "99+" : unread} new)` : ""}</a>}
+    {inboxOn ? <a className="studio-link" href="/inbox" onClick={event => { if (plain(event)) { event.preventDefault(); onNavigate("/inbox"); } }}>
+      Inbox{inboxCount.count > 0 ? ` (${inboxCount.count > 99 ? "99+" : inboxCount.count} new)` : ""}</a>
+      : inbox.enabled && <a className="studio-link" href="/messages" onClick={event => { if (plain(event)) { event.preventDefault(); onNavigate("/messages"); } }}>
+        Messages{unread > 0 ? ` (${unread > 99 ? "99+" : unread} new)` : ""}</a>}
     <a className="studio-link" href="#studio-invites-title" onClick={jump("studio-invites-title")}>Invite a friend</a>
     <a className="studio-link" href="#studio-art-title" onClick={jump("studio-art-title")}>Share a picture</a>
   </nav>;
@@ -324,7 +329,9 @@ export default function MyStudioPage({ onNavigate }) {
     return () => { active = false; unsubscribe(); };
   }, []);
   const ready = session !== undefined;
-  const inbox = useUnreadMessages(session);
+  // One poller at a time (useInboxCount): friend messages are asked only once the inbox says it is off.
+  const inboxCount = useInboxCount(session);
+  const inbox = useUnreadMessages(inboxCount.state === "off" ? session : null);
   const name = session?.user?.name || session?.user?.user_metadata?.name || "";
 
   return <div className="site-page my-studio">
@@ -337,7 +344,7 @@ export default function MyStudioPage({ onNavigate }) {
           : "Boards and artwork from this device."}</p>
         {ready && !session && isCloudConfigured && <a className="studio-button is-loud" href="/signup?mode=login&return=%2Fme"
           onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onNavigate("/signup?mode=login&return=%2Fme"); } }}>Sign in or create an account</a>}
-        {session && <QuickLinks inbox={inbox} onNavigate={onNavigate} />}
+        {session && <QuickLinks inbox={inbox} inboxCount={inboxCount} onNavigate={onNavigate} />}
       </header>
       {!ready ? <p role="status">Checking your account…</p> : <>
         <Plan session={session} onNavigate={onNavigate} />

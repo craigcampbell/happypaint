@@ -14066,7 +14066,7 @@ function seoOverridesFor(reqPath) {
       url: `${SITE_ORIGIN}${path}`,
     };
   }
-  if (path === '/coloring-book' || path === '/messages') return { ...getPageSeo(path), url: `${SITE_ORIGIN}${path}` };
+  if (path === '/coloring-book' || path === '/messages' || path === '/inbox') return { ...getPageSeo(path), url: `${SITE_ORIGIN}${path}` };
   if (PAGE_META[path]) {
     const over = { ...PAGE_META[path], url: `${SITE_ORIGIN}${path}` };
     if (path === '/faq') over.jsonLd = FAQ_JSON_LD;

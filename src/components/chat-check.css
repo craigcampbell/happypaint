@@ -163,3 +163,20 @@
 .admin-hold-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
 .admin-hold-actions input { width: 12em; max-width: 100%; min-height: 40px; }
 .admin-hold-actions button { min-height: 40px; }
+
+/* "Invite a friend" (chat spec 2.6), the account inbox's room invitation sheet. The modal shell is App.css's
+   .modal-backdrop / .studio-modal (z-index 200, above the chat and the quick bar). */
+.invite-friend-sheet { width: min(420px, 100%); }
+.invite-friend-sheet h2 { margin: 0; font-size: 1.25rem; }
+.invite-friend-close { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.4rem; line-height: 1; flex: 0 0 auto; }
+.invite-friend-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: min(50vh, 360px); overflow-y: auto; }
+.invite-friend-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.invite-friend-name { min-width: 0; overflow-wrap: anywhere; font-weight: 700; }
+.invite-friend-send,
+.invite-friend-copy { min-height: 44px; padding: 8px 14px; flex: 0 0 auto; }
+.invite-friend-copy { justify-self: start; }
+.invite-friend-note { margin: 0; }
+.invite-friend-note a { font-weight: 700; }
+/* The studio's 🔔 panel: "See your Inbox" in its empty text and its footer (chat spec 2.6). */
+.avatar-notifs-inbox { display: inline-block; padding: 6px 0; font-weight: 700; color: #1d4ed8; text-decoration: underline; text-underline-offset: 2px; }
+.avatar-notifs-foot { margin: 6px 0 0; font-size: 0.8rem; }

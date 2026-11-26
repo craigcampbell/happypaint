@@ -1,0 +1,83 @@
+/* /inbox (chat spec 2.6). Buttons, inputs, notices and focus rings come from friends-page.css; this file adds the
+   layout only. Every rule is prefixed with .friends-page.inbox-page so it outranks the /friends rules whatever the
+   chunk order. One column at every width; rows wrap their actions under the text on phones. */
+
+.friends-page.inbox-page .friends-main { width: min(100% - 32px, 760px); }
+.friends-page.inbox-page .friends-main h1 { font-size: clamp(2.4rem, 7vw, 4rem); }
+.friends-page.inbox-page .inbox-heading { margin-bottom: 18px; padding-bottom: 14px; }
+.friends-page.inbox-page .inbox-state { display: grid; justify-items: start; gap: 10px; }
+.friends-page.inbox-page .inbox-state p { margin: 0; }
+.friends-page.inbox-page .inbox-body { display: grid; gap: 22px; min-width: 0; }
+.friends-page.inbox-page .inbox-body > .friends-notice,
+.friends-page.inbox-page .inbox-body > .friends-error { margin: 0; }
+.friends-page.inbox-page .inbox-empty { margin: 8px 0; font-size: 1.25rem; font-weight: 750; }
+
+.friends-page.inbox-page .inbox-section { min-width: 0; }
+.friends-page.inbox-page .inbox-section h2 { font-size: 1.5rem; margin-bottom: 4px; }
+.friends-page.inbox-page .inbox-rows { display: grid; margin: 0; padding: 0; list-style: none; }
+.friends-page.inbox-page .inbox-row {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 0 14px 12px;
+  border-bottom: 1px solid var(--friend-line);
+  border-inline-start: 4px solid transparent;
+}
+.friends-page.inbox-page .inbox-row.is-new { border-inline-start-color: #2f7a4f; }
+.friends-page.inbox-page .inbox-line { margin: 0; overflow-wrap: anywhere; }
+.friends-page.inbox-page .inbox-time { color: #55574a; font-size: .9rem; white-space: nowrap; }
+.friends-page.inbox-page .inbox-quote {
+  margin: 0;
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--friend-line);
+  background: var(--friend-paper);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.friends-page.inbox-page .inbox-gone { margin: 0; color: #55574a; font-style: italic; }
+.friends-page.inbox-page .inbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.friends-page.inbox-page .friends-main .inbox-report { font-size: .9rem; font-weight: 600; min-height: 44px; }
+.friends-page.inbox-page .inbox-reported { color: #46604b; font-weight: 700; font-size: .9rem; }
+
+.friends-page.inbox-page .inbox-thread {
+  display: grid;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--friend-ink);
+  text-decoration: none;
+}
+.friends-page.inbox-page .inbox-thread-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.friends-page.inbox-page .inbox-thread-preview { color: #44463a; overflow-wrap: anywhere; }
+.friends-page.inbox-page .inbox-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--friend-ink);
+  color: #faf8ec;
+  font-size: .8rem;
+  font-weight: 800;
+}
+
+.friends-page.inbox-page .inbox-foot {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--friend-ink);
+}
+.friends-page.inbox-page .friends-main label.inbox-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  min-height: 44px;
+  font-weight: 600;
+}
+.friends-page.inbox-page .friends-main .inbox-toggle input {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--friend-ink);
+}
