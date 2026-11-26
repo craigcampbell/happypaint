@@ -35,6 +35,11 @@
 /* Just arrived or moved: a tap aimed at the canvas falls through to it
    instead of pressing a button that has just slid under the finger. */
 .canvas-paper .pen-chip.is-settling { pointer-events: none; }
+/* ... except Done when it has not moved: the chip grew, shrank or enabled
+   Done around it while Done kept its spot (the phone dock keeps Done in one
+   place), so a tap there is meant for Done ("done-settling" is on whenever
+   Done itself just arrived or moved). Never while a point is dragged. */
+.canvas-paper .overlay-canvas:not([data-pen-hover="busy"]) ~ .pen-chip.is-settling:not(.done-settling) .pen-chip-done { pointer-events: auto; }
 /* Out of the way while a point or handle is being dragged. */
 .canvas-paper .overlay-canvas[data-pen-hover="busy"] ~ .pen-chip { opacity: 0; pointer-events: none; }
 

@@ -468,14 +468,29 @@ function penHoverName(hit) {
 // so a tap aimed at the canvas falls through instead of pressing a button that
 // has just appeared under the finger. `holder.timer` is shared by every
 // caller, so a later settle never gets cut short by an earlier one's timer.
+// Done settles too ("done-settling", its own timer) unless `doneStays`: the
+// guide loop passes it when Done is back in the very spot it has held for a
+// whole settle already (the phone dock keeps Done in one place while the chip
+// grows, shrinks or enables Done), so a tap there is a tap on Done (focus
+// round 2: a quick Done right after the 2nd point fell through and added a
+// point under it). The guide loop also lifts "done-settling" itself when the
+// chip's content changed in place and Done did not move.
 const PEN_CHIP_SETTLE_MS = 300;
-function settlePenChip(el, holder) {
+function settlePenChip(el, holder, { doneStays = false } = {}) {
   if (!el) {
     return;
   }
   el.classList.add("is-settling");
   window.clearTimeout(holder.timer);
-  holder.timer = window.setTimeout(() => el.classList.remove("is-settling"), PEN_CHIP_SETTLE_MS);
+  holder.timer = window.setTimeout(() => el.classList.remove("is-settling", "done-settling"), PEN_CHIP_SETTLE_MS);
+  if (doneStays) {
+    window.clearTimeout(holder.doneTimer);
+    el.classList.remove("done-settling");
+    return;
+  }
+  el.classList.add("done-settling");
+  window.clearTimeout(holder.doneTimer);
+  holder.doneTimer = window.setTimeout(() => el.classList.remove("done-settling"), PEN_CHIP_SETTLE_MS);
 }
 function setPenHoverAttr(el, value) {
   if (!el) {
@@ -1090,7 +1105,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // The chip's size and the studio chrome it keeps clear of, in pen canvas
   // px, measured when the chip's content or the layout changes (A11).
   const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], dock: null, layout: "", boxW: 0, boxH: 0 });
-  const penSettleRef = useRef({ timer: 0 }); // the chip's settling timer (settlePenChip)
+  const penSettleRef = useRef({ timer: 0, doneTimer: 0 }); // the chip's settling timers (settlePenChip)
   const penMeasureRef = useRef(null);
   const penHintTimerRef = useRef(0);
   // One in-memory note for Undo (pen path spec 2.8): { kind: "cancelled" |
@@ -12561,6 +12576,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     let chipView = "";
     let chipLayout = "";
     let chipType = "";
+    // Where Done last stood (the chip's right edge and middle: Done is its
+    // last button, a fixed inset from that edge, centred on the chip's
+    // height, which differs by 2 px between the chip's states) and since
+    // when.
+    let doneSpot = "";
+    let doneSince = 0;
     const settle = penSettleRef.current;
     const paint = () => {
       frame = window.requestAnimationFrame(paint);
@@ -12652,6 +12673,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       if (el !== chipEl) {
         chipEl = el;
         chipKey = "";
+        doneSpot = "";
       }
       const measured = penObstaclesRef.current;
       if (!el || !pen.nodes.length || !measured.chip) {
@@ -12678,26 +12700,40 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       });
       const x = Math.round(at.x);
       const y = Math.round(at.y);
+      // Done in the spot it has held for a whole settle already (the phone
+      // dock keeps it there while the chip grows, shrinks or enables it):
+      // it keeps taking taps while the rest of the chip settles.
+      const now = performance.now();
+      const spot = el.querySelector(".pen-chip-done") ? `${x + measured.chip.w},${Math.round(y + measured.chip.h / 2)}` : "";
+      if (spot !== doneSpot) {
+        doneSpot = spot;
+        doneSince = now;
+      }
+      const doneStays = Boolean(spot) && now - doneSince >= PEN_CHIP_SETTLE_MS;
       const key = `${x},${y}`;
       if (key === chipKey) {
         pen.chipAt = { ...at, movedAt: pen.chipAt?.movedAt || 0 };
+        if (doneStays) {
+          el.classList.remove("done-settling"); // its content changed in place (A11 settled it)
+        }
         return;
       }
       chipKey = key;
       el.style.transform = `translate(${x}px, ${y}px)`;
       el.dataset.where = at.where;
-      pen.chipAt = { ...at, movedAt: performance.now() };
+      pen.chipAt = { ...at, movedAt: now };
       // Settling: for 300 ms after it arrives or moves, taps fall through it
       // to the canvas (a tap aimed at the canvas must not press a button that
-      // has just slid under the finger).
-      settlePenChip(el, settle);
+      // has just slid under the finger), Done too unless it kept its spot.
+      settlePenChip(el, settle, { doneStays });
     };
     penRef.current.dirty = true;
     frame = window.requestAnimationFrame(paint);
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(settle.timer);
-      chipEl?.classList.remove("is-settling");
+      window.clearTimeout(settle.doneTimer);
+      chipEl?.classList.remove("is-settling", "done-settling");
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       setPenHoverAttr(overlay, null);

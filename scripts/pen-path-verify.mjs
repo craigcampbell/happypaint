@@ -30,7 +30,8 @@
 //         cramped /draw band), 38 (a room note without data-pen-avoid, and
 //         one that grows), 39 (a point under the tips fades them), 40 (a
 //         frame through the freed bottom row: the chosen-point chip slides
-//         along the row or goes over the quick bar, never over a point), 22
+//         along the row or goes over the quick bar, never over a point), 41
+//         (a quick Done right after the chip changed around it), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2126,6 +2127,69 @@ async function touchItems(server) {
     const h1 = (await T(page, () => window.__T.history())) || 0;
     check(40, `${where}: Done on the chip there inks the path`, again.selected === 2 && h1 === h0 + 1, `${JSON.stringify(again)}; history ${h0} -> ${h1}`);
     check(40, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 41 (focus round 2, N4). On the phone tier Done never moves while the
+  // chip changes around it (Done enabled at the 2nd point; the chosen chip
+  // shrinking back after a let-go), so it must not settle then: before the
+  // fix a quick tap on Done within 300 ms fell through, added a point in the
+  // row under Done, and that point pushed the chip out of its dock. The rest
+  // of the chip still settles, and so does Done when it has just arrived.
+  for (const [w, h] of [[375, 667], [360, 640]]) {
+    const where = `${w}x${h} /draw`;
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const rect = await T(page, () => window.__T.rect());
+    const P1 = { x: Math.round(rect.x + w * 0.25), y: Math.round(rect.y + 40) };
+    const P2 = { x: Math.round(rect.x + w * 0.7), y: Math.round(rect.y + 90) };
+    const doneState = () => T(page, () => {
+      const el = document.querySelector('.canvas-paper .pen-chip');
+      const d = el?.querySelector('.pen-chip-done');
+      if (!d) return null;
+      const q = d.getBoundingClientRect();
+      return { x: Math.round((q.left + q.right) / 2), y: Math.round((q.top + q.bottom) / 2), settling: el.classList.contains('is-settling'), live: getComputedStyle(d).pointerEvents !== 'none', where: el.dataset.where };
+    });
+    const outcomes = [];
+    let arrived = null;
+    let enabled = null;
+    for (const [kind, d] of [['2nd point', 80], ['2nd point', 160], ['let go', 80], ['let go', 160]]) {
+      await page.touchscreen.tap(P1.x, P1.y); await sleep(30);
+      const first = await doneState();
+      if (!arrived) arrived = first;
+      await sleep(450);
+      const spot = await doneState();
+      await page.touchscreen.tap(P2.x, P2.y);
+      if (kind === 'let go') {
+        await sleep(480);
+        const p0 = await T(page, () => window.__T.nodeAt(0));
+        await page.touchscreen.tap(Math.round(p0.x), Math.round(p0.y)); await sleep(480); // choose point 0
+        await page.touchscreen.tap(Math.round(rect.x + w * 0.5), Math.round(rect.y + 200)); // let go on empty canvas
+      }
+      await sleep(Math.max(0, d - 30));
+      const at = await doneState();
+      if (kind === '2nd point' && !enabled) enabled = at;
+      const h0 = (await T(page, () => window.__T.history())) || 0;
+      await page.touchscreen.tap(spot.x, spot.y); await sleep(250);
+      await until(() => T(page, () => !window.__T.penRef().inking), 'no inking', 60_000);
+      await sleep(150);
+      const s = await T(page, () => window.__T.state().nodes.length);
+      const h1 = (await T(page, () => window.__T.history())) || 0;
+      outcomes.push({ kind, d, spotSame: !!at && at.x === spot.x && at.y === spot.y, inked: s === 0 && h1 === h0 + 1, points: s, history: `${h0}->${h1}` });
+      if (s) { await T(page, () => window.__T.acts().cancel()); }
+      await sleep(400);
+    }
+    check(41, `${where}: Done tapped 80 and 160 ms after the 2nd point lands, or after a let-go shrinks the chosen chip, inks the path (Done never moved)`,
+      outcomes.every((o) => o.spotSame && o.inked), JSON.stringify(outcomes));
+    check(41, `${where}: the chip still settles when it arrives (Done too), and only around Done when Done is enabled in place`,
+      arrived && arrived.settling && !arrived.live && enabled && enabled.settling && enabled.live, `arrived ${JSON.stringify(arrived)} enabled ${JSON.stringify(enabled)}`);
+    check(41, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 
