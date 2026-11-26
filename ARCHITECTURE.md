@@ -486,6 +486,7 @@ counts behind the admin key);
 | `server/pocketbaseAuth.js` | Validate a PocketBase token (secret-free) |
 | `src/App.jsx` / `src/Router.jsx` | Studio (`StudioApp`) / lazy pathname router |
 | `src/utils/replayQueue.js` | Ordered, cancellable history slices |
+| `src/utils/penPath.js` / `penEdit.js` / `penGuide.js` | Pen path: sampling (shared with the server), editing model, guide drawing |
 | `src/hooks/useMultiplayer.js` | WS client + host emitters |
 | `src/utils/auth.js` / `sync.js` / `economy.js` / `accountDeletion.js` | Account, gallery sync, play-money, delete |
 | `src/components/*` | AccountPanel, HostControlPanel, ColoringSheetModal, LiveAdmin, economy panels |

@@ -48,11 +48,16 @@ Docker: `docker compose --profile tunnel up -d --build` (full stack). Plain
   together. Stylus handling (adaptive pressure band, eraser end, barrel-button
   pan, time-based palm rejection) lives in `src/utils/penInput.js` + the
   `handleCanvasPointer*` handlers in `App.jsx`.
-- **Pen path tool** (desktop toolbar / `P`): a Bezier guide for mouse and
-  keyboard painters in `src/utils/penPath.js` + the `pen*` handlers in `App.jsx`.
+- **Pen path tool** (desktop toolbar / brush menu "Draw with" on every tier / `P`):
+  an editable Bezier guide in `src/utils/penPath.js` (sampling, shared with the
+  server), `src/utils/penEdit.js` (editing model), `src/utils/penGuide.js`
+  (drawing), `PenPathChip` / `PenPathHint`, and the `pen*` handlers in `App.jsx`.
   The guide never touches a layer or the wire; finishing it replays sampled
-  points through `startStroke` / `continueStroke` / `finishStroke`, so it is an
-  ordinary brush stroke to undo, peers and room rules. Keep it that way.
+  points through `startStroke` / `continueStroke` / `finishStroke` (in short
+  slices that are tasks of their own, so a long path never freezes the page),
+  so it is an ordinary brush stroke to undo, peers and room rules. Keep it that
+  way. Nodes may carry their own incoming handle (`ix, iy`); without it the
+  handle mirrors `ox, oy`, which is all the server ever builds.
 - **WS protocol**: to add a realtime action, add a `send*` in
   `useMultiplayer.js`, a `case` in the `server.js` message switch (guard
   host-only actions with `isHost`), and handle the server→client message in
