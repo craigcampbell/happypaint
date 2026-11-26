@@ -3471,18 +3471,29 @@ function autoCloseSweep() {
   let files = [];
   try { files = readdirSync(ROOM_DIR).filter((f) => f.endsWith('.json')); } catch { return; }
   // The board index is rebuilt at the end from the facts this loop already
-  // parses (no second read of any file; server/boards.js).
+  // parses (no second read of any file; server/boards.js). Every file the
+  // sweep keeps goes into it, the ones it never sweeps included, so the
+  // rebuild holds what the boot build holds (a live film's dormant parts
+  // were dropped here once, and with them from their owner's room list).
   const keptFiles = [];
   for (const f of files) {
     if (f.endsWith('.history.json')) continue; // a room's history base rides with its meta file below
     const id = f.replace(/\.json$/, '');
-    if (FEATURED_CODES.has(id) || RETIRED_ROOM_CODES.has(id) || isFlagRoom(id) || rooms.has(id)) continue;
+    if (rooms.has(id)) continue; // live rooms come from `rooms` below
+    if (FEATURED_CODES.has(id) || RETIRED_ROOM_CODES.has(id) || isFlagRoom(id)) {
+      const meta = dormantRoomMeta(id, join(ROOM_DIR, f)); // cached by mtime, as the boot build reads it
+      if (meta) keptFiles.push(meta);
+      continue;
+    }
     try {
       const path = join(ROOM_DIR, f);
       // The meta file is small once a room has been saved by this build; only a
       // legacy file with the history still inline costs a big parse here.
       const data = JSON.parse(readFileSync(path, 'utf8'));
-      if (data.productionId && getProduction(data.productionId)) continue; // only live films are exempt
+      if (data.productionId && getProduction(data.productionId)) { // only live films are exempt
+        keptFiles.push({ id, ...dormantMetaOf(id, data) });
+        continue;
+      }
       const lastSaved = roomLastSavedMs(id, data);
       const pseudo = { opCount: Number.isFinite(data.opCount) ? data.opCount : (data.history || []).length, userSeconds: Number(data.userSeconds) || 0, ownerProfileId: data.ownerProfileId || null, audience: typeof data.audience === 'string' ? data.audience : null, sketchbook: normalizeSketchbookRef(data.sketchbook) };
       if (now - lastSaved > allowedIdleMs(pseudo)) {

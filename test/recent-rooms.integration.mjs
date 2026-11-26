@@ -726,3 +726,34 @@ test("16. A board deleted and reopened at the same code by another account is no
     await accounts.close();
   }
 });
+
+// ---- Focus round 1: rooms you own never use the visit store; the sweep keeps film parts ------
+
+test("17. After a restart, the idle sweep's rebuild keeps a live film's dormant parts listed, as the boot build does", async () => {
+  const accounts = await startMockPocketbase();
+  const env = { PB_URL: accounts.url, AUTO_CLOSE: "on", AUTO_CLOSE_SWEEP_MS: "200" };
+  const server0 = await startServer({ PB_URL: accounts.url });
+  const { dataDir } = server0;
+  await server0.stop({ keep: true });
+  const now = Date.now();
+  const film = "0123456789abcdef";
+  const parts = ["FLMPRT1", "FLMPRT2", "FLMPRT3"];
+  for (const [i, code] of parts.entries()) {
+    writeRoomFiles(dataDir, code, { meta: { audience: "friends", ownerProfileId: "director", opCount: 2, productionId: film,
+      animation: true, title: `Part ${i + 1}`, createdAt: now - 3_600_000, savedAt: now - 60_000 } });
+  }
+  mkdirSync(joinPath(dataDir, ".productions"), { recursive: true });
+  writeFileSync(joinPath(dataDir, ".productions", `${film}.json`), JSON.stringify({ id: film, title: "Our Movie", segments: parts, createdAt: now - 3_600_000 }));
+  // A featured room's file is never swept either; it stays in the index too.
+  writeRoomFiles(dataDir, "DOODLE", { meta: { audience: "kid_safe", opCount: 1 } });
+  const server = await startServer(env, { dataDir });
+  try {
+    await sleep(1000); // several sweeps (every 200 ms), each rebuilding the board index
+    const list = await myRooms(server, "tok_director");
+    assert.deepEqual(codesOf(list.filter((room) => room.role === "owner")).sort(), parts, "every part, after the sweeps");
+    for (const code of parts) assert.equal(existsSync(joinPath(dataDir, ".rooms", `${code}.json`)), true, `${code} is kept by the sweep`);
+  } finally {
+    await server.stop();
+    await accounts.close();
+  }
+});
