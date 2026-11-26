@@ -56,8 +56,7 @@ and an AI model, no switch, a hard $20/month budget, strict filters as the
 fallback; plus an inbox). After those: an evaluation of turning on Google ads.
 
 **Waiting on the owner:** a Drawesome Stripe account (receipts and card
-statements still name the other business); purging `https://drawesome.art/sw.js`
-in Cloudflare (an 85-day-old copy is cached at the edge); a dedicated OpenRouter
+statements still name the other business); a dedicated OpenRouter
 key for chat checks (zero-data-retention only, $20 monthly limit) and the paid
 eval; the buddy's real-key trial; whether to switch on social handles and
 people's own event planning;
