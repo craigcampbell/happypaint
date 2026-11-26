@@ -26,6 +26,21 @@ third-party ad servers and blocks many ad categories, so fill and rates are low.
 figures were not read (production data is off-limits), so there is no dollar estimate. Jam Pass
 will very likely earn more than ads; ads mainly make its "paint ad-free" perk mean something.
 
+## Owner decisions (2026-11-26, after reading this evaluation)
+
+- **Coloring sheets stay**, third-party ones included. The owner bought the library with rights
+  from a seller whose own rights are uncertain, wants people to color what they want, and plans
+  to retire them as the AI coloring page builder matures. Consequence for ads: no ad shows in a
+  room whose current coloring sheet looks third-party (Google bars ads next to unlicensed
+  copyrighted material). The six horror and gore sheets hidden for child safety stay hidden.
+- **Where ads go:** public rooms and free rooms. Never in a room paid for with a Jam Pass,
+  private or public (people share those through invite links with a small group), and never
+  for Jam Pass holders. The placement inside rooms has to be redesigned to meet Google's
+  accidental-click, layout and private-communication rules (blocker 4).
+- **Operator:** the notice names **Steady Steps Parenting** as the company that operates
+  Drawesome. Still needed from the owner: the exact legal name, a postal address, a phone
+  number and the email to publish for privacy and parent requests.
+
 ## Already fixed on 2026-11-26 (deployed, commit 636d825)
 
 - Six coloring sheets showing R-rated horror villains or gore are hidden from the library, the
