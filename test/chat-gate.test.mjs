@@ -133,7 +133,11 @@ test('a mention-aware reading is gated, and the delivered texts keep the @', asy
 test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked atOnly; other contact details are not', () => {
   // Refused all the same (the room does not know these names), but the pipeline counts them toward nothing.
   for (const text of ['@Pip can you draw a cat', '@zorblax look', 'hi @kittyqueen draw with me', '@Pip the bot hi', '@Crispy come look',
-    '@zorblax look at this', '@Fernando hi', '@lilyxdraws', '@Fernando lets play tag', '@zorblax look at my dragon']) {
+    '@zorblax look at this', '@Fernando hi', '@lilyxdraws', '@Fernando lets play tag', '@zorblax look at my dragon',
+    // Focus round 3 (F2-3): the contact words of N2 in their ordinary sense count toward nothing.
+    '@Sam follow the arrow to the castle', '@Ava ping pong?', '@Ivy look it up in the book', '@Leo thats me in the corner',
+    '@Ruby its me lol', '@Zoe whos following', '@Leo i am following you', '@Ava my tag is purple', '@Ruby your tag',
+    '@Noah lets play tag', '@Sam follow the path', '@Eli ping pong is fun', '@Mia look it up later']) {
     const { verdict } = gateChatLine({ text });
     assert.equal(verdict.error, 'contact_details', text);
     assert.equal(verdict.rule, 'at', text);
@@ -148,7 +152,12 @@ test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked 
     // Focus round 2 (N2): handle talk without "me" after the verb, and a hyphen in the @word.
     '@lilyxdraws dms open', '@lilyxdraws dm', '@lilyxdraws follow', 'my tag is @lilyxdraws', '@lilyxdraws on the gram',
     '@lilyxdraws ping me', '@lilyxdraws look it up', '@lilyxdraws chat me there', '@lilyxdraws is me', "@lilyxdraws that's me",
-    'my at is @lilyxdraws', '@lilyxdraws tag me', '@lily-draws hi']) {
+    'my at is @lilyxdraws', '@lilyxdraws tag me', '@lily-draws hi',
+    // Focus round 3 (F2-3): the same words in a contact sense still count: right after the @word at the line's end,
+    // followed by me, us or my, "dms", "on the gram", "is me" or "look it up" ending the line, a tag that names the @word.
+    '@x follow me', '@x dms open', '@Noah follow', '@Mia ping', '@Mia is me', '@Max that is me', '@Ivy chat me',
+    '@Max chat with me', '@Zoe tag me in next round', '@Sam the dms', '@lilyxdraws follow!!', '@lilyxdraws dm open',
+    'your tag: @lilyxdraws', 'my tag = @lilyxdraws', '@lilyxdraws follow us', '@lilyxdraws ping my alt']) {
     const { verdict } = gateChatLine({ text });
     assert.equal(verdict.ok, false, text);
     assert.equal(verdict.atOnly, undefined, text);

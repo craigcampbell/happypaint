@@ -38,9 +38,14 @@ const AT_LEFT = /@(?=[\p{L}\p{N}_])/u;
 const HANDLE_SHAPED = /[\p{N}_]|[\p{L}\p{N}][.-][\p{L}\p{N}]/u;
 // Asking to be added, followed or messaged, or naming an app, a game account or an address book word: with any of
 // these in the line, its @word is read as a handle.
-// Focus round 2 (N2) adds handle talk without "me" after the verb: "dms open", "@lilyxdraws follow", "ping me", "my tag is",
-// "tag me", "on the gram", "look it up", "chat me there", "thats me", and "my @ is" / "my at is".
-const FIND_ME_WORDS = /\b(?:add|follow|dm|pm|msg|message|text|call|find|friend|sub|subscribe|hit|look|search)\s+(?:me|my|u|you|up|back|for|to)\b|\b(?:dms?|follow(?:s|ing|ed|ers?)?|ping|gram)\b|\b(?:my|ur|your)\s+tag\b|\btag\s+(?:me|is)\b|\blook\s+(?:it|me|that|this|them)\s+up\b|\bchat\s+(?:me|w(?:ith)?\s+me)\b|\b(?:is|its|it['’]s|thats|that['’]s)\s+me\b|\bmy\s+(?:at\b|@(?![\p{L}\p{N}_]))|\b(?:hmu|f4f|l4l|sub4sub|followback|follow4follow)\b|\b(?:discord|disc|dc|snap\s?chat|snap|sc|kik|insta(?:gram)?|ig|tik\s?tok|tt|whats\s?app|telegram|messenger|face\s?time|skype|twitter|twitch|facebook|fb|youtube|yt|wechat|viber|bereal|threads|reddit|roblox|fortnite|minecraft|xbox|psn|playstation|steam|epic|gmail|e-?mail|mail|number|phone|account|acc|channel|profile|handle|user\s?name|username|ign|gamer\s?tag|gt)\b/iu;
+// Handle talk without those (focus round 2, N2), counted only in a contact sense (focus round 3, F2-3): follow, ping,
+// dm, tag and chat followed by me, us or my ("@x follow me", "@x tag me", "@x chat with me"); follow, ping or dm ending
+// the line ("@x follow", "@x dm"); "dms" and "dm open" ("@x dms open"); "on the gram"; "look it up" or "is me" ending
+// the line ("@x look it up", "@x is me", "@x that's me"); and "my at" / "my @". Not "@x follow the arrow", "@x ping pong",
+// "@x look it up in the book", "@x thats me in the corner", "@x whos following" or "@x my tag is purple".
+const FIND_ME_WORDS = /\b(?:add|follow|dm|pm|msg|message|text|call|find|friend|sub|subscribe|hit|look|search)\s+(?:me|my|u|you|up|back|for|to)\b|\b(?:follow(?:s|ing|ed)?|ping|dm|tag|chat(?:\s+w(?:ith)?)?)\s+(?:me|us|my)\b|\b(?:follow|ping|dm)(?=[^\p{L}\p{N}]*$)|\bdms\b|\bdm\s+(?:(?:is|r|are)\s+)?open\b|\b(?:on|the|my|ur|your)\s+gram\b|\blook\s+(?:it|that|this|them)\s+up(?=[^\p{L}\p{N}]*$)|\b(?:is|its|it['’]s|thats|that['’]s)\s+me(?=[^\p{L}\p{N}]*$)|\bmy\s+(?:at\b|@(?![\p{L}\p{N}_]))|\b(?:hmu|f4f|l4l|sub4sub|followback|follow4follow)\b|\b(?:discord|disc|dc|snap\s?chat|snap|sc|kik|insta(?:gram)?|ig|tik\s?tok|tt|whats\s?app|telegram|messenger|face\s?time|skype|twitter|twitch|facebook|fb|youtube|yt|wechat|viber|bereal|threads|reddit|roblox|fortnite|minecraft|xbox|psn|playstation|steam|epic|gmail|e-?mail|mail|number|phone|account|acc|channel|profile|handle|user\s?name|username|ign|gamer\s?tag|gt)\b/iu;
+// Read on the line with its @ signs: a tag that names the @word ("my tag is @lilyxdraws", "your tag: @x").
+const TAG_IS_AT = /\b(?:my|ur|your)\s+tag\s*(?:(?:is|=|:)\s*)?@/iu;
 // A refusal by the gate's `at` rule alone (focus round 1, owner): an @word that names nobody the room knows, with
 // nothing else contact-like in the line. Every @ before a word starts that word, no @word is shaped like an account
 // name, the line asks nobody to add, follow or message anyone and names no app, and the line read without those @
@@ -53,7 +58,7 @@ function atRuleOnly(gated, verdict) {
   const names = [...line.matchAll(AT_NAME)].map((m) => m[1]);
   if (!names.length || names.some((name) => HANDLE_SHAPED.test(name))) return false;
   const words = line.replace(AT_WORD, '$1');
-  if (AT_LEFT.test(words) || FIND_ME_WORDS.test(words)) return false; // an email shape, a glued @, or contact talk
+  if (AT_LEFT.test(words) || FIND_ME_WORDS.test(words) || TAG_IS_AT.test(line)) return false; // an email shape, a glued @, or contact talk
   let again;
   try { again = gateMessage(words, { maskMessage }); } catch { return false; }
   return again.ok === true && !again.alert && !(Array.isArray(again.flags) && again.flags.length);
