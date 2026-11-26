@@ -34,3 +34,21 @@ test('sensitive landing is sourced and noncompetitive; hidden art never rendered
   assert.doesNotMatch(html, /Secret title|Private name|Other event|leaderboard/i);
   assert.equal(renderDiscoveryLanding('/sketchbook/private', []), '');
 });
+
+test('events calendar: the upcoming list renders escaped, on /events only, and DISCOVERY_PATHS is unchanged', () => {
+  const upcoming = [
+    { title: "Valentine's Day <3", href: '/events/valentines-day', date: 'Sunday, February 14, 2027' },
+    { title: 'Pi Day', href: '/events/pi-day', date: 'Sunday, March 14, 2027' },
+  ];
+  const html = renderDiscoveryLanding('/events', [], {}, { upcoming });
+  assert.match(html, /<h2>Coming up on Drawesome<\/h2>/);
+  assert.match(html, /<li><a href="\/events\/valentines-day">Valentine&#39;s Day &lt;3<\/a> Sunday, February 14, 2027<\/li>/);
+  assert.doesNotMatch(html, /<3/);
+  assert.ok(html.indexOf('Community drawing invitations') < html.indexOf('Coming up on Drawesome'), 'after the invitations list');
+  for (const path of ['/gallery', '/draw', '/events/little-joys', '/studios']) {
+    assert.doesNotMatch(renderDiscoveryLanding(path, [], {}, { upcoming }), /Coming up on Drawesome/, path);
+  }
+  assert.doesNotMatch(renderDiscoveryLanding('/events', [], {}, { upcoming: [] }), /Coming up on Drawesome/);
+  assert.doesNotMatch(renderDiscoveryLanding('/events'), /Coming up on Drawesome/);
+  assert.equal(DISCOVERY_PATHS.length, 8);
+});

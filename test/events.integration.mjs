@@ -5,9 +5,8 @@
 //   npm run build   (once: the page checks need dist/)
 //   node --test test/events.integration.mjs
 //
-// Items covered so far (the spec's numbering): 1 (the calendar API and the pages that
-// already render), 2 to 13 and 17. Later stages add 14 to 16 and 18, and the rest of 1
-// (/events/<id>, /plan/<id>, the /api/plans routes) as those parts are built.
+// Items covered so far (the spec's numbering): 1 (all but the /api/plans routes, which
+// arrive with planning), 2 to 18.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -45,7 +44,7 @@ test('1. without accounts: the calendar works and planning is off; the anonymous
     t.diagnostic('dist/ is missing: run npm run build to check the pages');
     return;
   }
-  for (const path of ['/events', '/draw', '/join/EVENTS']) {
+  for (const path of ['/events', '/events/valentines-day', '/draw', '/join/EVENTS', '/plan/AAAAAAAAAAAAAAAAAAAAAA']) {
     const page = await s.get(path);
     assert.equal(page.status, 200, path);
     assert.match(page.headers.get('content-type'), /text\/html/, path);
@@ -424,7 +423,106 @@ test('13. unpublishing a series: its posts lose the label and its page is gone',
   const single = await (await s.get(`/api/wall/${posted.id}`)).json();
   assert.equal((single.post || single).calendarEvent, null);
   assert.equal((await s.get('/api/calendar/valentines-day')).status, 404);
+  if (BUILT) {
+    const page = await s.get('/events/valentines-day');
+    assert.equal(page.status, 404);
+    assert.equal(page.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
   // Sharing to it is refused now.
   const refused = await postToWall(s, { calendarEvent: 'valentines-day' });
   assert.deepEqual([refused.status, await refused.json()], [400, { error: 'bad_calendar_event' }]);
+});
+
+// ---- SEO (spec step 6) ---------------------------------------------------------------
+
+// HEAD's sitemap on an empty data folder (recorded from d2bcbcd before this step).
+const HEAD_SITEMAP = [
+  '/', '/studio', '/rooms', '/wall', '/inktober', '/planet', '/paintjar', '/gallery', '/about', '/faq', '/safety', '/parents',
+  '/privacy', '/contact', '/signup', '/friends', '/jam-pass', '/studios', '/events', '/draw', '/events/draw-for-rhoam', '/events/little-joys',
+].map((p) => `https://drawesome.art${p}`);
+const titleOf = (html) => (/<title[^>]*>([^<]*)<\/title>/.exec(html) || [])[1];
+const rootOf = (html) => (/<div id="root">([\s\S]*?)<\/div>\s*(?:<script|<\/body>)/.exec(html) || [])[1] || html;
+
+test('14. /events/<id> is a crawlable landing; an unknown event is a 404 with noindex', async (t) => {
+  if (!BUILT) { t.skip('dist/ is missing: run npm run build'); return; }
+  const s = await calendarServer(t, '2027-02-10T12:00:00Z');
+  await postToWall(s, { title: 'Hearts & <b>stars</b>', calendarEvent: 'valentines-day' });
+  await postToWall(s, { title: 'Not for this event' });
+  const res = await s.get('/events/valentines-day');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-robots-tag'), null);
+  const html = await res.text();
+  assert.equal(titleOf(html), 'Valentine&#39;s Day: Drawing Ideas and Community Art | Drawesome');
+  assert.match(html, /<link[^>]+rel="canonical"[^>]+href="https:\/\/drawesome\.art\/events\/valentines-day"|href="https:\/\/drawesome\.art\/events\/valentines-day"[^>]*rel="canonical"/);
+  const landing = html.slice(html.indexOf('data-discovery-landing'));
+  assert.match(landing, /<h1>Valentine&#39;s Day<\/h1>/);
+  assert.match(landing, /Sunday, February 14, 2027/);
+  assert.match(landing, /Draw a kindness card for someone\./);
+  assert.match(landing, /href="\/draw\?event=valentines-day"/);
+  assert.match(landing, /href="\/join\/EVENTS"/);
+  assert.match(landing, /Hearts &amp; &lt;b&gt;stars&lt;\/b&gt;/);
+  assert.doesNotMatch(landing, /Not for this event/);
+  for (const path of ['/events/not-a-real-event', '/events/superhero-week', '/events/inktober']) {
+    const missing = await s.get(path);
+    assert.equal(missing.status, 404, path);
+    assert.equal(missing.headers.get('x-robots-tag'), 'noindex, nofollow', path);
+  }
+  // Community invitations keep their own landing.
+  assert.equal((await s.get('/events/little-joys')).status, 200);
+});
+
+test('15. the sitemap keeps every HEAD URL and adds the published series, no drafts, link-outs or plans', async (t) => {
+  const s = await calendarServer(t, '2027-02-10T12:00:00Z');
+  const xml = await (await s.get('/sitemap.xml')).text();
+  const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+  for (const url of HEAD_SITEMAP) assert.ok(locs.includes(url), `kept ${url}`);
+  assert.equal(new Set(locs).size, locs.length, 'no duplicates');
+  const added = locs.filter((url) => !HEAD_SITEMAP.includes(url));
+  assert.ok(added.includes('https://drawesome.art/events/valentines-day'));
+  assert.ok(added.includes('https://drawesome.art/events/oz-day'));
+  assert.ok(added.every((url) => /^https:\/\/drawesome\.art\/events\/[a-z0-9-]+$/.test(url)), added.join(' '));
+  for (const draft of ['superhero-week', 'spider-hero-week', 'ogre-week', 'snow-queen-week', 'inktober']) {
+    assert.equal(locs.includes(`https://drawesome.art/events/${draft}`), false, draft);
+  }
+  assert.equal(locs.filter((url) => url === 'https://drawesome.art/inktober').length, 1);
+  assert.equal(locs.some((url) => url.includes('/plan/')), false);
+  assert.equal(added.length, 43, 'the 43 published seed series (one is the /inktober link-out draft)');
+  // Faith festivals switched off leave the sitemap too.
+  const doc = await (await adminCall(s, '/api/admin/event-calendar')).json();
+  await adminCall(s, '/api/admin/event-calendar/settings', 'PUT', { revision: doc.revision, settings: { faith: false } });
+  const after = await (await s.get('/sitemap.xml')).text();
+  assert.equal(after.includes('/events/diwali'), false);
+  assert.equal(after.includes('/events/valentines-day'), true);
+});
+
+test('16. robots.txt disallows /plan/; a plan page is generic, noindex and sends no referrer', async (t) => {
+  const s = await calendarServer(t, '2027-02-10T12:00:00Z');
+  const robots = await (await s.get('/robots.txt')).text();
+  assert.match(robots, /^Disallow: \/plan\/$/m);
+  for (const line of ['Disallow: /admin', 'Disallow: /api/', 'Disallow: /join/', 'Disallow: /watch/']) assert.ok(robots.includes(line), line);
+  if (!BUILT) { t.diagnostic('dist/ is missing: run npm run build to check the plan page'); return; }
+  const id = 'Qm9vQmFyQmF6UXV4eXp6eQ';
+  const res = await s.get(`/plan/${id}`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  const html = await res.text();
+  assert.equal(titleOf(html), 'You&#39;re invited to a drawing event on Drawesome 🎨');
+  assert.equal(html.includes(id), false, 'the capability id is not written into the page head');
+  assert.match(html, /https:\/\/drawesome\.art\/plan"/);
+});
+
+test('18. the /events landing lists what is coming up, escaped', async (t) => {
+  if (!BUILT) { t.skip('dist/ is missing: run npm run build'); return; }
+  const s = await calendarServer(t, '2027-02-01T12:00:00Z');
+  const html = await (await s.get('/events')).text();
+  const landing = rootOf(html);
+  assert.match(landing, /<h2>Coming up on Drawesome<\/h2>/);
+  assert.match(landing, /<li><a href="\/events\/lunar-new-year">Lunar New Year<\/a> Saturday, February 6, 2027<\/li>/);
+  assert.match(landing, /<a href="\/events\/valentines-day">Valentine&#39;s Day<\/a>/);
+  const coming = landing.slice(landing.indexOf('<h2>Coming up on Drawesome</h2>'));
+  assert.equal((coming.slice(0, coming.indexOf('</section>')).match(/<li>/g) || []).length, 12);
+  assert.doesNotMatch(landing, /Valentine's Day<\/a>/);
+  // Other discovery pages do not get the list.
+  assert.doesNotMatch(await (await s.get('/gallery')).text(), /Coming up on Drawesome/);
 });

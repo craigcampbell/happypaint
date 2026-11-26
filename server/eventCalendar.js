@@ -263,6 +263,7 @@ export function createEventCalendar({
     const occ = view.current || view.next || view.previous;
     const art = (Array.isArray(posts) ? posts : [])
       .filter((p) => p && !p.hidden && !p.unpublished && p.calendarEvent === id && /^wp_[a-zA-Z0-9_-]+$/.test(p.id))
+      .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0))
       .slice(0, 12);
     const links = '<nav aria-label="Discover Drawesome"><a href="/">Drawesome</a> · <a href="/gallery">Artwork</a> · <a href="/studios">Artist studios</a> · <a href="/events">Drawing events</a> · <a href="/rooms">Drawing rooms</a> · <a href="/friends">Friends</a> · <a href="/jam-pass">Jam Pass</a></nav>';
     const room = occ?.room ? ` · <a href="/join/${escapeHtml(occ.room.code)}">Join the ${escapeHtml(occ.room.title)} room</a>` : '';

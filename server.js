@@ -13137,6 +13137,13 @@ function seoOverridesFor(reqPath) {
   const path = reqPath.replace(/\/+$/, '') || '/';
   const discovery = getDiscoverySeo(path);
   if (discovery) return { ...discovery, url: `${SITE_ORIGIN}${discovery.path}` };
+  // A public calendar event's page (/events/<id>): published, visible series only.
+  const calendarSeo = eventCalendar.seoFor(path);
+  if (calendarSeo) return { title: calendarSeo.title, description: calendarSeo.description, url: `${SITE_ORIGIN}${calendarSeo.path}` };
+  // A planned event's link is a capability: its preview never carries the plan's words or id.
+  if (/^\/plan\/[A-Za-z0-9_-]{22}$/.test(path)) {
+    return { title: "You're invited to a drawing event on Drawesome 🎨", description: 'Open the link to see when it starts where you are.', url: `${SITE_ORIGIN}/plan` };
+  }
   // The admin glass-room: never a landing page. robots.txt disallows the whole
   // /watch/ prefix; this keeps the <head> honest for anything that ignores that
   // (and stops the room's code leaking into a canonical tag).
@@ -13210,7 +13217,7 @@ app.get('/family', (req, res) => {
 
 app.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send(
-    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
+    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\nDisallow: /plan/\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
   );
 });
 
@@ -13231,6 +13238,7 @@ app.get('/sitemap.xml', (_req, res) => {
   const add = (loc, changefreq, priority) => urls.push({ loc, changefreq, priority });
   add(`${SITE_ORIGIN}/`, 'daily', '1.0');
   for (const p of new Set([...Object.keys(PAGE_META), ...DISCOVERY_PATHS])) add(`${SITE_ORIGIN}${p}`, p === '/wall' || p === '/rooms' ? 'hourly' : 'weekly', '0.8');
+  for (const p of eventCalendar.sitemapPaths()) add(`${SITE_ORIGIN}${p}`, 'weekly', '0.7'); // published calendar events
   const posts = [...wallPosts.values()].filter(wallPublished).sort((a, b) => b.createdAt - a.createdAt).slice(0, 500);
   for (const p of posts) add(`${SITE_ORIGIN}/wall/${p.id}`, 'weekly', '0.5');
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
@@ -13243,9 +13251,13 @@ app.get('/sitemap.xml', (_req, res) => {
 // This prefix check cannot match API routes and performs no private lookup.
 app.use((req, res, next) => {
   const path = req.path.replace(/\/+$/, '') || '/';
-  const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path);
-  if (invalidEvent || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
+  const invalidEvent = path.startsWith('/events/') && !getDiscoverySeo(path) && !eventCalendar.isPublicPath(path);
+  // A planned event's page (/plan/<id>) is a capability URL: never indexed, and the next
+  // page's referrer never carries its id (events spec D18).
+  const planPage = path.startsWith('/plan/');
+  if (invalidEvent || planPage || path === '/coloring-book' || path === '/me' || path === '/messages' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
     res.set('X-Robots-Tag', 'noindex, nofollow');
+    if (planPage) res.set('Referrer-Policy', 'no-referrer');
     if (invalidEvent) res.status(404);
   }
   next();
@@ -13296,7 +13308,10 @@ if (existsSync(distPath)) {
     recordPageView(req); // server-side traffic, the number to reconcile GA against
     const over = seoOverridesFor(req.path);
     let html = over ? renderShell(shellHtml, over) : shellHtml;
-    const landing = renderDiscoveryLanding(req.path, [...wallPosts.values()].filter(wallPublished), curator.published().pages);
+    const publishedPosts = [...wallPosts.values()].filter(wallPublished);
+    const upcoming = (req.path.replace(/\/+$/, '') || '/') === '/events' ? eventCalendar.upcomingForLanding(12) : [];
+    const landing = renderDiscoveryLanding(req.path, publishedPosts, curator.published().pages, { upcoming })
+      || eventCalendar.renderLanding(req.path, publishedPosts);
     if (landing) html = html.replace(/<div id="root">[\s\S]*?<\/div>/, () => `<div id="root">${landing}</div>`);
     res.type('html').send(html);
   });
