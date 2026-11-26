@@ -347,11 +347,13 @@ test('1. accounts unset: nothing about credits is reachable and no model is call
     assert.equal(config.aiColoringEnabled, false);
     assert.deepEqual(config.coloringCredits, { enabled: false, purchases: false, maxBalance: 200, tax: false, packs: [] },
       'credits are off without accounts');
-    // With every new setting empty the config differs from before credits only by this key.
+    // With every new setting empty the config differs from before credits only by this key
+    // (and by `boards`, the free-plan board limit, which is null while the limit is off).
     assert.deepEqual(Object.keys(config).sort(), [
-      'aiBuddyEnabled', 'aiColoringEnabled', 'coloringCredits', 'configured', 'display', 'plans',
+      'aiBuddyEnabled', 'aiColoringEnabled', 'boards', 'coloringCredits', 'configured', 'display', 'plans',
       'termsVersion', 'yearlySavingsPercent',
     ]);
+    assert.equal(config.boards, null, 'no board limit without accounts');
     const anon = await enter(server, 'MAIN', null);
     assert.equal(anon.connected.coloringCredits, false);
     const signedIn = await enter(server, 'MAIN', 'nobody');
