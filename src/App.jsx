@@ -10537,7 +10537,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
         }
         case "phone_rejected": {
-          showToast(data.reason === "text" ? "Let's keep it kind, try another word." : "Couldn't use that drawing, try again.");
+          showToast(data.reason === "text" ? "Let's keep it kind, try another word."
+            : data.reason === "retry" ? "Couldn't check that guess, try again in a moment."
+              : "Couldn't use that drawing, try again.");
           setPhoneSubmitted(false);
           break;
         }

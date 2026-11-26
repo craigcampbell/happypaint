@@ -579,6 +579,42 @@ test('13. Draw & Guess: a correct guess never reaches the model, wrong guesses d
   assert.equal(drawer.all('chat').some((m) => m.message === word), false);
 });
 
+test('13b. Draw Phone: a typed guess is checked like a chat line before another player reads it', async () => {
+  router.reset();
+  const server = await boot();
+  router.rules.push(forText('all those people are trash', { v: 'refuse', c: 'hate' }));
+  const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
+  const players = [];
+  for (let i = 0; i < 3; i += 1) players.push(await join(server, 'PHONE', { userKey: `phonecheck${i}dev` }));
+  const taskOf = (c, phase, round) => c.waitFor((m) => m.type === 'phone_task' && m.phase === phase && m.round === round, { timeoutMs: 30_000, label: `phone ${phase} ${round}` });
+  await Promise.all(players.map((c) => taskOf(c, 'drawing', 0)));
+  for (const c of players) c.send({ type: 'phone_submit', round: 0, image: page });
+  await Promise.all(players.map((c) => taskOf(c, 'guessing', 1)));
+  const rejected = (c) => c.waitFor((m) => m.type === 'phone_rejected', { timeoutMs: 6000, label: 'phone_rejected' });
+  // Contact details: the gate refuses it before any model call.
+  const contact = rejected(players[0]);
+  players[0].send({ type: 'phone_submit', round: 1, text: 'add me on snap bob22' });
+  assert.equal((await contact).reason, 'text');
+  assert.equal(callsFor('add me on snap bob22').length, 0);
+  // Hate the word filter misses: the model refuses it.
+  const hate = rejected(players[1]);
+  players[1].send({ type: 'phone_submit', round: 1, text: 'all those people are trash' });
+  assert.equal((await hate).reason, 'text');
+  assert.equal(callsFor('all those people are trash').length, 1);
+  // An ordinary guess is checked and kept; the two others try again.
+  players[2].send({ type: 'phone_submit', round: 1, text: 'a cat on a hat' });
+  await waitForCall('a cat on a hat');
+  players[0].send({ type: 'phone_submit', round: 1, text: 'a sleepy dog' });
+  players[1].send({ type: 'phone_submit', round: 1, text: 'a red kite' });
+  const next = await Promise.all(players.map((c) => taskOf(c, 'drawing', 2)));
+  assert.deepEqual(next.map((t) => t.prompt).sort(), ['a cat on a hat', 'a red kite', 'a sleepy dog']);
+  assert.equal(players.some((c) => c.all('phone_rejected').length > 1), false);
+  // The refusals are reported by category only, never with the words.
+  const reasons = (await reportsOf(server)).map((r) => r.reason).filter((r) => /phone guess/.test(r));
+  assert.deepEqual(reasons.sort(), ['auto: phone guess refused (contact_details)', 'auto: phone guess refused (hate)']);
+  assert.equal(JSON.stringify(await reportsOf(server)).includes('bob22'), false);
+});
+
 test('14. a doodle with no text is not sent to the model; a doodle with text has its text checked', async () => {
   router.reset();
   const server = await boot();

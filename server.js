@@ -6973,6 +6973,13 @@ wss.on('connection', async (ws, req) => {
             if (user.ws.readyState === 1) user.ws.send(JSON.stringify({ type: 'phone_rejected', reason: 'text' }));
             break;
           }
+          // While the chat gate (or the AI check) runs, a guess other players will
+          // read is checked like a chat line before it is stored (submitPhoneGuess).
+          const guessState = chatCheckState();
+          if (guessState.mode !== 'legacy' && roomChat.gate) {
+            submitPhoneGuess(room, roomId, user, key, text, guessState);
+            break;
+          }
           if (verdict.hit) text = maskMessage(text);
           if (!text) text = '(no guess)';
           book.pages.push({ type: 'guess', by: key, byName: p.names[key] || user.name, content: text });
@@ -8704,6 +8711,71 @@ function deliverChat(room, roomId, user, message, data, extra = {}) {
   inbox.noteMentions(room, entry, sender);
   persistRoom(roomId);
   return { entry, sender };
+}
+
+// A Draw Phone guess while the gate (or the AI check) runs: typed text the next
+// player reads, so it gets what a chat line gets before it is stored. A cool-off
+// or the gate's refusal (contact details, personal information, hate words)
+// rejects it; a public room masks friend codes and room codes; in the `checked`
+// state the AI check reads it too (its refusal rejects it, a hand-back or a
+// daily limit asks for another try, the strict filters' fallback keeps the gate's
+// reading). The legacy severe-word scan has already run. One guess per player is
+// in flight; the round may move on meanwhile, and then the answer is dropped.
+function phoneGuessRejected(room, user, reason) {
+  if (currentChatSender(room, room.code, user) && user.ws.readyState === 1) {
+    user.ws.send(JSON.stringify({ type: 'phone_rejected', reason }));
+  }
+}
+async function submitPhoneGuess(room, roomId, user, key, text, state) {
+  const p = room.phone;
+  const round = p.round;
+  p.checking = p.checking || new Set();
+  if (p.checking.has(key)) return;
+  const keys = roomChatHooks.senderKeys(user);
+  if (roomChat.coolOffs?.coolingOff(keys)) { phoneGuessRejected(room, user, 'text'); return; }
+  if (!text) text = '(no guess)';
+  // A guess spends a gate run (and, checked, a model call): a few a minute is plenty.
+  if (!rateOk(`phone-guess:${user.id}`, 6, 60_000)) { phoneGuessRejected(room, user, 'retry'); return; }
+  p.checking.add(key);
+  let shown = null;
+  let refusedFor = null;
+  try {
+    const publicRoom = chatPublicRoom(room);
+    const out = await roomChat.gate.run({ text, forGate: text, keys });
+    if (!out || out.resting) throw new Error('gate');
+    if (!out.verdict?.ok) refusedFor = out.verdict?.error || 'other';
+    else {
+      const masked = typeof out.masked === 'string' ? out.masked : (out.clean || '');
+      shown = publicRoom ? roomChatHooks.maskPublic(masked, room) : masked;
+      if (state.mode === 'checked') {
+        const result = await chatCheck.check(room, user, text, { publicRoom, liveRound: false });
+        if (result?.verdict === 'refuse') { refusedFor = result.category || 'other'; shown = null; }
+        else if (!(result?.verdict === 'ok' || result?.verdict === 'report' || result?.fallback)) shown = null;
+      }
+    }
+  } catch {
+    shown = null;
+  } finally {
+    p.checking?.delete(key);
+  }
+  if (refusedFor) {
+    // Only the category, never the words; reports and host alerts at most twice an hour per player.
+    if (rateOk(`phone-guess-mod:${key}`, 2, HOUR_MS)) autoModerate(room, user, `phone guess refused (${refusedFor})`);
+    phoneGuessRejected(room, user, 'text');
+    return;
+  }
+  if (shown === null) { phoneGuessRejected(room, user, 'retry'); return; }
+  // The round, the seat and the book are read again: they may have moved on.
+  if (rooms.get(roomId) !== room || room.phone !== p || !room.phoneEnabled || p.phase !== 'guessing' || p.round !== round) return;
+  if (!currentChatSender(room, roomId, user) || user.muted || p.submitted.has(key)) return;
+  const seat = p.players.indexOf(key);
+  if (seat < 0) return;
+  const book = p.books[phoneBookForSeat(seat, p.round, p.players.length)];
+  if (!book || book.pages.length !== p.round + 1) return;
+  book.pages.push({ type: 'guess', by: key, byName: p.names[key] || user.name, content: shown.trim() || '(no guess)' });
+  p.submitted.add(key);
+  broadcastPhone(roomId);
+  checkPhoneRoundComplete(roomId);
 }
 
 // A message that arrived while the gate (or the AI check) runs: the early exits
