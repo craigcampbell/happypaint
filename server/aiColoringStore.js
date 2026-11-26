@@ -428,6 +428,17 @@ export function createAiColoringStore(dataDir, { storeMb } = {}) {
       versionBytes -= size;
     },
     find(id) { const entry = load().get(id); return hasPage(entry) ? entry : null; },
+    // For /admin: pages delivered this UTC month by funding (a page removed or
+    // closed later still counts) and pages still waiting for a moderator.
+    monthPages(now = new Date()) {
+      const start = monthStart(now);
+      const out = { credit: 0, pass: 0, pendingReview: 0 };
+      for (const entry of load().values()) {
+        if (entry.status === 'pending') out.pendingReview += 1;
+        if (entry.created >= start && wasDelivered(entry)) out[entry.funding === 'credit' ? 'credit' : 'pass'] += 1;
+      }
+      return out;
+    },
     // 'credit' or 'pass' for a known entry, null otherwise.
     fundingOf(id) { return load().get(id)?.funding ?? null; },
     hasCreditPages(profile) {

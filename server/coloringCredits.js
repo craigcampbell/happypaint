@@ -641,19 +641,21 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
       a.purchaseLock = null;
       return undefined;
     });
+    totalsCache = null;
     return { owner: owner.slice(0, 12), cleared: Boolean(out && out.result !== SKIP) };
   }
 
   // Sums over every account (cached for a minute). Month figures are for the
-  // current UTC month; refunds and disputes are read from history rows, which
-  // keep each account's newest 100 changes.
+  // current UTC month; refunds, disputes, gifts, pages used and attempts not
+  // charged (by reason) are read from history rows, which keep each account's
+  // newest 100 changes.
   function totals({ fresh = false } = {}) {
     const t = now();
     if (!fresh && totalsCache && t - totalsCache.at < TOTALS_TTL_MS) return structuredClone(totalsCache.value);
     const start = monthStartOf(t);
     const value = {
       accounts: 0, outstanding: 0, negative: 0, holds: 0, reviewHolds: 0, coolingOff: 0, purchaseLocks: 0, malformed: 0,
-      month: { purchases: 0, sold: 0, grossCents: 0, testPurchases: 0, refunded: 0, disputed: 0, gifted: 0 },
+      month: { purchases: 0, sold: 0, grossCents: 0, testPurchases: 0, refunded: 0, disputed: 0, gifted: 0, used: 0, notCharged: {} },
     };
     value.malformed = eachAccount((owner, a) => {
       const hold = liveHold(a, t);
@@ -678,6 +680,10 @@ export function createColoringCreditsStore(dataDir, { now = Date.now, limits = C
         if (row.kind === 'refunded' || row.kind === 'refund_reversed') value.month.refunded -= row.delta;
         if (row.kind === 'disputed' || row.kind === 'dispute_won') value.month.disputed -= row.delta;
         if (row.kind === 'gift') value.month.gifted += row.delta;
+        if (row.kind === 'used') value.month.used += 1;
+        if (row.kind === 'not_charged' && row.reason) {
+          value.month.notCharged[row.reason] = (value.month.notCharged[row.reason] || 0) + 1;
+        }
       }
     });
     totalsCache = { at: t, value };

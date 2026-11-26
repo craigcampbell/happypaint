@@ -12456,6 +12456,59 @@ app.post(bookRoute + '/:id/report', async (req, res) => {
   return res.json({ ok: true });
 });
 
+// Page credits in /admin#ai-coloring: this month's sales and use, what is
+// outstanding now, holds, a purchase lookup by its Stripe id, and the three
+// moderator actions. Accounts are named by the first 12 hex of the owner hash;
+// no profile id, email or description text is ever shown.
+const adminCreditsRoute = '/api/admin/coloring-credits';
+app.get(adminCreditsRoute, adminColoringHandler((_req, res) => {
+  const totals = coloringCredits.totals();
+  const usage = coloringUsage.month();
+  const today = coloringUsage.today();
+  const pages = aiColoring.monthPages();
+  const store = aiColoring.storeUse();
+  const holds = coloringCredits.listHolds();
+  res.json({
+    enabled: coloringCreditsEnabled,
+    purchases: creditPurchasesOpen(),
+    broken: coloringCredits.broken(),
+    month: {
+      sold: totals.month.sold, purchases: totals.month.purchases, grossCents: totals.month.grossCents,
+      testPurchases: totals.month.testPurchases, creditPages: pages.credit, passPages: pages.pass,
+      notCharged: totals.month.notCharged, modelUsd: usage.microUsd / 1e6, creditModelUsd: usage.creditMicroUsd / 1e6,
+      attempts: usage.attempts, refunds: totals.month.refunded, disputes: totals.month.disputed, gifted: totals.month.gifted,
+    },
+    today: { creditModelUsd: today.creditMicroUsd / 1e6, ceilingUsd: coloringCreditsDailyMicroUsd / 1e6 },
+    now: {
+      accounts: totals.accounts, outstanding: totals.outstanding, negative: totals.negative, holds: totals.holds,
+      reviewHolds: totals.reviewHolds, coolingOff: totals.coolingOff, purchaseLocks: totals.purchaseLocks, malformed: totals.malformed,
+    },
+    reviewHolds: holds.filter((row) => row.kind === 'review').map(({ owner, since, refusals30 }) => ({ owner, since, refusals30 })),
+    holdList: holds,
+    store: { usedMb: store.usedMb, capMb: store.capMb, entries: store.entries, capEntries: store.capEntries, nearlyFull: store.nearlyFull, full: store.full },
+    pendingReview: pages.pendingReview,
+  });
+}));
+
+app.get(adminCreditsRoute + '/purchase', adminColoringHandler((req, res) => {
+  const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+  if (!/^(?:cs|pi)_[A-Za-z0-9_]{1,250}$/.test(id)) return res.status(400).json({ error: 'invalid_id' });
+  const found = coloringCredits.findPurchase(id.startsWith('cs_') ? { sessionId: id } : { paymentIntentId: id });
+  if (!found) return res.status(404).json({ error: 'purchase_not_found' });
+  return res.json(found);
+}));
+
+app.post(adminCreditsRoute + '/clear-hold', adminColoringHandler((req, res) => {
+  res.json(coloringCredits.clearHold(req.body?.owner));
+}));
+app.post(adminCreditsRoute + '/clear-lock', adminColoringHandler((req, res) => {
+  res.json(coloringCredits.clearLock(req.body?.owner));
+}));
+app.post(adminCreditsRoute + '/gift', adminColoringHandler((req, res) => {
+  const note = req.body?.note === undefined ? '' : req.body.note;
+  res.json(coloringCredits.gift(req.body?.owner, req.body?.credits, note));
+}));
+
 app.get('/api/sheets', (_req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({ sheets: sheets.map((s) => ({ id: s.id, name: s.name, thumb: s.thumb })) });

@@ -257,3 +257,21 @@ test('replay: a delivered page for the same request key, before any allowance ch
   assert.throws(() => store.replay('ann', 'ROOM', 'key-00000001'), (err) => err.status === 410 && err.code === 'page_removed');
   assert.deepEqual(store.begin('ann', 'ROOM', 'key-00000003', CREDIT).entry.funding, 'credit');
 });
+
+test('monthPages counts this month\'s delivered pages by funding and the pages awaiting review', (t) => {
+  const dir = scratch(t);
+  const store = createAiColoringStore(dir);
+  make(store, 'p1', CREDIT, { room: 'R1' });
+  make(store, 'p1', CREDIT, { room: 'R2' });
+  const reviewed = make(store, 'p2', PASS, { room: 'R3' });
+  store.moderate(reviewed.id, 'reviewed');
+  const removed = make(store, 'p2', PASS, { room: 'R4' });
+  store.moderate(removed.id, 'removed');
+  make(store, 'p3', CREDIT, { room: 'R5', block: 'prompt' });
+  make(store, 'p3', PASS, { room: 'R6', deliver: false });
+  assert.deepEqual(store.monthPages(), { credit: 2, pass: 2, pendingReview: 2 });
+  // Next month nothing counts as made this month; the queue is unchanged.
+  const next = new Date();
+  next.setUTCMonth(next.getUTCMonth() + 1, 1);
+  assert.deepEqual(store.monthPages(next), { credit: 0, pass: 0, pendingReview: 2 });
+});

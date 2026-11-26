@@ -535,11 +535,14 @@ test('totals and purchase lookup scan every account', (t) => {
   s.recordTestPurchase('a3', { paymentIntentId: 'pi_3', packId: 'pages_10' });
   s.syncPayment('a1', { paymentIntentId: 'pi_1', chargeAmount: 299, amountRefunded: 299 });
   s.charge(s.reserve('a2', page()));
+  s.release(s.reserve('a2', page()), 'unusable', { imageBilled: true });
+  s.release(s.reserve('a2', page()), 'safety_prompt');
   const sum = s.totals({ fresh: true });
   assert.equal(sum.accounts, 3);
   assert.equal(sum.outstanding, 24);
   assert.equal(sum.negative, 0);
-  assert.deepEqual(sum.month, { purchases: 2, sold: 35, grossCents: 898, testPurchases: 1, refunded: 10, disputed: 0, gifted: 0 });
+  assert.deepEqual(sum.month, { purchases: 2, sold: 35, grossCents: 898, testPurchases: 1, refunded: 10, disputed: 0, gifted: 0,
+    used: 1, notCharged: { unusable: 1, safety_prompt: 1 } });
   const found = s.findPurchase({ sessionId: 'cs_2' });
   assert.deepEqual(found, { owner: sha('a2').slice(0, 12), pack: 'pages_25', credits: 25, cents: 599, at: found.at,
     refundRev: 0, disputeRev: 0, test: false, balance: 24 });

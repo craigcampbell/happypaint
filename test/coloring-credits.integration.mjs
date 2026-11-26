@@ -955,3 +955,143 @@ test('15. a daily ceiling of 0 stops credit pages and leaves Jam Pass pages alon
     await server.stop();
   }
 });
+
+// Step 11: the admin credits routes. Accounts appear only as owner-hash prefixes.
+function seedAccount(dir, id, fields) {
+  const folder = join(dir, '.coloring-credits');
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(join(folder, sha(id) + '.json'), JSON.stringify({
+    v: 1, balance: 0, holds: {}, grants: {}, life: { bought: 0, used: 0, returned: 0, reversed: 0, gifted: 0 },
+    day: '', dayAttempts: 0, dayRefusals: 0, dayMisses: 0, refusals: [], hold: null, purchaseLock: null, history: [],
+    ...fields,
+  }), { mode: 0o600 });
+}
+
+test('admin (step 11): totals, holds, purchase lookup, clear hold, clear lock, gift', async () => {
+  router.reset();
+  const t = Date.now();
+  const ids = { holder: 'admin-holder-qq7', buyer: 'admin-buyer-qq7', debtor: 'admin-debtor-qq7', passer: 'admin-passer-qq7' };
+  let creditPage = null;
+  const server = await startServer({}, {
+    seed: (dir) => {
+      seedAccount(dir, ids.holder, {
+        balance: 2, refusals: [t - 5000, t - 4000, t - 3000, t - 2000, t - 1000, t - 900, t - 800, t - 700],
+        hold: { kind: 'review', since: t - 700 },
+        history: [{ at: t - 700, kind: 'not_charged', delta: 0, balance: 2, reason: 'safety_prompt' }],
+      });
+      creditPage = seedPage(dir, ids.buyer, 'ADMROOM', CREDIT);
+      seedAccount(dir, ids.buyer, {
+        balance: 10, purchaseLock: { kind: 'dispute', since: t - 1000 },
+        grants: { [sha('pi_live_admin123')]: { session: sha('cs_live_admin123'), pack: 'pages_10', credits: 10, cents: 299, at: t - 2000, refundRev: 0, disputeRev: 0, test: false } },
+        life: { bought: 10, used: 1, returned: 1, reversed: 0, gifted: 0 },
+        history: [
+          { at: t - 1100, kind: 'not_charged', delta: 0, balance: 10, page: null, reason: 'unusable' },
+          { at: t - 1200, kind: 'used', delta: -1, balance: 10, page: creditPage },
+          { at: t - 2000, kind: 'bought', delta: 10, balance: 10, pack: 'pages_10', cents: 299 },
+        ],
+      });
+      seedAccount(dir, ids.debtor, { balance: -3 });
+      seedPage(dir, ids.passer, 'PASSROOM', PASS);
+    },
+  });
+  const owner = (id) => sha(id).slice(0, 12);
+  const admin = (method, path, body) => api(server, method, '/api/admin/coloring-credits' + path, { admin: true, body });
+  try {
+    for (const [method, path] of [['GET', ''], ['GET', '/purchase?id=cs_live_admin123'], ['POST', '/clear-hold'], ['POST', '/clear-lock'], ['POST', '/gift']]) {
+      const denied = await api(server, method, '/api/admin/coloring-credits' + path, { body: method === 'POST' ? { owner: owner(ids.buyer), credits: 1 } : undefined });
+      assert.equal(denied.status, 401, `${method} ${path}`);
+    }
+    // A signed-in person is not an admin.
+    assert.equal((await api(server, 'GET', '/api/admin/coloring-credits', { id: ids.buyer })).status, 401);
+
+    const view = await admin('GET', '');
+    assert.equal(view.status, 200, view.text.slice(0, 300));
+    assert.equal(view.headers.get('cache-control'), 'private, no-store');
+    const body = view.body;
+    assert.equal(body.enabled, true);
+    assert.equal(body.purchases, false);
+    assert.equal(body.broken, false);
+    assert.equal(body.month.sold, 10);
+    assert.equal(body.month.purchases, 1);
+    assert.equal(body.month.grossCents, 299);
+    assert.equal(body.month.creditPages, 1);
+    assert.equal(body.month.passPages, 1);
+    assert.deepEqual(body.month.notCharged, { safety_prompt: 1, unusable: 1 });
+    assert.equal(body.month.modelUsd, 0);
+    assert.equal(body.today.ceilingUsd, 20);
+    assert.deepEqual(body.now, { accounts: 3, outstanding: 12, negative: 1, holds: 0, reviewHolds: 1, coolingOff: 0, purchaseLocks: 1, malformed: 0 });
+    assert.deepEqual(body.reviewHolds, [{ owner: owner(ids.holder), since: t - 700, refusals30: 8 }]);
+    assert.equal(body.holdList.length, 1);
+    assert.equal(body.store.capMb, 512);
+    assert.equal(body.store.entries, 2);
+    assert.equal(body.pendingReview, 2);
+    for (const id of Object.values(ids)) assert.equal(view.text.includes(id), false, 'no profile id leaves the server');
+    assert.equal(view.text.includes(sha(ids.buyer)), false, 'only a 12-hex prefix of an owner hash');
+
+    // Purchase lookup by either Stripe id.
+    for (const id of ['cs_live_admin123', 'pi_live_admin123']) {
+      const found = await admin('GET', '/purchase?id=' + id);
+      assert.equal(found.status, 200, id);
+      assert.deepEqual(found.body, { owner: owner(ids.buyer), pack: 'pages_10', credits: 10, cents: 299, at: t - 2000, refundRev: 0, disputeRev: 0, test: false, balance: 10 });
+    }
+    assert.equal((await admin('GET', '/purchase?id=pi_live_nothing')).status, 404);
+    for (const bad of ['', 'ch_123', 'cs_', 'cs_a%20b', 'https://evil.test']) {
+      assert.equal((await admin('GET', '/purchase?id=' + bad)).status, 400, bad);
+    }
+
+    // Clear a review hold: the account can spend again and the refusal count starts over.
+    assert.equal((await api(server, 'GET', '/api/credits/me', { id: ids.holder })).body.hold.kind, 'review');
+    const cleared = await admin('POST', '/clear-hold', { owner: owner(ids.holder) });
+    assert.deepEqual(cleared.body, { owner: owner(ids.holder), cleared: true });
+    assert.equal((await api(server, 'GET', '/api/credits/me', { id: ids.holder })).body.hold, null);
+    assert.deepEqual((await admin('POST', '/clear-hold', { owner: owner(ids.holder) })).body, { owner: owner(ids.holder), cleared: false });
+    const afterClear = (await admin('GET', '')).body;
+    assert.deepEqual(afterClear.reviewHolds, []);
+    assert.equal(afterClear.now.reviewHolds, 0);
+
+    // Clear the purchase lock left by a lost dispute.
+    assert.equal((await api(server, 'GET', '/api/credits/me', { id: ids.buyer })).body.purchaseLock, true);
+    assert.deepEqual((await admin('POST', '/clear-lock', { owner: owner(ids.buyer) })).body, { owner: owner(ids.buyer), cleared: true });
+    assert.equal((await api(server, 'GET', '/api/credits/me', { id: ids.buyer })).body.purchaseLock, false);
+    assert.equal((await admin('GET', '')).body.now.purchaseLocks, 0);
+
+    // Gift: 1 to 20 credits, a note of at most 80 characters, one matching account.
+    for (const [payload, code] of [
+      [{ owner: owner(ids.buyer), credits: 0 }, 'invalid_gift'],
+      [{ owner: owner(ids.buyer), credits: 21 }, 'invalid_gift'],
+      [{ owner: owner(ids.buyer), credits: '3' }, 'invalid_gift'],
+      [{ owner: owner(ids.buyer), credits: 1, note: 'x'.repeat(81) }, 'invalid_note'],
+      [{ owner: owner(ids.buyer), credits: 1, note: 'two\nlines' }, 'invalid_note'],
+      [{ owner: 'abc', credits: 1 }, 'invalid_owner'],
+    ]) {
+      const refused = await admin('POST', '/gift', payload);
+      assert.equal(refused.status, 400, JSON.stringify(payload));
+      assert.equal(refused.body.error, code);
+    }
+    const unknownPrefix = '0123456789ab' === owner(ids.buyer) ? 'ba9876543210' : '0123456789ab';
+    assert.equal((await admin('POST', '/gift', { owner: unknownPrefix, credits: 1 })).status, 404);
+    const gifted = await admin('POST', '/gift', { owner: owner(ids.buyer), credits: 3, note: 'Sorry about the removed page' });
+    assert.equal(gifted.status, 200, gifted.text);
+    assert.deepEqual(gifted.body, { owner: owner(ids.buyer), balance: 13 });
+    const mine = (await api(server, 'GET', '/api/credits/me', { id: ids.buyer })).body;
+    assert.equal(mine.balance, 13);
+    assert.equal(mine.history[0].kind, 'gift');
+    assert.equal(mine.history[0].delta, 3);
+    assert.equal('note' in mine.history[0], false, 'the moderator note never reaches the person');
+    assert.equal(mine.lifetime.gifted, 3);
+    const totals = (await admin('GET', '')).body;
+    assert.equal(totals.month.gifted, 3);
+    assert.equal(totals.now.outstanding, 15);
+
+    // The billing status carries the credit-pack line; the page queue carries the funding tag.
+    const billingStatus = await api(server, 'GET', '/api/admin/billing', { admin: true });
+    assert.equal(billingStatus.status, 200);
+    assert.equal(billingStatus.body.credits.mode, 'off');
+    assert.equal(billingStatus.body.credits.erasedAccountPayments, 0);
+    const queue = await api(server, 'GET', '/api/admin/ai-coloring?status=all', { admin: true });
+    assert.deepEqual(queue.body.items.map((row) => row.funding).sort(), ['credit', 'pass']);
+    assert.deepEqual(router.take(), [], 'no model call');
+  } finally {
+    await server.stop();
+  }
+});
