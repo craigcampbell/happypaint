@@ -12155,9 +12155,14 @@ app.get(bookRoute, bookHandler((req, res, profile, paidUntil, access) => {
       typeof offset !== 'string' || !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset))) {
     return res.status(400).json({ error: 'invalid_filters' });
   }
+  // The site page uses `credits` to word the empty book (never shown in a room).
+  let credits = null;
+  if (coloringCreditsEnabled) {
+    try { credits = { balance: coloringCredits.view(profile).balance, purchases: creditPurchasesOpen() }; } catch { credits = null; }
+  }
   return res.json({
     ...aiColoring.book(profile, Number(offset), Number(limit), access), paidUntil: paidUntil || null,
-    access: paidUntil ? 'pass' : 'credits',
+    access: paidUntil ? 'pass' : 'credits', credits,
   });
 }));
 
