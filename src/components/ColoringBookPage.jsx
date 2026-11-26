@@ -25,7 +25,7 @@ export default function ColoringBookPage({ onNavigate }) {
       {!isCloudConfigured ? <p className="book-message">Accounts are unavailable here. <a href="/draw">Open the drawing studio</a></p>
         : session === undefined ? <p role="status">Checking your account…</p>
         : session?.access_token ? <ColoringBook key={session.access_token} token={session.access_token} onUse={openJam} onCreate={() => openJam(null)} />
-        : <div className="book-message"><p>Sign in with the Drawesome account for your Jam Pass to open your private book.</p>
+        : <div className="book-message"><p>Sign in to open your private coloring book.</p>
           <a className="book-primary" href="/signup?mode=login&return=/coloring-book">Sign in to My Coloring Book</a></div>}
     </main>
     <SiteFooter onNavigate={onNavigate} />

@@ -143,6 +143,7 @@ export function createBilling({
   onEntitlementChange = null,
   aiColoringEnabled = false,
   aiBuddyEnabled = false,
+  creditPacks = null,
 }) {
   const secretKey = process.env.STRIPE_SECRET_KEY || '';
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
@@ -197,6 +198,9 @@ export function createBilling({
       processedEvents: parsed?.processedEvents && typeof parsed.processedEvents === 'object' ? parsed.processedEvents : {},
       pendingCancellations: parsed?.pendingCancellations && typeof parsed.pendingCancellations === 'object' ? parsed.pendingCancellations : {},
       deletedProfileHashes: parsed?.deletedProfileHashes && typeof parsed.deletedProfileHashes === 'object' ? parsed.deletedProfileHashes : {},
+      ...(parsed?.creditAlerts && typeof parsed.creditAlerts === 'object' && !Array.isArray(parsed.creditAlerts)
+        ? { creditAlerts: parsed.creditAlerts } : {}),
+      ...(Number(parsed?.lastCreditEventAt) ? { lastCreditEventAt: Number(parsed.lastCreditEventAt) } : {}),
     };
   } catch {
     state = emptyState();
@@ -487,6 +491,7 @@ export function createBilling({
       pendingCancellations: Object.keys(state.pendingCancellations).length,
       processedEvents: processedAt.length,
       lastStripeEventAt: processedAt.length ? Math.max(...processedAt) * 1000 : null,
+      ...(creditPacks ? { credits: await creditPacks.operationalStatus() } : {}),
     };
   }
 
@@ -565,6 +570,16 @@ export function createBilling({
     if (state.processedEvents[event.id]) return res.json({ received: true, duplicate: true });
 
     try {
+      // Credit pack events (server/creditPacks.js). A throw falls to the catch
+      // below: 500 and not marked processed, so Stripe retries.
+      if (creditPacks?.claims(event)) {
+        await creditPacks.handleEvent(event);
+        commit((draft) => {
+          markProcessed(draft, event);
+          draft.lastCreditEventAt = now();
+        });
+        return res.json({ received: true });
+      }
       if (!FAMILY_EVENT_TYPES.has(event.type)) {
         commit((draft) => markProcessed(draft, event));
         return res.json({ received: true, ignored: true });
@@ -673,6 +688,59 @@ export function createBilling({
     });
   }
 
+  // Credit packs reuse billing's Stripe client, customer, lock and deletion
+  // gate. Only a record that already exists (made by getOrCreateCustomer)
+  // carries the open credits checkout, so an erased account is never recreated.
+  creditPacks?.attach({
+    stripe,
+    now,
+    publicOrigin,
+    termsVersion,
+    automaticTax,
+    checkoutEnabled,
+    displayName: checkoutDisplayName,
+    webhookReady: Boolean(stripe && webhookSecret),
+    rateOk,
+    identityFrom,
+    cleanProfileId,
+    cleanCheckoutSessionId,
+    withProfileLock,
+    getOrCreateCustomer,
+    recordTermsAcceptance,
+    getCreditCheckout: (profileId) => state.records[profileId]?.creditCheckout || null,
+    setCreditCheckout(profileId, value) {
+      if (!state.records[profileId]) return;
+      commit((draft) => {
+        if (!draft.records[profileId]) return;
+        if (value) draft.records[profileId].creditCheckout = { ...value, updatedAt: now() };
+        else delete draft.records[profileId].creditCheckout;
+      });
+    },
+    profileGate: (profileId) => ({
+      erased: Boolean(state.deletedProfileHashes[profileHash(profileId)]),
+      deletionPending: Boolean(state.pendingCancellations[profileId]),
+      customerId: state.records[profileId]?.customerId || null,
+    }),
+    // A paid credit pack that granted nothing, counted once per payment.
+    noteCreditAlert(key, kind) {
+      const seen = state.creditAlerts?.seen || [];
+      if (seen.includes(key)) return;
+      commit((draft) => {
+        const alerts = draft.creditAlerts || {};
+        const field = kind === 'erased' ? 'erasedAccountPayments' : 'unmatchedPayments';
+        draft.creditAlerts = {
+          ...alerts,
+          [field]: (Number(alerts[field]) || 0) + 1,
+          lastAt: now(),
+          seen: [...(Array.isArray(alerts.seen) ? alerts.seen : []), key].slice(-200),
+        };
+      });
+    },
+    creditAlerts: () => state.creditAlerts || {},
+    lastCreditEventAt: () => state.lastCreditEventAt || null,
+    BillingHttpError,
+  });
+
   function registerRoutes(app) {
     app.get('/api/billing/config', async (_req, res) => {
       res.set('Cache-Control', 'no-store');
@@ -691,6 +759,7 @@ export function createBilling({
           ? Math.round(100 * (1 - catalogValidation.amounts.yearly / (12 * catalogValidation.amounts.monthly)))
           : null,
         termsVersion,
+        ...(creditPacks ? { coloringCredits: await creditPacks.publicConfig() } : {}),
       });
     });
 
@@ -900,6 +969,8 @@ export function createBilling({
         return res.status(502).json({ error: 'portal_failed' });
       }
     });
+
+    creditPacks?.registerRoutes(app);
   }
 
   async function retryCancellation(profileId, pending) {
@@ -923,6 +994,15 @@ export function createBilling({
           if (error?.code !== 'resource_missing') throw error;
         }
         current.checkoutSessionId = null;
+      }
+      if (current.creditCheckoutSessionId) {
+        try {
+          const session = await stripe.checkout.sessions.retrieve(current.creditCheckoutSessionId);
+          if (session.status === 'open') await stripe.checkout.sessions.expire(session.id);
+        } catch (error) {
+          if (error?.code !== 'resource_missing') throw error;
+        }
+        current.creditCheckoutSessionId = null;
       }
 
       // Search by the server-authenticated profile metadata as well as the
@@ -1002,7 +1082,8 @@ export function createBilling({
         return { removed: canceled, canceled, pending: !canceled };
       }
       const checkoutSessionId = record.pendingCheckout?.sessionId || null;
-      if ((!record.subscriptionId || record.status === 'canceled') && !checkoutSessionId) {
+      const creditCheckoutSessionId = record.creditCheckout?.sessionId || null;
+      if ((!record.subscriptionId || record.status === 'canceled') && !checkoutSessionId && !creditCheckoutSessionId) {
         commit((draft) => {
           markProfileDeleted(draft, profileId);
         });
@@ -1015,6 +1096,7 @@ export function createBilling({
         subscriptionId: record.status === 'canceled' ? null : record.subscriptionId || null,
         subscriptionIds: record.status === 'canceled' || !record.subscriptionId ? [] : [record.subscriptionId],
         checkoutSessionId,
+        ...(creditCheckoutSessionId ? { creditCheckoutSessionId } : {}),
         requestedAt: now(),
         attempts: 0,
       };

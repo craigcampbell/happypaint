@@ -16,6 +16,11 @@ export const REVIEW_RULES = [
   'Use BLOCK if the material is unclear or you cannot confidently assess it.',
 ].join(' ');
 
+// Added to REVIEW_RULES only when a caller accepts the BRAND verdict (the AI
+// coloring prompt review), so a franchise request can be refused kindly
+// without counting as a safety refusal. The paint buddy keeps two verdicts.
+export const BRAND_RULE = 'If the only problem is a recognizable trademarked character, brand or a named living artist, reply BRAND instead of BLOCK. If anything else is unsafe, reply BLOCK.';
+
 export function failure(code, stage) {
   return Object.assign(new Error(code), { code, stage });
 }
@@ -43,10 +48,13 @@ export function usageCostMicroUsd(json) {
 }
 
 // From an error reply keep only the machine-readable limit source (it tells a
-// spent budget from a moderation block, both HTTP 403). Nothing else of the
-// body is kept, logged or forwarded.
+// spent budget from a moderation block, both HTTP 403) and whether the router's
+// moderation refused the input (`moderated: true`, from an array of
+// `error.metadata.reasons`; the reasons and the flagged input themselves are
+// never read out). Nothing else of the body is kept, logged or forwarded.
 async function errorMeta(response) {
   let limitSource = null;
+  let moderated = false;
   try {
     const chunks = [];
     let bytes = 0;
@@ -60,13 +68,15 @@ async function errorMeta(response) {
         if (bytes >= MAX_ERROR_BYTES) break;
       }
     }
-    const source = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error?.metadata?.limit_source;
+    const metadata = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error?.metadata;
+    const source = metadata?.limit_source;
     if (typeof source === 'string' && LIMIT_SOURCE.test(source)) limitSource = source;
+    moderated = Array.isArray(metadata?.reasons);
   } catch {
-    // Unreadable, oversized or not JSON: no limit source.
+    // Unreadable, oversized or not JSON: no limit source, not a moderation reply.
   }
   try { await response.body?.cancel(); } catch { /* already consumed or closed */ }
-  return { limitSource };
+  return moderated ? { limitSource, moderated } : { limitSource };
 }
 
 // options: { apiKey, fetchImpl, isEligible?, signal?, onUsage?, readErrorMeta? }
@@ -112,13 +122,18 @@ export async function postRouter(path, body, options, maxBytes) {
 // (with the stage) on BLOCK or a content filter, and provider_unavailable
 // otherwise. An answer that is neither verdict carries `unclear: true`, so a
 // caller can tell a muddled verdict from a provider outage.
-export async function review(stage, content, options) {
+// `model` picks the reviewer (the AI coloring second image review uses another
+// vendor). With `{ verdicts: ['ALLOW', 'BLOCK', 'BRAND'] }` the rules gain
+// BRAND_RULE and a BRAND answer throws brand_blocked (with the stage); without
+// it BRAND is just an unclear answer.
+export async function review(stage, content, options, model = REVIEW_MODEL, { verdicts } = {}) {
+  const brand = Array.isArray(verdicts) && verdicts.includes('BRAND');
   const result = await postRouter('/chat/completions', {
-    model: REVIEW_MODEL,
+    model,
     temperature: 0,
     max_tokens: 256,
     messages: [
-      { role: 'system', content: REVIEW_RULES },
+      { role: 'system', content: brand ? REVIEW_RULES + ' ' + BRAND_RULE : REVIEW_RULES },
       { role: 'user', content },
     ],
   }, options, 32 * 1024);
@@ -127,5 +142,6 @@ export async function review(stage, content, options) {
   if (choice?.finish_reason !== 'stop' || choice.message?.refusal) throw Object.assign(failure('provider_unavailable'), { unclear: true });
   const verdict = choice.message?.content?.trim();
   if (verdict === 'BLOCK') throw failure('content_blocked', stage);
+  if (brand && verdict === 'BRAND') throw failure('brand_blocked', stage);
   if (verdict !== 'ALLOW') throw Object.assign(failure('provider_unavailable'), { unclear: true });
 }

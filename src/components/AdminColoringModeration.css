@@ -81,3 +81,18 @@
   .coloring-filters input, .coloring-filters select { max-width: none; }
   .coloring-counts > div { padding-inline: 9px; }
 }
+
+/* Page credits card (AdminColoringCredits.jsx) and the queue's funding tag. */
+.admin-credits h3 { margin: 18px 0 8px; font-size: 1rem; }
+.admin-coloring .credits-counts { margin: 8px 0; row-gap: 10px; }
+.admin-coloring .credits-counts > div:nth-child(3n + 1) { border-left: 0; }
+.admin-coloring .credits-admin-line { margin: 4px 0; color: #334155; overflow-wrap: anywhere; }
+.admin-coloring .credits-purchase { padding: 10px 12px; border: 1px solid #dbe2e7; border-radius: 10px; background: white; }
+.admin-coloring .credits-purchase code, .admin-coloring .coloring-row code { overflow-wrap: anywhere; }
+.coloring-funding { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid #aebdc7; border-radius: 999px; font-size: .78rem; font-weight: 700; color: #334155; }
+.coloring-funding.is-credit { border-color: #b45309; color: #7c2d12; }
+@media (max-width: 520px) {
+  .admin-coloring .credits-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-coloring .credits-counts > div:nth-child(3n + 1) { border-left: 1px solid #dbe2e7; }
+  .admin-coloring .credits-counts > div:nth-child(2n + 1) { border-left: 0; }
+}

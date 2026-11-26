@@ -187,7 +187,7 @@ export default function AdminColoringModeration({ adminKey, onUnauthorized }) {
                 <li key={item.id}>
                   <div className="coloring-row">
                     <div>
-                      <strong>Created in {item.room}</strong>
+                      <strong>Created in {item.room}{item.funding && <span className={"coloring-funding" + (item.funding === "credit" ? " is-credit" : "")}>{item.funding === "credit" ? "Credit" : "Jam Pass"}</span>}</strong>
                       <small><time dateTime={new Date(item.createdAt).toISOString()}>{dateFormat.format(item.createdAt)}</time> · {STATES[item.status]}</small>
                     </div>
                     {item.status !== "removed" && <button type="button" aria-expanded={selected === item.id}

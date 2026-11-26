@@ -120,7 +120,9 @@ export default function ColoringBook({ token, onUse, onCreate, inRoom = false, r
       const data = await res.json();
       if (controller.signal.aborted) return;
       if (data.total > 0 && offset >= data.total) { setOffset(Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE); return; }
-      if (!Number.isFinite(data.paidUntil) || data.paidUntil <= Date.now()) { onDenied(403); return; }
+      // A paid pass opens every page; page credits open the account’s credit pages.
+      const passOpen = Number.isFinite(data.paidUntil) && data.paidUntil > Date.now();
+      if (!passOpen && data.access !== "credits") { onDenied(403); return; }
       setDenied(0); setResponse({ ...data, offset });
     }).catch(() => { if (!controller.signal.aborted) { setFailed(true); setResponse(null); } });
     return () => controller.abort();
@@ -128,11 +130,12 @@ export default function ColoringBook({ token, onUse, onCreate, inRoom = false, r
   useEffect(() => {
     if (!response?.paidUntil) return;
     const timer = setTimeout(() => {
-      if (Date.now() >= response.paidUntil) onDenied(403);
+      // At expiry hide every page at once; the reload then shows what is still open.
+      if (Date.now() >= response.paidUntil) setResponse(null);
       reload();
     }, Math.min(2_147_483_647, Math.max(0, response.paidUntil - Date.now())));
     return () => clearTimeout(timer);
-  }, [response?.paidUntil, onDenied, reload]);
+  }, [response?.paidUntil, reload]);
   useEffect(() => {
     const resume = () => { if (!document.hidden) reload(); };
     window.addEventListener("focus", resume);
@@ -162,6 +165,14 @@ export default function ColoringBook({ token, onUse, onCreate, inRoom = false, r
       : <div className="book-message">
         <h3>Your first page starts in a room</h3>
         <p>Generate an outline in a private Art Jam you own. It will appear here automatically.</p>
+        {/* Site page only: the studio never shows a purchase link outside the generator tab. */}
+        {!inRoom && response.access === "credits" && !response.paidUntil && !(response.credits?.balance > 0) && <>
+          <p>My Coloring Book opens with a paid Jam Pass or page credits.</p>
+          <div className="book-message-links">
+            <a href="/jam-pass" target="_blank" rel="noopener">See Jam Pass</a>
+            {response.credits?.purchases === true && <a href="/credits" target="_blank" rel="noopener">Add page credits</a>}
+          </div>
+        </>}
         {onCreate && <button type="button" className="book-primary" onClick={onCreate}>Make a coloring page</button>}
       </div>}
     {response.total > PAGE_SIZE && <nav aria-label="Coloring book pages" className="book-pagination">
