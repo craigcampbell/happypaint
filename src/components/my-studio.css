@@ -22,7 +22,7 @@
   transition: transform .12s, box-shadow .12s;
 }
 .my-studio .studio-button:hover { transform: translate(2px, 2px); box-shadow: 2px 2px 0 #181916; }
-.my-studio .studio-button.is-loud { background: #e7472d; color: #fffdf0; }
+.my-studio .studio-button.is-loud { background: #c93a22; color: #fffdf0; }
 .my-studio .studio-button:disabled { opacity: .6; cursor: default; }
 .my-studio .studio-link {
   display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: none; box-shadow: none;

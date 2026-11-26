@@ -119,6 +119,7 @@
 .site-page.discovery-page .discovery-event p { margin: 4px 0 12px; font-size: .95rem; }
 .site-page.discovery-page .discovery-event[data-accent=ink] { --discovery-ink: #10110f; color: var(--discovery-ink); margin-top: 20px; background: var(--discovery-accent); padding-bottom: 32px; }
 .site-page.discovery-page .discovery-event[data-accent=ink] :is(a, .discovery-eyebrow) { color: var(--discovery-ink); }
+.site-page.discovery-page .discovery-event[data-accent=ink] :is(a, button):focus-visible { outline-color: #181916; }
 .site-page.discovery-page .discovery-event[data-accent=ink] .discovery-poster-mark { height: 170px; }
 .site-page.discovery-page .discovery-event[data-accent=joy] { margin-top: 62px; background: var(--discovery-yellow); }
 .site-page.discovery-page .discovery-event[data-sensitive=true] { border-color: var(--discovery-border); box-shadow: none; }
