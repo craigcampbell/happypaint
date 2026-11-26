@@ -69,8 +69,9 @@ import { defaultStorybook, storybookPrompt } from './server/storybookPrompts.js'
 import { createRoomBots, normalizeBotPrefs, peopleOpCount, noteTrimmedOps, dropCrashedRoundOps, splitBotOps, soloGuestDoor } from './server/roomBots.js';
 import { createSiteSettings } from './server/siteSettings.js';
 import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
-import { FILL_RATE_SERVER, createFillBudget, fillBudgetVerdict, fillFrameCost, fillReplayPlan, normalizeFillOp } from './src/utils/fill.js';
-import { fillDependents, scanFills } from './server/fillDeps.js';
+import { FILL_RATE_SERVER, createFillBudget, fillBudgetVerdict, normalizeFillOp } from './src/utils/fill.js';
+import { fillDependents } from './server/fillDeps.js';
+import { createFillLedger } from './server/fillLedger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -2254,6 +2255,8 @@ function collapseFrameLayers(room, frame, intoId) {
   for (const op of room.history) {
     if (gone.has(op.layerId) && opFrameId(room, op) === frame.id) op.layerId = intoId;
   }
+  room.fillLedger = null; // ops changed layer in place: the ledger is built again on next use
+  room.collapseMemo = null;
   // A wipe's undo buffer holds ops that are not in history, re-tag them too or
   // "bring it back" would resurrect a layer that no longer exists.
   if (Array.isArray(room.lastCleared)) {
@@ -2270,8 +2273,22 @@ function collapseFrameLayers(room, frame, intoId) {
 // an upper layer would then meet the base layer's ink, and a base-layer fill
 // would meet the ink an upper layer had before it (layer_merge refuses the
 // same two cases for one pair of layers).
+//
+// The answer is kept until the history or the frames change (a refused fun
+// mode or flatten would otherwise read the whole history every time it is
+// asked; fix round 3, D1).
 function collapseMovesFill(room, frame) {
   if (!Array.isArray(frame.layers) || frame.layers.length <= 1) return false;
+  const history = room.history;
+  const key = `${room.historyGen}|${history.length}|${fillShapeKey(room)}`;
+  let memo = room.collapseMemo;
+  if (!memo || memo.key !== key || memo.head !== history[0] || memo.tail !== history[history.length - 1]) {
+    memo = room.collapseMemo = { key, head: history[0], tail: history[history.length - 1], frames: new Map() };
+  }
+  if (!memo.frames.has(frame.id)) memo.frames.set(frame.id, readCollapseMovesFill(room, frame));
+  return memo.frames.get(frame.id);
+}
+function readCollapseMovesFill(room, frame) {
   const base = frame.layers[0].id;
   let upperInkSeen = false;
   for (const op of room.history) {
@@ -2542,8 +2559,11 @@ function trimHistoryFront(room) {
   const history = room.history;
   const excess = history.length - historyCapFor(room);
   if (excess <= 0) return;
+  // The fill ledger (if the room has one) is caught up first, then told what went.
+  const ledger = room.fillLedger ? fillLedgerFor(room, { build: false }) : null;
   // splice in place (no throwaway slice allocations on the per-op hot path).
   const removed = history.splice(0, excess);
+  noteFillTrim(room, ledger, removed);
   const carried = new Map();
   for (const op of removed) {
     const frameId = opFrameId(room, op);
@@ -2576,38 +2596,69 @@ function trimHistoryFront(room) {
   }
 }
 
-// What a frame's fills cost a replay (src/utils/fill.js fillFrameCost), read
-// exactly as every replay reads them (fillReplayPlan over the frame's visible
-// ops: a recolour costs nothing). `extra` ops are added at the end first; the
-// answer says which of them a replay would skip as recolours.
-function frameFillCost(room, frameId, extra = []) {
-  const ops = [];
-  for (const op of room.history) {
-    if (opFrameId(room, op) !== frameId) continue;
-    if (room.hiddenOpIds.size && room.hiddenOpIds.has(op.opId)) continue;
-    ops.push(op);
+// ---- The room's fill ledger (server/fillLedger.js) ----------------------------
+// What a frame's fills cost a replay and the last op on each layer, kept as
+// running totals: the fill budget is checked for every fill a socket sends,
+// and reading the history for each one let a few sockets stall the server
+// (fix round 3, D1). One per room, built on first need, then caught up from
+// the history itself as ops are appended and told what the front trim cuts
+// off (trimHistoryFront). A new history generation, a change to the frames or
+// layers (they route ops to layers), or a change to the ops themselves
+// (collapseFrameLayers drops it) makes the next use build a new one.
+function fillShapeKey(room) {
+  let key = '';
+  for (const frame of room.frames) {
+    key += `${frame.id}:`;
+    for (const layer of frame.layers || []) key += `${layer.id},`;
+    key += '|';
   }
-  const before = ops.length;
-  ops.push(...extra);
-  const plan = fillReplayPlan(ops, opLayerKeyFn(room));
-  const fills = [];
-  const added = [];
-  ops.forEach((op, index) => {
-    if (op.kind !== 'fill' || plan.skip.has(op)) return;
-    const canonical = normalizeFillOp(op);
-    if (canonical) (index < before ? fills : added).push(canonical);
-  });
-  return { cost: fillFrameCost(fills), added, skip: plan.skip };
+  return key;
+}
+function fillLedgerFor(room, { build = true } = {}) {
+  const history = room.history;
+  const shape = fillShapeKey(room);
+  let entry = room.fillLedger;
+  const inStep = !!entry && entry.gen === room.historyGen && entry.shape === shape
+    && history.length >= entry.size
+    && (entry.size === 0 || (history[0] === entry.head && history[entry.size - 1] === entry.tail));
+  if (!inStep) {
+    if (!build) {
+      room.fillLedger = null;
+      return null;
+    }
+    entry = {
+      gen: room.historyGen, shape, size: 0, head: null, tail: null,
+      ledger: createFillLedger(opLayerKeyFn(room), (op) => opFrameId(room, op)),
+    };
+    room.fillLedger = entry;
+  }
+  for (let i = entry.size; i < history.length; i += 1) entry.ledger.append(history[i]);
+  entry.size = history.length;
+  entry.head = history.length ? history[0] : null;
+  entry.tail = history.length ? history[history.length - 1] : null;
+  return entry.ledger;
+}
+// trimHistoryFront cut `removed` off the front; `ledger` was caught up just before.
+function noteFillTrim(room, ledger, removed) {
+  const entry = room.fillLedger;
+  if (!ledger || !entry || entry.ledger !== ledger) return;
+  ledger.trim(removed);
+  const history = room.history;
+  entry.size = history.length;
+  entry.head = history.length ? history[0] : null;
+  entry.tail = history.length ? history[history.length - 1] : null;
 }
 
 // Whether a new fill fits its frame's fill budget (big fills and small fills,
 // src/utils/fill.js fillBudgetVerdict; recolours free), and whether it really
-// is a recolour of the fill before it on its layer.
+// is a recolour of the fill before it on its layer. Read off the room's fill
+// ledger: no walk of the history, however long it is. Hidden fills count too
+// (server/fillLedger.js says why).
 function fillFitsFrame(room, fill, frameId) {
-  const { cost, added, skip } = frameFillCost(room, frameId, [fill]);
-  const chain = skip.has(fill);
-  if (chain) return { ok: true, chain, reason: null };
-  return { ...fillBudgetVerdict(cost, added), chain };
+  const ledger = fillLedgerFor(room);
+  const { counted, chained } = ledger.plan([fill]);
+  if (chained) return { ok: true, chain: true, reason: null };
+  return { ...fillBudgetVerdict(ledger.cost(frameId), counted), chain: false };
 }
 
 // A fill poured into an outline the history cap just cut off would flood its
@@ -2615,14 +2666,18 @@ function fillFitsFrame(room, fill, frameId) {
 // goes with that outline (server/fillDeps.js says which fills lean on an op:
 // only those inside it, never a background fill around a doodle). Live
 // screens keep what they have, as for the trimmed ops themselves. An op that
-// was already hidden took its fills with it when it was hidden.
+// was already hidden took its fills with it when it was hidden. (Every replay
+// still clips a fill to its own box, src/utils/fill.js applyFillOp.)
 //
 // This runs on every op once a room is at its cap, so it stays cheap: nothing
 // at all while the room holds no fill (room.fillScan, re-read only when the
-// history is replaced or a fill arrives), and a stroke is looked at once, at
-// its first trimmed op (its whole outline is still in the history then; the
-// rest of its ops follow it out over the next trims).
+// history is replaced or a fill arrives); a stroke is looked at once, at its
+// first trimmed op (room.trimRoots); and it reads only the fills on the
+// trimmed ops' layers (the fill ledger) and the rest of a trimmed stroke that
+// is still stored (it follows soon after; at most TRIM_STROKE_WINDOW ops are
+// read for it), never the history.
 const TRIM_ROOTS_REMEMBERED = 1024;
+const TRIM_STROKE_WINDOW = 4000;
 function roomMayHoldFills(room) {
   const scan = room.fillScan;
   return !(scan && scan.gen === room.historyGen && !scan.any);
@@ -2643,14 +2698,54 @@ function dropFillsLeaningOn(room, removed) {
     gone.push(op);
   }
   if (!gone.length) return;
-  const history = room.history;
+  const ledger = fillLedgerFor(room);
+  if (!ledger.fillCount) {
+    room.fillScan = { gen: room.historyGen, any: false };
+    return;
+  }
   const layerKeyOf = opLayerKeyFn(room);
-  const scan = scanFills(history, new Set(gone.map(layerKeyOf)), layerKeyOf);
-  if (!scan.fills) room.fillScan = { gen: room.historyGen, any: false };
-  if (!scan.onLayers) return; // the per-op common case: no fill on that layer
+  const layers = new Set(gone.map(layerKeyOf));
+  const fills = ledger.fillsOn(layers);
+  if (!fills.length) return; // the per-op common case: no fill on that layer
+  // The rest of each trimmed stroke that has not ended yet (in order, with
+  // the fills on those layers among them, as fillDependents reads them).
+  const goneStrokes = new Set();
+  for (const op of gone) if (op.kind === 'draw' && typeof op.strokeId === 'string') goneStrokes.add(`${op.userId}:${op.strokeId}`);
+  const open = new Set();
+  for (const op of removed) {
+    if (!op || op.kind !== 'draw' || typeof op.strokeId !== 'string') continue;
+    const key = `${op.userId}:${op.strokeId}`;
+    if (!goneStrokes.has(key)) continue;
+    if (op.end) open.delete(key);
+    else open.add(key);
+  }
+  const near = [];
+  const inNear = new Set();
+  if (open.size) {
+    const history = room.history;
+    const limit = Math.min(history.length, TRIM_STROKE_WINDOW);
+    for (let i = 0; i < limit && open.size; i += 1) {
+      const op = history[i];
+      if (!op) continue;
+      if (op.kind === 'fill') {
+        if (layers.has(layerKeyOf(op))) {
+          near.push(op);
+          inNear.add(op);
+        }
+        continue;
+      }
+      if (op.kind !== 'draw' || typeof op.strokeId !== 'string') continue;
+      const key = `${op.userId}:${op.strokeId}`;
+      if (!open.has(key)) continue;
+      near.push(op);
+      if (op.end) open.delete(key);
+    }
+  }
+  const later = inNear.size ? fills.filter((op) => !inNear.has(op)) : fills;
   const goneSet = new Set(gone);
-  const leaning = fillDependents([removed, history], (op) => goneSet.has(op), layerKeyOf);
+  const leaning = fillDependents([removed, near, later], (op) => goneSet.has(op), layerKeyOf);
   if (!leaning.size) return;
+  const history = room.history;
   for (const op of history) {
     if (!leaning.has(op.opId)) continue;
     const frameId = opFrameId(room, op);
@@ -5862,6 +5957,13 @@ wss.on('connection', async (ws, req) => {
         // fill just before it on its layer is free; a `chain` claim that is
         // not one is dropped, so the stored op says only what is true.
         if (data.op.kind === 'fill') {
+          // Fills have their own budget on top of the op rate (src/utils/fill.js
+          // says why). Every fill that gets this far spends it, refused or
+          // not, so nothing a socket sends can make the room weigh fills more
+          // often than that (fix round 3, D1). The studio's own budget is
+          // stricter and spent by every fill it sends, so a fill it shows is
+          // never one the room drops here.
+          if (!(user.fillBudget || (user.fillBudget = createFillBudget(FILL_RATE_SERVER))).spend()) break;
           const fit = fillFitsFrame(room, data.op, countKey);
           if (!fit.ok) {
             ws.send(JSON.stringify({ type: 'fill_denied', reason: fit.reason, ref: fillRef }));
@@ -5872,9 +5974,6 @@ wss.on('connection', async (ws, req) => {
             delete data.op.chain;
           }
         }
-        // Fills have their own budget on top of the op rate (src/utils/fill.js
-        // says why), spent only by a fill that is otherwise accepted.
-        if (data.op.kind === 'fill' && !(user.fillBudget || (user.fillBudget = createFillBudget(FILL_RATE_SERVER))).spend()) break;
         // Tag with the author so replay/cursors can attribute it, plus a stable
         // monotonic opId so moderation can hide/restore individual ops later.
         // Animation rooms also stamp the resolved frameId so ops never re-bind
@@ -6432,6 +6531,9 @@ wss.on('connection', async (ws, req) => {
         // in private. A pure palette + wetness affordance, the mode is NOT in
         // any op, so toggling it never repaints history.
         if (room.audience === 'kid_safe' && !isHost(room, user)) break;
+        // A person toggles this a few times; nothing more is needed (and a
+        // refused toggle answers with a message).
+        if (!rateOk(`brushmode:${id}`, 20, 10_000)) break;
         // Fun mode puts every layer onto the base layer (below); a fill would
         // flood a different shape there, so the room stays as it is.
         if (data.brushMode === 'fun' && room.brushMode !== 'fun' && room.frames.some((frame) => collapseMovesFill(room, frame))) {
@@ -7189,8 +7291,8 @@ wss.on('connection', async (ws, req) => {
         // Copied fills count against the frame's fill budget like new ones
         // (every join replays them all; src/utils/fill.js).
         if (copies.some((op) => op.kind === 'fill')) {
-          const { cost, added } = frameFillCost(room, target.id, copies);
-          if (!fillBudgetVerdict(cost, added).ok) {
+          const ledger = fillLedgerFor(room);
+          if (!fillBudgetVerdict(ledger.cost(target.id), ledger.plan(copies).counted).ok) {
             ws.send(JSON.stringify({ type: 'layer_denied', reason: 'That layer has too many big fills to copy' }));
             break;
           }
