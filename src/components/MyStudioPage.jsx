@@ -6,11 +6,19 @@
 // this device's recent rooms and device-saved art. Signing in swaps in the
 // account's copies. Everything here reads existing stores, so there is no new
 // durable client data to add to the account-deletion wipe lists.
+//
+// Saved boards (docs/specs/site.md 2.4 and 2.5): where the server enforces a
+// board limit (accounts and the Jam Pass catalog configured), "My boards" holds
+// only the boards this account owns, with a counter and Delete, and every other
+// room goes under "Rooms you've been in". Elsewhere it stays one combined list.
+// The limit only ever stops a NEW board; nothing here deletes anything by itself.
 
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import MyRooms from "./MyRooms";
+import useMyRooms from "../hooks/useMyRooms";
+import { fetchBoardQuota, filterRoomsByRoles } from "../utils/boardsApi";
 import { SiteSponsorSlot } from "../utils/ads";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { getDeviceKey } from "../utils/deviceIdentity";
@@ -35,19 +43,31 @@ function useCopy() {
   return [copied, copy];
 }
 
-function Plan({ session, onNavigate }) {
-  const [config, setConfig] = useState(null);
+// /api/billing/config, read once for the page: undefined while loading, null
+// when it can't be read. `configured` says Jam Pass can be bought right now;
+// `boards` ({ free, pass }) is there only where the board limit is enforced.
+function useBillingConfig() {
+  const [config, setConfig] = useState(undefined);
+  useEffect(() => {
+    let active = true;
+    fetch("/api/billing/config", { cache: "no-store" }).then(res => (res.ok ? res.json() : null))
+      .then(value => { if (active) setConfig(value && typeof value === "object" ? value : null); })
+      .catch(() => { if (active) setConfig(null); });
+    return () => { active = false; };
+  }, []);
+  return config;
+}
+
+// "up to 100", or "as many as you like" when Jam Pass has no cap (JAM_PASS_BOARD_LIMIT=0).
+const passKeeps = pass => (Number(pass) > 0 ? `up to ${pass}` : "as many as you like");
+
+function Plan({ session, onNavigate, billingConfig }) {
+  const config = billingConfig?.configured ? billingConfig : null;
+  const boardLimits = billingConfig?.boards || null;
   const [billing, setBilling] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const token = session?.access_token || "";
-
-  useEffect(() => {
-    let active = true;
-    fetch("/api/billing/config", { cache: "no-store" }).then(res => (res.ok ? res.json() : null))
-      .then(value => { if (active) setConfig(value?.configured ? value : null); }).catch(() => {});
-    return () => { active = false; };
-  }, []);
   useEffect(() => {
     setBilling(null);
     if (!token) return undefined;
@@ -87,6 +107,8 @@ function Plan({ session, onNavigate }) {
           : billing?.manageable
             ? <p>Your Jam Pass billing needs attention. Update your payment method to keep painting ad-free.</p>
             : <p>Draw in any room for free. Free rooms show one small ad.{config?.display?.monthly ? ` Jam Pass removes ads for you and your guests for ${config.display.monthly}.` : ""}</p>}
+        {!hasPass && !billing?.manageable && boardLimits
+          ? <p>Free accounts keep {boardLimits.free} boards; Jam Pass keeps {passKeeps(boardLimits.pass)}.</p> : null}
         {error && <p role="alert">{error}</p>}
       </div>
       <div className="studio-plan-actions">
@@ -291,6 +313,125 @@ function Invites({ session, onNavigate }) {
   </section>;
 }
 
+// The board counter next to "My boards" (only where the limit is enforced).
+function boardCounter(quota) {
+  if (!quota?.enforced) return "";
+  const { owned, limit, plan } = quota;
+  if (limit == null) return `${owned} ${owned === 1 ? "board" : "boards"}`;
+  if (owned > limit) return `${owned} boards · ${plan === "jam_pass" ? "a Jam Pass keeps" : "free accounts keep"} ${limit}`;
+  return `${owned} of ${limit} boards`;
+}
+
+// Shown under the heading when "Start a new board" is tapped while full. It
+// states facts and links to information; it never asks a child to buy anything
+// or to get a grown-up to. The Jam Pass sentence only appears when Jam Pass can
+// actually be bought right now (configured: true).
+function BoardsFullNote({ quota, billingConfig, onNavigate }) {
+  const { owned, limit, plan } = quota;
+  let text;
+  if (plan === "jam_pass") {
+    text = owned > limit
+      ? `Your ${owned} boards are all safe. A Jam Pass keeps ${limit} at a time, so to start a new one, delete boards until you have fewer than ${limit}.`
+      : `You have ${limit} boards, the most a Jam Pass keeps. Delete one you’re finished with to start another.`;
+  } else if (owned > limit) {
+    text = `Your ${owned} boards are all safe. Free accounts keep ${limit} at a time, so to start a new one, delete boards until you have fewer than ${limit}.`;
+  } else {
+    text = `Your ${limit} free boards are full. Delete a board you’re finished with to start another.`;
+  }
+  const pass = billingConfig?.boards?.pass;
+  const showPass = plan !== "jam_pass" && billingConfig?.configured === true && billingConfig?.boards;
+  return <div className="studio-note studio-full-note" role="status">
+    <p>{text}</p>
+    {showPass ? <p>
+      Jam Pass, the plan for grown-ups, keeps {Number(pass) > 0 ? `up to ${pass} boards` : "as many boards as you like"}.{" "}
+      <a className="studio-link" href="/jam-pass" onClick={event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        onNavigate("/jam-pass");
+      }}>About Jam Pass <span aria-hidden="true">↗</span></a>
+    </p> : null}
+  </div>;
+}
+
+// "My boards" and "Rooms you've been in": one rooms request feeds both lists.
+function StudioRooms({ session, billingConfig, onNavigate }) {
+  const token = session?.access_token || null;
+  const rooms = useMyRooms({ token });
+  const quota = token ? rooms.boards : null;
+  const split = Boolean(quota?.enforced);
+  const [fullQuota, setFullQuota] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const join = code => onNavigate(`/join/${code}`);
+
+  // A new board: signed in, ask the server first so a full account gets the
+  // note instead of a refused room. If it can't be asked, go anyway and let
+  // the server decide (the studio explains a refusal).
+  const startBoard = async () => {
+    if (checking) return;
+    if (token) {
+      setChecking(true);
+      try {
+        const fresh = await fetchBoardQuota(token);
+        if (fresh.enforced && fresh.full) {
+          setFullQuota(fresh);
+          setChecking(false);
+          return;
+        }
+      } catch { /* the server's door decides */ }
+      setChecking(false);
+    }
+    setFullQuota(null);
+    onNavigate(`/join/${createInviteCode()}`);
+  };
+
+  // /me#studio-rooms-title (the homepage's "All your rooms") and
+  // /me#studio-boards-title (the studio's board limit card) land on their
+  // section once the lists are in; with one combined list both land on it.
+  const landed = useRef(false);
+  useEffect(() => {
+    if (landed.current || rooms.status !== "ready") return;
+    const hash = window.location.hash.slice(1);
+    if (hash !== "studio-rooms-title" && hash !== "studio-boards-title") return;
+    landed.current = true;
+    const target = document.getElementById(hash) || document.getElementById("studio-boards-title");
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    target.focus({ preventScroll: true });
+  }, [rooms.status]);
+
+  const others = split ? filterRoomsByRoles(rooms.allRooms, ["owned", "cohost", "visited"]) : [];
+  const counter = split ? boardCounter(quota) : "";
+  const signInLine = !token && rooms.hiddenPrivate > 0
+    ? <p className="studio-note">Sign in to see the private rooms you’ve been in.</p> : null;
+
+  return <>
+    <section className="studio-section" aria-labelledby="studio-boards-title">
+      <div className="studio-heading">
+        <h2 id="studio-boards-title" tabIndex={-1}>My boards</h2>
+        <div className="studio-heading-side">
+          {counter ? <p className="studio-board-count">{counter}</p> : null}
+          <button type="button" className="studio-button" disabled={checking} onClick={startBoard}>Start a new board <span aria-hidden="true">＋</span></button>
+        </div>
+      </div>
+      {fullQuota ? <BoardsFullNote quota={fullQuota} billingConfig={billingConfig} onNavigate={onNavigate} /> : null}
+      {split
+        ? <MyRooms data={rooms} variant="grid" token={token} onJoin={join} roles={["owner"]}
+          onDelete={() => setFullQuota(null)}
+          empty="No boards yet. Start a new board and it’ll show up here." />
+        : <>
+          <MyRooms data={rooms} variant="grid" token={token} onJoin={join} onHide={() => {}} />
+          {signInLine}
+        </>}
+    </section>
+    {split && others.length ? <section className="studio-section" aria-labelledby="studio-rooms-title">
+      <div className="studio-heading">
+        <h2 id="studio-rooms-title" tabIndex={-1}>Rooms you’ve been in</h2>
+      </div>
+      <MyRooms data={rooms} variant="grid" token={token} onJoin={join} roles={["owned", "cohost", "visited"]} onHide={() => {}} empty={null} />
+    </section> : null}
+  </>;
+}
+
 // Signed in only: one calm row of text links under the page header.
 function QuickLinks({ inbox, onNavigate }) {
   const unread = inbox.enabled && !inbox.off ? inbox.count : 0;
@@ -324,6 +465,7 @@ export default function MyStudioPage({ onNavigate }) {
     return () => { active = false; unsubscribe(); };
   }, []);
   const ready = session !== undefined;
+  const billingConfig = useBillingConfig();
   const inbox = useUnreadMessages(session);
   const name = session?.user?.name || session?.user?.user_metadata?.name || "";
 
@@ -340,14 +482,8 @@ export default function MyStudioPage({ onNavigate }) {
         {session && <QuickLinks inbox={inbox} onNavigate={onNavigate} />}
       </header>
       {!ready ? <p role="status">Checking your account…</p> : <>
-        <Plan session={session} onNavigate={onNavigate} />
-        <section className="studio-section" aria-labelledby="studio-boards-title">
-          <div className="studio-heading">
-            <h2 id="studio-boards-title">My boards</h2>
-            <button type="button" className="studio-button" onClick={() => onNavigate(`/join/${createInviteCode()}`)}>Start a new board <span aria-hidden="true">＋</span></button>
-          </div>
-          <MyRooms key={session?.access_token || "device"} variant="grid" token={session?.access_token || null} onJoin={code => onNavigate(`/join/${code}`)} />
-        </section>
+        <Plan session={session} onNavigate={onNavigate} billingConfig={billingConfig} />
+        <StudioRooms key={session?.access_token || "device"} session={session} billingConfig={billingConfig} onNavigate={onNavigate} />
         <SavedArt key={"art-" + (session?.user?.id || "device")} session={session} />
         <Invites session={session} onNavigate={onNavigate} />
       </>}

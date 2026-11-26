@@ -36,12 +36,18 @@ export default function HomePage({ onNavigate }) {
   const [idea, setIdea] = useState(0);
   const [code, setCode] = useState("");
   const [plans, setPlans] = useState(null);
+  // { free, pass } only where the server enforces the saved-board limit.
+  const [boardLimits, setBoardLimits] = useState(null);
 
   // Real Jam Pass prices, straight from the server's verified Stripe catalog.
   useEffect(() => {
     let active = true;
     fetch("/api/billing/config", { cache: "no-store" }).then(response => (response.ok ? response.json() : null))
-      .then(config => { if (active && config?.configured) setPlans(config); }).catch(() => {});
+      .then(config => {
+        if (!active) return;
+        if (config?.configured) setPlans(config);
+        if (config?.boards && typeof config.boards === "object") setBoardLimits(config.boards);
+      }).catch(() => {});
     return () => { active = false; };
   }, []);
 
@@ -132,6 +138,7 @@ export default function HomePage({ onNavigate }) {
               <li>Public rooms and private rooms by code</li>
               <li>6,000+ coloring sheets</li>
               <li>Save your drawings</li>
+              {boardLimits && <li>Keep {boardLimits.free} private boards</li>}
               <li className="plan-catch">Rooms show one small ad</li>
             </ul>
             <DiscoveryLink href="/rooms" onNavigate={onNavigate}>Pick a room <span aria-hidden="true">↗</span></DiscoveryLink>
@@ -145,6 +152,7 @@ export default function HomePage({ onNavigate }) {
               <li>No ads for you, in any room</li>
               <li>No ads for everyone you invite to your room</li>
               <li>Turn a shared drawing into an art postcard</li>
+              {boardLimits && <li>{Number(boardLimits.pass) > 0 ? `Keep up to ${boardLimits.pass} private boards` : "Keep as many private boards as you like"}</li>}
               {plans?.aiColoringEnabled && <li>Make your own coloring pages from a description</li>}
               {plans?.aiBuddyEnabled && <li>Ask Buddy the bot to sketch a picture for you to colour in</li>}
             </ul>
