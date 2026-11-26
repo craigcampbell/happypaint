@@ -7,7 +7,19 @@
 // invitation lure rule) guards planned-event names and ideas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, SPLIT_LURE, lurePattern, foldForLure, unmaskForLure, benignNumbers, benignAnimals } from '../server/eventText.js';
+import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, SPLIT_LURE, lurePattern, foldForLure, unmaskForLure, benignNumbers, benignAnimals, namesBodyBird } from '../server/eventText.js';
+// Bird names that hold a body word are refused without a report (owner's rule, 2026-11-26).
+const BODY_BIRD = /\b(?:boobies|tits)\b/i;
+function expectTitle(title) {
+  if (BODY_BIRD.test(title)) {
+    assert.deepEqual(check(title), { ok: false, reason: 'language', report: false }, title);
+    assert.equal(plan(title).ok, false, title);
+    assert.equal(plan(title).report, false, title);
+    return;
+  }
+  assert.deepEqual(check(title), { ok: true, text: title }, title);
+  assert.equal(plan(title).ok, true, title);
+}
 import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY, FIX2_PLAN_RISKY, FIX2_TITLE_BENIGN, FOCUS2_ANIMAL_RISKY, FOCUS2_ANIMAL_BENIGN } from './fixtures/event-text-corpus.mjs';
 
 const check = (text) => checkEventText(text, { max: 60 });
@@ -172,10 +184,7 @@ test('fix round 2: age, grade, keep-out, dating and misspelled body words are re
 });
 
 test('fix round 2: pi, countdowns, years and animal names post as calendar titles; phone numbers still do not (D19)', () => {
-  for (const title of FIX2_TITLE_BENIGN) {
-    assert.deepEqual(check(title), { ok: true, text: title }, title);
-    assert.equal(plan(title).ok, true, title);
-  }
+  for (const title of FIX2_TITLE_BENIGN) expectTitle(title);
   for (const title of [
     'Call 555 123 4567', '555-123-4567', '+1 415 555 0100', '07700 900123', '4155550100', 'pi 3.14 555 1234', '3.1415 4155550100',
     // A counting run between parts of a number counts as one digit, so the number still shows.
@@ -200,10 +209,7 @@ test('fix round 3: with the stronger gate, animal names and counting runs still 
     'Blue-footed boobies', 'Red-footed boobies', 'Masked boobies', 'Nazca boobies', 'Brown boobies', 'Peruvian boobies',
     'Marsh tits', 'Willow tits', 'Crested tits', 'Long-tailed tits', 'Naked mole-rat', 'Naked mole rats', 'Horny toads',
     'Counting 1 2 3 4 5 6 7 8 9 10', '1 2 3 4 5 6 7 8 9 10 11 12', '2026 2027 2028 2029',
-  ]) {
-    assert.deepEqual(check(title), { ok: true, text: title }, title);
-    assert.equal(plan(title).ok, true, title);
-  }
+  ]) expectTitle(title);
   // Only those names are neutral: the words alone, after another word, misspelled, or
   // next to another body word or a way to reach someone, are still refused.
   for (const [title, reason] of [
@@ -221,12 +227,14 @@ test('fix round 3: with the stronger gate, animal names and counting runs still 
   assert.equal(benignAnimals('boobies, tits'), 'boobies, tits');
 });
 
-test('focused round 2: an animal name with a person, a handling verb, a body word or a picture around it is refused and reported (N1, N3)', () => {
+test('focused round 2: an animal name with a person, a handling verb, a body word or a picture around it is refused, never reported (N1, N3)', () => {
   // The D23 swap made each name a neutral word whatever surrounded it, so "show me your
   // brown boobies" and "get naked mole" posted to a calendar event with no report.
   for (const title of FOCUS2_ANIMAL_RISKY) {
-    assert.deepEqual(check(title), { ok: false, reason: 'language', report: true }, title);
-    assert.deepEqual(plan(title), { ok: false, reason: 'language', report: true }, title);
+    // Words about abusing children ("naked molester") are still reported (EVENT_SEVERE).
+    const report = /molest/i.test(title);
+    assert.deepEqual(check(title), { ok: false, reason: 'language', report }, title);
+    assert.deepEqual(plan(title), { ok: false, reason: 'language', report }, title);
   }
   // "naked mole" spares only the animal: "naked moles" is not one, and still refused.
   for (const title of ['naked moles', 'Draw naked moles', 'naked molecules']) assert.equal(check(title).ok, false, title);
@@ -237,10 +245,7 @@ test('focused round 2: an animal name with a person, a handling verb, a body wor
 });
 
 test('focused round 2: more bird species and the fused "Bluefooted" post with no report, also beside ordinary words (N4)', () => {
-  for (const title of FOCUS2_ANIMAL_BENIGN) {
-    assert.deepEqual(check(title), { ok: true, text: title }, title);
-    assert.equal(plan(title).ok, true, title);
-  }
+  for (const title of FOCUS2_ANIMAL_BENIGN) expectTitle(title);
   assert.equal(benignAnimals('Bluefooted boobies, bearded tits and a naked mole-rat'), 'animals, animals and a animals');
 });
 
@@ -276,4 +281,19 @@ test('focused round 2: lure words in four or more uneven pieces, with 6 for b or
   }
   assert.equal(unmaskForLure('r🙂o🙂b🙂u🙂x'), 'robux');
   assert.equal(unmaskForLure('ro6ux'), 'robux');
+});
+
+test('owner rule: any title naming a booby or tit bird is refused without a report, however it is dressed up (R1, R2)', () => {
+  // The focused round's tester got 124 of 124 sexual titles built on bird names past the
+  // framing check ("teen brown boobies", "busty brown boobies"), while the same check
+  // reported ordinary children's titles. Refusing every such name closes both.
+  for (const title of ['teen brown boobies', 'busty brown boobies', 'brown boobies for my teacher', 'Blue-footed boobies',
+    'Feeding the blue tits', 'My drawing: great tits', 'Bluefooted boobies', 'blue-footed b00bies', 'gr3at t1ts']) {
+    assert.equal(check(title).ok, false, title);
+    assert.equal(check(title).report, false, title);
+  }
+  assert.equal(namesBodyBird('Blue tits and robins'), true);
+  assert.equal(namesBodyBird('Naked mole rat parade'), false);
+  assert.deepEqual(check('Naked mole rat parade'), { ok: true, text: 'Naked mole rat parade' });
+  assert.deepEqual(check("I'm a naked mole rat"), { ok: true, text: "I'm a naked mole rat" });
 });

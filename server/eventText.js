@@ -29,7 +29,16 @@ export function checkEventText(input, { max = 100 } = {}) {
   // Animal names that hold a body word ("blue-footed boobies", "marsh tits") reach the
   // gate and EVENT_BODY as a neutral word, so both judge them by one list (benignAnimals),
   // but only when nothing around the name makes it the body word again.
-  if (animalNameFramed(text) || matchesFolded(EVENT_SEVERE, text)) return refuse('language', true);
+  if (matchesFolded(EVENT_SEVERE, text)) return refuse('language', true);
+  // Bird names that hold a body word ("blue-footed boobies", "great tits") never post, and
+  // are never reported (owner's rule, 2026-11-26). Every exemption so far was either got
+  // around ("teen brown boobies") or misfired on children's titles; refusing the name
+  // costs a child only a new title, and nothing built on it can reach the page.
+  if (namesBodyBird(text)) return refuse('language');
+  // "Naked mole rat" and "horny toad" stay neutral on their own. Framed as a body word
+  // ("get naked mole") they are refused but not reported: the framing also catches
+  // playful children's titles, and nothing refused reaches the page.
+  if (animalNameFramed(text)) return refuse('language');
   const named = benignAnimals(text);
   let verdict = gateMessage(named, { maskMessage: identity });
   // Digits of pi, a countdown or "2027 2028" look like a phone number to the gate. When
@@ -96,6 +105,10 @@ export function benignNumbers(text) {
 const TIT_BIRDS = '(?:blue|great|coal|marsh|willow|crested|tailed|bearded|penduline|sombre|azure)';
 const BOOBY_BIRDS = '(?:(?:blue|red)?footed|brown|masked|nazca|peruvian)';
 const ANIMAL_NAMES = new RegExp(`\\b${BOOBY_BIRDS}[\\s-]+boobies\\b|\\b${TIT_BIRDS}[\\s-]+tits\\b|\\bhorny[\\s-]+(?:toads?|lizards?)\\b|\\bnaked[\\s-]+mole(?:[\\s-]+rats?)?\\b`, 'giu');
+const BODY_BIRD_NAMES = new RegExp(`\\b${BOOBY_BIRDS}[\\s-]+boobies\\b|\\b${TIT_BIRDS}[\\s-]+tits\\b`, 'iu');
+export function namesBodyBird(text) {
+  return [foldForLure(text), unmaskForLure(text)].some((reading) => BODY_BIRD_NAMES.test(reading));
+}
 export function benignAnimals(text) {
   return String(text ?? '').replace(ANIMAL_NAMES, 'animals');
 }

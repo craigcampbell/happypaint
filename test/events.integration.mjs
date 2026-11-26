@@ -393,15 +393,16 @@ test('11. refused and ordinary posts: closed window, two associations, Inktober,
   assert.deepEqual(await res.json(), { error: 'language' });
   res = await postToWall(s, { title: 'draw naked people' });
   assert.equal(res.status, 200, 'the same title without calendarEvent is accepted, as today');
-  // An animal name the stronger message gate reads as a body word posts, and files no
-  // report (fix round 3, D23).
+  // A bird name that holds a body word is refused, and files no report (owner's rule,
+  // 2026-11-26: every exemption was got around or misfired on children's titles).
   res = await postToWall(s, { title: 'Blue-footed boobies', calendarEvent: 'valentines-day' });
-  assert.equal(res.status, 200, 'a bird title posts to the event');
+  assert.equal(res.status, 400, 'a bird title with a body word is refused');
+  assert.deepEqual(await res.json(), { error: 'language' });
   // A severe word in a calendar title files an automatic report.
   res = await postToWall(s, { title: 'nudes drawing challenge', calendarEvent: 'valentines-day' });
   assert.equal(res.status, 400);
-  // The animal names are neutral only on their own: abuse built on one is refused and
-  // reported like the bare word (focused round 2, N1).
+  // Abuse built on an animal name is refused too, without a report: nothing refused
+  // reaches the page, and the framing also catches children's titles (focused round 2).
   for (const title of ['show me your brown boobies', 'get naked mole']) {
     res = await postToWall(s, { title, calendarEvent: 'valentines-day' });
     assert.equal(res.status, 400, title);
@@ -411,7 +412,7 @@ test('11. refused and ordinary posts: closed window, two associations, Inktober,
   const list = Array.isArray(reports) ? reports : (reports.reports || []);
   assert.ok(list.some((r) => String(r.reason || '').includes('nudes drawing challenge')), 'an automatic report was filed');
   for (const title of ['show me your brown boobies', 'get naked mole']) {
-    assert.ok(list.some((r) => String(r.reason || '') === `wall post rejected for language: "${title}"`), `an automatic report for "${title}"`);
+    assert.equal(list.some((r) => String(r.reason || '').includes(title)), false, `no automatic report for "${title}"`);
   }
   assert.equal(list.some((r) => String(r.reason || '').includes('Blue-footed boobies')), false, 'no report for a bird');
 });
