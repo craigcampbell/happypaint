@@ -15,6 +15,7 @@ function problemMessage(code, stage) {
       if (stage === "prompt") return "That description didn’t pass the safety check. Try a family-friendly scene.";
       return "This page didn’t pass the safety check. Try a different idea.";
     case "consent_required": return "The generator has changed. Reload the studio to review how it uses your description.";
+    case "character_not_allowed": return "We can’t make pages of characters owned by other companies. Describe your own character instead, like a brave robot with a cape.";
     case "unusable_page": return "The picture didn’t have enough clear outlines to color. Try another description.";
     case "page_removed": return "A moderator removed this coloring page.";
     case "attempt_limit": return "This account has reached its generation attempt limit until next month.";

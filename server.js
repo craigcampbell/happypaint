@@ -29,6 +29,7 @@ import { createCheckpointService } from './server/checkpoints.js';
 import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens } from './server/pocketbaseAuth.js';
 import { createBilling } from './server/billing.js';
 import { createAiColoringStore } from './server/aiColoringStore.js';
+import { secondReviewModelFrom } from './server/aiColoringModels.js';
 import { createAiBuddy } from './server/aiBuddy.js';
 import { botOpsIn, botBlockReason } from './server/roomBots.js';
 import { isSkinLikeHex } from './server/botDoodles.js';
@@ -348,6 +349,9 @@ app.use((_req, res, next) => {
   res.set('Connection', 'close').status(503).json({ error: 'server_restarting' });
 });
 const aiColoringEnabled = Boolean(ACCOUNTS_CONFIGURED && process.env.AI_COLORING_ENABLED === 'true' && process.env.OPENROUTER_API_KEY?.trim());
+// Second image reviewer for every AI coloring page (another vendor than the shared reviewer). Unset
+// means the default model; an empty value turns the second review off.
+const aiColoringSecondReviewModel = secondReviewModelFrom(process.env.AI_COLORING_SECOND_REVIEW_MODEL);
 // Paint buddy: accounts, an explicit opt-in, a Jam Pass product, the OpenRouter key and the bot engine.
 // Off unless all five hold.
 const aiBuddyEnabled = Boolean(ACCOUNTS_CONFIGURED && process.env.AI_BUDDY_ENABLED === 'true' &&
@@ -12179,6 +12183,7 @@ app.post(coloringRoute, async (req, res) => {
     const isEligible = () => rooms.get(room.code) === room && eligibleColoringOwner(room, liveColoringMember(room, profile));
     const image = await generateColoringPage(recipe, {
       apiKey: process.env.OPENROUTER_API_KEY, model: process.env.AI_COLORING_MODEL || undefined, isEligible,
+      secondReviewModel: aiColoringSecondReviewModel, lineArtCheck: true,
     });
     if (!isEligible()) return res.status(403).json({ error: 'not_eligible' });
     res.json({ ...aiColoring.finish(entry, image), ...aiColoring.usage(profile) });
@@ -12188,6 +12193,12 @@ app.post(coloringRoute, async (req, res) => {
       try { aiColoring.noteBlocked(entry, err.stage); }
       catch { console.warn('[ai-coloring] Could not record an automatic moderation block'); }
       return res.status(422).json({ error: 'content_blocked', stage: err.stage });
+    }
+    if (err.code === 'brand_blocked') {
+      // The prompt review's kind refusal of a franchise character (BRAND): kept as a prompt block in the counts.
+      try { aiColoring.noteBlocked(entry, 'prompt'); }
+      catch { console.warn('[ai-coloring] Could not record an automatic moderation block'); }
+      return res.status(422).json({ error: 'character_not_allowed' });
     }
     if (err.code === 'unusable_page') return res.status(422).json({ error: 'unusable_page' });
     if (err.code === 'provider_unavailable') return res.status(502).json({ error: 'generation_failed' });
