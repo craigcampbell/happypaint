@@ -49,7 +49,7 @@ import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
 import { maskFriendCodes } from './server/messageGate.js';
 import { createChatGate } from './server/chatGate.js';
-import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
+import { createChatCoolOffs, CHAT_COOL_OFF_MS, CHAT_GATE_REFUSALS } from './server/chatCoolOffs.js';
 import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports, redactRoomChatAuthor } from './server/chatPipeline.js';
 import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
 import { createChatCheck, chatCheckAuditField } from './server/chatCheck.js';
@@ -8721,6 +8721,12 @@ function deliverChat(room, roomId, user, message, data, extra = {}) {
 // daily limit asks for another try, the strict filters' fallback keeps the gate's
 // reading). The legacy severe-word scan has already run. One guess per player is
 // in flight; the round may move on meanwhile, and then the answer is dropped.
+// Side effects are chat's own (roomChatRefused, roomChatDelivered and the check
+// service's notes): a refusal counts toward the cool-off, a delivered guess the
+// gate or the model reports files its report (urgent for self-harm and grooming)
+// and a self-harm guess sends the sender the support note. Report lines name
+// the guess ("Draw Phone guess: ...") so a moderator can tell it from chat.
+const PHONE_GUESS_LINE = 'Draw Phone guess: ';
 function phoneGuessRejected(room, user, reason) {
   if (currentChatSender(room, room.code, user) && user.ws.readyState === 1) {
     user.ws.send(JSON.stringify({ type: 'phone_rejected', reason }));
@@ -8737,20 +8743,29 @@ async function submitPhoneGuess(room, roomId, user, key, text, state) {
   // A guess spends a gate run (and, checked, a model call): a few a minute is plenty.
   if (!rateOk(`phone-guess:${user.id}`, 6, 60_000)) { phoneGuessRejected(room, user, 'retry'); return; }
   p.checking.add(key);
+  // The pipeline's message and outcome shapes, so chat's report helpers read them as they read a chat line.
+  const msg = { room, roomId, user, keys, clientId: null, data: {}, state, text, message: text, phoneGuess: true };
   let shown = null;
-  let refusedFor = null;
+  let refused = null; // a pipeline refusal outcome
+  let gateVerdict = null;
+  let check = null;
   try {
     const publicRoom = chatPublicRoom(room);
     const out = await roomChat.gate.run({ text, forGate: text, keys });
     if (!out || out.resting) throw new Error('gate');
-    if (!out.verdict?.ok) refusedFor = out.verdict?.error || 'other';
+    const clean = out.clean || '';
+    if (!out.verdict?.ok) refused = { refused: out.verdict?.error || 'other', by: 'gate', gate: out.verdict || null, clean: PHONE_GUESS_LINE + (clean || text) };
     else {
-      const masked = typeof out.masked === 'string' ? out.masked : (out.clean || '');
+      gateVerdict = out.verdict;
+      const masked = typeof out.masked === 'string' ? out.masked : clean;
       shown = publicRoom ? roomChatHooks.maskPublic(masked, room) : masked;
       if (state.mode === 'checked') {
         const result = await chatCheck.check(room, user, text, { publicRoom, liveRound: false });
-        if (result?.verdict === 'refuse') { refusedFor = result.category || 'other'; shown = null; }
-        else if (!(result?.verdict === 'ok' || result?.verdict === 'report' || result?.fallback)) shown = null;
+        if (result?.verdict === 'refuse') {
+          refused = { refused: result.category || 'other', by: 'check', check: result, gate: gateVerdict, clean: PHONE_GUESS_LINE + (clean || text) };
+          shown = null;
+        } else if (result?.verdict === 'ok' || result?.verdict === 'report') check = result;
+        else if (!result?.fallback) shown = null;
       }
     }
   } catch {
@@ -8758,9 +8773,8 @@ async function submitPhoneGuess(room, roomId, user, key, text, state) {
   } finally {
     p.checking?.delete(key);
   }
-  if (refusedFor) {
-    // Only the category, never the words; reports and host alerts at most twice an hour per player.
-    if (rateOk(`phone-guess-mod:${key}`, 2, HOUR_MS)) autoModerate(room, user, `phone guess refused (${refusedFor})`);
+  if (refused) {
+    phoneGuessRefused(msg, refused);
     phoneGuessRejected(room, user, 'text');
     return;
   }
@@ -8772,10 +8786,31 @@ async function submitPhoneGuess(room, roomId, user, key, text, state) {
   if (seat < 0) return;
   const book = p.books[phoneBookForSeat(seat, p.round, p.players.length)];
   if (!book || book.pages.length !== p.round + 1) return;
-  book.pages.push({ type: 'guess', by: key, byName: p.names[key] || user.name, content: shown.trim() || '(no guess)' });
+  const content = shown.trim() || '(no guess)';
+  book.pages.push({ type: 'guess', by: key, byName: p.names[key] || user.name, content });
   p.submitted.add(key);
   broadcastPhone(roomId);
   checkPhoneRoundComplete(roomId);
+  // The gate's alert and flag reports, the model's report verdict and the support note, as for a delivered chat line.
+  // The guess is not in room.chat, so it joins the report's context lines as its own line.
+  const ts = Date.now();
+  const entry = { user: { name: user.name }, message: PHONE_GUESS_LINE + content, ts };
+  msg.extraLine = { name: user.name, message: entry.message, ts, ...(chatAuthorKey(user.profileId) ? { k: chatAuthorKey(user.profileId) } : {}) };
+  try { roomChatDelivered(msg, entry, { gate: gateVerdict, check }); } catch (err) { console.error(`[chat] phone guess report failed: ${err?.message || err}`); }
+}
+// A refused guess: the cool-off count (a hate refusal pauses the sender for 30
+// minutes, three contact details in ten minutes for ten), then chat's refusal
+// reports, host alert and support note (personal information and contact
+// details are never kept, as in chat).
+function phoneGuessRefused(msg, outcome) {
+  try {
+    const category = outcome.by === 'gate' ? (CHAT_GATE_REFUSALS.includes(outcome.refused) ? outcome.refused : null) : outcome.refused;
+    const started = category && roomChat.coolOffs ? roomChat.coolOffs.noteRefusal(msg.keys, category) : null;
+    roomChatRefused(msg, outcome);
+    if (started) roomChatHooks.coolOffStarted(msg, started, outcome.refused);
+  } catch (err) {
+    console.error(`[chat] phone guess refusal report failed: ${err?.message || err}`);
+  }
 }
 
 // A message that arrived while the gate (or the AI check) runs: the early exits
@@ -8831,10 +8866,11 @@ function roomChatReportCtx(msg, chat) {
   const senderKey = chatReportSenderKey(user);
   // Budgets are per sender: the raw account id (autoReports.forget erases by it), else the guest's key.
   const pid = user.profileId ? String(user.profileId) : (msg.keys?.[0] || `sock:${user.id}`);
-  const contextLines = (limit) => (room.chat || []).slice(-limit).map((c) => ({
+  // A delivered Draw Phone guess is not in room.chat: it joins the context as its own, newest line.
+  const contextLines = (limit) => [...(room.chat || []).slice(-limit).map((c) => ({
     name: c.user?.name || '?', message: c.message, ts: c.ts, ...(c.k ? { k: c.k } : {}),
     ...(c.doodle ? { doodle: c.doodle, doodleImage: (chatDoodles.get(c.doodle) || {}).image || null } : {}),
-  }));
+  })), ...(msg.extraLine ? [{ ...msg.extraLine }] : [])].slice(-limit);
   return {
     pid, key: `chat:${roomId}`, room: roomId, mine: 0, order: [pid], names: [user.name],
     parties: [{ key: senderKey, name: user.name }], contextLines, k: chatAuthorKey(user.profileId),
@@ -8856,7 +8892,7 @@ const gateConcern = (verdict, refusedAs = '') => (verdict?.concern || []).map(({
 function roomChatRefused(msg, outcome) {
   const { room, roomId, user } = msg;
   if (outcome.by !== 'gate' && outcome.by !== 'check') return;
-  const base = { ts: Date.now(), room: roomId, userId: user.id, profileId: user.profileId || null, name: user.name };
+  const base = { ts: Date.now(), room: roomId, userId: user.id, profileId: user.profileId || null, name: user.name, ...(msg.phoneGuess ? { phoneGuess: true } : {}) };
   if (outcome.by === 'check') {
     // D15: refused personal information is never stored. The reports, host
     // alerts and events of the model's verdicts belong to the check service

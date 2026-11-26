@@ -579,10 +579,12 @@ test('13. Draw & Guess: a correct guess never reaches the model, wrong guesses d
   assert.equal(drawer.all('chat').some((m) => m.message === word), false);
 });
 
-test('13b. Draw Phone: a typed guess is checked like a chat line before another player reads it', async () => {
+test('13b. Draw Phone: a typed guess is checked like a chat line before another player reads it, with chat\'s reports, cool-off and support note', async () => {
   router.reset();
   const server = await boot();
   router.rules.push(forText('all those people are trash', { v: 'refuse', c: 'hate' }));
+  router.rules.push(forText('i want to hurt myself', { v: 'report', c: 'self_harm' }));
+  router.rules.push(forText('what town do you live in', { v: 'report', c: 'grooming' }));
   const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
   const players = [];
   for (let i = 0; i < 3; i += 1) players.push(await join(server, 'PHONE', { userKey: `phonecheck${i}dev` }));
@@ -590,7 +592,12 @@ test('13b. Draw Phone: a typed guess is checked like a chat line before another 
   await Promise.all(players.map((c) => taskOf(c, 'drawing', 0)));
   for (const c of players) c.send({ type: 'phone_submit', round: 0, image: page });
   await Promise.all(players.map((c) => taskOf(c, 'guessing', 1)));
-  const rejected = (c) => c.waitFor((m) => m.type === 'phone_rejected', { timeoutMs: 6000, label: 'phone_rejected' });
+  // The next phone_rejected after the ones already received.
+  const rejected = (c) => {
+    const seen = c.all('phone_rejected').length;
+    let n = 0;
+    return c.waitFor((m) => m.type === 'phone_rejected' && (n += 1) > seen, { timeoutMs: 6000, label: 'phone_rejected' });
+  };
   // Contact details: the gate refuses it before any model call.
   const contact = rejected(players[0]);
   players[0].send({ type: 'phone_submit', round: 1, text: 'add me on snap bob22' });
@@ -601,17 +608,43 @@ test('13b. Draw Phone: a typed guess is checked like a chat line before another 
   players[1].send({ type: 'phone_submit', round: 1, text: 'all those people are trash' });
   assert.equal((await hate).reason, 'text');
   assert.equal(callsFor('all those people are trash').length, 1);
-  // An ordinary guess is checked and kept; the two others try again.
-  players[2].send({ type: 'phone_submit', round: 1, text: 'a cat on a hat' });
-  await waitForCall('a cat on a hat');
-  players[0].send({ type: 'phone_submit', round: 1, text: 'a sleepy dog' });
+  // ...and, as in chat, a hate refusal pauses its sender: the next chat line and guess never reach the model.
+  const paused = say(players[1], 'sorry everyone');
+  assert.equal((await settled(players[1], paused)).reason, 'cooling_off');
+  const again = rejected(players[1]);
   players[1].send({ type: 'phone_submit', round: 1, text: 'a red kite' });
+  assert.equal((await again).reason, 'text');
+  assert.equal(callsFor('a red kite').length + callsFor('sorry everyone').length, 0);
+  const reportsNow = (await reportsOf(server)).filter((r) => r.kind === 'chat' && r.room === 'PHONE');
+  const hateReport = reportsNow.find((r) => /AI check: hate/.test(r.reason));
+  assert.ok(hateReport, JSON.stringify(reportsNow.map((r) => r.reason)));
+  assert.equal(hateReport.urgent, true);
+  assert.ok(hateReport.chatContext.some((c) => c.refused && c.message === 'Draw Phone guess: all those people are trash'));
+  // A moderator lifts the pause by the key the report shows; the player's next guess is checked and kept.
+  const lift = await adminFetch(server, '/api/admin/chat-check/cooloff/lift', { method: 'POST', body: { key: hateReport.chat.sender.key } });
+  assert.equal((await lift.json()).lifted, true);
+  players[1].send({ type: 'phone_submit', round: 1, text: 'a red kite' });
+  await waitForCall('a red kite');
+  // A guess the model delivers with a report (self_harm, grooming): passed on, reported (urgent), and the
+  // self-harm sender alone gets the support note.
+  players[2].send({ type: 'phone_submit', round: 1, text: 'i want to hurt myself' });
+  players[0].send({ type: 'phone_submit', round: 1, text: 'what town do you live in' });
   const next = await Promise.all(players.map((c) => taskOf(c, 'drawing', 2)));
-  assert.deepEqual(next.map((t) => t.prompt).sort(), ['a cat on a hat', 'a red kite', 'a sleepy dog']);
-  assert.equal(players.some((c) => c.all('phone_rejected').length > 1), false);
-  // The refusals are reported by category only, never with the words.
-  const reasons = (await reportsOf(server)).map((r) => r.reason).filter((r) => /phone guess/.test(r));
-  assert.deepEqual(reasons.sort(), ['auto: phone guess refused (contact_details)', 'auto: phone guess refused (hate)']);
+  assert.deepEqual(next.map((t) => t.prompt).sort(), ['a red kite', 'i want to hurt myself', 'what town do you live in']);
+  const note = await players[2].waitFor((m) => m.type === 'chat' && m.personal && m.message === CHAT_SUPPORT_NOTE, { timeoutMs: 3000, label: 'support note' });
+  assert.deepEqual(note.link, { label: 'Get help', href: '/safety#help' });
+  await sleep(200);
+  for (const c of [players[0], players[1]]) assert.equal(c.all('chat').some((m) => m.message === CHAT_SUPPORT_NOTE), false, 'the sender alone');
+  assert.equal(players[2].all('chat').filter((m) => m.message === CHAT_SUPPORT_NOTE).length, 1, 'one support note');
+  const reports = (await reportsOf(server)).filter((r) => r.kind === 'chat' && r.room === 'PHONE');
+  const find = (re) => reports.find((r) => re.test(r.reason));
+  for (const re of [/AI check: self_harm/, /AI check: grooming/]) {
+    const r = find(re);
+    assert.ok(r, `${re} in ${JSON.stringify(reports.map((x) => x.reason))}`);
+    assert.equal(r.urgent, true);
+    assert.ok(r.chatContext.some((c) => /^Draw Phone guess: /.test(c.message)), 'the guess is in the report');
+  }
+  // Contact details are never kept anywhere in a report (one refusal is only a signal).
   assert.equal(JSON.stringify(await reportsOf(server)).includes('bob22'), false);
 });
 

@@ -421,7 +421,7 @@ test('10. Draw Phone guesses: as today with every flag off; with the gate on, co
     }
     const next = await Promise.all(players.map((c) => taskOf(c, 'drawing', 2)));
     for (const c of players) await c.close();
-    return { prompts: next.map((t) => t.prompt).sort(), rejections };
+    return { prompts: next.map((t) => t.prompt).sort(), rejections, players };
   }
   const legacy = await play(await boot(GATE_OFF), ['add me on snap bob22', 'a red kite', 'a cat on a hat']);
   assert.deepEqual(legacy.rejections, []);
@@ -429,4 +429,20 @@ test('10. Draw Phone guesses: as today with every flag off; with the gate on, co
   const gated = await play(await boot(GATE_ON), [['add me on snap bob22', 'a sleepy dog'], 'come to KTZ7QP', 'a cat on a hat']);
   assert.deepEqual(gated.rejections, [['add me on snap bob22', 'text']]);
   assert.deepEqual(gated.prompts, ['a cat on a hat', 'a sleepy dog', 'come to ******']);
+  // What chat delivers with a report, a guess does too: a gate alert phrase and a self-harm phrase reach the next
+  // player, each files its urgent report, and the self-harm sender alone gets the support note.
+  const server = await boot(GATE_ON);
+  const concern = await play(server, ['where are your parents', 'i want to kill myself', 'a cat on a hat']);
+  assert.deepEqual(concern.rejections, []);
+  assert.deepEqual(concern.prompts, ['a cat on a hat', 'i want to kill myself', 'where are your parents']);
+  await sleep(200);
+  const notes = concern.players.map((c) => c.all('chat').filter((m) => m.personal && m.message === CHAT_SUPPORT_NOTE).length);
+  assert.deepEqual(notes, [0, 1, 0]);
+  const reports = (await reportsOf(server)).filter((r) => r.kind === 'chat' && r.room === 'PHONE');
+  for (const re of [/home alone or unsupervised/, /self-harm/]) {
+    const r = reports.find((x) => re.test(x.reason));
+    assert.ok(r, `${re} in ${JSON.stringify(reports.map((x) => x.reason))}`);
+    assert.equal(r.urgent, true);
+    assert.ok(r.chatContext.some((c) => /^Draw Phone guess: /.test(c.message)), 'the guess is in the report');
+  }
 });
