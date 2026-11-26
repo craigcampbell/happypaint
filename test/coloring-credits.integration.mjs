@@ -356,6 +356,7 @@ test('1. accounts unset: nothing about credits is reachable and no model is call
     assert.equal(anon.connected.coloringCredits, false);
     const signedIn = await enter(server, 'MAIN', 'nobody');
     assert.equal(signedIn.connected.coloringCredits, false, 'a token means nothing without accounts');
+    assert.deepEqual([anon.connected.aiPages, signedIn.connected.aiPages], [false, false]);
     assert.equal((await status(server, 'nobody', 'MAIN')).status, 401);
     assert.equal((await generate(server, 'nobody', 'MAIN', { funding: 'credit' })).status, 401);
     assert.equal((await api(server, 'GET', '/api/me/coloring-book', { id: 'nobody' })).status, 401);
@@ -377,10 +378,12 @@ let economyWithCreditsOff = null;
 
 test('2. credits flags off with accounts set: a Jam Pass owner gets exactly today\'s generator', async () => {
   router.reset();
+  let keeperPage = null;
   const server = await startServer({ COLORING_CREDITS_ENABLED: '' }, {
     seed: (dir) => {
       writeFileSync(join(dir, '.billing.json'), JSON.stringify(billingFile({ paid: ['passer'] })));
       seedCredits(dir, 'stranded', 4);
+      keeperPage = seedPage(dir, 'keeper', 'MADEROOM', CREDIT); // made while spending was on
     },
   });
   try {
@@ -428,9 +431,23 @@ test('2. credits flags off with accounts set: a Jam Pass owner gets exactly toda
     const book = await api(server, 'GET', '/api/me/coloring-book', { id: 'passer' });
     assert.equal(book.body.access, 'pass');
     assert.equal(book.body.items[0].funding, 'pass');
+    // Fix D16: an owner who already holds credit pages keeps their book, the page in the
+    // room and Keep this version with spending off; the socket says so (aiPages).
+    const keeper = await enter(server, 'KEEPER', 'keeper');
+    assert.deepEqual([keeper.connected.aiPages, keeper.connected.coloringCredits, keeper.connected.aiColoringPaid], [true, false, false]);
+    assert.equal(stranded.connected.aiPages, false, 'credits without pages open nothing');
+    assert.equal(owner.connected.aiPages, false, 'Jam Pass pages are not credit pages');
+    const visiting = await enter(server, 'PASS-ROOM', 'keeper');
+    assert.equal(visiting.connected.aiPages, false, 'only in a private room the account owns');
+    assert.equal((await status(server, 'keeper', 'KEEPER')).status, 403, 'the generator stays off');
+    const kept = await api(server, 'GET', '/api/me/coloring-book', { id: 'keeper' });
+    assert.equal(kept.status, 200);
+    assert.deepEqual(kept.body.items.map((item) => item.id), [keeperPage]);
+    keeper.send({ type: 'set_sheet', sheetId: keeperPage });
+    await keeper.waitFor((m) => m.type === 'sheet' && m.sheetId === keeperPage, { timeoutMs: 4000, label: 'credit sheet' });
     assert.deepEqual(router.take(), []);
     assert.equal(existsSync(join(server.dataDir, '.coloring-usage.json')), false, 'the usage file is only written while spending is on');
-    assert.ok(entryNames(server).every((name) => !name.includes('credit-page-')));
+    assert.ok(entryNames(server).every((name) => !name.includes('credit-page-') || name.startsWith(keeperPage + '.')), 'no new credit entry');
   } finally {
     await server.stop();
   }

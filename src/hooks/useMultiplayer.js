@@ -79,6 +79,8 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
   const [aiColoringPaid, setAiColoringPaid] = useState(false);
   // Page credits (spend flag on, accounts configured, socket signed in).
   const [coloringCredits, setColoringCredits] = useState(false);
+  // The owner of this private room holds credit pages (its book stays open with spending off).
+  const [aiPages, setAiPages] = useState(false);
   const [adSupported, setAdSupported] = useState(false);
   const [users, setUsers] = useState([]);
   const [self, setSelf] = useState(null);
@@ -108,6 +110,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
     setFamilyRoom(false);
     setAiColoringPaid(false);
     setColoringCredits(false);
+    setAiPages(false);
 
     let ws;
     try {
@@ -135,6 +138,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           setFamilyRoom(data.familyRoom === true);
           setAiColoringPaid(data.aiColoringPaid === true);
           setColoringCredits(data.coloringCredits === true);
+          setAiPages(data.aiPages === true);
           setSelf({ id: data.userId, name: data.userName, color: data.userColor });
           // Artist-studio handshake: paint permission + the room's public
           // profile. Other audiences send canPaint:true / roomProfile:null,
@@ -151,6 +155,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           setFamilyRoom(data.familyRoom === true);
           setAiColoringPaid(data.aiColoringPaid === true);
           setColoringCredits(data.coloringCredits === true);
+          setAiPages(data.aiPages === true);
           break;
         case "role_changed":
           // Server-authoritative paint access change (approve/revoke/promote/
@@ -258,6 +263,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
       setFamilyRoom(false);
       setAiColoringPaid(false);
       setColoringCredits(false);
+      setAiPages(false);
       const delay = Math.min(1000 * 2 ** retryRef.current, 15000);
       retryRef.current += 1;
       reconnectTimerRef.current = window.setTimeout(connect, delay);
@@ -299,6 +305,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
     setFamilyRoom(false);
     setAiColoringPaid(false);
     setColoringCredits(false);
+    setAiPages(false);
   }, []);
 
   const sendOp = useCallback((op) => send({ type: "op", op }), [send]);
@@ -477,7 +484,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
   const sendModRemove = useCallback((opIds) => send({ type: "mod_remove", opIds }), [send]);
 
   return {
-    connected, adSupported, familyRoom, aiColoringPaid, coloringCredits, users, self, chat, disconnect, canPaint, roomProfile, paintRequests, paintStatus,
+    connected, adSupported, familyRoom, aiColoringPaid, coloringCredits, aiPages, users, self, chat, disconnect, canPaint, roomProfile, paintRequests, paintStatus,
     sendOp, sendCheckpointNack, sendSnapshot, sendThumb, sendCursor, sendClear, sendRestore, sendSheet, sendTracePhoto, sendRename, sendChat, sendChatReact, sendHype,
     sendPaintRequest, sendPaintApprove, sendPaintRevoke,
     sendLock, sendUnlock, sendKick, sendMute, sendRenameRoom, sendPromote, sendDemote,

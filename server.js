@@ -4008,7 +4008,16 @@ function familyBenefits(room, user) {
     familyRoom, adFree: familyRoom || billing.isProfileEntitled(user.profileId), aiColoringPaid: watchPaidColoringExpiry(user.profileId),
     // Page credits can be spent: the spend flag is on and this socket is signed in.
     coloringCredits: Boolean(coloringCreditsEnabled && ACCOUNTS_CONFIGURED && user.profileId),
+    aiPages: ownsCreditPages(room, user),
   };
+}
+
+// The owner of this private room already holds credit pages. Their book, a
+// requested outline and Keep this version stay open even with spending off,
+// as the routes allow (bookHandler, mayInstallAiSheet).
+function ownsCreditPages(room, user) {
+  if (!ACCOUNTS_CONFIGURED || !user.profileId || room?.audience !== 'friends' || room.ownerProfileId !== user.profileId) return false;
+  try { return aiColoring.hasCreditPages(user.profileId); } catch { return false; }
 }
 
 // The host's private room benefit applies to every invitee. A member's own
