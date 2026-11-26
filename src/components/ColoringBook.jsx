@@ -120,7 +120,9 @@ export default function ColoringBook({ token, onUse, onCreate, inRoom = false, r
       const data = await res.json();
       if (controller.signal.aborted) return;
       if (data.total > 0 && offset >= data.total) { setOffset(Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE); return; }
-      if (!Number.isFinite(data.paidUntil) || data.paidUntil <= Date.now()) { onDenied(403); return; }
+      // A paid pass opens every page; page credits open the account’s credit pages.
+      const passOpen = Number.isFinite(data.paidUntil) && data.paidUntil > Date.now();
+      if (!passOpen && data.access !== "credits") { onDenied(403); return; }
       setDenied(0); setResponse({ ...data, offset });
     }).catch(() => { if (!controller.signal.aborted) { setFailed(true); setResponse(null); } });
     return () => controller.abort();
@@ -128,11 +130,12 @@ export default function ColoringBook({ token, onUse, onCreate, inRoom = false, r
   useEffect(() => {
     if (!response?.paidUntil) return;
     const timer = setTimeout(() => {
-      if (Date.now() >= response.paidUntil) onDenied(403);
+      // At expiry hide every page at once; the reload then shows what is still open.
+      if (Date.now() >= response.paidUntil) setResponse(null);
       reload();
     }, Math.min(2_147_483_647, Math.max(0, response.paidUntil - Date.now())));
     return () => clearTimeout(timer);
-  }, [response?.paidUntil, onDenied, reload]);
+  }, [response?.paidUntil, reload]);
   useEffect(() => {
     const resume = () => { if (!document.hidden) reload(); };
     window.addEventListener("focus", resume);

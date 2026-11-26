@@ -49,3 +49,11 @@ export const creditPack = (id) => CREDIT_PACKS.find((pack) => pack.id === id) ||
 
 // "$0.30" for 299 cents over 10 credits. Only ever given verified amounts.
 export const perPageLabel = (cents, credits) => '$' + (Math.round(cents / credits) / 100).toFixed(2);
+
+// The honest line for a paused account, shared by the studio generator and the
+// Credits page. A cooling-off hold without a cause reads as "refusals".
+export function holdMessage(hold) {
+  if (hold?.kind === 'review') return 'Page making is paused while a moderator checks this account. Your credits are safe.';
+  if (hold?.cause === 'misses') return 'Page making is resting until tomorrow after several tries that didn’t make a page. Your credits are safe.';
+  return 'Page making is paused until tomorrow because several descriptions didn’t pass the safety check. Your credits are safe.';
+}
