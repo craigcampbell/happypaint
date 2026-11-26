@@ -707,6 +707,39 @@ async function deskItems(server) {
   await blur(page);
   await page.keyboard.press('Escape'); await sleep(100);
 
+  // 8 (cont., fix round 2, D11). At penTips 1, choosing the only point of a
+  // 1-point path (the editing line is not on show yet: it appears at 2
+  // points) leaves stage 1 for later; the line shows at 2 points and a
+  // choose then ends it.
+  await page.evaluate(() => {
+    const key = 'happypaint:input-prefs:v1';
+    const prefs = JSON.parse(localStorage.getItem(key) || '{}');
+    localStorage.setItem(key, JSON.stringify({ ...prefs, penTips: 1 }));
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+  await sleep(1000);
+  await page.evaluate(IN_PAGE);
+  await penOn(page);
+  const lone = at(0.4, 0.4);
+  await page.mouse.click(lone.x, lone.y); await sleep(500);
+  await page.mouse.click(lone.x, lone.y); await sleep(500); // the only point: chosen
+  const t1 = await T(page, () => ({ hint: window.__T.hint(), tips: window.__T.tips(), chosen: window.__T.state().selected }));
+  await blur(page);
+  await page.keyboard.press('Escape'); await sleep(250); // let go of the point
+  const second = at(0.55, 0.3);
+  await page.mouse.click(second.x, second.y); await sleep(500);
+  const t2 = await T(page, () => ({ hint: window.__T.hint(), tips: window.__T.tips(), n: window.__T.state().nodes.length }));
+  await page.mouse.click(second.x, second.y); await sleep(500); // chosen, with the line on show
+  const t3 = await T(page, () => ({ hint: window.__T.hint(), tips: window.__T.tips(), chosen: window.__T.state().selected }));
+  check(8, 'penTips 1: choosing the only point of a 1-point path keeps the editing line for later; it shows at 2 points, and a choose then ends it (penTips 2)',
+    t1.chosen === 0 && !t1.hint && t1.tips === 1 && t2.n === 2 && t2.hint && t2.hint.text.startsWith('Click a point to change it') && t2.tips === 1
+    && t3.chosen === 1 && t3.tips === 2 && !t3.hint,
+    `1 point chosen ${t1.chosen}: tips ${t1.hint ? t1.hint.text : 'none'}, penTips ${t1.tips}; at ${t2.n} points ${t2.hint ? t2.hint.text : 'none'}, penTips ${t2.tips}; chosen ${t3.chosen}: penTips ${t3.tips}, tips ${t3.hint ? t3.hint.text : 'none'}`);
+  await blur(page);
+  await page.keyboard.press('Escape'); await sleep(100);
+  await page.keyboard.press('Escape'); await sleep(100);
+
   check('desk', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 }
 

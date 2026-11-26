@@ -6065,7 +6065,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         pen.selected = null;
       } else if (drag.kind === "point") {
         pen.selected = drag.index;
-        penTipsAdvance(1);
+        // Choosing ends the editing line only once it has been on show (it
+        // appears at 2 points): a lone point chosen leaves it for later.
+        if (pen.nodes.length >= 2) {
+          penTipsAdvance(1);
+        }
       } else if (drag.kind === "handle") {
         penTapCanvas(drag);
       }
