@@ -333,7 +333,8 @@ try {
         return {
           onScreen: box.left >= 0 && box.right <= innerWidth, closeOnScreen: x.left >= 0 && x.right <= innerWidth && x.top >= 0,
           closeOnTop: !!hit && (hit === close || close.contains(hit)), height: box.height, box: `${Math.round(box.left)}..${Math.round(box.right)}`,
-          hidden: span.scrollHeight > span.clientHeight + 1 || span.scrollWidth > span.clientWidth + 1, expanded: span.getAttribute('aria-expanded'),
+          hidden: span.scrollHeight > span.clientHeight + 1 || span.scrollWidth > span.clientWidth + 1,
+          expanded: el.querySelector('.room-note-words').getAttribute('aria-expanded'),
         };
       });
       const label = `${tag} 6: ${code} ${at.slice(0, 10)}`;
@@ -352,6 +353,78 @@ try {
       check(`${label}: no page errors`, errors.length === 0, errors.join(' | '));
       await context.close();
     }
+  }
+  // Item 6, keyboard (focused round 2, N2): the chip's words are a real button. Tab from
+  // the control before the chip reaches the words, then the ✕, then moves on, and
+  // Shift+Tab walks back (the studio's Tab shortcut used to keep focus on the words and
+  // open the tools). Space or Enter on the words shows and folds them without switching
+  // on the hand tool; a mouse press on the words leaves focus where it was, so Space pans.
+  setClock('2027-02-14T18:00:00Z');
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 667 }]) {
+    const tag = `${viewport.width}px 6 keys:`;
+    const { context, page, errors } = await studioContext(viewport);
+    await page.goto(`${BASE}/join/EVENTS`);
+    const chip = page.locator('.room-prompt-chip', { hasText: VALENTINES_PROMPT });
+    await chip.waitFor({ timeout: 15000 });
+    await page.locator('.load-curtain').waitFor({ state: 'detached', timeout: 20000 });
+    await delay(400);
+    // The tabbable control just before the chip, in document order.
+    const before = await page.evaluate(() => {
+      const note = document.querySelector('.room-prompt-chip');
+      const all = [...document.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
+        .filter((el) => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length && document.defaultView.getComputedStyle(el).visibility !== 'hidden');
+      const prev = all[all.findIndex((el) => note.contains(el)) - 1];
+      prev?.setAttribute('data-before-chip', '1');
+      return prev ? `${prev.tagName} ${(prev.getAttribute('aria-label') || prev.textContent || '').trim().slice(0, 24)}` : null;
+    });
+    const where = () => page.evaluate(() => {
+      const el = document.activeElement;
+      if (el?.matches('.room-prompt-chip .room-note-words')) return 'words';
+      if (el?.matches('.room-prompt-chip button[aria-label="Dismiss prompt"]')) return 'close';
+      if (el?.hasAttribute('data-before-chip')) return 'before';
+      return el && el !== document.body ? `other:${el.tagName}` : 'body';
+    });
+    const state = () => page.evaluate(() => ({
+      open: document.querySelector('.room-prompt-chip')?.classList.contains('is-open') ?? null,
+      expanded: document.querySelector('.room-prompt-chip .room-note-words')?.getAttribute('aria-expanded') ?? null,
+      hand: !!document.querySelector('.zoom-hand.is-active'),
+      shell: document.querySelector('.studio-shell')?.className || '',
+    }));
+    check(`${tag} there is a control before the chip to start from`, !!before, String(before));
+    await page.locator('[data-before-chip]').focus();
+    const shellBefore = (await state()).shell;
+    const path = [];
+    for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+      await page.keyboard.press(key);
+      await delay(150);
+      path.push(await where());
+    }
+    check(`${tag} Tab goes from ${before} to the words, the ✕, then on; Shift+Tab walks back`,
+      path[0] === 'words' && path[1] === 'close' && !['words', 'close', 'before'].includes(path[2])
+      && path[3] === 'close' && path[4] === 'words' && path[5] === 'before', path.join(' > '));
+    check(`${tag} tabbing through the chip does not open the tools`, (await state()).shell === shellBefore, `${shellBefore} -> ${(await state()).shell}`);
+    await page.locator('.room-prompt-chip .room-note-words').focus();
+    const presses = [];
+    for (const key of [' ', ' ', 'Enter', 'Enter']) {
+      await page.keyboard.press(key);
+      await delay(150);
+      presses.push(await state());
+    }
+    check(`${tag} Space and Enter on the words show and fold them, and never switch on the hand tool`,
+      presses.map((p) => `${p.open}/${p.expanded}`).join(' ') === 'true/true false/false true/true false/false' && presses.every((p) => !p.hand),
+      JSON.stringify(presses));
+    await page.locator('.overlay-canvas').focus().catch(() => {});
+    await page.evaluate(() => document.activeElement?.blur());
+    await chip.locator('.room-note-words').click();
+    const clicked = { ...(await state()), focus: await where() };
+    await page.keyboard.press(' ');
+    await delay(150);
+    const panned = await state();
+    check(`${tag} a mouse press on the words shows them and leaves focus off the chip, so Space still pans`,
+      clicked.open && clicked.focus !== 'words' && panned.hand && panned.open, JSON.stringify({ clicked, panned }));
+    await page.keyboard.press(' ');
+    check(`${tag} no page errors`, errors.length === 0, errors.join(' | '));
+    await context.close();
   }
   // Item 9: /admin/events. Two admin tabs (separate contexts, each signed in with the
   // test-only ADMIN_KEY); the second one's save is stale and shows the conflict.
@@ -777,7 +850,7 @@ async function planningChecks() {
     const notes = await page.evaluate(() => [...document.querySelectorAll('.room-prompt-chip')].map((el) => {
       const box = el.getBoundingClientRect();
       const words = el.querySelector('span').getBoundingClientRect();
-      const close = el.querySelector('button').getBoundingClientRect();
+      const close = el.querySelector('button[aria-label]').getBoundingClientRect();
       const wordsHit = document.elementFromPoint(words.left + 8, words.top + words.height / 2);
       const closeHit = document.elementFromPoint(close.left + close.width / 2, close.top + close.height / 2);
       return {
