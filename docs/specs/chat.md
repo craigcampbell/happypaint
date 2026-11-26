@@ -906,6 +906,34 @@ today's code. Otherwise, in order:
      bots switched off) would stop being a name at once; `server.js` keeps the names of the room's bots for 10 minutes
      after they were last seen (`room.recentBots`, in memory only, fed by the engine's `bots_state` and `cursor_leave`
      frames) and reads them as present, so "@Pip that was fun" after the round is delivered.
+     **Focus round 3 (F2-1): gate exactly the text that is delivered.** Focus re-verification 2 found that the
+     mention reading ran on the raw line while the room received `cleanMessage(line)`, so one invisible character or
+     one circled letter before the `@` ("write to sam\u2060@hotmail\u2060.co.uk", "write to bo\u24D1@gmail") made a
+     glued `@` look like a word start, and the room received the address. Now:
+     1. The pipeline cleans first (`said = cleanMessage(message)`). Mentions are read on `said`, the gate gets `said`
+        as `text`, and the AI check (step 10) reads `said` too.
+     2. A letter, digit, mark, format character, `_`, `.`, `%`, `+` or `-` glues an `@` to its left: never a mention.
+        A name shaped like a domain ("proton.me", "hotmail.co.uk": a dot between two letters or digits) is never a
+        mention.
+     3. When the mention reading differs from the delivered text, the worker also gates the delivered text itself,
+        with every rule but the @handle one (`gateMessage(said, { atHandles: false })`). Under that option the `at`
+        rule matches only an `@` glued to its left or an @word shaped like a domain. Its refusal wins over a delivery
+        and over a bare @word refusal, and its masked text is what goes out, so every rule (email, link, phone,
+        contact words, severe and mild words) judges the text the other children receive.
+     4. A refusal that only the delivered text's `@` signs cause counts exactly as the same line counts with nobody of
+        that name here. So "@Hotmail come look" with a "Hotmail Kid" present is refused, like "sam @hotmail" (an email
+        provider after an `@`), and is not counted (7a2). Other names stay mentionable.
+     5. `cleanMessage` (shared with friend messages) now removes every format and default-ignorable character, not
+        only the zero-width, direction and soft-hyphen ones. It keeps the emoji presentation selectors, flag tag
+        sequences and the blank letters, which become spaces. It runs NFKC again after the removals, so cleaning is
+        idempotent.
+     6. `contactDetail` also reads the text without its marks, so an accent on the `@`, a dot or a letter does not
+        hide an address. Before this, "send nu\u180Edes" and "kill yo\u180Eurself" were delivered, and so was
+        "bob99@\u0301yahoo".
+     The property test in `test/room-chat-gate.test.mjs` generates lines with every separator, `@` form, provider,
+     domain-shaped and provider-named roster. It checks that no delivered line holds an email, link or phone number
+     the gate's own rules find in what a child reads (marks and format characters removed). A 15,000-line soak of
+     the same generator found 2,215 such lines at 6f11aee and 0 in 32,000 after.
    - **(a2) A bare @word (focus round 1, owner).** An `at`-rule refusal whose only contact-like part is an @word that
      names nobody here (every @ starts a word, no @word is shaped like an account name, no "add/follow/dm me", no app
      name, no other contact detail, alert or flag in the line) is marked `atOnly` by the worker. It is still refused
@@ -914,7 +942,16 @@ today's code. Otherwise, in order:
      after the verb is contact talk too, so these lines stay counted: dm/dms, follow, ping, gram ("on the gram"),
      "my tag" / "tag me", "look it up", "chat me", "that's me", "my @" / "my at", and an @word with an inner hyphen
      ("@lily-draws") is account-shaped. "@zorblax look at this", "@Fernando hi" and "@kittyqueen draw with me" stay
-     uncounted. Next to it, the shared gate (`server/messageGate.js`, both chat and friend messages) refuses an @name
+     uncounted. **Focus round 3 (F2-3):** those words count only in a contact sense:
+     - follow, ping, dm, tag or chat followed by me, us or my;
+     - follow, ping or dm ending the line;
+     - "dms" and "dm open";
+     - "on the gram";
+     - "look it up" or "is me" ending the line;
+     - "my at" or "my @";
+     - a tag that names the @word ("my tag is @x").
+     So "@Sam follow the arrow to the castle", "@Ava ping pong?", "@Ivy look it up in the book", "@Leo thats me in
+     the corner", "@Zoe whos following" and "@Ava my tag is purple" are refused but not counted. Next to it, the shared gate (`server/messageGate.js`, both chat and friend messages) refuses an @name
      given in words with the @ set apart ("my @ is lilyxdraws", "my at is lilyxdraws", "whats ur @?") as `swap`.
    - **(b) Mild words in private rooms.** The worker always calls `gateMessage` with the real room mask. For a
      non-public room (`audience` not `kid_safe` or artist) **while `state` is `checked`**, an `ok` verdict delivers
@@ -1332,7 +1369,11 @@ must merge first (11 step 0).
   `/safety#chat` and `/safety#help` links land (the items have no anchors today).
 - Layout: the strip and notes sit inside the chat panel, which already handles the phone, tablet and desktop tiers.
   Check at 375 and 390 px that the composer stays visible with the keyboard open. The `wip/gate` commit c330061 fixed
-  this for messages, and its approach is reused [read].
+  this for messages, and its approach is reused [read]. **Focus round 3 (F2-2):** the strip's 20 px pushed the
+  composer under the quickbar at 375x812 when the people roster wrapped to two rows (3 or 4 people), and at 375x667
+  with any roster; MAIN with five people at 375 px (N8) had the same cause. The room rows (room line, vote card,
+  people, paint bots) now sit in `.cc-extras`, which shrinks and scrolls inside the panel. The conversation gives
+  up height first (down to `min(120px, 14dvh)`). The header, the strip and the composer never shrink.
 
 ---
 ## 6. Edge cases
@@ -1354,7 +1395,7 @@ must merge first (11 step 0).
 | A guest with no device key | counted against `ip:` at the guest rate (400) and the network rate; cool-offs keyed by `ip:`. |
 | A school network of 30 guests in one public room | each guest has 400 a day; the network has 5,000; in flight 24 per IP. The measured busiest minute site-wide was 20 lines. |
 | One account sends its 601st message today | refused `daily_limit`; the sender's chat resumes at 00:00 UTC. It is not sent through the strict filters (D26). |
-| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me`, `@lilyxdraws dms open`, `my tag is @lilyxdraws` → refused `contact_details` and counted. `@Pip that was fun` up to 10 minutes after the bots left → delivered. `write to sam@hotmail.co.uk` with a "Hotmail Kid" here → refused `contact_details` (the `@` of an email is never dropped). |
+| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me`, `@lilyxdraws dms open`, `my tag is @lilyxdraws` → refused `contact_details` and counted. `@Sam follow the arrow`, `@Ava ping pong?` → refused, not counted (F2-3). `@Pip that was fun` up to 10 minutes after the bots left → delivered. `write to sam@hotmail.co.uk` with a "Hotmail Kid" here → refused `contact_details` (the `@` of an email is never dropped), and so is `write to sam\u2060@hotmail\u2060.co.uk` with an invisible character or a circled letter by the `@` (mentions are read on the clean line). `@Hotmail come look` with a "Hotmail Kid" here → refused, not counted (a provider after an `@` in the delivered text, F2-1). |
 | Mild word in a private room | While the AI checks: delivered unmasked, as today. In the strict fallback: masked [owner]. |
 | "meet me in GUJDJ6" in a public room, GUJDJ6 not yet a room | masked (ALL-CAPS rule, the code has a digit); the model also reports the invitation. In lower case, or letters-only and not yet a room ("FAXHUN"), the code gets through the mask (7.4). "PLEASE help me" is delivered as typed. |
 | An in-flight cap is full | handed back `busy`; the text stays in the box (D14). |
@@ -2017,7 +2058,9 @@ They never use ports 8787, 8090 or 8931. There is no seeded billing: nothing dep
    note.
 10. Draw Phone guesses (fix rounds). 11. Paint bots and first names are mentionable; a bare @word is refused but never
    pauses or reports (focus round 1). 11b. Bots that just left are still mentionable (focus round 2, N3). 12. An email
-   address is refused with a "Hotmail Kid" or "proton" in MAIN and in a private room (focus round 2, N1). Item 2 also
+   address is refused with a "Hotmail Kid" or "proton" in MAIN and in a private room (focus round 2, N1), also with an
+   invisible character or a circled letter by the `@` and with "Gmail Pal" and "hotmail.co.uk" present (focus round 3,
+   F2-1). Item 2 also
    boots with an unreadable room file and checks its letters-only code is masked (focus round 2, N7).
 
 `test/chat-check.integration.mjs` (key set; a mock OpenRouter with scripted verdicts, latencies and statuses):
@@ -2098,6 +2141,11 @@ Regression after each server step: `test/creative-five.integration.mjs`, `test/c
 - The doodle button is still there.
 - Host controls have **no** chat-check section.
 - The composer stays visible with the keyboard open (viewport resize).
+- The composer stays pinned and tappable when chat opens (focus round 3, F2-2; `--only=pinned` runs it alone). The
+  step covers 375x667, 375x812, 390x844 and 768x1024 with 1 to 6 people in a private room, and MAIN with five
+  people at 375x812. It checks that the input and Send take a tap, that the header and the strip are in view, that
+  the panel itself does not scroll, that every person can be reached inside the panel, and that the composer is
+  still pinned after a message.
 
 `scripts/inbox-ui-verify.mjs` covers the nav badge, sections, empty state, invite sheet, dismiss and report.
 Screenshots of each at phone width go in the PR.
