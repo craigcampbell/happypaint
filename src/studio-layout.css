@@ -217,18 +217,19 @@
   display: none;
 }
 
-/* Pen path bar on the compact tiers. It floats 70px up the canvas by default
-   (App.css), which on a portrait phone (max-width 430px) is exactly where the
-   zoom pill sits, bottom-right above the quick bar (App.css: bottom 84px,
-   54px tall), so it covered "Zoom out" and the % readout. It goes above the
-   pill there; elsewhere on phones and tablets it sits just clear of the quick
-   bar (about 62px tall, 10px up), whose top edge it used to overlap. */
-.studio-shell[data-layout="phone"] .pen-path-bar,
-.studio-shell[data-layout="tablet"] .pen-path-bar {
+/* Pen path tips on the compact tiers. They float 70px up the canvas by
+   default (components/pen-path.css), which on a portrait phone (max-width
+   430px) is exactly where the zoom pill sits, bottom-right above the quick bar
+   (App.css: bottom 84px, 54px tall), so they would cover "Zoom out" and the %
+   readout. They go above the pill there; elsewhere on phones and tablets they
+   sit just clear of the quick bar (about 62px tall, 10px up). (The Done /
+   Cancel chip places itself clear of all of these.) */
+.studio-shell[data-layout="phone"] .canvas-paper .pen-hint,
+.studio-shell[data-layout="tablet"] .canvas-paper .pen-hint {
   bottom: calc(80px + env(safe-area-inset-bottom));
 }
 @media (max-width: 430px) {
-  .studio-shell[data-layout="phone"] .pen-path-bar {
+  .studio-shell[data-layout="phone"] .canvas-paper .pen-hint {
     bottom: calc(148px + env(safe-area-inset-bottom));
   }
 }

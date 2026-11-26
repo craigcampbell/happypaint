@@ -1,9 +1,17 @@
 /* eslint-env node */
-/* global document, window, localStorage, KeyboardEvent */
+/* global document, window, localStorage, KeyboardEvent, getComputedStyle, requestAnimationFrame */
 // The pen path tool in a real browser: the Playwright checklist of the pen
-// path spec, section 10.3. This file holds the controller items (step 6):
+// path spec, section 10.3.
 //
-//   desk  1440 x 900, anonymous /draw: items 1 to 9, 14, 15 and 23
+//   desk  1440 x 900, anonymous /draw: items 1 to 9, 14, 15 and 23, with the
+//         chip and the tips (item 8: they fade after the first ink and stay
+//         gone after a reload; then the one editing line, once)
+//   chip  items 16 (the tips' wording per tier) and 17 at 375 x 667, 390 x
+//         844 (touch), 1024 x 768 (touch, tablet) and 1440 x 900; item 34
+//         (the chip never moves under the next click, and a click while it
+//         settles reaches the canvas); no horizontal scroll; reduced motion
+//         drops the fades. (Items 32 and 33, every compact size of the
+//         bug batch's check, are view-and-shapes-verify.mjs penbar.)
 //   room  two contexts in one room: items 10 and 31
 //   ink   inking in slices, item 30 (1440 and 375 x 667 touch): the longest
 //         task while inking against the same polyline painted freehand, at
@@ -11,7 +19,7 @@
 //         branch point (built from `git archive <base>`, default 8ebb836)
 //   rot   item 35: arrow keys in a rotated room view
 //
-//   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,room,ink,rot] [--base=<rev>] [--keep]
+//   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot] [--base=<rev>] [--keep]
 //
 // Builds the anonymous studio into a scratch folder under the OS temp folder
 // (an empty env file: no account service, no paid APIs), starts server.js on
@@ -19,10 +27,6 @@
 // setting empty, and drives Chromium (CHROME=<path> picks another browser).
 // Nothing is written into the repository. Keep TMPDIR short: Chrome aborts
 // with "Socket path too long" under a long one.
-//
-// The chip and the hint (step 7) are not checked here yet: items 1, 3, 8, 9
-// and 14 drive the path through the canvas, the keys, the old pen bar and the
-// controller's actions (penActionsRef), and read the path from penRef.
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -284,6 +288,61 @@ const IN_PAGE = () => {
     return n;
   };
   T.toast = () => document.querySelector('.save-toast')?.textContent || '';
+  // The Done / Cancel chip and the tips (the tool rail has its own unrelated
+  // .pen-hint paragraph, so the tips are looked up inside the canvas).
+  T.box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom }; };
+  T.chip = () => {
+    const el = document.querySelector('.canvas-paper .pen-chip');
+    if (!el) return null;
+    return {
+      box: T.box(el),
+      where: el.dataset.where,
+      base: T.penRef().chipAt?.base || null,
+      settling: el.classList.contains('is-settling'),
+      busy: el.getAttribute('aria-busy'),
+      opacity: getComputedStyle(el).opacity,
+      transition: getComputedStyle(el).transitionDuration,
+      buttons: [...el.querySelectorAll('button')].map((b) => ({
+        label: (b.getAttribute('aria-label') || b.textContent).trim(),
+        text: b.textContent.trim(),
+        title: b.title,
+        pressed: b.getAttribute('aria-pressed'),
+        disabled: b.disabled,
+        box: T.box(b),
+      })),
+    };
+  };
+  T.hint = () => {
+    const el = document.querySelector('.canvas-paper .pen-hint');
+    if (!el) return null;
+    return {
+      box: T.box(el),
+      text: el.textContent.replace(/\s+/g, ' ').trim(),
+      done: el.querySelectorAll('li.is-done').length,
+      steps: [...el.querySelectorAll('li')].map((li) => li.classList.contains('is-done')),
+      gone: el.classList.contains('is-gone'),
+      transition: getComputedStyle(el).transitionDuration,
+    };
+  };
+  T.tips = () => { try { return JSON.parse(localStorage.getItem('happypaint:input-prefs:v1') || '{}').penTips; } catch { return undefined; } };
+  // Overlap (px^2) of the chip and the tips with each other and the chrome,
+  // whether each is inside the viewport with 8px margins, horizontal scroll.
+  T.layout = () => {
+    const rect = (sel) => { const el = document.querySelector(sel); if (!el || !el.getClientRects().length) return null; const r = el.getBoundingClientRect(); return r.width && r.height ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null; };
+    const chip = rect('.canvas-paper .pen-chip');
+    const hint = rect('.canvas-paper .pen-hint');
+    const overlap = (a, b) => (a && b ? Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)) : 0);
+    const hits = {};
+    for (const sel of ['.zoom-controls', '.mobile-quickbar', '.reaction-picker', '.studio-rooms-fab', '.cc-pill', '.undo-fab']) {
+      const other = rect(sel);
+      const n = Math.round(overlap(chip, other) + overlap(hint, other));
+      if (n) hits[sel] = n;
+    }
+    if (overlap(chip, hint)) hits['chip/tips'] = Math.round(overlap(chip, hint));
+    const vw = window.innerWidth; const vh = window.innerHeight;
+    const inside = (r) => !r || (r.x0 >= 8 && r.y0 >= 8 && r.x1 <= vw - 8 && r.y1 <= vh - 8);
+    return { chip, hint, hits, inside: inside(chip) && inside(hint), hscroll: document.documentElement.scrollWidth > vw };
+  };
   T.enter = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   window.__T = T;
 };
@@ -356,6 +415,15 @@ async function deskItems(server) {
     s.nodes.length === 3 && s.nodes[1].kind === 'smooth' && s.nodes[0].kind === 'corner' && s.nodes[2].kind === 'corner'
       && Math.abs(s.nodes[1].ix + s.nodes[1].ox) < 1e-9 && Math.abs(s.nodes[1].ox) > 10 && s.selected === null && !s.closed,
     `${s.nodes.length} points, kinds ${s.nodes.map((n) => n.kind).join('/')}`);
+  await sleep(350);
+  let hint = await T(page, () => window.__T.hint());
+  let chip = await T(page, () => window.__T.chip());
+  check(1, 'the tips tick steps 1 and 2 (a point landed, a handle was pulled), not 3',
+    hint && hint.text.includes('Click to add points') && hint.steps.join() === 'true,true,false', hint ? `"${hint.text}" ${hint.steps}` : 'no tips');
+  const inCanvas = (b) => b && b.x0 >= rect.x + 8 - 0.5 && b.y0 >= rect.y + 8 - 0.5 && b.x1 <= rect.x + rect.w - 8 + 0.5 && b.y1 <= rect.y + rect.h - 8 + 0.5;
+  check(1, 'the chip reads Cancel, ✓ Done, sits beside the path (above or below it, not docked) and inside the canvas',
+    chip && chip.buttons.map((b) => b.text).join('|') === 'Cancel|✓ Done' && ['above', 'below'].includes(chip.base) && inCanvas(chip.box),
+    chip ? `${chip.buttons.map((b) => b.text).join('|')}, ${chip.base}, ${JSON.stringify(chip.box)}` : 'no chip');
 
   // 2. Hover affordances.
   const first = await T(page, () => window.__T.nodeAt(0));
@@ -397,10 +465,21 @@ async function deskItems(server) {
   await page.mouse.click(mid.x, mid.y); await sleep(150);
   s = await T(page, () => window.__T.state());
   check(3, 'click the middle point: it is chosen, nothing moves', s.selected === 1 && s.nodes.length === 3, `selected ${s.selected}`);
-  await T(page, () => window.__T.acts().setKind('corner'));
+  await sleep(350); // past the chip's settling, if it moved
+  chip = await T(page, () => window.__T.chip());
+  const labels3 = chip ? chip.buttons.map((b) => b.label).join('|') : '';
+  check(3, 'the chip shows Sharp, Smooth, the bin, ✕ and ✓ Done, Smooth pressed, with the Alt-click titles',
+    labels3 === 'Sharp|Smooth|Delete point|Cancel path|✓ Done' && chip.buttons[1].pressed === 'true' && chip.buttons[0].pressed === 'false'
+      && chip.buttons[0].title === 'Sharp corner (Alt-click a point)' && chip.buttons[1].title === 'Smooth curve (Alt-click a point)'
+      && chip.buttons[2].title === 'Delete point (Delete)' && chip.buttons[3].title === 'Throw this path away (Esc)'
+      && chip.buttons[4].title === 'Ink it with your brush (Enter or double-click)',
+    labels3);
+  await page.locator('.canvas-paper .pen-chip button', { hasText: 'Sharp' }).click(); await sleep(120);
   s = await T(page, () => window.__T.state());
+  const focus3 = await T(page, () => document.activeElement?.tagName || '');
   check(3, 'Sharp drops both handles', s.nodes[1].kind === 'corner' && [s.nodes[1].ix, s.nodes[1].iy, s.nodes[1].ox, s.nodes[1].oy].every((v) => v === 0));
-  await T(page, () => window.__T.acts().setKind('smooth'));
+  check(3, 'a pointer click on a chip button hands the keyboard back (the button is not left focused)', focus3 !== 'BUTTON', `focus on ${focus3}`);
+  await page.locator('.canvas-paper .pen-chip button', { hasText: 'Smooth' }).click(); await sleep(120);
   s = await T(page, () => window.__T.state());
   const n1 = s.nodes[1];
   const cross = n1.ix * n1.oy - n1.iy * n1.ox;
@@ -437,7 +516,12 @@ async function deskItems(server) {
   const p2 = await T(page, () => window.__T.nodeAt(2));
   const before6 = s.nodes[2];
   await page.mouse.move(p2.x, p2.y); await page.mouse.down();
-  await page.mouse.move(p2.x + 40, p2.y + 30, { steps: 6 }); await page.mouse.up(); await sleep(120);
+  await page.mouse.move(p2.x + 40, p2.y + 30, { steps: 6 }); await sleep(200);
+  const dragging = await T(page, () => { const el = document.querySelector('.canvas-paper .pen-chip'); return el && { opacity: getComputedStyle(el).opacity, events: getComputedStyle(el).pointerEvents }; });
+  await page.mouse.up(); await sleep(250);
+  const released = await T(page, () => getComputedStyle(document.querySelector('.canvas-paper .pen-chip')).opacity);
+  check(6, 'the chip fades out (and lets presses through) while a point is dragged, and comes back on release',
+    dragging && dragging.opacity === '0' && dragging.events === 'none' && released === '1', `${JSON.stringify(dragging)} -> ${released}`);
   s = await T(page, () => window.__T.state());
   const moved = s.nodes[2];
   const movedOk = Math.hypot(moved.x - before6.x, moved.y - before6.y) > 20;
@@ -469,10 +553,22 @@ async function deskItems(server) {
   const ink1 = await T(page, () => window.__T.layerHash());
   check(8, 'double-click on empty canvas: the path (4 points) is inked as one stroke', four === 4 && ink1.inked > ink0.inked && ink1.hash !== ink0.hash,
     `points before the 2nd click ${four}, inked px ${ink0.inked} -> ${ink1.inked}`);
+  const fading = await T(page, () => window.__T.hint());
+  await sleep(600);
+  const faded = await T(page, () => window.__T.hint());
+  const tips8 = await T(page, () => window.__T.tips());
+  check(8, 'after the first ink the tips tick step 3 and fade (400 ms), then go, and penTips becomes 1',
+    fading && fading.gone && fading.steps[2] === true && !faded && tips8 === 1,
+    `fading ${fading ? `${fading.steps} gone ${fading.gone}` : 'already gone'}, after ${faded ? faded.text : 'gone'}, penTips ${tips8}`);
 
   // 9. Three points, click the first: closed and still editable; Done inks it.
   const E = [at(0.25, 0.3), at(0.4, 0.25), at(0.35, 0.45)];
-  for (const p of E) { await page.mouse.click(p.x, p.y); await sleep(450); }
+  await page.mouse.click(E[0].x, E[0].y); await sleep(450);
+  const tipsOne = await T(page, () => window.__T.hint());
+  for (const p of E.slice(1)) { await page.mouse.click(p.x, p.y); await sleep(450); }
+  hint = await T(page, () => window.__T.hint());
+  check(8, 'the next path: no tips at 1 point, then the one editing line at 2 or more',
+    !tipsOne && hint && hint.text.startsWith('Click a point to change it. Click the line to add one.'), hint ? hint.text : 'no tips');
   const e0 = await T(page, () => window.__T.nodeAt(0));
   await page.mouse.click(e0.x, e0.y); await sleep(200);
   s = await T(page, () => window.__T.state());
@@ -484,26 +580,35 @@ async function deskItems(server) {
   check(9, 'click the first point: the shape closes, nothing is inked, and a point can still be dragged',
     s.closed && s.nodes.length === 3 && ink2.hash === ink1.hash && s9.closed && s9.nodes[1].x !== s.nodes[1].x,
     `closed ${s.closed}, inked unchanged ${ink2.hash === ink1.hash}`);
-  await page.locator('.pen-path-bar .pen-path-done').click();
+  await sleep(350);
+  await page.locator('.canvas-paper .pen-chip .pen-chip-done').click();
   await inked(page);
   const ink3 = await T(page, () => window.__T.layerHash());
-  check(9, 'Done (the old bar\'s Ink it until the chip lands) inks the closed shape', ink3.inked > ink2.inked);
+  check(9, 'the chip\'s ✓ Done inks the closed shape', ink3.inked > ink2.inked);
+  check(8, 'inking the next path ends the editing line too (penTips 2)', (await T(page, () => window.__T.tips())) === 2 && !(await T(page, () => window.__T.hint())));
 
-  // 14. A focused button: Enter presses that button only.
+  // 14. A focused chip button: Enter presses that button only.
   for (const p of E) { await page.mouse.click(p.x + 200, p.y + 40); await sleep(450); }
-  await page.locator('.pen-path-bar button', { hasText: 'Undo point' }).focus();
+  const m14 = await T(page, () => window.__T.nodeAt(1));
+  await page.mouse.click(m14.x, m14.y); await sleep(400);
+  await page.locator('.canvas-paper .pen-chip button', { hasText: 'Smooth' }).focus();
   await page.keyboard.press('Enter'); await sleep(200);
   s = await T(page, () => window.__T.state());
   const ink4 = await T(page, () => window.__T.layerHash());
-  check(14, 'Enter on a focused bar button presses only that button (one path step back, no ink)',
-    s.nodes.length === 2 && !s.inking && ink4.hash === ink3.hash, `${s.nodes.length} points`);
+  const focus14 = await T(page, () => document.activeElement?.textContent?.trim() || '');
+  check(14, 'Enter on a focused chip button presses only that button (the chosen point turns smooth, no ink, focus stays)',
+    s.nodes.length === 3 && s.nodes[1].kind === 'smooth' && s.selected === 1 && !s.inking && ink4.hash === ink3.hash && focus14 === 'Smooth',
+    `${s.nodes.length} points, kind ${s.nodes[1].kind}, focus "${focus14}"`);
   await page.keyboard.press('Escape'); await sleep(100);
   s = await T(page, () => window.__T.state());
-  check(14, 'Esc on a focused button does not throw the path away', s.nodes.length === 2);
+  check(14, 'Esc on a focused button neither lets go of the point nor throws the path away', s.nodes.length === 3 && s.selected === 1);
   await blur(page);
   await page.keyboard.press('Escape'); await sleep(100);
   s = await T(page, () => window.__T.state());
-  check(14, 'Esc with focus on the page throws it away', s.nodes.length === 0);
+  const kept14 = s.nodes.length === 3 && s.selected === null;
+  await page.keyboard.press('Escape'); await sleep(100);
+  s = await T(page, () => window.__T.state());
+  check(14, 'with focus on the page, Esc lets go of the point, then Esc throws the path away', kept14 && s.nodes.length === 0);
 
   // 15. 300 points by clicking; the 301st shows the toast and adds nothing.
   const step = Math.max(10, Math.min(12, (rect.w - 260) / 76));
@@ -539,7 +644,165 @@ async function deskItems(server) {
   check(23, 'after Zoom in, canvas presses take focus off the button and Enter inks the path',
     focusedBefore === 'BUTTON' && focusedAfter !== 'BUTTON' && ink6.inked > ink5.inked, `focus ${focusedBefore} -> ${focusedAfter}`);
 
+  // 8 (cont.). The tips do not come back after a reload.
+  await page.reload({ waitUntil: 'networkidle' });
+  await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+  await sleep(1000);
+  await page.evaluate(IN_PAGE);
+  await penOn(page);
+  for (const p of [at(0.35, 0.5), at(0.5, 0.35)]) { await page.mouse.click(p.x, p.y); await sleep(450); }
+  const afterReload = await T(page, () => ({ hint: window.__T.hint(), tips: window.__T.tips(), n: window.__T.state().nodes.length }));
+  check(8, 'after a reload no tips come back (penTips 2 kept in happypaint:input-prefs:v1)', afterReload.n === 2 && !afterReload.hint && afterReload.tips === 2,
+    `${afterReload.n} points, tips ${afterReload.hint ? afterReload.hint.text : 'none'}, penTips ${afterReload.tips}`);
+  await blur(page);
+  await page.keyboard.press('Escape'); await sleep(100);
+
   check('desk', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+}
+
+// ---- chip: items 16 and 17 at four sizes, and 34 --------------------------------------
+
+const CHIP_SIZES = [
+  { name: '375x667', options: { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true }, touch: true },
+  { name: '390x844', options: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, touch: true },
+  { name: '1024x768 touch', options: { viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: false }, touch: true },
+  { name: '1440x900', options: { viewport: { width: 1440, height: 900 } }, touch: false },
+];
+
+async function chipItems(server) {
+  for (const size of CHIP_SIZES) {
+    const { page, errors } = await openStudio(server.base, '/draw', size.options);
+    const tier = await T(page, () => document.querySelector('.studio-shell')?.dataset.layout);
+    const rect = await T(page, () => window.__T.rect());
+    const press = async (p) => { if (size.touch) await page.touchscreen.tap(p.x, p.y); else await page.mouse.click(p.x, p.y); };
+    await penOn(page);
+    // 16. The tips speak the tier's language. (The brush menu's "Draw with"
+    // row and the Paint button's "Pen" are step 9.)
+    const hint16 = await T(page, () => window.__T.hint());
+    const verb = tier === 'desktop' ? 'Click' : 'Tap';
+    check(16, `${size.name} (${tier}): pen mode on, the tips say "${verb} to add points"`,
+      hint16 && hint16.text.startsWith(`1${verb} to add points`) && hint16.text.includes('2Drag to curve') && hint16.text.includes('3Done to ink it'), hint16 ? hint16.text : 'no tips');
+    const motion = await T(page, () => ({ hint: window.__T.hint()?.transition }));
+    // 17. Three taps, three sharp points; tap the middle one: the chip with
+    // the point tools is on screen with 8px margins, clear of the chrome.
+    const pts = [
+      { x: rect.x + rect.w * 0.25, y: rect.y + 80 },
+      { x: rect.x + rect.w * 0.5, y: rect.y + 45 },
+      { x: rect.x + rect.w * 0.75, y: rect.y + 80 },
+    ].map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+    for (const p of pts) { await press(p); await sleep(450); }
+    let st = await T(page, () => window.__T.state());
+    check(17, `${size.name}: three ${size.touch ? 'taps' : 'clicks'}, three sharp points`, st.nodes.length === 3 && st.nodes.every((n) => n.kind === 'corner'), `${st.nodes.length} points`);
+    await sleep(350);
+    const lay0 = await T(page, () => window.__T.layout());
+    const chip0 = await T(page, () => window.__T.chip());
+    check(17, `${size.name}: Cancel, ✓ Done on screen inside 8px margins, clear of the tips and the chrome, no horizontal scroll`,
+      chip0 && chip0.buttons.map((b) => b.text).join('|') === 'Cancel|✓ Done' && lay0.inside && !Object.keys(lay0.hits).length && !lay0.hscroll,
+      `${chip0 ? chip0.base : 'no chip'} ${JSON.stringify(lay0.chip)} ${JSON.stringify(lay0.hits)}`);
+    await press(pts[1]); await sleep(450);
+    st = await T(page, () => window.__T.state());
+    const lay1 = await T(page, () => window.__T.layout());
+    const chip1 = await T(page, () => window.__T.chip());
+    const buttons1 = chip1 ? chip1.buttons.map((b) => b.label).join('|') : '';
+    check(17, `${size.name}: tap the middle point: it is chosen; the chip with Sharp, Smooth, the bin, ✕, ✓ Done is fully on screen (8px margins), not under the quick bar or the tips`,
+      st.selected === 1 && buttons1 === 'Sharp|Smooth|Delete point|Cancel path|✓ Done' && lay1.inside && !Object.keys(lay1.hits).length && !lay1.hscroll,
+      `chosen ${st.selected}, [${buttons1}] ${JSON.stringify(lay1.chip)} ${JSON.stringify(lay1.hits)}`);
+    const sizes = chip1 ? chip1.buttons.map((b) => Math.round(b.box.y1 - b.box.y0)) : [];
+    const want = tier === 'desktop' ? 36 : 44;
+    check(17, `${size.name}: chip buttons are ${want}px tall on this tier`, sizes.length === 5 && sizes.every((h) => h === want), sizes.join(','));
+    check(17, `${size.name}: the fades are on (chip 120 ms, tips 400 ms) without reduced motion`, chip1?.transition === '0.12s' && motion.hint === '0.4s', `${chip1?.transition} / ${motion.hint}`);
+    if (size.name === '375x667') await page.screenshot({ path: join(TMP, 'shot-375-chosen.png') }).catch(() => {});
+    check(17, `${size.name}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.context().close();
+  }
+
+  // Reduced motion drops the fades.
+  {
+    const { page } = await openStudio(server.base, '/draw', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    const rect = await T(page, () => window.__T.rect());
+    await penOn(page);
+    await page.touchscreen.tap(Math.round(rect.x + rect.w * 0.3), Math.round(rect.y + 80)); await sleep(450);
+    const chip = await T(page, () => window.__T.chip());
+    const hint = await T(page, () => window.__T.hint());
+    // (The site's own reduced-motion rule turns every duration to 1e-06s.)
+    const none = (d) => typeof d === 'string' && parseFloat(d) < 0.01;
+    check(17, 'reduced motion: no fade on the chip or the tips', none(chip?.transition) && none(hint?.transition), `${chip?.transition} / ${hint?.transition}`);
+    // The tips' ✕: the three steps give way to the editing line (shown from
+    // the second point), whose ✕ ends the tips.
+    await page.locator('.canvas-paper .pen-hint button[aria-label="Hide tips"]').tap(); await sleep(150);
+    const hidden1 = { hint: await T(page, () => window.__T.hint()), tips: await T(page, () => window.__T.tips()) };
+    await page.touchscreen.tap(Math.round(rect.x + rect.w * 0.7), Math.round(rect.y + 80)); await sleep(450);
+    const line = await T(page, () => window.__T.hint());
+    await page.locator('.canvas-paper .pen-hint button[aria-label="Hide tips"]').tap(); await sleep(150);
+    const hidden2 = { hint: await T(page, () => window.__T.hint()), tips: await T(page, () => window.__T.tips()) };
+    check(8, 'phone: ✕ on the three steps moves on (penTips 1); at 2 points the editing line says Tap; its ✕ ends the tips (penTips 2)',
+      !hidden1.hint && hidden1.tips === 1 && line && line.text.startsWith('Tap a point to change it. Tap the line to add one.') && !hidden2.hint && hidden2.tips === 2,
+      `after ✕ ${hidden1.hint ? hidden1.hint.text : 'none'} (${hidden1.tips}); line "${line ? line.text : 'none'}"; after ✕ ${hidden2.hint ? 'still there' : 'none'} (${hidden2.tips})`);
+    await page.context().close();
+  }
+
+  // 34. Desktop: points steadily upward 40 px apart, then round a circle: the
+  // chip never sits under the next click; a click while it settles (300 ms
+  // after it arrives or moves) lands on the canvas, not on a chip button.
+  {
+    const { page, errors } = await openStudio(server.base, '/draw', { viewport: { width: 1440, height: 900 } });
+    const rect = await T(page, () => window.__T.rect());
+    await penOn(page);
+    const clicks = [];
+    for (let i = 0; i < 10; i += 1) clicks.push({ x: Math.round(rect.x + rect.w * 0.3), y: Math.round(rect.y + rect.h - 200 - i * 40) });
+    const cx = rect.x + rect.w * 0.62; const cy = rect.y + rect.h * 0.45;
+    for (let i = 0; i < 12; i += 1) {
+      const a = -Math.PI / 2 + (i / 12) * Math.PI * 2;
+      clicks.push({ x: Math.round(cx + 150 * Math.cos(a)), y: Math.round(cy + 150 * Math.sin(a)) });
+    }
+    let under = 0;
+    let moves = 0;
+    let lastBox = null;
+    const misses = [];
+    for (const c of clicks) {
+      const chip = await T(page, () => window.__T.chip());
+      if (chip && chip.box) {
+        if (c.x >= chip.box.x0 && c.x <= chip.box.x1 && c.y >= chip.box.y0 && c.y <= chip.box.y1) { under += 1; misses.push(`${c.x},${c.y}`); }
+        if (lastBox && (Math.abs(lastBox.x0 - chip.box.x0) > 1 || Math.abs(lastBox.y0 - chip.box.y0) > 1)) moves += 1;
+        lastBox = chip.box;
+      }
+      await page.mouse.click(c.x, c.y); await sleep(250);
+    }
+    const n34 = (await T(page, () => window.__T.state())).nodes.length;
+    check(34, 'upward then round a circle: 22 points, and the chip never sat under the next click', n34 === 22 && under === 0,
+      `${n34} points, ${under} clicks under the chip ${misses.join(' ')}, the chip moved ${moves} times`);
+    // A new path: the chip arrives with the first point and settles; a click
+    // on its Cancel within 300 ms reaches the canvas (a second point).
+    await blur(page);
+    await page.keyboard.press('Escape'); await sleep(100);
+    const first = { x: Math.round(rect.x + rect.w * 0.3), y: Math.round(rect.y + rect.h * 0.3) };
+    await page.mouse.click(first.x, first.y);
+    const arrived = await T(page, () => new Promise((done) => {
+      const look = () => {
+        const chip = window.__T.chip();
+        if (chip && chip.where) {
+          const cancel = chip.buttons.find((b) => b.text === 'Cancel');
+          done({ settling: chip.settling, movedAt: window.__T.penRef().chipAt?.movedAt, cancel: cancel && cancel.box });
+        } else requestAnimationFrame(look);
+      };
+      look();
+    }));
+    const target = { x: Math.round((arrived.cancel.x0 + arrived.cancel.x1) / 2), y: Math.round((arrived.cancel.y0 + arrived.cancel.y1) / 2) };
+    await page.mouse.click(target.x, target.y);
+    await sleep(60);
+    const after = await T(page, () => ({ n: window.__T.state().nodes.length, t: window.__T.penRef().lastDown?.t, inking: !!window.__T.penRef().inking }));
+    check(34, 'a click on the chip\'s Cancel within 300 ms of it arriving lands on the canvas: a second point, nothing thrown away',
+      arrived.settling && after.n === 2 && !after.inking && after.t - arrived.movedAt < 300,
+      `settling ${arrived.settling}, ${after.n} points, ${Math.round(after.t - arrived.movedAt)} ms after it arrived`);
+    // Once settled, the same button works.
+    await sleep(400);
+    const chip = await T(page, () => window.__T.chip());
+    const cancel = chip.buttons.find((b) => b.text === 'Cancel');
+    await page.mouse.click(Math.round((cancel.box.x0 + cancel.box.x1) / 2), Math.round((cancel.box.y0 + cancel.box.y1) / 2)); await sleep(150);
+    check(34, 'settled, the chip\'s Cancel throws the path away', (await T(page, () => window.__T.state())).nodes.length === 0 && !chip.settling);
+    check(34, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.context().close();
+  }
 }
 
 // ---- room: items 10 and 31 --------------------------------------------------------
@@ -727,14 +990,17 @@ async function inkItems(server, baseServer) {
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
       await T(page, () => { window.__lt.length = 0; window.__rnd = Math.random; Math.random = () => 0.4242; });
       await T(page, () => window.__T.enter());
-      const inkingNow = await T(page, () => ({ inking: Boolean(window.__T.penRef().inking), samples: window.__T.penRef().inking?.points.length || 0 }));
+      const inkingNow = await T(page, () => ({ inking: Boolean(window.__T.penRef().inking), samples: window.__T.penRef().inking?.points.length || 0, chip: window.__T.chip() }));
       await T(page, () => { Math.random = window.__rnd; });
       await inked(page);
       await sleep(1500);
       const penMax = await T(page, () => Math.max(0, ...window.__lt));
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
       penHash = (await T(page, () => window.__T.layerHash()));
-      check(30, `${size.name}: Done starts inking in slices (penUi.inking; the chip's "Inking…" lands in step 7)`, nodes === 6 && inkingNow.inking, `${nodes} points, ${inkingNow.samples} samples`);
+      check(30, `${size.name}: Done starts inking in slices; the chip shows one disabled "Inking…" with aria-busy`,
+        nodes === 6 && inkingNow.inking && inkingNow.chip?.busy === 'true' && inkingNow.chip.buttons.length === 1
+          && inkingNow.chip.buttons[0].text === 'Inking…' && inkingNow.chip.buttons[0].disabled,
+        `${nodes} points, ${inkingNow.samples} samples, chip [${inkingNow.chip ? inkingNow.chip.buttons.map((b) => b.text).join('|') : 'none'}]`);
       check(30, `${size.name}: no long task while inking is longer than the freehand line's longest + 50 ms (4x CPU)`,
         freehandMax != null && penMax <= freehandMax + 50, `pen longest ${Math.round(penMax)} ms, freehand longest ${Math.round(freehandMax)} ms`);
       check(30, `${size.name}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
@@ -804,6 +1070,7 @@ try {
   if (want('ink')) baseServer = await startServer(await buildRuntime('base-rt', baseTree()));
   browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, headless: true } : { headless: true });
   if (want('desk')) await deskItems(server);
+  if (want('chip')) await chipItems(server);
   if (want('room')) await roomItems(server);
   if (want('ink')) await inkItems(server, baseServer);
   if (want('rot')) await rotItems(server);

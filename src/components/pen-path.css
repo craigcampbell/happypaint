@@ -1,0 +1,159 @@
+/* Pen path: the Done / Cancel chip beside the path, the tips pill, and the
+   cursors over the canvas while the pen path is on. The chip is positioned by
+   App's guide loop (transform + data-where); these rules never place it. The
+   hint's bottom offsets per tier live in studio-layout.css, next to the tier
+   rules. */
+
+/* ---- Cursors: the overlay's data-pen-hover says what is under the pointer */
+.overlay-canvas.is-pen[data-pen-hover="add"] { cursor: crosshair; }
+.overlay-canvas.is-pen[data-pen-hover="point"] { cursor: move; }
+.overlay-canvas.is-pen[data-pen-hover="close"],
+.overlay-canvas.is-pen[data-pen-hover="handle"] { cursor: pointer; }
+.overlay-canvas.is-pen[data-pen-hover="line"] { cursor: copy; }
+.overlay-canvas.is-pen[data-pen-hover="busy"] { cursor: grabbing; }
+
+/* ---- The chip -------------------------------------------------------------- */
+.canvas-paper .pen-chip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid #dbe3ec;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 8px 24px rgba(32, 47, 58, 0.22);
+  color: #223041;
+  white-space: nowrap;
+  transition: opacity 120ms;
+}
+/* Not placed yet (the guide loop writes data-where on its first pass). */
+.canvas-paper .pen-chip[data-where=""] { visibility: hidden; }
+/* Just arrived or moved: a tap aimed at the canvas falls through to it
+   instead of pressing a button that has just slid under the finger. */
+.canvas-paper .pen-chip.is-settling { pointer-events: none; }
+/* Out of the way while a point or handle is being dragged. */
+.canvas-paper .overlay-canvas[data-pen-hover="busy"] ~ .pen-chip { opacity: 0; pointer-events: none; }
+
+.canvas-paper .pen-chip button {
+  min-height: 36px;
+  min-width: 36px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid #c9d4e0;
+  border-radius: 999px;
+  background: #fff;
+  color: #223041;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: none;
+  cursor: pointer;
+}
+.canvas-paper .pen-chip button:hover:not(:disabled) { background: #eef3fb; }
+.canvas-paper .pen-chip button:disabled { opacity: 0.45; cursor: default; }
+.canvas-paper .pen-chip .pen-chip-seg {
+  display: inline-flex;
+  border: 1px solid #c9d4e0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.canvas-paper .pen-chip .pen-chip-seg button { border: 0; border-radius: 0; }
+.canvas-paper .pen-chip .pen-chip-seg button[aria-pressed="true"] { background: #e6efff; color: #1d4fb8; }
+.canvas-paper .pen-chip .pen-chip-icon { width: 36px; padding: 0; font-size: 15px; }
+.canvas-paper .pen-chip .pen-chip-done { border-color: #1d6bf3; background: #1d6bf3; color: #fff; }
+.canvas-paper .pen-chip .pen-chip-done:hover:not(:disabled) { background: #1558cf; }
+.canvas-paper .pen-chip .pen-chip-sep { width: 1px; height: 22px; background: #dbe3ec; }
+
+/* Phone and tablet: 44px targets. */
+.studio-shell[data-layout="phone"] .canvas-paper .pen-chip button,
+.studio-shell[data-layout="tablet"] .canvas-paper .pen-chip button { min-height: 44px; min-width: 44px; }
+.studio-shell[data-layout="phone"] .canvas-paper .pen-chip .pen-chip-icon,
+.studio-shell[data-layout="tablet"] .canvas-paper .pen-chip .pen-chip-icon { width: 44px; }
+
+@media (max-width: 380px) {
+  .canvas-paper .pen-chip { gap: 4px; }
+  .canvas-paper .pen-chip button { padding: 0 9px; }
+}
+/* 320px phones: the chosen-point chip ran past the 8px margin. */
+@media (max-width: 340px) {
+  .canvas-paper .pen-chip { gap: 3px; padding: 4px; }
+  .canvas-paper .pen-chip button { padding: 0 7px; }
+  .canvas-paper .pen-chip .pen-chip-icon { padding: 0; }
+  .canvas-paper .pen-chip .pen-chip-sep { display: none; }
+}
+
+/* ---- The tips -------------------------------------------------------------- */
+/* Centred with left/right + auto margins (left: 50% would cap the
+   shrink-to-fit width at half the box and force an overflow on phones). */
+.canvas-paper .pen-hint {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 70px; /* desktop: just above the zoom / quick-tool pill */
+  z-index: 20;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 18px;
+  background: rgba(34, 48, 65, 0.92);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  transition: opacity 400ms;
+}
+.canvas-paper .pen-hint ol {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.canvas-paper .pen-hint li { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.canvas-paper .pen-hint li b {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e9f35a;
+  color: #181916;
+  font-size: 11px;
+}
+.canvas-paper .pen-hint li.is-done { opacity: 0.6; }
+.canvas-paper .pen-hint li.is-done b { background: #7ed957; }
+.canvas-paper .pen-hint p { margin: 0; text-align: center; }
+.canvas-paper .pen-hint button {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  box-shadow: none;
+  cursor: pointer;
+}
+.canvas-paper .pen-hint button:hover { background: rgba(255, 255, 255, 0.14); }
+.canvas-paper .pen-hint.is-gone { opacity: 0; pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-paper .pen-chip,
+  .canvas-paper .pen-hint { transition: none; }
+}
