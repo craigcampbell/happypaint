@@ -82,8 +82,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LAB_PATH = "/scripts/lab/index.html";
 const GOLDEN_FILE = path.join(ROOT, "scripts/lab/golden.json");
 const FIXTURE_FILE = path.join(ROOT, "scripts/lab/golden-ops.json");
-// BRUSH_LAB_GUARD_FILE: point the guard at a scratch copy (self-test only).
-const DAB_PATH_FILE = process.env.BRUSH_LAB_GUARD_FILE || path.join(ROOT, "src/utils/brushes.js");
+// The files whose `// DAB-PATH-BEGIN` / `// DAB-PATH-END` regions the guard
+// scans: the renderer's dab walk and the vivid pigment math it calls per
+// sampled dab. BRUSH_LAB_GUARD_FILE: point the guard at scratch copies
+// instead (self-test only; several paths joined with the platform's
+// path.delimiter).
+const DAB_PATH_FILES = process.env.BRUSH_LAB_GUARD_FILE
+  ? process.env.BRUSH_LAB_GUARD_FILE.split(path.delimiter).filter(Boolean)
+  : [path.join(ROOT, "src/utils/brushes.js"), path.join(ROOT, "src/utils/paintMix.js")];
 const DEFAULT_PORT = 5199; // vite.config.js pins 5175 strictPort, stay off it
 // Default output: this session's scratchpad (override with --out).
 const DEFAULT_OUT = "C:/Users/CRAIGC~1/AppData/Local/Temp/claude/C--Users-Craig-Campbell-Projects-happypaint/66293c84-59a3-4ed7-ad44-97f3771b84dc/scratchpad/lab";
@@ -167,8 +173,9 @@ function fail(message) {
 }
 
 // ---- Static guard: the per-dab hot path ----------------------------------------
-// Scans src/utils/brushes.js between `// DAB-PATH-BEGIN` and `// DAB-PATH-END`
-// (Stage 1 adds the markers around emitDab and friends) for calls that must
+// Scans every file in DAB_PATH_FILES (src/utils/brushes.js, whose markers
+// Stage 1 put around emitDab and friends, and src/utils/paintMix.js) between
+// `// DAB-PATH-BEGIN` and `// DAB-PATH-END` for calls that must
 // never run per dab: pixel readbacks, ctx.filter / shadowBlur, and any
 // allocation (canvas, image, typed array). Comments are stripped first so a
 // "never a getImageData here" note can't trip it; a trailing `// guard-ok`
@@ -219,61 +226,67 @@ function stripComments(source) {
 }
 
 function runGuard() {
-  const raw = fs.readFileSync(DAB_PATH_FILE, "utf8");
-  const rawLines = raw.split("\n");
-  const lines = stripComments(raw).split("\n");
-  const regions = [];
-  let open = null;
-  rawLines.forEach((line, index) => {
-    if (/^\s*\/\/\s*DAB-PATH-BEGIN\b/.test(line)) {
-      if (open != null) {
-        fail(`guard: nested DAB-PATH-BEGIN at ${DAB_PATH_FILE}:${index + 1}`);
-      }
-      open = index;
-    } else if (/^\s*\/\/\s*DAB-PATH-END\b/.test(line)) {
-      if (open == null) {
-        fail(`guard: DAB-PATH-END without BEGIN at ${DAB_PATH_FILE}:${index + 1}`);
-      }
-      regions.push({ from: open, to: index });
-      open = null;
-    }
-  });
-  if (open != null) {
-    fail(`guard: DAB-PATH-BEGIN at line ${open + 1} never closed`);
-  }
-  if (!regions.length) {
-    console.log("brush-lab: guard, no // DAB-PATH-BEGIN / // DAB-PATH-END markers in src/utils/brushes.js yet (Stage 1 adds them); passing");
-    return { ok: true, regions: 0, hits: [], warnings: [] };
-  }
   const hits = [];
   const warnings = [];
-  for (const region of regions) {
-    for (let i = region.from + 1; i < region.to; i += 1) {
-      if (/\/\/\s*guard-ok\b/.test(rawLines[i])) {
-        continue;
-      }
-      const code = lines[i];
-      for (const rule of GUARD_FORBIDDEN) {
-        if (rule.re.test(code)) {
-          hits.push({ line: i + 1, id: rule.id, code: rawLines[i].trim() });
+  let regionCount = 0;
+  let scanned = 0;
+  for (const file of DAB_PATH_FILES) {
+    const name = path.relative(ROOT, file) || file;
+    const raw = fs.readFileSync(file, "utf8");
+    const rawLines = raw.split("\n");
+    const lines = stripComments(raw).split("\n");
+    const regions = [];
+    let open = null;
+    rawLines.forEach((line, index) => {
+      if (/^\s*\/\/\s*DAB-PATH-BEGIN\b/.test(line)) {
+        if (open != null) {
+          fail(`guard: nested DAB-PATH-BEGIN at ${name}:${index + 1}`);
         }
+        open = index;
+      } else if (/^\s*\/\/\s*DAB-PATH-END\b/.test(line)) {
+        if (open == null) {
+          fail(`guard: DAB-PATH-END without BEGIN at ${name}:${index + 1}`);
+        }
+        regions.push({ from: open, to: index });
+        open = null;
       }
-      for (const rule of GUARD_WARN) {
-        if (rule.re.test(code)) {
-          warnings.push({ line: i + 1, id: rule.id, code: rawLines[i].trim() });
+    });
+    if (open != null) {
+      fail(`guard: DAB-PATH-BEGIN at ${name}:${open + 1} never closed`);
+    }
+    if (!regions.length) {
+      // A listed file without markers would silently scan nothing.
+      fail(`guard: no // DAB-PATH-BEGIN / // DAB-PATH-END markers in ${name}; every guarded file must mark its dab path`);
+    }
+    for (const region of regions) {
+      for (let i = region.from + 1; i < region.to; i += 1) {
+        if (/\/\/\s*guard-ok\b/.test(rawLines[i])) {
+          continue;
+        }
+        const code = lines[i];
+        for (const rule of GUARD_FORBIDDEN) {
+          if (rule.re.test(code)) {
+            hits.push({ file: name, line: i + 1, id: rule.id, code: rawLines[i].trim() });
+          }
+        }
+        for (const rule of GUARD_WARN) {
+          if (rule.re.test(code)) {
+            warnings.push({ file: name, line: i + 1, id: rule.id, code: rawLines[i].trim() });
+          }
         }
       }
     }
+    regionCount += regions.length;
+    scanned += regions.reduce((n, r) => n + (r.to - r.from - 1), 0);
   }
-  const scanned = regions.reduce((n, r) => n + (r.to - r.from - 1), 0);
-  console.log(`brush-lab: guard, ${regions.length} DAB-PATH region(s), ${scanned} lines: ${hits.length} forbidden, ${warnings.length} warning(s)`);
+  console.log(`brush-lab: guard, ${regionCount} DAB-PATH region(s) in ${DAB_PATH_FILES.length} file(s), ${scanned} lines: ${hits.length} forbidden, ${warnings.length} warning(s)`);
   for (const hit of hits) {
-    console.error(`  FORBIDDEN ${hit.id.padEnd(16)} brushes.js:${hit.line}  ${hit.code}`);
+    console.error(`  FORBIDDEN ${hit.id.padEnd(16)} ${hit.file}:${hit.line}  ${hit.code}`);
   }
   for (const warning of warnings) {
-    console.log(`  warn      ${warning.id.padEnd(16)} brushes.js:${warning.line}  ${warning.code}`);
+    console.log(`  warn      ${warning.id.padEnd(16)} ${warning.file}:${warning.line}  ${warning.code}`);
   }
-  return { ok: hits.length === 0, regions: regions.length, scanned, hits, warnings };
+  return { ok: hits.length === 0, files: DAB_PATH_FILES.map((f) => path.relative(ROOT, f) || f), regions: regionCount, scanned, hits, warnings };
 }
 
 // ---- Vite dev server (child process) ----------------------------------------
@@ -349,6 +362,9 @@ const sha1Text = (file) => createHash("sha1").update(fs.readFileSync(file, "utf8
 // Everything a golden replay passes through, recorded for provenance.
 const engineFiles = [
   "src/utils/brushes.js",
+  "src/utils/pigment.js",
+  "src/utils/paintMix.js",
+  "src/utils/srgbTables.js",
   "src/utils/brushSprites.js",
   "src/utils/strokeBuffer.js",
   "src/utils/mixMap.js",
@@ -588,7 +604,7 @@ const report = {
   renderer: useGpu ? "gpu" : "software",
   engine: Object.fromEntries(engineFiles.map((f) => [f, sha1Text(path.join(ROOT, f))])),
   brushFilter,
-  guard: { ok: guard.ok, regions: guard.regions, hits: guard.hits, warnings: guard.warnings },
+  guard: { ok: guard.ok, files: guard.files, regions: guard.regions, hits: guard.hits, warnings: guard.warnings },
   scenarios: {},
   images: {},
   failures,

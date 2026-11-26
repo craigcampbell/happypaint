@@ -485,3 +485,48 @@ export function mixRgb(a, b, t, out) {
   const bb = b ? b[2] : 0;
   return mixRgbFloat(ar, ag, ab, br, bg, bb, t, out || [0, 0, 0]);
 }
+
+// --- Linear-light access for paintMix.js ("vivid" mixing) ----------------------
+
+/**
+ * Latent -> linear-light RGB, written into out[0..2]: latentToRgb without the
+ * clamp and the companding, so paintMix.js's OKLab step runs with no Math.pow.
+ * The values may sit slightly outside [0, 1] (paintMix gamut-maps them);
+ * clamping and companding them gives latentToRgb's bytes exactly.
+ *
+ * @param {Float64Array|number[]} latent
+ * @param {Float64Array|number[]} out length-3 buffer
+ * @returns {Float64Array|number[]} `out`
+ */
+export function latentToLinear(latent, out) {
+  let X = 0;
+  let Y = 0;
+  let Z = 0;
+  for (let i = 0, o = 0; i < SIZE; i++, o += 3) {
+    const R = latent[i];
+    X += CMF[o] * R;
+    Y += CMF[o + 1] * R;
+    Z += CMF[o + 2] * R;
+  }
+  out[0] = XYZ_RGB[0] * X + XYZ_RGB[1] * Y + XYZ_RGB[2] * Z;
+  out[1] = XYZ_RGB[3] * X + XYZ_RGB[4] * Y + XYZ_RGB[5] * Z;
+  out[2] = XYZ_RGB[6] * X + XYZ_RGB[7] * Y + XYZ_RGB[8] * Z;
+  return out;
+}
+
+/**
+ * Linear-light RGB -> latent: the decomposition from caller-supplied linear
+ * light (paintMix.js reads it from its literal sRGB table), bypassing
+ * LINEAR_LUT, which is built with this engine's Math.pow at load.
+ *
+ * @param {number} lr linear red, 0..1
+ * @param {number} lg linear green
+ * @param {number} lb linear blue
+ * @param {Float64Array|number[]} [out] buffer of length >= LATENT_SIZE
+ * @returns {Float64Array|number[]} `out` (or a new Float64Array)
+ */
+export function linearToLatent(lr, lg, lb, out) {
+  if (!out || out.length < LATENT_SIZE) out = new Float64Array(LATENT_SIZE);
+  decomposeLinear(lr, lg, lb, out);
+  return out;
+}
