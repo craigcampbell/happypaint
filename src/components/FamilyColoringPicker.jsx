@@ -197,6 +197,11 @@ export default function FamilyColoringPicker({ roomCode, token, onApply, removed
         if (["no_credits", "cooling_off", "review_hold", "daily_limit"].includes(data.error)) {
           setAvailability(current => ({ ...current, next: null, reason: data.error, hold: data.hold || current.hold }));
           setRefresh(n => n + 1);
+        } else if ((availability.credits || funding === "credit") && !(data.error === "funding_changed" && data.status)) {
+          // A refusal or a miss can be the one that starts a pause (cooling
+          // off, the daily limit, a review hold), so ask again rather than
+          // keep offering a page the server will turn down.
+          setRefresh(n => n + 1);
         }
         setCanCheckLatest(data.error === "busy");
         setProblem(problemMessage(data.error, data.stage, data.hold));
