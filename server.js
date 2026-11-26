@@ -8936,13 +8936,45 @@ function dormantRoomMeta(id, path = roomFile(id)) {
   let hit = dormantMetaCache.get(id);
   if (!hit || hit.mtimeMs !== mtimeMs) {
     try {
-      hit = { mtimeMs, meta: dormantMetaOf(id, JSON.parse(readFileSync(path, 'utf8'))) };
+      const data = JSON.parse(readFileSync(path, 'utf8'));
+      hit = {
+        mtimeMs,
+        meta: dormantMetaOf(id, data),
+        // Kept beside the meta, never in it, so no admin view sees them: the
+        // room's mention-key pairs (name -> key, the capability a device holds
+        // for "Rooms you've been in") and its coloring sheet (the picture gate).
+        keys: Array.isArray(data.mentionKeys) && data.mentionKeys.length ? new Map(data.mentionKeys) : null,
+        sheetId: typeof data.sheetId === 'string' ? data.sheetId : null,
+      };
     } catch {
       return null; // unreadable / mid-write, it shows up on the next poll
     }
     dormantMetaCache.set(id, hit);
   }
   return { id, ...hit.meta };
+}
+// The capability check of a dormant room for an anonymous caller: its meta
+// when (name, key) is a pair the room issued, else null. The key can only be
+// compared after a parse, so a file that is not already in the cache and is
+// over 1 MB (an old room file with its history inline) is never parsed for
+// this: anyone could otherwise make the server parse big files by naming
+// known public room codes with junk keys.
+const DORMANT_CAPABILITY_MAX_BYTES = 1024 * 1024;
+function dormantRoomCapability(id, name, key) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n || !key) return null;
+  const path = roomFile(id);
+  let stat;
+  try { stat = statSync(path); } catch { return null; }
+  let hit = dormantMetaCache.get(id);
+  if (!hit || hit.mtimeMs !== stat.mtimeMs) {
+    if (stat.size > DORMANT_CAPABILITY_MAX_BYTES) return null;
+    if (!dormantRoomMeta(id, path)) return null;
+    hit = dormantMetaCache.get(id);
+    if (!hit) return null;
+  }
+  if (!hit.keys || hit.keys.get(n) !== key) return null;
+  return { meta: { id, ...hit.meta }, sheetId: hit.sheetId };
 }
 function dormantRoomMetas() {
   let files = [];
@@ -10775,12 +10807,121 @@ app.get('/api/me/rooms/:code/thumb', async (req, res) => {
   if (!pid) return;
   const code = String(req.params.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
   if (!myRoomsFor(pid).some((r) => r.code === code)) return res.status(404).json({ error: 'not_found' });
+  // Pictures are baked by one member's browser and not checked against the
+  // canvas, so only a private room's (whose members are invited) is shown;
+  // a public room's could be anything a guest sent (docs/specs/site.md 7.5).
+  const audience = rooms.has(code) ? rooms.get(code).audience : dormantRoomMeta(code)?.audience;
+  if (audience !== 'friends') return res.status(404).json({ error: 'no_thumbnail' });
   try {
     const room = rooms.get(code) || JSON.parse(readFileSync(roomFile(code), 'utf8'));
     if (room.sheetId?.startsWith('ai_') && (!roomHasPaidColoring(room) || !aiColoring.belongs(room.sheetId, room.ownerProfileId))) {
       return res.status(404).json({ error: 'no_thumbnail' });
     }
     res.type('image/jpeg').send(readFileSync(thumbFile(code)));
+  } catch {
+    res.status(404).json({ error: 'no_thumbnail' });
+  }
+});
+
+// ---- "Rooms you've been in" for a device with no account -----------------------
+// docs/specs/site.md 2.6, 4.2 and 7.2. A device proves it was in a room with the
+// mention key the room issued to it on join (src/utils/recentRooms.js keeps it
+// with the entry). A wrong key, an unknown code and a room that is gone or
+// about to be swept all get the same nothing; no chat, names or member lists
+// are ever returned. On a deployment with accounts a private room answers only
+// that it is private (the device must sign in to see it), and a picture is
+// only ever served for a private room on a deployment without accounts.
+function roomCapabilityFacts(rawCode, rawName, rawKey) {
+  const code = String(rawCode || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
+  const name = typeof rawName === 'string' ? rawName.trim().slice(0, 40) : '';
+  const key = typeof rawKey === 'string' ? rawKey.slice(0, 64) : '';
+  if (!code || !name || !key) return null;
+  const now = Date.now();
+  const live = rooms.get(code);
+  let facts;
+  if (live) {
+    if (isPhantomRoom(live, code) || !mentionKeyValid(live, name, key)) return null;
+    facts = {
+      audience: live.audience,
+      title: live.title || null,
+      ownerProfileId: live.ownerProfileId || null,
+      sheetId: live.sheetId || null,
+      solo: Boolean(normalizeBotPrefs(live.botPrefs).soloKey),
+      bookRef: true, // a live room always takes the full book check below
+      users: live.users.size, // people only: paint bots are never in room.users
+      lastActivity: roomRecency(live, code),
+      expiresInMs: live.users.size > 0 || live.audience === 'kid_safe' || (live.productionId && getProduction(live.productionId))
+        ? null
+        : Math.max(0, allowedIdleMs(live) - (now - (live.lastActivity || now))),
+    };
+  } else {
+    const found = dormantRoomCapability(code, name, key);
+    if (!found) return null;
+    const { meta } = found;
+    const lastSaved = roomLastSavedMs(code, meta);
+    facts = {
+      audience: meta.audience,
+      title: meta.title,
+      ownerProfileId: meta.ownerProfileId,
+      sheetId: found.sheetId,
+      solo: meta.solo === true,
+      bookRef: meta.bookRef === true,
+      users: 0,
+      lastActivity: lastSaved,
+      expiresInMs: meta.audience === 'kid_safe' || (meta.productionId && getProduction(meta.productionId))
+        ? null
+        : Math.max(0, allowedIdleMs(meta) - (now - lastSaved)),
+    };
+  }
+  if (facts.expiresInMs === 0) return null; // the idle sweep takes it on its next pass
+  if (facts.solo) return null; // a solo Messy Bots room is one device's game, not a room to go back to
+  loadSketchbooks();
+  if ((facts.bookRef || bookPageIndex.has(code)) && !canReadSourceBook(code, null)) return null; // private sketchbook pages
+  const featured = FEATURED_ROOMS.find((r) => r.code === code);
+  return { ...facts, code, title: facts.title || (featured ? featured.title : null), emoji: featured ? featured.emoji : null };
+}
+// Whether a private room's stored picture may be shown: it exists, and the
+// AI-coloring gate of /api/me/rooms/:code/thumb agrees.
+function capabilityThumbAllowed(facts) {
+  if (facts.audience !== 'friends') return false;
+  if (facts.sheetId && facts.sheetId.startsWith('ai_')
+    && (!roomHasPaidColoring(facts) || !aiColoring.belongs(facts.sheetId, facts.ownerProfileId))) return false;
+  try { return statSync(thumbFile(facts.code)).size > 0; } catch { return false; }
+}
+app.post('/api/rooms/recent', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  // Two levels, like the Messy Bots room route: a classroom behind one address
+  // is thirty children with thirty device keys.
+  const ip = String(clientIp(req) || '');
+  const device = typeof body.userKey === 'string' ? sanitizeKey(body.userKey) : '';
+  if (!rateOk(`rooms-recent:dev:${device || `none:${ip}`}`, 30, 60_000) || !rateOk(`rooms-recent:ip:${ip}`, 120, 60_000)) {
+    return res.status(429).json({ error: 'rate_limited' });
+  }
+  const started = BOARDS_TEST_MODE ? performance.now() : 0;
+  const out = [];
+  const seen = new Set();
+  for (const entry of Array.isArray(body.rooms) ? body.rooms.slice(0, 8) : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const facts = roomCapabilityFacts(entry.code, entry.name, entry.key);
+    if (!facts || seen.has(facts.code)) continue;
+    seen.add(facts.code);
+    const shown = { code: facts.code, title: facts.title, emoji: facts.emoji, users: facts.users, lastActivity: facts.lastActivity, expiresInMs: facts.expiresInMs };
+    if (facts.audience !== 'friends') out.push({ ...shown, private: false, thumb: false });
+    else if (ACCOUNTS_CONFIGURED) out.push({ code: facts.code, private: true, signin: true });
+    else out.push({ ...shown, private: true, thumb: capabilityThumbAllowed(facts) });
+  }
+  if (BOARDS_TEST_MODE) res.set('X-Compute-Ms', (performance.now() - started).toFixed(3));
+  res.json({ rooms: out });
+});
+app.post('/api/rooms/recent-thumb', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (!rateOk(`rooms-recent-thumb:${clientIp(req)}`, 60, 60_000)) return res.status(429).json({ error: 'rate_limited' });
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+  const facts = ACCOUNTS_CONFIGURED ? null : roomCapabilityFacts(body.code, body.name, body.key);
+  if (!facts || !capabilityThumbAllowed(facts)) return res.status(404).json({ error: 'no_thumbnail' });
+  try {
+    res.type('image/jpeg').send(readFileSync(thumbFile(facts.code)));
   } catch {
     res.status(404).json({ error: 'no_thumbnail' });
   }

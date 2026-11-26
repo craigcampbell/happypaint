@@ -332,3 +332,200 @@ test("10. A member kicked from a private board does not see it listed until the 
   }
 });
 
+
+// ---- 6 to 9 and 11. The anonymous capability endpoints and the picture rule ------------------
+
+// Stand-in picture bytes, written where the server keeps a room's picture (as a
+// member's thumb answer would leave them; the server serves the file as is).
+const PICTURE = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+function writePicture(server, code, bytes = PICTURE) {
+  mkdirSync(joinPath(server.dataDir, ".thumbs"), { recursive: true });
+  writeFileSync(joinPath(server.dataDir, ".thumbs", `${code}.jpg`), bytes);
+}
+
+// The capability a device keeps after joining: { code, name, key }.
+function capOf(code, connected) {
+  assert.ok(connected.mentionKey, `${code} issued a mention key`);
+  return { code, name: connected.userName, key: connected.mentionKey };
+}
+
+const recent = (server, rooms, userKey = "device-key-of-test-0001") =>
+  api(server, "/api/rooms/recent", { method: "POST", body: { userKey, rooms } });
+const recentThumb = (server, cap) => api(server, "/api/rooms/recent-thumb", { method: "POST", body: cap });
+
+test("6. Accounts on: a public room's facts for a valid key; nothing for a wrong key, an unknown code or a gone room; a private room says only sign in", async () => {
+  const accounts = await startMockPocketbase();
+  const env = { PB_URL: accounts.url };
+  let server = await startServer(env);
+  const clients = [];
+  try {
+    const publicCode = freshCode("PU");
+    const made = await api(server, "/api/rooms", { token: "tok_zed", method: "POST", body: { audience: "kid_safe", title: "Ocean mural" } });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const pub = made.body.code || publicCode;
+    const guest = await join(server, clients, pub, { name: "guest" });
+    const pubCap = capOf(pub, guest.connected);
+    const privateCode = freshCode("PR");
+    const member = await join(server, clients, privateCode, { token: "tok_alice" });
+    member.client.sendOp(personOp());
+    const privCap = capOf(privateCode, member.connected);
+    const goneCode = freshCode("GO");
+    const goner = await join(server, clients, goneCode, { token: "tok_carol", name: "carol" });
+    goner.client.sendOp(personOp());
+    const goneCap = capOf(goneCode, goner.connected);
+    writePicture(server, pub);
+    writePicture(server, privateCode);
+    await sleep(200);
+    await goner.client.close();
+    await until(async () => (await api(server, `/api/me/boards/${goneCode}`, { token: "tok_carol", method: "DELETE" })).status === 200,
+      { label: "carol deletes her board" });
+
+    const check = async (label) => {
+      const answer = await recent(server, [pubCap, privCap]);
+      assert.equal(answer.status, 200);
+      assert.equal(answer.headers.get("cache-control"), "private, no-store");
+      const [p, q] = answer.body.rooms;
+      assert.deepEqual(Object.keys(p).sort(), ["code", "emoji", "expiresInMs", "lastActivity", "private", "thumb", "title", "users"], `${label}: public facts only`);
+      assert.deepEqual([p.code, p.private, p.title, p.thumb], [pub, false, "Ocean mural", false], label);
+      assert.deepEqual(q, { code: privateCode, private: true, signin: true }, `${label}: a private room says only sign in`);
+      const nothing = [
+        await recent(server, [{ ...pubCap, key: "wrong-key-123" }]),
+        await recent(server, [{ code: "NOSUCH9", name: pubCap.name, key: pubCap.key }]),
+        await recent(server, [goneCap]),
+        await recent(server, [{ ...pubCap, name: "someone else" }]),
+        await recent(server, [{ code: pub, name: pubCap.name }]),
+      ];
+      for (const answer of nothing) assert.deepEqual([answer.status, answer.body], [200, { rooms: [] }], `${label}: the same nothing`);
+      // Pictures: never for the public room (even with one on disk), never for a
+      // wrong key, never for a private room while accounts are on.
+      for (const cap of [pubCap, { ...privCap, key: "nope" }, privCap, goneCap]) {
+        const pic = await recentThumb(server, cap);
+        assert.equal(pic.status, 404, `${label}: no picture for ${cap.code}`);
+      }
+    };
+    await check("live");
+    assert.equal((await recent(server, [pubCap])).body.rooms[0].users, 1, "the guest is there now");
+    await closeAll(clients);
+    server = await restart(server, env);
+    await check("dormant, after a restart");
+    assert.equal((await recent(server, [pubCap])).body.rooms[0].users, 0);
+  } finally {
+    await closeAll(clients);
+    await server.stop();
+    await accounts.close();
+  }
+});
+
+test("7. Accounts off: a private room gives its facts and its picture to the device that holds its key", async () => {
+  let server = await startServer({});
+  const clients = [];
+  try {
+    const code = freshCode("NA");
+    const guest = await join(server, clients, code, { name: "kid" });
+    guest.client.sendOp(personOp());
+    const cap = capOf(code, guest.connected);
+    let answer = await recent(server, [cap]);
+    assert.deepEqual(answer.body.rooms.map((room) => [room.code, room.private, room.thumb, room.users]), [[code, true, false, 1]], "no picture yet");
+    writePicture(server, code);
+    answer = await recent(server, [cap]);
+    assert.equal(answer.body.rooms[0].thumb, true);
+    const pic = await recentThumb(server, cap);
+    assert.equal(pic.status, 200);
+    assert.match(pic.type, /image\/jpeg/);
+    assert.deepEqual(pic.bytes, PICTURE);
+    assert.equal((await recentThumb(server, { ...cap, key: "nope" })).status, 404);
+    await closeAll(clients);
+    server = await restart(server, {});
+    assert.equal((await recent(server, [cap])).body.rooms[0].thumb, true, "dormant too");
+    assert.deepEqual((await recentThumb(server, cap)).bytes, PICTURE);
+  } finally {
+    await closeAll(clients);
+    await server.stop();
+  }
+});
+
+test("8. Rate limits: 30 a minute per device key, 120 a minute per address", async () => {
+  const server = await startServer({});
+  try {
+    const one = (userKey) => recent(server, [], userKey);
+    for (let i = 0; i < 30; i += 1) assert.equal((await one("device-key-aaaa-0001")).status, 200);
+    assert.equal((await one("device-key-aaaa-0001")).status, 429, "the 31st from one device");
+    for (const key of ["device-key-bbbb-0002", "device-key-cccc-0003", "device-key-dddd-0004"]) {
+      for (let i = 0; i < 30; i += 1) assert.equal((await one(key)).status, 200, `${key} #${i + 1}`);
+    }
+    // 120 from this address have passed (and one was refused): the next is refused.
+    const fifth = await one("device-key-eeee-0005");
+    assert.equal(fifth.status, 429, "the 121st from one address");
+    assert.equal((await recentThumb(server, { code: "MAIN", name: "x", key: "y" })).status, 404, "the picture route has its own budget");
+  } finally {
+    await server.stop();
+  }
+});
+
+test("9. Pictures: a guest's picture of MAIN is never shown; a private room's still is, to members and key holders", async () => {
+  const accounts = await startMockPocketbase();
+  const servers = [];
+  const clients = [];
+  try {
+    for (const env of [{ PB_URL: accounts.url }, {}]) {
+      const server = await startServer(env);
+      servers.push(server);
+      const visitor = await join(server, clients, "MAIN", env.PB_URL ? { token: "tok_alice" } : { name: "kid" });
+      const mainCap = capOf("MAIN", visitor.connected);
+      // What prototype check K showed: any member can send any JPEG as MAIN's picture.
+      writePicture(server, "MAIN", Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0x42, 0x42, 0xff, 0xd9]));
+      const facts = (await recent(server, [mainCap])).body.rooms[0];
+      assert.deepEqual([facts.code, facts.private, facts.thumb, facts.emoji != null], ["MAIN", false, false, true], "MAIN shows its emoji tile");
+      assert.equal((await recentThumb(server, mainCap)).status, 404);
+      const privateCode = freshCode("PP");
+      const member = await join(server, clients, privateCode, env.PB_URL ? { token: "tok_alice" } : { name: "kid" });
+      member.client.sendOp(personOp());
+      writePicture(server, privateCode);
+      if (env.PB_URL) {
+        const list = await myRooms(server, "tok_alice");
+        assert.equal(roomOf(list, "MAIN").thumb, false, "no picture flag for MAIN in the account list");
+        assert.equal(roomOf(list, privateCode).thumb, true);
+        const mainThumb = await api(server, "/api/me/rooms/MAIN/thumb", { token: "tok_alice" });
+        assert.deepEqual([mainThumb.status, mainThumb.body], [404, { error: "no_thumbnail" }]);
+        const ownThumb = await api(server, `/api/me/rooms/${privateCode}/thumb`, { token: "tok_alice" });
+        assert.equal(ownThumb.status, 200);
+        assert.deepEqual(ownThumb.bytes, PICTURE);
+      } else {
+        const pic = await recentThumb(server, capOf(privateCode, member.connected));
+        assert.equal(pic.status, 200);
+        assert.deepEqual(pic.bytes, PICTURE);
+      }
+      await closeAll(clients);
+    }
+  } finally {
+    await closeAll(clients);
+    for (const server of servers) await server.stop();
+    await accounts.close();
+  }
+});
+
+test("11. A dormant room file over 1 MB that is not cached is never parsed for a device's key", async () => {
+  let server = await startServer({});
+  try {
+    const code = freshCode("BG");
+    const key = "legacy-key-0001";
+    const history = Array.from({ length: 10000 }, (_, i) => ({ kind: "draw", strokeId: `s${i}`, opId: i + 1, points: [{ x: i % 800, y: 300, pressure: 0.5 }, { x: (i % 800) + 20, y: 320, pressure: 0.5 }], settings: SETTINGS }));
+    // Written after boot, so the server has not read it.
+    writeRoomFiles(server.dataDir, code, { meta: { audience: "kid_safe", history, mentionKeys: [["kid", key]], savedAt: Date.now() } });
+    const size = readFileSync(joinPath(server.dataDir, ".rooms", `${code}.json`)).length;
+    assert.ok(size > 2 * 1024 * 1024, `the file is ${size} bytes`);
+    for (const cap of [{ code, name: "kid", key: "wrong-key" }, { code, name: "kid", key }]) {
+      const answer = await recent(server, [cap]);
+      assert.deepEqual(answer.body, { rooms: [] }, "absent, even with the right key: the file was not parsed");
+      const ms = Number(answer.headers.get("x-compute-ms"));
+      assert.ok(ms < 1, `answered in ${ms} ms`);
+    }
+    // Once the file is in the cache (every room file is read once at boot), the right key works.
+    server = await restart(server, {});
+    const answer = await recent(server, [{ code, name: "kid", key }]);
+    assert.deepEqual(answer.body.rooms.map((room) => room.code), [code]);
+    assert.deepEqual((await recent(server, [{ code, name: "kid", key: "wrong-key" }])).body, { rooms: [] });
+  } finally {
+    await server.stop();
+  }
+});
