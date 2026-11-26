@@ -6,11 +6,11 @@
 //   node --test test/events.integration.mjs
 //
 // Items covered so far (the spec's numbering): 1 (the calendar API and the pages that
-// already render), 2 to 9 and 17. Later stages add 10 to 16 and 18, and the rest of 1
+// already render), 2 to 13 and 17. Later stages add 14 to 16 and 18, and the rest of 1
 // (/events/<id>, /plan/<id>, the /api/plans routes) as those parts are built.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer, scratchDataDir, ADMIN_KEY, joinRoom, writeRoomFiles, readRoomMeta, sleep } from './harness/botsServer.mjs';
@@ -308,4 +308,123 @@ test('9. DAILY, INKTOBER, MAIN and GUESS keep their own prompts while the calend
     assert.equal(person.connected.prompt, prompt, `${code} handshake`);
     assert.equal(person.connected.calendarEvent, null, code);
   }
+});
+
+// ---- Sharing to calendar events (spec step 5) --------------------------------------
+
+const PNG_1X1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
+let deviceSeed = 0;
+// A Wall post from a fresh anonymous device (the Wall allows three posts per device per 10 minutes).
+function postToWall(s, fields) {
+  deviceSeed += 1;
+  return fetch(`${s.base}/api/wall`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'My card', artist: 'Tester', tags: [], frames: [PNG_1X1], durationMs: 400, userKey: `dev_events_${Date.now().toString(36)}_${deviceSeed}`, event: null, ...fields }),
+  });
+}
+const wallMeta = (s, id) => JSON.parse(readFileSync(join(s.dataDir, '.wall', `${id}.json`), 'utf8'));
+const adminCall = (s, path, method = 'GET', body) => fetch(`${s.base}${path}`, {
+  method,
+  headers: { 'x-admin-key': ADMIN_KEY, ...(body ? { 'content-type': 'application/json' } : {}) },
+  body: body ? JSON.stringify(body) : undefined,
+});
+
+test('10. a post shared to Valentine\'s Day is stamped and listed in its gallery; /api/daily is untouched', async (t) => {
+  const s = await calendarServer(t, '2027-02-10T12:00:00Z');
+  const dailyBefore = await (await s.get('/api/daily')).json();
+  const res = await postToWall(s, { title: 'A card for Grandma', calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.calendarEvent, { id: 'valentines-day', href: '/events/valentines-day' });
+  assert.equal(body.event, null);
+  const meta = wallMeta(s, body.id);
+  assert.deepEqual([meta.calendarEvent, meta.calendarDate, meta.calendarPrompt], ['valentines-day', '2027-02-14', 'Draw a kindness card for someone.']);
+  assert.deepEqual([meta.event, meta.eventDay, meta.eventPrompt, meta.challenge], [null, null, null, null]);
+  const gallery = await (await s.get('/api/wall?calendar=valentines-day&sort=new')).json();
+  assert.equal(gallery.posts.length, 1);
+  assert.deepEqual(gallery.posts[0].calendarEvent, { id: 'valentines-day', title: "Valentine's Day", href: '/events/valentines-day' });
+  assert.equal(gallery.posts[0].event, null);
+  const single = await (await s.get(`/api/wall/${body.id}`)).json();
+  assert.equal((single.post || single).calendarEvent.href, '/events/valentines-day');
+  assert.equal((await (await s.get('/api/wall?calendar=halloween')).json()).posts.length, 0);
+  const dailyAfter = await (await s.get('/api/daily')).json();
+  assert.equal(dailyAfter.entries, dailyBefore.entries);
+});
+
+test('11. refused and ordinary posts: closed window, two associations, Inktober, no implicit stamp, stricter titles', async (t) => {
+  const s = await calendarServer(t, '2027-03-01T12:00:00Z');
+  let res = await postToWall(s, { calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'bad_calendar_event' });
+  for (const bad of ['superhero-week', 'not-a-real-event', 'inktober', 42, '']) {
+    res = await postToWall(s, { calendarEvent: bad });
+    assert.equal(res.status, 400, String(bad));
+    assert.deepEqual(await res.json(), { error: 'bad_calendar_event' }, String(bad));
+  }
+  s.setClock('2027-02-14T20:00:00Z');
+  res = await postToWall(s, { event: 'little-joys', calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'bad_event' });
+  res = await postToWall(s, { event: null, calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 200, 'today\'s client always sends event: null');
+  res = await postToWall(s, { room: 'INKTOBER', calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'bad_event' });
+  // From Event Jam without calendarEvent: an ordinary post (no implicit stamp).
+  res = await postToWall(s, { room: 'EVENTS' });
+  assert.equal(res.status, 200);
+  const plain = await res.json();
+  assert.equal(plain.calendarEvent, null);
+  assert.equal(wallMeta(s, plain.id).calendarEvent, null);
+  // A title the Wall's word list passes but the event check does not. (The spec's example,
+  // "swastika art", passes both checks on this gate: a known limit, spec 7.3 and 12.3 item 6.)
+  res = await postToWall(s, { title: 'draw naked people', calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'language' });
+  res = await postToWall(s, { title: 'draw naked people' });
+  assert.equal(res.status, 200, 'the same title without calendarEvent is accepted, as today');
+  // A severe word in a calendar title files an automatic report.
+  res = await postToWall(s, { title: 'nudes drawing challenge', calendarEvent: 'valentines-day' });
+  assert.equal(res.status, 400);
+  const reports = await (await adminCall(s, '/api/admin/reports')).json();
+  const list = Array.isArray(reports) ? reports : (reports.reports || []);
+  assert.ok(list.some((r) => String(r.reason || '').includes('nudes drawing challenge')), 'an automatic report was filed');
+});
+
+test('12. retention: a calendar post older than 120 days is swept at boot; an ordinary post of the same age stays', async (t) => {
+  const dataDir = scratchDataDir();
+  const wallDir = join(dataDir, '.wall');
+  mkdirSync(wallDir, { recursive: true });
+  const old = Date.now() - 121 * 86_400_000;
+  const base = { tags: [], artist: 'Tester', ownerKey: 'dev_old', createdAt: old, votedBy: {}, reportedBy: {}, frameCount: 1, durationMs: 400, reports: 0, hidden: false, challenge: null, event: null, eventDay: null, eventPrompt: null, allowRemix: false, parentPostId: null, rootPostId: null, withBots: false };
+  const posts = {
+    wp_oldcalendar: { ...base, id: 'wp_oldcalendar', title: 'Old card', calendarEvent: 'valentines-day', calendarDate: '2026-02-14', calendarPrompt: 'Draw a kindness card for someone.' },
+    wp_oldplain: { ...base, id: 'wp_oldplain', title: 'Old plain' },
+  };
+  for (const [id, meta] of Object.entries(posts)) {
+    writeFileSync(join(wallDir, `${id}.json`), JSON.stringify(meta));
+    writeFileSync(join(wallDir, `${id}.frames.json`), JSON.stringify([PNG_1X1]));
+  }
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z', {}, { dataDir });
+  assert.equal((await s.get('/api/wall/wp_oldcalendar')).status, 404);
+  assert.equal(existsSync(join(wallDir, 'wp_oldcalendar.json')), false);
+  assert.equal((await s.get('/api/wall/wp_oldplain')).status, 200);
+});
+
+test('13. unpublishing a series: its posts lose the label and its page is gone', async (t) => {
+  const s = await calendarServer(t, '2027-02-14T20:00:00Z');
+  const posted = await (await postToWall(s, { title: 'A card for a friend', calendarEvent: 'valentines-day' })).json();
+  const doc = await (await adminCall(s, '/api/admin/event-calendar')).json();
+  const res = await adminCall(s, '/api/admin/event-calendar/series/valentines-day', 'PUT', { revision: doc.revision, series: { published: false } });
+  assert.equal(res.status, 200);
+  const gallery = await (await s.get('/api/wall?calendar=valentines-day')).json();
+  assert.equal(gallery.posts.length, 1, 'the post stays on the Wall');
+  assert.equal(gallery.posts[0].calendarEvent, null);
+  const single = await (await s.get(`/api/wall/${posted.id}`)).json();
+  assert.equal((single.post || single).calendarEvent, null);
+  assert.equal((await s.get('/api/calendar/valentines-day')).status, 404);
+  // Sharing to it is refused now.
+  const refused = await postToWall(s, { calendarEvent: 'valentines-day' });
+  assert.deepEqual([refused.status, await refused.json()], [400, { error: 'bad_calendar_event' }]);
 });

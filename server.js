@@ -50,6 +50,7 @@ import { createMessages, registerMessages, scrubMessageReports, expireMessageRep
 import { maskFriendCodes } from './server/messageGate.js';
 import { createEventCalendar, eventsRoomCodeFree, clockFromFile } from './server/eventCalendar.js';
 import { CALENDAR_ROOMS } from './src/data/eventCalendar.js';
+import { checkEventText } from './server/eventText.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
@@ -9682,16 +9683,19 @@ loadWallPosts();
 
 // Seasonal event posts are retention-bounded so an event gallery can never
 // grow into unbounded storage: past the window, event posts age out (the
-// ordinary MAX_WALL_POSTS cap still bounds the wall as a whole).
+// ordinary MAX_WALL_POSTS cap still bounds the wall as a whole). Posts shared to
+// a calendar event (calendarEvent) follow the same rule. Swept at boot and daily.
 const WALL_EVENT_RETENTION_DAYS = Number(process.env.WALL_EVENT_RETENTION_DAYS || 120);
 function sweepWallEventRetention() {
   if (!(WALL_EVENT_RETENTION_DAYS > 0)) return;
   const cutoff = Date.now() - WALL_EVENT_RETENTION_DAYS * 86_400_000;
   for (const p of [...wallPosts.values()]) {
-    if (p.event && Number(p.createdAt) < cutoff) deleteWallPost(p.id);
+    if ((p.event || p.calendarEvent) && Number(p.createdAt) < cutoff) deleteWallPost(p.id);
   }
 }
 sweepWallEventRetention();
+const wallRetentionTimer = setInterval(sweepWallEventRetention, 86_400_000);
+wallRetentionTimer.unref?.();
 
 // Atomic write (temp + rename) so a crash/ENOSPC mid-write can't leave a
 // truncated JSON file that loadWallPosts would silently drop.
@@ -9834,6 +9838,9 @@ function publicWallPost(meta, viewerHash) {
     eventDay: meta.eventDay != null ? meta.eventDay : null,
     eventPrompt: meta.eventPrompt || null,
     challenge: meta.challenge || null, // gallery date stamp (DAILY / active-October INKTOBER)
+    // The calendar event the artist shared it to, looked up now: null once the series
+    // is deleted, unpublished or hidden, so no card links to a page that 404s.
+    calendarEvent: meta.calendarEvent ? eventCalendar.postLabel(meta.calendarEvent) : null,
     liked: !wallSensitive(meta) && viewerHash ? Boolean((meta.votedBy || {})[viewerHash]) : false,
     sensitive: wallSensitive(meta),
     allowVote: !wallSensitive(meta),
@@ -10015,10 +10022,13 @@ app.get('/api/wall', async (req, res) => {
   // by the tag, which any client could forge onto a non-event post.
   const event = /^[a-z0-9][a-z0-9-]{0,40}$/.test(String(req.query.event || '')) ? String(req.query.event) : null;
   const eventDay = /^\d{1,2}$/.test(String(req.query.day || '')) ? Number(req.query.day) : null;
+  // Calendar event gallery: the series id the artist chose in the publish dialog.
+  const calendar = /^[a-z0-9][a-z0-9-]{0,40}$/.test(String(req.query.calendar || '')) ? String(req.query.calendar) : null;
 
   let list = [...wallPosts.values()].filter(wallPublished);
   if (challenge) list = list.filter((p) => p.challenge === challenge);
   if (event) list = list.filter((p) => p.event === event);
+  if (calendar) list = list.filter((p) => p.calendarEvent === calendar);
   if (eventDay != null && eventDay >= 1 && eventDay <= 31) list = list.filter((p) => p.eventDay === eventDay);
   if (tag) list = list.filter((p) => p.tags.includes(tag));
   if (q) {
@@ -10201,6 +10211,13 @@ app.post('/api/wall', async (req, res) => {
   // An explicit invitation is participation, never proof of room/medium origin.
   // Room checks above remain authoritative for private work and automatic stamps.
   const contributionEvent = explicitEvent || studioEvent || (inktoberPost ? getCommunityEvent(INKTOBER_EVENT) : null);
+  // A calendar event (spec 4.8): only when the client names it, after a dialog that
+  // says so (never stamped from the room code), never together with a community event,
+  // and only while the occurrence's sharing window is open.
+  const wantsCalendar = body.calendarEvent !== undefined && body.calendarEvent !== null;
+  if (wantsCalendar && contributionEvent) return res.status(400).json({ error: 'bad_event' });
+  const calendarOccurrence = wantsCalendar && typeof body.calendarEvent === 'string' ? eventCalendar.sharingOccurrence(body.calendarEvent) : null;
+  if (wantsCalendar && !calendarOccurrence) return res.status(400).json({ error: 'bad_calendar_event' });
   const inkParticipation = contributionEvent?.id === INKTOBER_EVENT;
   const inkState = inkParticipation ? ensureInktoberFresh() : null;
   const inkIdx = tags.indexOf('inktober');
@@ -10225,6 +10242,17 @@ app.post('/api/wall', async (req, res) => {
     if (verdict.hit) {
       if (verdict.severity === 'severe') {
         fileReport({ room: 'WALL', reason: `wall post rejected for language: "${text}"`, reporterName: 'wall-filter', source: 'auto' });
+      }
+      return res.status(400).json({ error: 'language' });
+    }
+  }
+  // The title of a post shared to a calendar event shows on the event page and in its
+  // crawlable HTML, so it also passes the stricter event text check.
+  if (calendarOccurrence) {
+    const checked = checkEventText(title, { max: 60 });
+    if (!checked.ok) {
+      if (checked.report) {
+        fileReport({ room: 'WALL', reason: `wall post rejected for language: "${title}"`, reporterName: 'wall-filter', source: 'auto' });
       }
       return res.status(400).json({ error: 'language' });
     }
@@ -10257,11 +10285,15 @@ app.post('/api/wall', async (req, res) => {
     durationMs,
     reports: 0,
     hidden: false,
-    challenge: challengeDate || (inkParticipation && inkState.phase === 'active' ? inkState.date : null), // 'YYYY-MM-DD' from the DAILY room, or active-October INKTOBER
+    challenge: calendarOccurrence ? null : (challengeDate || (inkParticipation && inkState.phase === 'active' ? inkState.date : null)), // 'YYYY-MM-DD' from the DAILY room, or active-October INKTOBER
     // Seasonal event stamp (server-assigned; null for ordinary posts).
     event: contributionEvent?.id || null,
     eventDay: inkParticipation && inkState.phase === 'active' ? inkState.day : null,
     eventPrompt: inkParticipation ? inkState.prompt : (contributionEvent?.prompt || null),
+    // Calendar event stamp: the series, the occurrence's first day and its prompt then.
+    calendarEvent: calendarOccurrence ? calendarOccurrence.id : null,
+    calendarDate: calendarOccurrence ? calendarOccurrence.start : null,
+    calendarPrompt: calendarOccurrence ? calendarOccurrence.prompt : null,
     allowRemix: contributionEvent?.sensitive !== true && body.allowRemix === true,
     parentPostId: parentPost?.id || null,
     rootPostId: parentPost ? (parentPost.rootPostId || parentPost.id) : null,
@@ -10273,7 +10305,7 @@ app.post('/api/wall', async (req, res) => {
   writeFileAtomic(wallFramesFile(meta.id), JSON.stringify(frames));
   persistWallMeta(meta);
   wallPosts.set(meta.id, meta);
-  res.json({ ok: true, id: meta.id, event: meta.event });
+  res.json({ ok: true, id: meta.id, event: meta.event, calendarEvent: calendarOccurrence ? { id: calendarOccurrence.id, href: calendarOccurrence.href } : null });
 });
 
 // The voter identity is SERVER-DERIVED: a signed-in account, else the request
@@ -13316,6 +13348,7 @@ async function shutdown() {
   clearInterval(dailyRolloverTimer);
   clearInterval(roomWipeTimer);
   clearInterval(calendarTimer);
+  clearInterval(wallRetentionTimer);
   aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)
   stopRoomTimers();
   try {

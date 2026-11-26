@@ -652,7 +652,7 @@ async function migrateDeviceArtToAccount(deviceKey, token) {
   }
 }
 
-export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
+export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialCalendarEvent = null, initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
   const drawingEvent = initialLocal ? getCommunityEvent(initialEvent) : null;
   const displayCanvasRef = useRef(null);
   const displayContextRef = useRef(null);
@@ -1248,6 +1248,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const inkOnlyRef = useRef(false);
   const [inkOnly, setInkOnly] = useState(false);
   const [seasonalEvent, setSeasonalEvent] = useState(null);
+  // The calendar event holding this room now ({ id, title, emoji, href } from the
+  // handshake and seasonal_prompt; calendar rooms only): the publish dialog offers it.
+  const [roomCalendarEvent, setRoomCalendarEvent] = useState(null);
   // Artist studios (audience 'artist_public'): whether THIS client may draw,
   // server-authoritative via the handshake (connected.canPaint) and
   // role_changed. Default TRUE, the anonymous commons and every non-artist
@@ -8832,6 +8835,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // Today's drawing prompt for this room (public prompt rooms / the
           // last theme-vote winner).
           setRoomPrompt(data.prompt || null);
+          setRoomCalendarEvent(data.calendarEvent || null);
           // Wet-canvas state + any theme vote already running ride the
           // handshake, so late joiners (and reconnects) sync both.
           roomWetRef.current = !!data.wetCanvas;
@@ -8922,8 +8926,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
         case "seasonal_prompt": {
           // Inktober prompt rotation pushed to already-connected artists: the
-          // shared room's prompt (and its event state) updates live.
+          // shared room's prompt (and its event state) updates live. Calendar
+          // rooms send calendarEvent (never `event`) when the day's event changes.
           setRoomPrompt(data.prompt || null);
+          if (data.calendarEvent !== undefined) setRoomCalendarEvent(data.calendarEvent || null);
           if (data.event !== undefined) {
             setSeasonalEvent(data.event || null);
             // Inktober-opted-in artist studios enforce ink/pencil only while
@@ -12184,7 +12190,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           </div>
         </div>
 
-        {initialLocal ? <EventDrawingBanner event={drawingEvent} prompt={initialPrompt} onShare={openWallPost} /> : null}
+        {initialLocal ? <EventDrawingBanner event={drawingEvent || initialCalendarEvent} prompt={initialPrompt} onShare={openWallPost} /> : null}
 
         {/* Inktober sketchbook page rooms: the pinned prompt banner lives
             IN-FLOW between the room bar and the canvas stage, so it is
@@ -14284,12 +14290,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           defaultArtist={nameDraft || mp.self?.name || ""}
           room={initialLocal ? null : roomId}
           eventId={drawingEvent?.id || mp.roomProfile?.event?.id || seasonalEvent?.id || (seasonalEvent?.room === "INKTOBER" ? "inktober-2026" : "")}
+          calendarEvent={initialLocal ? initialCalendarEvent : roomCalendarEvent}
           remixSource={drawingEvent?.sensitive ? null : remixSource}
           onClose={() => setWallPostDraft(null)}
-          onPosted={({ id, event }) => {
+          onPosted={({ id, event, calendarEvent }) => {
             setWallPostDraft(null);
             const destination = getCommunityEvent(event);
-            navigateToPath(destination ? `${destination.path}?post=${encodeURIComponent(id)}` : `/wall/${encodeURIComponent(id)}`);
+            const calendarHref = !destination && typeof calendarEvent?.href === "string" && calendarEvent.href.startsWith("/events/") ? calendarEvent.href : "";
+            navigateToPath(destination
+              ? `${destination.path}?post=${encodeURIComponent(id)}`
+              : calendarHref ? `${calendarHref}?post=${encodeURIComponent(id)}` : `/wall/${encodeURIComponent(id)}`);
           }}
         />
       ) : null}

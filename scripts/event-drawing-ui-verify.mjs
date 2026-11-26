@@ -134,9 +134,11 @@ try {
   await page.getByRole('link', {name:'Draw my own, privately'}).click();
   await page.waitForSelector('.event-drawing-banner');
   check('Inktober offers private participation without guest room creation', page.url().includes('/draw?event=inktober-2026'));
+  // An unknown event id may name a calendar event that is not (or no longer) published:
+  // the page says so and offers a blank canvas (CalendarPromptStudio, events spec 5.5).
   await page.goto(`${BASE}/draw?event=not-a-real-event`);
-  await page.waitForSelector('.event-drawing-banner');
-  check('unknown event falls back to anonymous private canvas', (await page.locator('.event-drawing-banner').innerText()).includes('quiet canvas'));
+  await page.getByRole('heading', { name: "This event isn't on the calendar." }).waitFor();
+  check('unknown event says so and offers a blank canvas', await page.getByRole('link', { name: 'Open a blank canvas' }).isVisible());
   await page.goto(`${BASE}/draw`);
   await page.waitForSelector('.event-drawing-banner');
   check('draw without event works with cloud unset', (await page.locator('.event-drawing-banner').innerText()).includes('Just you'));

@@ -11,6 +11,7 @@ import inktober from "./data/inktober2026.json";
 // its tools, billing UI, or the admin console. Each route loads when needed.
 const StudioApp = lazy(() => import("./App"));
 const PrivatePromptStudio = lazy(() => import("./components/PrivatePromptStudio"));
+const CalendarPromptStudio = lazy(() => import("./components/CalendarPromptStudio"));
 const AboutPage = lazy(() => import("./components/AboutPage"));
 const PrivacyPage = lazy(() => import("./components/PrivacyPage"));
 const ContactPage = lazy(() => import("./components/ContactPage"));
@@ -112,7 +113,13 @@ export default function Router() {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
     const prompt = params.get("prompt") || "";
-    if (params.has("idea") || (!event && prompt.trim())) {
+    // "Draw my own" for a calendar event (/draw?event=valentines-day): a private canvas
+    // with the day's idea. Community invitations keep their own ids (never a series id).
+    const rawEvent = params.get("event") || "";
+    const calendarId = !event && rawEvent.length <= 40 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(rawEvent) ? rawEvent : "";
+    if (calendarId) {
+      page = <CalendarPromptStudio Studio={StudioApp} eventId={calendarId} />;
+    } else if (params.has("idea") || (!event && prompt.trim())) {
       page = <PrivatePromptStudio Studio={StudioApp} idea={params.get("idea")} prompt={prompt} />;
     } else {
       // Only an official event prompt may override the public invitation's default.
