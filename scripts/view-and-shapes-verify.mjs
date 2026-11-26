@@ -14,6 +14,9 @@
 //              8px margins and cover neither each other, the zoom pill, the
 //              quick bar, the reaction picker, the rooms button nor the chat
 //              pill, and every zoom and pen path button stays tappable
+//   reactions  on phones 320 to 430 px wide every button of the reactions
+//              menu (😀) is on screen and takes its own tap, with no
+//              horizontal scroll (the 🌈 used to sit past the right edge)
 //   symmetry   Line, Rectangle and Ellipse draw the room's mirror / four-way /
 //              eight-way copies in the preview, on the painter's layer, for a
 //              friend, for a late joiner and through the shared-op replay
@@ -524,6 +527,37 @@ try {
         m2.chip && m2.chipButtons.includes('Delete point') && m2.chipInside && m2.hint && m2.hintInside && clear(m2) && m2.blocked.length === 0 && !m2.hscroll,
         `chip ${box(m2.chip)} [${m2.chipButtons.join(' | ')}], tips ${box(m2.hint)} ${JSON.stringify(m2.hits)} blocked: ${m2.blocked.join(', ') || 'none'}`);
       check(`pen chip ${label}: no page errors`, s.errors.length === 0, s.errors.join(' | '));
+      await s.context.close();
+    }
+  }
+
+  // ---- reactions: every reaction reachable on a phone ----
+  // One row of eight beside the 😀 button needs about 414px, so up to 430px
+  // the menu opens as two rows of four above the button (App.css).
+  if (want('reactions')) {
+    for (const [w, h] of [[320, 568], [360, 640], [375, 667], [390, 844], [412, 732], [667, 375]]) {
+      const s = await openStudio(browser, base, roomCode('RX'), { width: w, height: h, touch: true });
+      const { page } = s;
+      const toggle = await page.evaluate(() => { const r = document.querySelector('.reaction-toggle').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await page.touchscreen.tap(toggle.x, toggle.y); await sleep(350);
+      const m = await page.evaluate(() => {
+        const vw = window.innerWidth; const vh = window.innerHeight;
+        return {
+          buttons: [...document.querySelectorAll('.reaction-menu button')].map((b) => {
+            const r = b.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return { e: b.textContent, x0: Math.round(r.left), x1: Math.round(r.right), y0: Math.round(r.top), ok: (top === b || b.contains(top)) && r.left >= 0 && r.right <= vw && r.top >= 0 && r.bottom <= vh };
+          }),
+          hscroll: document.documentElement.scrollWidth > vw || document.body.scrollWidth > vw,
+        };
+      });
+      const rainbow = m.buttons.find((b) => b.e === '🌈');
+      if (rainbow) { await page.touchscreen.tap((rainbow.x0 + rainbow.x1) / 2, rainbow.y0 + 14); await sleep(300); }
+      const closed = await page.evaluate(() => !document.querySelector('.reaction-menu'));
+      check(`reactions ${w}x${h}: all eight reactions on screen and tappable, no horizontal scroll; a tap on 🌈 sends it (the menu closes)`,
+        m.buttons.length === 8 && m.buttons.every((b) => b.ok) && !m.hscroll && closed,
+        `${m.buttons.map((b) => `${b.e}${b.x0}..${b.x1}/${b.y0}${b.ok ? '' : ' OUT'}`).join(' ')} hscroll ${m.hscroll}, closed ${closed}`);
+      check(`reactions ${w}x${h}: no page errors`, s.errors.length === 0, s.errors.join(' | '));
       await s.context.close();
     }
   }
