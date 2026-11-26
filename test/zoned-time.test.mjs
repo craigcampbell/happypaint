@@ -61,6 +61,21 @@ test('isTimeZone, browserTimeZone, timeZoneList, zoneCity', () => {
   assert.equal(zoneCity('America/Argentina/Buenos_Aires'), 'Buenos Aires');
 });
 
+test('formatPlanTime: an end on another day names the day; a clock change inside names both zones', () => {
+  // 2027-03-14 06:30Z to 10:30Z in Los Angeles: Saturday 10:30 PM PST to Sunday 3:30 AM PDT.
+  const spring = Date.UTC(2027, 2, 14, 6, 30);
+  assert.equal(formatPlanTime({ startsAt: spring, endsAt: spring + 4 * 3600_000 }, 'America/Los_Angeles').when,
+    'Saturday, March 13 · 10:30 PM to Sunday, March 14, 3:30 AM your time (PST to PDT)');
+  // Fall-back night: 1:00 AM PDT for three hours ends at 3:00 AM PST.
+  const fall = Date.UTC(2027, 10, 7, 8, 0);
+  assert.equal(formatPlanTime({ startsAt: fall, endsAt: fall + 3 * 3600_000 }, 'America/Los_Angeles').when,
+    'Sunday, November 7 · 1:00 AM to 3:00 AM your time (PDT to PST)');
+  // Across midnight with no clock change.
+  const late = Date.UTC(2027, 0, 9, 23, 30);
+  assert.equal(formatPlanTime({ startsAt: late, durationMin: 60 }, 'UTC').when,
+    'Saturday, January 9 · 11:30 PM to Sunday, January 10, 12:30 AM your time (UTC)');
+});
+
 test('formatPlanTime: the viewer sees their own zone; only the owner view gets the host note', () => {
   // Saturday 2026-12-12, 4:00 PM in Los Angeles = 7:00 PM in New York = 2026-12-13T00:00Z.
   const startsAt = Date.UTC(2026, 11, 13, 0, 0);

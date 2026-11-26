@@ -98,7 +98,8 @@ function timeParts(ms, timeZone) {
 }
 
 // The words for a plan's time, in the viewer's zone (spec 5.7.5, 12.2):
-//   when      "Saturday, December 12 · 7:00 to 8:00 PM your time (EST)"
+//   when      "Saturday, December 12 · 7:00 to 8:00 PM your time (EST)"; across midnight
+//             "Saturday, March 13 · 10:30 PM to Sunday, March 14, 3:30 AM your time (PST to PDT)"
 //   hostNote  "(4:00 PM in Los Angeles, the time zone you picked)", only for the owner's
 //             view (the plan carries `tz`, which only the OwnerView does) when the
 //             owner's current zone shows a different time; otherwise null.
@@ -108,8 +109,13 @@ export function formatPlanTime(plan, viewerTz = browserTimeZone()) {
   const endsAt = Number.isFinite(plan.endsAt) ? plan.endsAt : startsAt + (plan.durationMin || 60) * 60_000;
   const start = timeParts(startsAt, tz);
   const end = timeParts(endsAt, tz);
-  const startText = start.period === end.period && start.date === end.date ? start.clock : `${start.clock} ${start.period}`;
-  const when = `${start.date} · ${startText} to ${end.clock} ${end.period} your time (${start.zone})`;
+  // The end names its own day when it falls on another one ("to Sunday, March 14, 3:30 AM"),
+  // and the zone names both abbreviations when a clock change falls inside ("(PDT to PST)").
+  const sameDay = start.date === end.date;
+  const sameZone = start.zone === end.zone;
+  const startText = start.period === end.period && sameDay && sameZone ? start.clock : `${start.clock} ${start.period}`;
+  const endText = `${sameDay ? '' : `${end.date}, `}${end.clock} ${end.period}`;
+  const when = `${start.date} · ${startText} to ${endText} your time (${sameZone ? start.zone : `${start.zone} to ${end.zone}`})`;
   let hostNote = null;
   if (plan.tz && isTimeZone(plan.tz) && plan.tz !== tz && offsetMinutes(startsAt, plan.tz) !== offsetMinutes(startsAt, tz)) {
     const host = timeParts(startsAt, plan.tz);
