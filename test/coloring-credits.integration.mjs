@@ -240,6 +240,8 @@ async function startServer(env = {}, { dataDir, seed } = {}) {
       AI_COLORING_ENABLED: 'true', OPENROUTER_API_KEY: API_KEY, OPENROUTER_TEST_ORIGIN: router.origin,
       AI_COLORING_MODEL: MODEL, AI_COLORING_SECOND_REVIEW_MODEL: SECOND, AI_COLORING_STORE_MB: '',
       COLORING_CREDITS_ENABLED: 'true', COLORING_CREDITS_PURCHASES_ENABLED: '', COLORING_CREDITS_GLOBAL_DAILY_USD: '',
+      STRIPE_PRODUCT_CREDITS: '', STRIPE_PRICE_CREDITS_10: '', STRIPE_PRICE_CREDITS_25: '', STRIPE_PRICE_CREDITS_60: '',
+      STRIPE_STATEMENT_SUFFIX: '',
       AI_BUDDY_ENABLED: '', ROOM_BOTS: 'off', ECONOMY_DROP_PURCHASES_ENABLED: '',
       ...env,
     },
@@ -343,7 +345,13 @@ test('1. accounts unset: nothing about credits is reachable and no model is call
   try {
     const config = (await api(server, 'GET', '/api/billing/config')).body;
     assert.equal(config.aiColoringEnabled, false);
-    assert.ok(!config.coloringCredits || config.coloringCredits.enabled === false, 'credits are off without accounts');
+    assert.deepEqual(config.coloringCredits, { enabled: false, purchases: false, maxBalance: 200, tax: false, packs: [] },
+      'credits are off without accounts');
+    // With every new setting empty the config differs from before credits only by this key.
+    assert.deepEqual(Object.keys(config).sort(), [
+      'aiBuddyEnabled', 'aiColoringEnabled', 'coloringCredits', 'configured', 'display', 'plans',
+      'termsVersion', 'yearlySavingsPercent',
+    ]);
     const anon = await enter(server, 'MAIN', null);
     assert.equal(anon.connected.coloringCredits, false);
     const signedIn = await enter(server, 'MAIN', 'nobody');
@@ -353,6 +361,9 @@ test('1. accounts unset: nothing about credits is reachable and no model is call
     assert.equal((await api(server, 'GET', '/api/me/coloring-book', { id: 'nobody' })).status, 401);
     assert.equal((await api(server, 'GET', '/api/credits/me')).status, 401);
     assert.equal((await api(server, 'GET', '/api/credits/me', { id: 'nobody' })).status, 401);
+    const buy = await api(server, 'POST', '/api/credits/checkout', { id: 'nobody', body: { pack: 'pages_10', adultConfirmed: true } });
+    assert.equal(buy.status, 503);
+    assert.equal(buy.body.error, 'purchases_unavailable');
     assert.equal((await api(server, 'POST', '/api/me/coloring-book/ai_000000000000000000000000/report', { id: 'nobody', body: {} })).status, 401);
     assert.deepEqual(router.take(), []);
     assert.equal(existsSync(join(server.dataDir, '.coloring-credits')), false);
@@ -873,7 +884,9 @@ test('7b. the AI page store at its cap: storage_full before any hold, purchases 
   });
   try {
     const config = (await api(server, 'GET', '/api/billing/config')).body;
-    assert.ok(!config.coloringCredits || config.coloringCredits.purchases === false);
+    assert.equal(config.coloringCredits.enabled, true);
+    assert.equal(config.coloringCredits.purchases, false);
+    assert.deepEqual(config.coloringCredits.packs, []);
     await enter(server, 'FULL', 'full');
     const before = readFileSync(creditsFile(server, 'full'), 'utf8');
     const refused = await generate(server, 'full', 'FULL', { funding: 'credit' });

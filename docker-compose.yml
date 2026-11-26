@@ -110,6 +110,14 @@ services:
       # Coloring-page credits: spending (off unless true) and the daily credit spend ceiling in USD.
       - COLORING_CREDITS_ENABLED=${COLORING_CREDITS_ENABLED:-false}
       - COLORING_CREDITS_GLOBAL_DAILY_USD=${COLORING_CREDITS_GLOBAL_DAILY_USD:-20}
+      # Credit packs: buying is its own switch (off unless true) on top of the spend switch and Stripe Checkout.
+      - COLORING_CREDITS_PURCHASES_ENABLED=${COLORING_CREDITS_PURCHASES_ENABLED:-false}
+      - STRIPE_PRODUCT_CREDITS=${STRIPE_PRODUCT_CREDITS:-}
+      - STRIPE_PRICE_CREDITS_10=${STRIPE_PRICE_CREDITS_10:-}
+      - STRIPE_PRICE_CREDITS_25=${STRIPE_PRICE_CREDITS_25:-}
+      - STRIPE_PRICE_CREDITS_60=${STRIPE_PRICE_CREDITS_60:-}
+      # Card-statement suffix for credit packs; set it empty to leave it off.
+      - STRIPE_STATEMENT_SUFFIX=${STRIPE_STATEMENT_SUFFIX-DRAWESOME}
       # Connect: friends-only messages and social handles. Off unless enabled.
       - FRIEND_MESSAGES_ENABLED=${FRIEND_MESSAGES_ENABLED:-false}
       - SOCIAL_HANDLES_ENABLED=${SOCIAL_HANDLES_ENABLED:-false}

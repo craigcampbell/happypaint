@@ -28,6 +28,7 @@ import { createAdminAuth } from './server/adminAuth.js';
 import { createCheckpointService } from './server/checkpoints.js';
 import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens } from './server/pocketbaseAuth.js';
 import { createBilling } from './server/billing.js';
+import { createCreditPacks } from './server/creditPacks.js';
 import { createAiColoringStore } from './server/aiColoringStore.js';
 import { DEFAULT_COLORING_MODEL, reserveMicroUsdFor, secondReviewModelFrom } from './server/aiColoringModels.js';
 import { createColoringCreditsStore, createColoringUsage, creditCheckStatus, dailyCeilingMicroUsd } from './server/coloringCredits.js';
@@ -373,9 +374,14 @@ coloringCredits.setStatusOf((pageId) => aiColoring.deliveryStatus(pageId));
 const coloringUsage = createColoringUsage(DATA_DIR);
 // COLORING_CREDITS_GLOBAL_DAILY_USD: the most a UTC day of credit-funded pages may cost ($20; 0 stops them).
 const coloringCreditsDailyMicroUsd = dailyCeilingMicroUsd(process.env.COLORING_CREDITS_GLOBAL_DAILY_USD);
-// Whether credit packs are on sale right now. The purchase side
-// (server/creditPacks.js) answers this once it is wired in.
-const creditPurchasesOpen = () => false;
+// Credit packs (server/creditPacks.js): one-time Stripe Checkout through billing,
+// on sale only with COLORING_CREDITS_PURCHASES_ENABLED, STRIPE_CHECKOUT_ENABLED, the
+// spend switch and a verified catalog; paused while the AI page store is 90 % full.
+const creditPacks = createCreditPacks({
+  env: process.env, credits: coloringCredits, spendEnabled: coloringCreditsEnabled,
+  storeUse: () => aiColoring.storeUse(),
+});
+const creditPurchasesOpen = () => creditPacks.purchasesOpen();
 const paidColoringTimers = new Map();
 const billing = createBilling({
   aiColoringEnabled,
@@ -383,6 +389,7 @@ const billing = createBilling({
   dataDir: DATA_DIR,
   verifyAccessToken,
   onEntitlementChange: refreshFamilyRoomEntitlement,
+  creditPacks,
 });
 billing.registerWebhook(app);
 
