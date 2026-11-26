@@ -23,6 +23,17 @@ const CHIP_MARGIN = 8; // the chip keeps this far inside the canvas box
 const CHIP_STICKY_PX = 96; // a kept chip may sit at most this far from the path
 const FOCUS_CLEAR_PX = 30; // room kept around the chosen (or newest) point
 const LOOK_AHEAD_MIN_PX = 30;
+// Where the next press is likely to land: around the focus point, at least
+// this far (screen px) and at least NEXT_PRESS_STEPS x the last step. A
+// person adding points rarely goes further than that between two presses,
+// whichever way the drawing turns.
+const NEXT_PRESS_PX = Object.freeze({ mouse: 150, pen: 110, touch: 110 });
+const NEXT_PRESS_STEPS = 1.4;
+const CHIP_STAY_BONUS = 0.15; // a kept spot wins a near-tie in the fallbacks
+// A kept spot stays while it is at least this share of the next-press ring's
+// radius from its centre (a new spot must clear the whole ring), so the chip
+// does not hop on every point.
+const CHIP_KEEP_RING = 0.8;
 
 // Screen-px reach per pointer type (point, handle, line), the slop a press
 // must travel before it becomes a drag, and the double-click distance. A
@@ -470,6 +481,11 @@ export function screenBounds(path, toScreen) {
 // point, else the newest) with FOCUS_CLEAR_PX around it, and, on an open path
 // with nothing chosen, the look-ahead: where the next point is likely to go
 // (the newest point plus the last step), radius max(30, 0.75 x the step).
+// The focus and the look-ahead are `strong`. Last, the next-press ring
+// (`ring: true`): the focus point again, radius max(NEXT_PRESS_PX for that
+// pointer, NEXT_PRESS_STEPS x the last step), where the next press most
+// likely lands whichever way the drawing turns. placeChip keeps clear of it
+// when it can and otherwise gets as far from its centre as it can.
 export function keepClearZones(path, toScreen, { pointerType = "mouse", selected = null } = {}) {
   const reach = reachFor(pointerType);
   const nodes = path.nodes;
@@ -479,15 +495,19 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
   for (const h of visibleHandles(path, selected, toScreen)) zones.push({ x: h.at.x, y: h.at.y, r: reach.handle });
   const chosen = selected != null && nodes[selected] ? selected : null;
   const focus = chosen != null ? chosen : nodes.length - 1;
-  if (focus >= 0) {
-    zones.push({ x: screen[focus].x, y: screen[focus].y, r: Math.max(FOCUS_CLEAR_PX, reach.point), strong: true });
-  }
-  if (chosen == null && !path.closed && nodes.length >= 2) {
+  if (focus < 0) return zones;
+  zones.push({ x: screen[focus].x, y: screen[focus].y, r: Math.max(FOCUS_CLEAR_PX, reach.point), strong: true });
+  let step = 0;
+  if (nodes.length >= 2) {
     const a = screen[nodes.length - 2];
     const b = screen[nodes.length - 1];
-    const step = hyp(b.x - a.x, b.y - a.y);
-    zones.push({ x: b.x + (b.x - a.x), y: b.y + (b.y - a.y), r: Math.max(LOOK_AHEAD_MIN_PX, step * 0.75), strong: true });
+    step = hyp(b.x - a.x, b.y - a.y);
+    if (chosen == null && !path.closed) {
+      zones.push({ x: b.x + (b.x - a.x), y: b.y + (b.y - a.y), r: Math.max(LOOK_AHEAD_MIN_PX, step * 0.75), strong: true });
+    }
   }
+  const ring = NEXT_PRESS_PX[pointerType] || NEXT_PRESS_PX.mouse;
+  zones.push({ x: screen[focus].x, y: screen[focus].y, r: Math.max(ring, step * NEXT_PRESS_STEPS), ring: true });
   return zones;
 }
 
@@ -501,17 +521,25 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 //   keep       keepClearZones circles; obstacles: rects { l, t, r, b } of the
 //              studio chrome (quick bar, zoom pill, hint, ...)
 //   previous   the last placement, to keep it still while it is allowed
-// A candidate is refused when it leaves the box (8 px margin), touches a
-// keep-clear circle or overlaps an obstacle. Order: the previous spot (kept
-// while allowed, and, unless docked, within 96 px of the path); centred above
-// the path; centred below; docked at the bottom, stacked above every obstacle
-// it would overlap; docked at the top. When none of those keeps clear of every
-// circle: the previous spot, then the same four, keeping clear only of the
-// focus point and the look-ahead (circles marked `strong`); else the bottom
-// dock regardless.
-//   -> { x, y, where: "kept" | "above" | "below" | "dock" | "top", base }
-// `base` is the fresh placement a kept chip came from, so a kept dock stays a
-// dock on the next call.
+// A spot is out when it leaves the box (8 px margin) or overlaps an obstacle.
+// Spots, in order: the previous one (unless it was docked or at the side,
+// only while within 96 px of the path); centred above the path; centred
+// below; docked at the bottom, stacked above every obstacle it would overlap;
+// docked at the top. Each of the last four is also tried at the side of the
+// box away from the focus point (right after its centred form), when a
+// next-press ring says where that is. The first spot clear of every circle
+// wins (the previous spot may sit up to a fifth of the way into the
+// next-press ring, so the chip does not hop on every point). Otherwise, of the spots
+// clear of every circle but the next-press ring, the one furthest out of the
+// ring (relative to its size); then the same among spots clear of the
+// focus point and the look-ahead (the `strong` circles); then the spot that
+// touches its worst circle least. A kept spot wins near-ties, so the chip
+// does not hop. Only if every spot leaves the box or covers chrome: the
+// bottom dock.
+//   -> { x, y, where: "kept" | "above" | "below" | "dock" | "top", base, side? }
+// `base` is the fresh placement a kept chip came from and `side` marks a spot
+// at the side of the box, so a kept dock or side spot stays one on the next
+// call.
 export function placeChip({
   bounds,
   chip,
@@ -526,35 +554,41 @@ export function placeChip({
   const M = CHIP_MARGIN;
   const clampX = (x) => Math.max(M, Math.min(box.w - chip.w - M, x));
   const overlaps = (x, y, o) => x < o.r && x + chip.w > o.l && y < o.b && y + chip.h > o.t;
-  const blocked = (x, y, strongOnly = false) => {
-    if (x < M || x + chip.w > box.w - M || y < safeTop || y + chip.h > box.h - M) return true;
-    for (const k of keep) {
-      if (strongOnly && !k.strong) continue;
-      const nx = Math.max(x, Math.min(k.x, x + chip.w));
-      const ny = Math.max(y, Math.min(k.y, y + chip.h));
-      if (hyp(k.x - nx, k.y - ny) < k.r) return true;
-    }
-    return obstacles.some((o) => overlaps(x, y, o));
+  const out = (p) =>
+    p.x < M || p.x + chip.w > box.w - M || p.y < safeTop || p.y + chip.h > box.h - M || obstacles.some((o) => overlaps(p.x, p.y, o));
+  // How far the chip is out of circle k, in units of its radius (>= 1: clear).
+  const clearance = (p, k) => {
+    const nx = Math.max(p.x, Math.min(k.x, p.x + chip.w));
+    const ny = Math.max(p.y, Math.min(k.y, p.y + chip.h));
+    return hyp(k.x - nx, k.y - ny) / k.r;
+  };
+  const worst = (p, which) => {
+    let s = Infinity;
+    for (const k of keep) if (which(k)) s = Math.min(s, clearance(p, k));
+    return s;
   };
   const nearPath = (p) => {
     const dx = Math.max(bounds.l - (p.x + chip.w), 0, p.x - bounds.r);
     const dy = Math.max(bounds.t - (p.y + chip.h), 0, p.y - bounds.b);
     return hyp(dx, dy) <= CHIP_STICKY_PX;
   };
-  let keepable = null;
+  const spots = [];
   if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.y)) {
     const base = previous.base || previous.where;
-    const docked = base === "dock" || base === "top";
-    if (docked || nearPath(previous)) {
-      keepable = { x: previous.x, y: previous.y, where: "kept", base };
-      if (!blocked(previous.x, previous.y)) return keepable;
+    if (base === "dock" || base === "top" || previous.side || nearPath(previous)) {
+      spots.push({ x: previous.x, y: previous.y, where: "kept", base, kept: true, side: previous.side });
     }
   }
+  // The side of the box away from the focus point (the next-press ring).
+  const ring = keep.find((k) => k.ring);
+  const awayX = ring ? (ring.x > box.w / 2 ? M : box.w - chip.w - M) : null;
+  const add = (x, y, where) => {
+    spots.push({ x, y, where, base: where });
+    if (awayX != null && Math.abs(awayX - x) > 0.5) spots.push({ x: awayX, y, where, base: where, side: true });
+  };
   const cx = clampX((bounds.l + bounds.r) / 2 - chip.w / 2);
-  const above = bounds.t - gap - chip.h;
-  if (!blocked(cx, above)) return { x: cx, y: above, where: "above", base: "above" };
-  const under = bounds.b + gap + below;
-  if (!blocked(cx, under)) return { x: cx, y: under, where: "below", base: "below" };
+  add(cx, bounds.t - gap - chip.h, "above");
+  add(cx, bounds.b + gap + below, "below");
   const dx = clampX(box.w / 2 - chip.w / 2);
   // Bottom dock: start at the bottom and climb above whatever it overlaps
   // (the quick bar, then the zoom pill, then the hint ...).
@@ -565,7 +599,7 @@ export function placeChip({
     dy = Math.min(...hit.map((o) => o.t)) - M - chip.h;
   }
   const dock = { x: dx, y: dy, where: "dock", base: "dock" };
-  if (!blocked(dock.x, dock.y)) return dock;
+  add(dx, dy, "dock");
   // Top dock: start at the top and drop below whatever it overlaps there.
   let ty = safeTop;
   for (let guard = 0; guard <= obstacles.length; guard += 1) {
@@ -573,23 +607,36 @@ export function placeChip({
     if (!hit.length) break;
     ty = Math.max(...hit.map((o) => o.b)) + M;
   }
-  const top = { x: dx, y: ty, where: "top", base: "top" };
-  if (!blocked(top.x, top.y)) return top;
-  // Nothing keeps clear of every point: settle for a spot that still keeps
-  // clear of the focus point and the look-ahead (the `strong` circles), where
-  // the next press is most likely to land.
-  // The previous spot first, so the chip still does not hop.
-  if (keepable && !blocked(keepable.x, keepable.y, true)) return keepable;
-  const fallbacks = [
-    { x: cx, y: above, where: "above" },
-    { x: cx, y: under, where: "below" },
-    dock,
-    top,
-  ];
-  for (const f of fallbacks) {
-    if (!blocked(f.x, f.y, true)) return { x: f.x, y: f.y, where: f.where, base: f.where };
+  add(dx, ty, "top");
+  const open = spots.filter((p) => !out(p));
+  const result = (p) => ({ x: p.x, y: p.y, where: p.kept ? "kept" : p.where, base: p.base, ...(p.side ? { side: true } : {}) });
+  const all = () => true;
+  for (const p of open) {
+    const clear = p.kept ? worst(p, (k) => !k.ring) >= 1 && worst(p, (k) => k.ring) >= CHIP_KEEP_RING : worst(p, all) >= 1;
+    if (clear) return result(p);
   }
-  return dock;
+  // Nothing keeps clear of every circle: the best spot of those that still
+  // keep clear of the points (then of the strong circles only), by how far it
+  // gets out of the next-press ring; last, the least bad spot overall.
+  const best = (pool, score) => {
+    let pick = null;
+    let top = -Infinity;
+    for (const p of pool) {
+      const s = score(p) + (p.kept ? CHIP_STAY_BONUS : 0);
+      if (s > top + 1e-9) {
+        top = s;
+        pick = p;
+      }
+    }
+    return pick;
+  };
+  const ringScore = (p) => worst(p, (k) => k.ring);
+  for (const strictness of [(k) => !k.ring, (k) => k.strong]) {
+    const pick = best(open.filter((p) => worst(p, strictness) >= 1), ringScore);
+    if (pick) return result(pick);
+  }
+  const pick = best(open, (p) => worst(p, all));
+  return pick ? result(pick) : dock;
 }
 
 // Is `now` the second press of a double-click / double-tap after `last`?
