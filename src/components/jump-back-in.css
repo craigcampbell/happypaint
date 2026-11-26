@@ -1,0 +1,29 @@
+/* "Jump back in" on the homepage (JumpBackIn.jsx): up to four of your rooms.
+   2 columns on phones, 4 from 900 px. Every card has the same height (an 8:5
+   picture box and two single lines), so the placeholder row the page reserves
+   for a returning visitor is exactly as tall as the real one. */
+.artwall-home .artwall-main > .jump-back-in { margin-top: clamp(28px, 4vw, 56px); }
+.jbi-heading { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; }
+.artwall-home .artwall-main .jbi-heading h2 { margin: 0; font: 780 clamp(1.9rem, 3.4vw, 3.2rem)/1 var(--display-font); letter-spacing: -.045em; }
+.artwall-home .artwall-main .jbi-heading a { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 760; }
+.jbi-grid { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0 0; padding: 0; }
+.jbi-grid > li { min-width: 0; }
+.artwall-home .artwall-main .jbi-card {
+  display: grid; gap: 2px; padding: 8px 8px 10px; color: #181916; background: #fffdf4;
+  border: 1px solid #36372d; border-radius: 4px; box-shadow: 2px 3px #36372d; text-decoration: none; min-width: 0;
+}
+.artwall-home .artwall-main .jbi-card.is-live { box-shadow: 2px 3px #1f7a55; }
+.jbi-picture {
+  display: grid; place-items: center; aspect-ratio: 8 / 5; margin-bottom: 6px; overflow: hidden;
+  border: 1px solid #36372d; background: #ece7d5; font-size: 1.9rem; line-height: 1;
+}
+.jbi-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.jbi-title, .jbi-meta { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.jbi-title { font: 760 1rem/1.35 var(--body-font); }
+.jbi-meta { font: 560 .86rem/1.35 var(--body-font); color: #3f4038; }
+.artwall-home .artwall-main .jbi-card:hover .jbi-title { text-decoration: underline; text-underline-offset: 3px; }
+.jbi-placeholder .jbi-card { box-shadow: none; border-style: dashed; border-color: #b8b5a5; }
+.jbi-placeholder .jbi-picture { border-color: transparent; }
+@media (min-width: 900px) {
+  .jbi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+}

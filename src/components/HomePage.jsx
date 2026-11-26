@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import CuratedHeader from './CuratedHeader';
+import JumpBackIn from './JumpBackIn';
 import useCuratorContent from '../hooks/useCuratorContent';
 import useHomeDrawingPrompts from '../hooks/useHomeDrawingPrompts';
 import { drawingIdeaPath } from '../utils/drawingPrompts';
@@ -84,6 +85,7 @@ export default function HomePage({ onNavigate }) {
     <SiteNav onNavigate={onNavigate} current="/" />
     <main className="discovery-main artwall-main" id="main-content">
       <CuratedHeader page="home" content={content} onNavigate={onNavigate} />
+      <JumpBackIn onNavigate={onNavigate} />
 
       <section className="home-room-picks" aria-labelledby="room-picks-title">
         <div className="picks-heading">
