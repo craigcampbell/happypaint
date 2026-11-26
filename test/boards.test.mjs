@@ -1,0 +1,268 @@
+// The saved-board index and its rules (server/boards.js), with fakes: no
+// server, no files. docs/specs/site.md 3.3, 4.1, 5.1 and 10.1.
+//
+//   node --test test/boards.test.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+import { createBoards } from '../server/boards.js';
+import { peopleOpCount } from '../server/roomBots.js';
+
+const HOUR = 60 * 60 * 1000;
+const NOW = 1_800_000_000_000;
+
+function liveRoom(overrides = {}) {
+  return {
+    ownerProfileId: 'alice',
+    audience: 'friends',
+    sketchbook: null,
+    productionId: null,
+    botPrefs: { doodle: false, gameRoom: false, soloKey: null },
+    history: [],
+    users: new Map(),
+    everJoined: true,
+    fromDisk: false,
+    createdAt: NOW - HOUR,
+    ...overrides,
+  };
+}
+
+function dormant(id, overrides = {}) {
+  return {
+    id,
+    audience: 'friends',
+    ownerProfileId: 'alice',
+    sketchbook: null,
+    productionId: null,
+    solo: false,
+    gameRoom: false,
+    opCount: 3,
+    createdAt: NOW - 10 * 24 * HOUR,
+    ...overrides,
+  };
+}
+
+// A board module over a live map and a dormant list the test can change.
+function setup({ live = new Map(), files = [], pairs = new Set(), pairThrows = false, entitled = new Set(), enforced = true, freeLimit = 2, passLimit = 3, now = NOW } = {}) {
+  const state = { live, files, now };
+  const boards = createBoards({
+    liveRooms: () => state.live,
+    dormantMetas: () => state.files.filter((meta) => !state.live.has(meta.id)),
+    dormantMeta: (code) => state.files.find((meta) => meta.id === code) || null,
+    peopleOps: (room) => peopleOpCount(room),
+    now: () => state.now,
+    isPairRoom: (code) => {
+      if (pairThrows) throw new Error('Friends directory unavailable');
+      return pairs.has(code);
+    },
+    isEntitled: (pid) => entitled.has(pid),
+    enforced: () => enforced,
+    freeLimit,
+    passLimit,
+  });
+  return { boards, state };
+}
+
+const op = (userId) => ({ kind: 'draw', strokeId: `s-${userId}`, userId, points: [{ x: 1, y: 1 }] });
+
+test('isBoardFacts: an owned private room is a board; public rooms, studios, pages, films, game rooms and friend rooms are not', () => {
+  const { boards } = setup({ pairs: new Set(['FRIEND01']) });
+  const base = { ownerProfileId: 'alice', audience: 'friends', sketchbook: null, productionId: null, gameRoom: false, solo: false };
+  assert.equal(boards.isBoardFacts('BOARD1', base), true);
+  assert.equal(boards.isBoardFacts('BOARD1', { ...base, ownerProfileId: null }), false, 'no owner');
+  assert.equal(boards.isBoardFacts('PUBLIC', { ...base, audience: 'kid_safe' }), false, 'public room');
+  assert.equal(boards.isBoardFacts('STUDIO', { ...base, audience: 'artist_public' }), false, 'artist studio');
+  assert.equal(boards.isBoardFacts('PAGE01', { ...base, sketchbook: { book: 'b1', day: 1 } }), false, 'sketchbook page');
+  assert.equal(boards.isBoardFacts('FILM01', { ...base, productionId: 'prod_1' }), false, 'film segment');
+  assert.equal(boards.isBoardFacts('SOLO01', { ...base, solo: true, gameRoom: true }), false, 'solo game room');
+  assert.equal(boards.isBoardFacts('MESSY1', { ...base, gameRoom: true, solo: false }), false, 'Messy Bots room after its maker signed in (soloKey null)');
+  assert.equal(boards.isBoardFacts('FRIEND01', base), false, 'friend-pair room');
+  assert.equal(boards.isBoardFacts(null, null), false);
+});
+
+test('isBoardFacts: a friends directory that throws reads as a pair room (never counted)', () => {
+  const { boards } = setup({ pairThrows: true });
+  assert.equal(boards.isBoardFacts('BOARD1', { ownerProfileId: 'alice', audience: 'friends' }), false);
+  assert.equal(boards.wouldBeBoard(liveRoom({ ownerProfileId: null }), 'BOARD1'), false);
+});
+
+test('usesSlot: a person\'s op counts; an empty board counts for its first day only; paint bot ops never count', () => {
+  const { boards } = setup();
+  assert.equal(boards.usesSlot({ peopleOps: 1, createdAt: NOW - 400 * 24 * HOUR }, NOW), true, 'one person\'s op');
+  assert.equal(boards.usesSlot({ peopleOps: 0, createdAt: NOW - 23 * HOUR }, NOW), true, 'empty, 23 h old');
+  assert.equal(boards.usesSlot({ peopleOps: 0, createdAt: NOW - 25 * HOUR }, NOW), false, 'empty, 25 h old');
+  assert.equal(boards.usesSlot({ peopleOps: 0, createdAt: 0 }, NOW), false, 'empty, no creation time (older than any limit)');
+  assert.equal(boards.usesSlot(null, NOW), false);
+
+  // Through the live facts: bot ops only, 25 h old -> not a slot; one person's op -> a slot.
+  const botsOnly = liveRoom({ history: [op('bot:pip'), op('bot:fern:messy')], createdAt: NOW - 25 * HOUR });
+  const live = new Map([['BOTS01', botsOnly]]);
+  const { boards: withRooms } = setup({ live });
+  withRooms.rebuild();
+  assert.deepEqual(withRooms.owned('alice'), [{ code: 'BOTS01', usesSlot: false }]);
+  botsOnly.history.push(op('u1')); // a plain object without historyGen: bot ops are counted afresh
+  assert.deepEqual(withRooms.owned('alice'), [{ code: 'BOTS01', usesSlot: true }]);
+});
+
+test('isBrandNewBoard: only an unowned, never-joined, empty private room nobody is in', () => {
+  const { boards } = setup({ pairs: new Set(['FRIEND01']) });
+  const fresh = () => liveRoom({ ownerProfileId: null, everJoined: false, fromDisk: false, history: [], users: new Map() });
+  assert.equal(boards.isBrandNewBoard(fresh(), 'NEW001'), true);
+  const cases = {
+    owner: { ownerProfileId: 'bob' },
+    everJoined: { everJoined: true },
+    fromDisk: { fromDisk: true },
+    history: { history: [op('u1')] },
+    people: { users: new Map([[1, { id: 1 }]]) },
+    sketchbook: { sketchbook: { book: 'b1', day: 2 } },
+    production: { productionId: 'prod_1' },
+    solo: { botPrefs: { doodle: false, gameRoom: true, soloKey: 'a'.repeat(32) } },
+    gameRoom: { botPrefs: { doodle: false, gameRoom: true, soloKey: null } },
+    public: { audience: 'kid_safe' },
+  };
+  for (const [name, patch] of Object.entries(cases)) {
+    assert.equal(boards.isBrandNewBoard({ ...fresh(), ...patch }, 'NEW001'), false, name);
+  }
+  assert.equal(boards.isBrandNewBoard(fresh(), 'FRIEND01'), false, 'pair room');
+  assert.equal(boards.isBrandNewBoard(null, 'NEW001'), false);
+});
+
+test('wouldBeBoard: the board tests without the owner', () => {
+  const { boards } = setup({ pairs: new Set(['FRIEND01']) });
+  assert.equal(boards.wouldBeBoard(liveRoom({ ownerProfileId: null }), 'NEW001'), true);
+  assert.equal(boards.wouldBeBoard(liveRoom({ ownerProfileId: null, botPrefs: { gameRoom: true } }), 'NEW001'), false);
+  assert.equal(boards.wouldBeBoard(liveRoom({ ownerProfileId: null }), 'FRIEND01'), false);
+  assert.equal(boards.wouldBeBoard(liveRoom({ ownerProfileId: null, audience: 'kid_safe' }), 'NEW001'), false);
+});
+
+test('rebuild counts live and dormant rooms once each; a live room shadows its file', () => {
+  const live = new Map([
+    ['LIVE01', liveRoom()],
+    ['BOTH01', liveRoom({ ownerProfileId: 'bob' })], // its file still says alice
+    ['PUBLIC', liveRoom({ audience: 'kid_safe' })],
+  ]);
+  const files = [
+    dormant('FILE01'),
+    dormant('BOTH01'),
+    dormant('GAME01', { gameRoom: true }),
+    dormant('STUDIO', { audience: 'artist_public' }),
+    dormant('NOBODY', { ownerProfileId: null }),
+  ];
+  const { boards } = setup({ live, files });
+  const ms = boards.rebuild();
+  assert.equal(typeof ms, 'number');
+  assert.equal(boards.size(), 3);
+  assert.deepEqual(boards.owned('alice').map((entry) => entry.code).sort(), ['FILE01', 'LIVE01']);
+  assert.deepEqual(boards.owned('bob').map((entry) => entry.code), ['BOTH01']);
+  // rebuildFrom with parsed facts (the idle sweep's path) gives the same index.
+  assert.equal(boards.rebuildFrom(live, files.filter((meta) => !live.has(meta.id))) >= 0, true);
+  assert.equal(boards.size(), 3);
+});
+
+test('owned verifies on read: a vanished file and a changed live owner drop out', () => {
+  const live = new Map([['LIVE01', liveRoom()]]);
+  const files = [dormant('FILE01'), dormant('FILE02')];
+  const { boards, state } = setup({ live, files });
+  boards.rebuild();
+  assert.equal(boards.owned('alice').length, 3);
+  state.files = files.filter((meta) => meta.id !== 'FILE02'); // the sweep deleted it without telling us
+  live.get('LIVE01').ownerProfileId = 'carol';
+  assert.deepEqual(boards.owned('alice').map((entry) => entry.code), ['FILE01']);
+  assert.equal(boards.size(), 1, 'the stale codes are gone from the index too');
+  assert.deepEqual(boards.owned('carol'), [], 'a changed owner is not silently re-filed');
+});
+
+test('add indexes only a board owned by that account; drop forgets it', () => {
+  const live = new Map();
+  const { boards } = setup({ live });
+  const room = liveRoom({ ownerProfileId: 'alice' });
+  live.set('ADD001', room);
+  assert.equal(boards.add('bob', 'ADD001', room), false, 'not bob\'s room');
+  assert.equal(boards.add('alice', 'ADD001', room), true);
+  const game = liveRoom({ botPrefs: { doodle: false, gameRoom: true, soloKey: 'b'.repeat(32) } });
+  live.set('GAME01', game);
+  assert.equal(boards.add('alice', 'GAME01', game), false, 'a Messy Bots room claimed at the door is not a board');
+  assert.deepEqual(boards.owned('alice').map((entry) => entry.code), ['ADD001']);
+  assert.equal(boards.drop('ADD001'), true);
+  assert.deepEqual(boards.owned('alice'), []);
+  assert.equal(boards.drop('ADD001'), false);
+});
+
+test('quota: free, Jam Pass, Jam Pass with no cap, and not enforced', () => {
+  const files = [
+    dormant('A1'), dormant('A2'), dormant('A3'),
+    dormant('EMPTY1', { opCount: 0, createdAt: NOW - 30 * HOUR }), // listed, but no longer uses a slot
+    dormant('P1', { ownerProfileId: 'pass' }), dormant('P2', { ownerProfileId: 'pass' }), dormant('P3', { ownerProfileId: 'pass' }),
+  ];
+  const entitled = new Set(['pass']);
+
+  const free = setup({ files, entitled });
+  free.boards.rebuild();
+  assert.deepEqual(free.boards.quota('alice'), { owned: 3, limit: 2, enforced: true, full: true, plan: 'free' }, 'over the limit: every board kept, full');
+  assert.deepEqual(free.boards.owned('alice').find((entry) => entry.code === 'EMPTY1'), { code: 'EMPTY1', usesSlot: false });
+  assert.deepEqual(free.boards.quota('pass'), { owned: 3, limit: 3, enforced: true, full: true, plan: 'jam_pass' });
+  assert.deepEqual(free.boards.quota('nobody'), { owned: 0, limit: 2, enforced: true, full: false, plan: 'free' });
+  assert.equal(free.boards.limitFor('alice'), 2);
+  assert.equal(free.boards.limitFor('pass'), 3);
+
+  const noCap = setup({ files, entitled, passLimit: 0 });
+  noCap.boards.rebuild();
+  assert.deepEqual(noCap.boards.quota('pass'), { owned: 3, limit: null, enforced: true, full: false, plan: 'jam_pass' });
+
+  const off = setup({ files, entitled, enforced: false });
+  off.boards.rebuild();
+  assert.deepEqual(off.boards.quota('alice'), { owned: 3, limit: null, enforced: false, full: false, plan: 'free' });
+  assert.equal(off.boards.enforced(), false);
+  assert.equal(off.boards.limitFor('alice'), null);
+
+  const throwing = createBoards({
+    liveRooms: () => new Map(), dormantMetas: () => [], dormantMeta: () => null, peopleOps: () => 0,
+    isEntitled: () => { throw new Error('billing down'); }, enforced: () => true, freeLimit: 2, passLimit: 3,
+  });
+  assert.deepEqual(throwing.quota('alice'), { owned: 0, limit: 2, enforced: true, full: false, plan: 'free' });
+  assert.deepEqual(throwing.quota(''), { owned: 0, limit: null, enforced: true, full: false, plan: 'free' });
+});
+
+// ---- Ownership guard (docs/specs/site.md 3.3, reviewer) ------------------------------
+// A missed ADD is not self-healing: an account would be under-counted. So every
+// place server.js gives a room (or book) an owner is listed here, and each one
+// that can make a board must be followed by boards.add. A new assignment fails
+// this test until it is classified.
+const OWNER_ASSIGNMENTS = new Map([
+  // statement (trimmed line)                                                  -> [kind, where]
+  ['room.ownerProfileId = user.profileId;', ['board', 'the join claim (first signed-in person in an unowned private room)']],
+  ['if (user.profileId) fork.ownerProfileId = user.profileId;', ['board', "fork_private (a private copy of a public room)"]],
+  ['if (identity) room.ownerProfileId = identity.profileId;', ['board', 'POST /api/rooms']],
+  ['if (user.profileId) segmentRoom.ownerProfileId = user.profileId;', ['never', 'film segments (productionId)']],
+  ['room.ownerProfileId = null;', ['never', 'stampSketchbookPageRoom']],
+  ['room.ownerProfileId = book.ownerProfileId;', ['never', 'stampSketchbookPageRoom (sketchbook pages)']],
+  ['data.ownerProfileId = book.ownerProfileId;', ['never', 'flipPageRoomToStudio (sketchbook pages)']],
+  ['live.ownerProfileId = book.ownerProfileId;', ['never', 'flipPageRoomToStudio (sketchbook pages)']],
+  ['book.ownerProfileId = String(pid);', ['never', 'adoptGuestBook (a book, not a room)']],
+]);
+
+test('ownership guard: every ownerProfileId assignment in server.js is classified, and board-making ones call boards.add', () => {
+  const lines = readFileSync(new URL('../server.js', import.meta.url), 'utf8').split('\n');
+  const found = [];
+  lines.forEach((line, index) => {
+    if (/\.ownerProfileId\s*=(?!=)/.test(line)) found.push({ statement: line.trim(), index });
+  });
+  const unknown = found.filter((entry) => !OWNER_ASSIGNMENTS.has(entry.statement));
+  assert.deepEqual(
+    unknown.map((entry) => `server.js:${entry.index + 1} ${entry.statement}`),
+    [],
+    'a new ownerProfileId assignment: classify it here, and if it can make a board, call boards.add right after it',
+  );
+  const counts = new Map();
+  for (const entry of found) counts.set(entry.statement, (counts.get(entry.statement) || 0) + 1);
+  for (const [statement, [, where]] of OWNER_ASSIGNMENTS) {
+    assert.equal(counts.get(statement), 1, `exactly one "${statement}" (${where}) in server.js`);
+  }
+  for (const entry of found) {
+    const [kind, where] = OWNER_ASSIGNMENTS.get(entry.statement);
+    if (kind !== 'board') continue;
+    const next = lines.slice(entry.index, entry.index + 3).join('\n');
+    assert.match(next, /boards\.add\(/, `${where} (server.js:${entry.index + 1}) must call boards.add right after giving the room an owner`);
+  }
+});

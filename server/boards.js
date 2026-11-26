@@ -1,0 +1,283 @@
+// Saved boards: which private rooms each account owns, and the free-plan limit
+// on starting new ones (docs/specs/site.md, sections 3.3, 4.1 and 5.1).
+//
+// A board is a private canvas an account owns: audience 'friends', an owner,
+// and none of the kinds of room that belong to something else (a sketchbook
+// page, a film segment, a "Play Messy Bots" game room, a solo game room, a
+// friend-pair room). The index below is memory only, built from the room
+// files at boot and kept up to date where ownership changes or rooms go away.
+// It holds nothing but codes and the opaque owner ids already stamped in those
+// files, so there is nothing new to erase on account deletion.
+//
+// The limit only ever stops the CREATION of a new board. Nothing here deletes,
+// hides or locks a board: boards above the limit all stay and keep working.
+//
+// This module has no import from server.js, so it can be tested with fakes
+// (test/boards.test.mjs). server.js passes in:
+//   liveRooms()        Map<code, room> of rooms in memory
+//   dormantMetas()     [{ id, audience, ownerProfileId, sketchbook, productionId,
+//                         solo, gameRoom, opCount, createdAt }] for room files
+//                      that are not in memory
+//   dormantMeta(code)  that meta for one code, or null when its file is gone
+//   peopleOps(room)    people's ops in a live room (paint bots' never count)
+//   now()              the clock usesSlot reads
+//   isPairRoom(code)   true for a friend-pair room; may throw (read as true)
+//   isEntitled(pid)    true for a Jam Pass holder
+//   enforced()         true where the limit is switched on
+//   freeLimit          boards a free account may own (counted as usesSlot)
+//   passLimit          boards a Jam Pass holder may own (0 = no cap)
+
+import { performance } from 'node:perf_hooks';
+import { normalizeBotPrefs } from './roomBots.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function pidOf(value) {
+  return value == null || value === '' ? '' : String(value);
+}
+
+export function createBoards({
+  liveRooms,
+  dormantMetas,
+  dormantMeta,
+  peopleOps,
+  now = () => Date.now(),
+  isPairRoom = () => false,
+  isEntitled = () => false,
+  enforced = () => false,
+  freeLimit = 0,
+  passLimit = 0,
+}) {
+  const byOwner = new Map(); // pid -> Set<code>
+  const ownerOf = new Map(); // code -> pid (so drop(code) needs no scan)
+
+  // A friend-pair room is never a board. The friends directory can be
+  // unavailable (its ready() throws): read that as a pair, so a friendship
+  // never uses up a board and is never refused because of the limit.
+  function pairRoom(code) {
+    try {
+      return Boolean(isPairRoom(code));
+    } catch {
+      return true;
+    }
+  }
+
+  // The facts the board rules read, from a live room. peopleOps is only worked
+  // out when asked for (usesSlot), never for a rebuild.
+  function liveFacts(room, withOps = false) {
+    const prefs = normalizeBotPrefs(room && room.botPrefs);
+    const facts = {
+      ownerProfileId: (room && room.ownerProfileId) || null,
+      audience: room ? room.audience : null,
+      sketchbook: (room && room.sketchbook) || null,
+      productionId: (room && room.productionId) || null,
+      gameRoom: prefs.gameRoom,
+      solo: Boolean(prefs.soloKey),
+      createdAt: Number(room && room.createdAt) || 0,
+    };
+    if (withOps) facts.peopleOps = Number(peopleOps(room)) || 0;
+    return facts;
+  }
+
+  // The same facts from a room file's meta (dormantRoomMetas' shape).
+  function metaFacts(meta) {
+    return {
+      ownerProfileId: meta.ownerProfileId || null,
+      audience: meta.audience,
+      sketchbook: meta.sketchbook || null,
+      productionId: meta.productionId || null,
+      gameRoom: meta.gameRoom === true,
+      solo: meta.solo === true,
+      createdAt: Number(meta.createdAt) || 0,
+      // A room file's opCount is people's ops only (server.js saveRoomNow).
+      peopleOps: Number(meta.opCount) || 0,
+    };
+  }
+
+  // Every board test except the owner: what a room would be once someone owns it.
+  function wouldBeBoardFacts(code, facts) {
+    return Boolean(facts)
+      && facts.audience === 'friends'
+      && !facts.sketchbook // sketchbook pages belong to books
+      && !facts.productionId // film segments belong to films
+      && !facts.gameRoom // "Play Messy Bots" rooms (set only by POST /api/bots/messy-room)
+      && !facts.solo // solo Messy Bots rooms; redundant with gameRoom, kept as a guard
+      && !pairRoom(code);
+  }
+
+  function isBoardFacts(code, facts) {
+    return Boolean(facts && facts.ownerProfileId) && wouldBeBoardFacts(code, facts);
+  }
+
+  // A live room that would count as a board if the person at the door claimed it.
+  function wouldBeBoard(room, code) {
+    return wouldBeBoardFacts(code, liveFacts(room));
+  }
+
+  // A live room nobody has made anything in yet: opening it would start a new
+  // board. A room with art or people in it, a friend's board, a friend-pair
+  // room or a game room is never brand new, so it is never refused.
+  function isBrandNewBoard(room, code) {
+    if (!room || room.ownerProfileId || room.audience !== 'friends') return false;
+    if (room.everJoined || room.fromDisk) return false;
+    if (Array.isArray(room.history) ? room.history.length > 0 : true) return false;
+    if (room.users && room.users.size > 0) return false;
+    const facts = liveFacts(room);
+    return wouldBeBoardFacts(code, facts);
+  }
+
+  // Does a board use one of its owner's slots? Yes once anyone has drawn on it,
+  // and for its first day even when empty (so nobody mints many empties at
+  // once); an empty board stops counting a day after it was made.
+  function usesSlot(facts, at = now()) {
+    if (!facts) return false;
+    if ((Number(facts.peopleOps) || 0) > 0) return true;
+    return at - (Number(facts.createdAt) || 0) < DAY_MS;
+  }
+
+  function insert(pid, code) {
+    const was = ownerOf.get(code);
+    if (was === pid) return;
+    if (was) remove(code);
+    let set = byOwner.get(pid);
+    if (!set) {
+      set = new Set();
+      byOwner.set(pid, set);
+    }
+    set.add(code);
+    ownerOf.set(code, pid);
+  }
+
+  function remove(code) {
+    const pid = ownerOf.get(code);
+    if (!pid) return false;
+    ownerOf.delete(code);
+    const set = byOwner.get(pid);
+    if (set) {
+      set.delete(code);
+      if (!set.size) byOwner.delete(pid);
+    }
+    return true;
+  }
+
+  // Rebuild the whole index from live rooms plus parsed room-file facts. A live
+  // room shadows its file. Returns the milliseconds it took.
+  function rebuildFrom(live, dormant) {
+    const started = performance.now();
+    byOwner.clear();
+    ownerOf.clear();
+    const seen = new Set();
+    if (live) {
+      for (const [code, room] of live) {
+        seen.add(code);
+        const facts = liveFacts(room);
+        if (isBoardFacts(code, facts)) insert(pidOf(facts.ownerProfileId), code);
+      }
+    }
+    for (const meta of dormant || []) {
+      if (!meta || !meta.id || seen.has(meta.id)) continue;
+      seen.add(meta.id);
+      const facts = metaFacts(meta);
+      if (isBoardFacts(meta.id, facts)) insert(pidOf(facts.ownerProfileId), meta.id);
+    }
+    return performance.now() - started;
+  }
+
+  function rebuild() {
+    return rebuildFrom(liveRooms(), dormantMetas());
+  }
+
+  // Ownership just changed on a live room: index it when it is now this
+  // account's board. Returns true when the code was added.
+  function add(pid, code, room) {
+    const owner = pidOf(pid);
+    if (!owner || !code || !room) return false;
+    const facts = liveFacts(room);
+    if (pidOf(facts.ownerProfileId) !== owner || !isBoardFacts(code, facts)) return false;
+    insert(owner, code);
+    return true;
+  }
+
+  // A room went away (closed, deleted, swept): forget it.
+  function drop(code) {
+    return remove(code);
+  }
+
+  // Current facts for one code, live first, else its room file; null when the
+  // room no longer exists.
+  function factsFor(code) {
+    const live = liveRooms().get(code);
+    if (live) return liveFacts(live, true);
+    const meta = dormantMeta(code);
+    return meta ? metaFacts(meta) : null;
+  }
+
+  // The boards this account owns, each checked on read: a code whose room is
+  // gone, or is no longer this account's board, is dropped from the index
+  // here, so a missed removal heals itself. [{ code, usesSlot }]
+  function owned(pid) {
+    const owner = pidOf(pid);
+    const set = owner ? byOwner.get(owner) : null;
+    if (!set || !set.size) return [];
+    const at = now();
+    const out = [];
+    for (const code of [...set]) {
+      const facts = factsFor(code);
+      if (!facts || pidOf(facts.ownerProfileId) !== owner || !isBoardFacts(code, facts)) {
+        remove(code);
+        continue;
+      }
+      out.push({ code, usesSlot: usesSlot(facts, at) });
+    }
+    return out;
+  }
+
+  function entitled(pid) {
+    try {
+      return Boolean(isEntitled(pid));
+    } catch {
+      return false;
+    }
+  }
+
+  // The limit that applies to this account: null when the limit is off or a
+  // Jam Pass has no cap (JAM_PASS_BOARD_LIMIT=0).
+  function limitFor(pid) {
+    if (!enforced()) return null;
+    if (entitled(pid)) return passLimit > 0 ? passLimit : null;
+    return freeLimit;
+  }
+
+  // { owned, limit, enforced, full, plan }: `owned` counts only boards that
+  // use a slot; `full` is what the door, POST /api/rooms and fork_private read.
+  function quota(pid) {
+    const owner = pidOf(pid);
+    const on = Boolean(enforced());
+    const plan = owner && entitled(owner) ? 'jam_pass' : 'free';
+    const count = owner ? owned(owner).filter((entry) => entry.usesSlot).length : 0;
+    const limit = on && owner ? limitFor(owner) : null;
+    return { owned: count, limit, enforced: on, full: limit != null && count >= limit, plan };
+  }
+
+  // How many boards the index holds in all (the boot log line).
+  function size() {
+    return ownerOf.size;
+  }
+
+  return {
+    enforced: () => Boolean(enforced()),
+    isBoardFacts,
+    wouldBeBoard,
+    isBrandNewBoard,
+    usesSlot,
+    rebuild,
+    rebuildFrom,
+    add,
+    drop,
+    owned,
+    quota,
+    limitFor,
+    factsFor,
+    size,
+  };
+}
