@@ -48,6 +48,11 @@ import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
 import { maskFriendCodes } from './server/messageGate.js';
+import { createChatGate } from './server/chatGate.js';
+import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
+import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports } from './server/chatPipeline.js';
+import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
+import { CHAT_NOTICE_ON, CHAT_CAPS, CHAT_PERSONAL_LIMITS, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_OLD_BUNDLE_GIVEN_BACK_LINE, CHAT_REFUSED_COPY, CHAT_SUPPORT_NOTE, CHAT_SUPPORT_LINK, chatHostLabel, chatPausedReason, isChatClientId } from './src/data/chatCheck.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
@@ -182,6 +187,14 @@ const ACCOUNTS_CONFIGURED = pocketbaseConfigured();
 // off unless the deployment sets them to exactly "true" (.env.example).
 const FRIEND_MESSAGES_ENABLED = ACCOUNTS_CONFIGURED && process.env.FRIEND_MESSAGES_ENABLED === 'true';
 const SOCIAL_HANDLES_ENABLED = ACCOUNTS_CONFIGURED && process.env.SOCIAL_HANDLES_ENABLED === 'true';
+// Chat checks (docs/specs/chat.md 5.4). The chat gate runs in every room when
+// CHAT_GATE_ENABLED is exactly "true" (the strict filters); otherwise today's word
+// filter, unchanged (the `legacy` state). Works without accounts. The AI check
+// (a later step) will force the gate on whenever its dedicated key is set (D6).
+const CHAT_GATE_FLAG = process.env.CHAT_GATE_ENABLED === 'true';
+const CHAT_GATE_ON = CHAT_GATE_FLAG;
+// Codes of private rooms, for the code mask in public chat (notePrivateCode, spec 5.9).
+const privateRoomCodes = new Set();
 const MAX_WATCHERS = Number(process.env.MAX_WATCHERS || 2); // elected in-browser NSFW watchers per public room
 const WATCH_INTERVAL_MS = Number(process.env.WATCH_INTERVAL_MS || 8000); // min ms between watcher samples
 const WATCH_MAX_DIM = Number(process.env.WATCH_MAX_DIM || 256); // longest snapshot edge the watcher downscales to
@@ -1862,6 +1875,7 @@ function persistRoom(roomId) {
     }
   }
   if (room) room.baseDirty = true;
+  if (room) notePrivateCode(roomId, room.audience); // an audience change moves it in or out (chat spec 5.9)
   schedulePersist(roomId);
 }
 // A draw op landed: queue it for the append-only log.
@@ -3084,6 +3098,7 @@ function getRoom(roomId) {
     pinFlagRoom(fresh, roomId); // a flag room's title/sheet/audience are derived, never persisted state
     if (reservedPage) stampSketchbookPageRoom(fresh, reservedBook, reservedPage);
     rooms.set(roomId, fresh);
+    notePrivateCode(roomId, fresh.audience); // the code mask in public chat (chat spec 5.9)
     const created = fresh;
     // Storybooks reuse the paged animation scene model: one scene is one page.
     // Preserve any pre-existing first scene/art, then add blank pages up to four.
@@ -3389,6 +3404,7 @@ function closeRoom(roomId, reason) {
     checkpoints.evictRoom(roomId); // derived checkpoint bytes die with the room
     rooms.delete(roomId);
   }
+  privateRoomCodes.delete(roomId); // its code means nothing now (chat spec 5.9)
   try { unlinkSync(roomFile(roomId)); } catch { /* no file / already gone */ }
   try { unlinkSync(historyFile(roomId)); } catch { /* no history base */ }
   try { unlinkSync(opLogFile(roomId)); } catch { /* no op log */ }
@@ -3430,6 +3446,7 @@ function autoCloseSweep() {
       if (now - lastSaved > allowedIdleMs(pseudo)) {
         if (data.ownerProfileId) aiColoring.closeRoom(id);
         unlinkSync(path);
+        privateRoomCodes.delete(id);
         try { unlinkSync(historyFile(id)); } catch { /* no history base */ }
         try { unlinkSync(opLogFile(id)); } catch { /* no op log */ }
         try { unlinkSync(snapshotFile(id)); } catch { /* no snapshot */ }
@@ -5370,6 +5387,7 @@ wss.on('connection', async (ws, req) => {
   // mobile) authenticates with the first frame.
   let token = null;
   let deviceKey = null;
+  let caps = []; // what the client bundle can show (chat spec 4.2: 'chat2' = the chat strip and notes)
   let earlyFrames = [];
   let earlyBytes = 0;
   let firstFrameWaiter = null;
@@ -5409,6 +5427,7 @@ wss.on('connection', async (ws, req) => {
         // client already uses for its gallery, never a name or an email, and it
         // is optional so older clients keep working (they just fall back to IP).
         if (typeof hello.userKey === 'string' && hello.userKey) deviceKey = sanitizeKey(hello.userKey);
+        if (Array.isArray(hello.caps)) caps = hello.caps.filter((cap) => typeof cap === 'string').slice(0, 8).map((cap) => cap.slice(0, 16));
       } else if (earlyFrames) {
         // Legacy client_info etc., process after join, ahead of anything that
         // queued up behind it. It was already accepted as the first frame, so
@@ -5540,6 +5559,7 @@ wss.on('connection', async (ws, req) => {
     // Sent in the auth frame by the client; the handle a moderation block uses
     // for a guest who has no account. Null for older clients.
     deviceKey: deviceKey || null,
+    caps,
   };
   // Gate canvas-mutating broadcasts BEFORE the socket enters the roster: the
   // history catch-up below is async (shared gz build), and no live op, clear
@@ -5669,6 +5689,11 @@ wss.on('connection', async (ws, req) => {
     storybook: storybookPayload(room),
     remixSource: room.remixSource || null,
     soundtrack: room.soundtrack || null,
+    // Chat checks (chat spec 4.2): the strip shows while the gate or the AI check
+    // runs, and the server answers each message's clientId with chat_settled. Both
+    // follow the server's settings, so they are constant for this process.
+    chatNotice: CHAT_GATE_ON ? CHAT_NOTICE_ON : null,
+    chatSettles: CHAT_GATE_ON,
   }));
   ws.send(JSON.stringify({ type: 'userList', users: userListOf(room) }));
   // An artist-studio owner is handed the live paint-request queue on join.
@@ -5755,6 +5780,8 @@ wss.on('connection', async (ws, req) => {
   if (room.chat.length) {
     ws.send(JSON.stringify(chatHistoryMsg(room))); // catch the late joiner up on the conversation
   }
+  // An old cached bundle never renders the chat strip: it is told on joining instead.
+  if (CHAT_GATE_ON && !room.sketchbook && !room.fingerPaint && !user.caps.includes(CHAT_CAPS)) sendPersonalChatLine(user, CHAT_OLD_BUNDLE_JOIN_LINE);
   broadcast(roomId, { type: 'userJoined', user: { id, name, color }, userList: userListOf(room) }, id);
   // A wipe counting down: the joiner sees it (and gets a vote); everyone's
   // tally gains a head.
@@ -6421,6 +6448,13 @@ wss.on('connection', async (ws, req) => {
           break;
         }
         if (room.fingerPaint) break; // no chat in the toddler room (pre-readers)
+        // The chat gate or the AI check runs: the message goes through the
+        // chat pipeline (server/chatPipeline.js). Otherwise today's path below.
+        const chatState = chatCheckState();
+        if (chatState.mode !== 'legacy') {
+          submitRoomChat(room, roomId, user, data, chatState);
+          break;
+        }
         if (user.muted) break; // a host muted this user
         // A message is text, a doodle reply, or both, never neither.
         const rawText = typeof data.message === 'string' ? data.message : '';
@@ -6497,38 +6531,7 @@ wss.on('connection', async (ws, req) => {
           }
           user.chatTimes.push(now);
         }
-        const chatTs = Date.now();
-        const entry = { id: ++room.chatSeq, user: { id, name: user.name, color: user.color }, message, ts: chatTs };
-        if (cleanDoodle) {
-          user.doodleTimes.push(chatTs); // quota spent only on an accepted doodle
-          entry.doodle = storeChatDoodle(roomId, cleanDoodle, user.profileId || null);
-        }
-        // Reply-threading: the client names a target id; the SERVER derives the
-        // quoted context from its own buffer (never client text), so a reply
-        // can't fabricate what someone said. Unknown/expired id → plain message.
-        const replyTarget = Number.isFinite(Number(data.replyToId))
-          ? room.chat.find((c) => c.id === Number(data.replyToId))
-          : null;
-        if (replyTarget) {
-          // Draw & Guess leak guard: handleGuess only inspects data.message, so
-          // a reply QUOTING an old line that contains the live secret word would
-          // smuggle it to the room. Drop the quote (keep the message) on a hit.
-          const g = room.gameEnabled && room.game && room.game.phase === 'playing' ? room.game : null;
-          const quoteLeaks = g && g.word && squishGuess(replyTarget.message).includes(squishGuess(g.word));
-          if (!quoteLeaks) {
-            entry.replyTo = { id: replyTarget.id, name: replyTarget.user.name, snippet: String(replyTarget.message).slice(0, 70) };
-          }
-        }
-        // 1) capped buffer (late-joiner context + report context), persisted with the room
-        room.chat.push(entry);
-        if (room.chat.length > CHAT_BUFFER_MAX) room.chat.splice(0, room.chat.length - CHAT_BUFFER_MAX);
-        // 2) durable append-only audit log (keeps the profileId for deletion scrubs)
-        appendChatAudit(roomId, { ts: chatTs, room: roomId, userId: id, profileId: user.profileId || null, name: user.name, message, ...(entry.doodle ? { doodle: entry.doodle } : {}) });
-        broadcast(roomId, { type: 'chat', msgId: entry.id, user: entry.user, message, ts: chatTs, ...(entry.replyTo ? { replyTo: entry.replyTo } : {}), ...(entry.doodle ? { doodle: entry.doodle } : {}) });
-        analyticsRecordChat(roomId, user);
-        // Ping cross-room watchers who are @mentioned here (see notifyMentions).
-        notifyMentions(room, roomId, user.name, message, chatTs);
-        persistRoom(roomId);
+        deliverChat(room, roomId, user, message, data, { cleanDoodle });
         break;
       }
 
@@ -8444,9 +8447,13 @@ function attachEvidence(report, decoded, ev, { score, sinceOpId, toOpId, watcher
 // A friend-message report (`kind: 'dm'`, server/messages.js) brings its own
 // snapshot built on the server from the stored thread, the two parties in
 // `dm`, and `urgent` forced for blocked words and alert phrases. Its room is the
-// fixed label @MESSAGES, which can never match a real room code.
-function fileReport({ room, reason, reporterName, source, kind, chatContext: givenContext, dm, urgent: forceUrgent }) {
+// fixed label @MESSAGES, which can never match a real room code. A room chat
+// report (`kind: 'chat'`, chat spec 4.7) brings its own context too (the lines
+// around the held one, `k` = the author key erasure renames by) and `chat`
+// (the state, verdict, category, model and sender key), and keeps its room.
+function fileReport({ room, reason, reporterName, source, kind, chatContext: givenContext, dm, chat, urgent: forceUrgent }) {
   const isDm = kind === 'dm';
+  const isChat = kind === 'chat';
   const roomCode = isDm ? '@MESSAGES' : String(room || '').toUpperCase().slice(0, 16);
   // Snapshot the room's recent chat so a moderator sees the conversation around
   // the report (last 20 lines; names + text, no profile ids on the wire).
@@ -8454,7 +8461,7 @@ function fileReport({ room, reason, reporterName, source, kind, chatContext: giv
   // Doodle-bearing lines carry BOTH the id (admin takedown handle) and an
   // image snapshot, the report must stay reviewable even after the in-memory
   // doodle store evicts or the server restarts.
-  const chatContext = isDm
+  const chatContext = isDm || isChat
     ? (Array.isArray(givenContext) ? givenContext.slice(-100) : [])
     : liveRoom
     ? (liveRoom.chat || []).slice(-20).map((c) => ({
@@ -8474,6 +8481,7 @@ function fileReport({ room, reason, reporterName, source, kind, chatContext: giv
     ts: Date.now(),
     status: 'open',
     ...(isDm ? { kind: 'dm', dm: dm || null } : {}),
+    ...(isChat ? { kind: 'chat', chat: chat || null } : {}),
   };
   // Urgency triage: keywords that suggest grooming/CSAM/self-harm/contact-sharing
   // float the report to the very front of the admin queue and get flagged. An
@@ -8482,7 +8490,7 @@ function fileReport({ room, reason, reporterName, source, kind, chatContext: giv
   // of everyday talk ("im on my phone", "my mom will kill me") must not make a
   // repeated-signals report about a child urgent.
   const haystack = `${report.reason} ${chatContext.map((c) => c.message).join(' ')}`.toLowerCase();
-  const keywordTriage = !(isDm && report.source === 'auto');
+  const keywordTriage = !((isDm || isChat) && report.source === 'auto');
   report.urgent = forceUrgent === true || (keywordTriage && /\b(sexual|nude|naked|nsfw|porn|meet\s?up|meet me|address|phone|snap(chat)?|kik|discord|instagram|insta|tiktok|kill|suicide|self.?harm|groom)\b/.test(haystack))
     // A report whose context contains image content (doodles) is triaged as
     // urgent, text keywords can't see inside a picture.
@@ -8544,6 +8552,360 @@ function maskMessage(message) {
     .map((tok) => (/^\s+$/.test(tok) ? tok : scan(tok).hit ? '*'.repeat(Math.max(3, tok.length)) : tok))
     .join('');
 }
+
+// ---- Room chat: the gate in every room and the strict filters (chat spec 5.2) ----
+// While CHAT_GATE_ON (CHAT_GATE_ENABLED=true; later also the AI check's key) every typed
+// chat message goes through server/chatPipeline.js: cool-offs, the gate in its
+// worker, the code masks, the Draw & Guess intercept, the flood guard, and the
+// release in the order each sender sent them. In the `legacy` state none of this
+// runs (the chat case keeps today's path) and no worker is started.
+
+// The site's chat-check state (spec 5.4). Until the AI check service is wired
+// (work breakdown step 9) the gate is the only check: `legacy` with the gate off
+// and no key, otherwise the strict filters.
+function chatCheckState() {
+  return CHAT_GATE_ON ? { mode: 'filters', reason: 'not_configured' } : { mode: 'legacy', reason: null };
+}
+
+// The private-code set (spec 5.9): codes of rooms whose audience is `friends`,
+// for the code mask in public chat. Filled at boot by an async scan of the room
+// files (off the hot path, in batches) and kept current by getRoom, persistRoom
+// and room deletion. Nothing on the WebSocket thread reads a room file for it.
+function notePrivateCode(code, audience) {
+  if (!CHAT_GATE_ON || !code) return;
+  if (audience === 'friends' && !FEATURED_CODES.has(code) && !isFlagRoom(code)) privateRoomCodes.add(code);
+  else privateRoomCodes.delete(code);
+}
+async function scanPrivateRoomCodes() {
+  let files = [];
+  try { files = (await fsp.readdir(ROOM_DIR)).filter((f) => f.endsWith('.json') && !f.endsWith('.history.json')); } catch { return; }
+  for (let i = 0; i < files.length; i += 1) {
+    const code = files[i].slice(0, -5);
+    if (!rooms.has(code) && !FEATURED_CODES.has(code) && !RETIRED_ROOM_CODES.has(code) && !isFlagRoom(code)) {
+      try {
+        const data = JSON.parse(await fsp.readFile(join(ROOM_DIR, files[i]), 'utf8'));
+        // A file with no audience is a private room, as loadRoom reads it.
+        if (!rooms.has(code)) notePrivateCode(code, (data && data.audience) || (code === DEFAULT_PUBLIC_ROOM ? 'kid_safe' : 'friends'));
+      } catch { /* unreadable: the ALL-CAPS rule still covers its code */ }
+    }
+    if (i % 50 === 49) await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+const chatPublicRoom = (room) => room.audience === 'kid_safe' || room.audience === ARTIST_AUDIENCE;
+const hasChatCaps = (user) => Array.isArray(user?.caps) && user.caps.includes(CHAT_CAPS);
+// A sender's cool-off keys: the account and the device key (a cool-off follows
+// both), or the address only when the guest sent no device key (D18).
+function chatSenderKeys(user) {
+  const keys = userBlockKeys(user);
+  const own = keys.filter((key) => !key.startsWith('ip:'));
+  return own.length ? own : keys;
+}
+// The sender key a report carries: the account, else the guest's device key,
+// never an address (spec 4.7).
+const chatReportSenderKey = (user) => userBlockKeys(user).find((key) => !key.startsWith('ip:')) || null;
+
+// The sender as they are in the room now: the same socket, or (signed in) any
+// socket of the same account, since phones drop and reconnect mid-check.
+function currentChatSender(room, roomId, user) {
+  if (rooms.get(roomId) !== room) return null;
+  if (room.users.get(user.id) === user) return user;
+  if (user.profileId) for (const u of room.users.values()) if (u.profileId === user.profileId) return u;
+  return null;
+}
+function chatSenderSockets(room, roomId, user) {
+  const out = [];
+  if (user.ws && user.ws.readyState === 1) out.push(user.ws);
+  if (user.profileId && rooms.get(roomId) === room) {
+    for (const u of room.users.values()) {
+      if (u !== user && u.profileId === user.profileId && u.ws.readyState === 1 && !out.includes(u.ws)) out.push(u.ws);
+    }
+  }
+  return out;
+}
+
+// A system line for one socket only, never buffered (spec 2.4): the notice and
+// the hand-back line for old cached bundles, and the support note.
+function sendPersonalChatLine(user, message, extra = {}) {
+  if (!user?.ws || user.ws.readyState !== 1) return;
+  user.ws.send(JSON.stringify({ type: 'chat', user: { id: 'system', name: 'Drawesome', color: '#0ea5e9' }, message, ts: Date.now(), system: true, personal: true, ...extra }));
+}
+
+// Tells the sender how one message settled. A new bundle sent a clientId and
+// gets chat_settled (on every socket of the same account in the room); an old
+// cached bundle gets what it already understands.
+const CHAT_BLOCKED_SHOWN = new Set(['slow_down', 'doodle', 'contact_details', 'resting', 'daily_limit', 'network_limit', 'cooling_off']);
+function settleRoomChat(msg, outcome, reason = null, msgId = null) {
+  const { room, roomId, user, clientId } = msg;
+  if (clientId) {
+    const frame = JSON.stringify({ type: 'chat_settled', clientId, outcome, ...(reason ? { reason } : {}), ...(msgId != null ? { msgId } : {}) });
+    for (const ws of chatSenderSockets(room, roomId, user)) ws.send(frame);
+    return;
+  }
+  if (outcome === 'sent' || reason === 'muted' || user.ws.readyState !== 1) return; // a muted old bundle hears nothing, as today
+  if (!hasChatCaps(user) && (outcome === 'given_back' || CHAT_PERSONAL_LIMITS.includes(reason))) {
+    sendPersonalChatLine(user, outcome === 'given_back' ? CHAT_OLD_BUNDLE_GIVEN_BACK_LINE : CHAT_REFUSED_COPY[reason]);
+    return;
+  }
+  user.ws.send(JSON.stringify(CHAT_BLOCKED_SHOWN.has(reason) ? { type: 'chat_blocked', reason } : { type: 'chat_blocked' }));
+}
+
+// The delivery tail (spec 5.2 step 11), shared by today's path and the pipeline:
+// the buffer, the audit log, the broadcast, analytics, @mention pings and the
+// room save. It first checks the room and the sender are still there and the
+// sender is not muted, because a message may have been held; otherwise nothing
+// is delivered. `extra.entry` adds server-only fields to the buffer entry (never
+// sent: chatHistoryMsg projects its fields) and `extra.audit` to the audit line.
+function deliverChat(room, roomId, user, message, data, extra = {}) {
+  const sender = currentChatSender(room, roomId, user);
+  if (!sender) return { dropped: 'gone' };
+  if (sender.muted) return { dropped: 'muted' };
+  const chatTs = Date.now();
+  const entry = { id: ++room.chatSeq, user: { id: sender.id, name: sender.name, color: sender.color }, message, ts: chatTs, ...(extra.entry || {}) };
+  if (extra.cleanDoodle) {
+    if (Array.isArray(user.doodleTimes)) user.doodleTimes.push(chatTs); // quota spent only on an accepted doodle
+    entry.doodle = storeChatDoodle(roomId, extra.cleanDoodle, user.profileId || null);
+  }
+  // Reply-threading: the client names a target id; the SERVER derives the
+  // quoted context from its own buffer (never client text), so a reply
+  // can't fabricate what someone said. Unknown/expired id → plain message.
+  const replyTarget = Number.isFinite(Number(data.replyToId))
+    ? room.chat.find((c) => c.id === Number(data.replyToId))
+    : null;
+  if (replyTarget) {
+    // Draw & Guess leak guard: handleGuess only inspects data.message, so
+    // a reply QUOTING an old line that contains the live secret word would
+    // smuggle it to the room. Drop the quote (keep the message) on a hit.
+    const g = room.gameEnabled && room.game && room.game.phase === 'playing' ? room.game : null;
+    const quoteLeaks = g && g.word && squishGuess(replyTarget.message).includes(squishGuess(g.word));
+    if (!quoteLeaks) {
+      entry.replyTo = { id: replyTarget.id, name: replyTarget.user.name, snippet: String(replyTarget.message).slice(0, 70) };
+    }
+  }
+  // 1) capped buffer (late-joiner context + report context), persisted with the room
+  room.chat.push(entry);
+  if (room.chat.length > CHAT_BUFFER_MAX) room.chat.splice(0, room.chat.length - CHAT_BUFFER_MAX);
+  // 2) durable append-only audit log (keeps the profileId for deletion scrubs)
+  appendChatAudit(roomId, { ts: chatTs, room: roomId, userId: sender.id, profileId: sender.profileId || null, name: sender.name, message, ...(entry.doodle ? { doodle: entry.doodle } : {}), ...(extra.audit || {}) });
+  broadcast(roomId, { type: 'chat', msgId: entry.id, user: entry.user, message, ts: chatTs, ...(entry.replyTo ? { replyTo: entry.replyTo } : {}), ...(entry.doodle ? { doodle: entry.doodle } : {}) });
+  analyticsRecordChat(roomId, sender);
+  // Ping cross-room watchers who are @mentioned here (see notifyMentions).
+  notifyMentions(room, roomId, sender.name, message, chatTs);
+  persistRoom(roomId);
+  return { entry, sender };
+}
+
+// A message that arrived while the gate (or the AI check) runs: the early exits
+// and doodle rules of today's path, then the pipeline.
+function submitRoomChat(room, roomId, user, data, state) {
+  const clientId = isChatClientId(data.clientId) ? data.clientId : null;
+  const msg = { room, roomId, user, clientId, data, state, text: '', cleanDoodle: null };
+  if (user.muted) { settleRoomChat(msg, 'refused', 'muted'); return; }
+  const rawText = typeof data.message === 'string' ? data.message : '';
+  const wantsDoodle = typeof data.doodle === 'string' && data.doodle.length > 0;
+  if (!rawText.trim() && !wantsDoodle) { settleRoomChat(msg, 'sent'); return; } // nothing to show
+  if (wantsDoodle) {
+    // Doodles: raster-only, tiny, four a minute (quota spent at delivery).
+    const now = Date.now();
+    user.doodleTimes = (user.doodleTimes || []).filter((t) => now - t < 60_000);
+    if (user.doodleTimes.length >= 4) { settleRoomChat(msg, 'refused', 'slow_down'); return; }
+    msg.cleanDoodle = validateChatDoodle(data.doodle);
+    if (!msg.cleanDoodle) { settleRoomChat(msg, 'refused', 'doodle'); return; }
+  }
+  msg.text = rawText;
+  roomChat.pipeline.submit(msg);
+}
+
+// Moderator glass-room events (spec 5.7): who, what (never personal or contact
+// details), and the verdict.
+function chatModEvent(room, name, text, verdict, category, by) {
+  if (!room.mods || !room.mods.size) return;
+  const frame = JSON.stringify({ type: 'chat_check_event', name, text: text ?? null, verdict, category, by, ts: Date.now() });
+  room.mods.forEach((mws) => { if (mws.readyState === 1) mws.send(frame); });
+}
+// A private room's hosts hear about a stopped or flagged line with a child-safe
+// label only (co-hosts can be children): never the text or the category.
+function chatHostAlert(room, user, reason) {
+  if (chatPublicRoom(room)) return; // public rooms have no hosts; moderators see the reports
+  alertHosts(room, { kind: 'chat', level: 'warn', reason, author: user.name, source: 'auto' });
+  room.modLog.unshift({ ts: Date.now(), reason, author: user.profileId || null });
+  if (room.modLog.length > 100) room.modLog.length = 100;
+}
+
+// Automatic room chat reports share the friend-message budgets (D17), one report
+// per kind, room and sender (server/autoReports.js).
+const roomChatFileArgs = (ctx, kind, parts, urgent, lines, reason) => ({
+  kind: 'chat', source: 'auto', urgent, reporterName: 'auto-mod', reason, room: ctx.room, chatContext: lines,
+  chat: { ...ctx.chat, sender: { ...ctx.parties[ctx.mine] } },
+});
+function roomChatReportCtx(msg, chat) {
+  const { room, roomId, user } = msg;
+  const senderKey = chatReportSenderKey(user);
+  // Budgets are per sender: the raw account id (autoReports.forget erases by it), else the guest's key.
+  const pid = user.profileId ? String(user.profileId) : (msg.keys?.[0] || `sock:${user.id}`);
+  const contextLines = (limit) => (room.chat || []).slice(-limit).map((c) => ({
+    name: c.user?.name || '?', message: c.message, ts: c.ts, ...(c.k ? { k: c.k } : {}),
+    ...(c.doodle ? { doodle: c.doodle, doodleImage: (chatDoodles.get(c.doodle) || {}).image || null } : {}),
+  }));
+  return {
+    pid, key: `chat:${roomId}`, room: roomId, mine: 0, order: [pid], names: [user.name],
+    parties: [{ key: senderKey, name: user.name }], contextLines, k: chatAuthorKey(user.profileId),
+    chat: { mode: msg.state?.mode === 'checked' ? 'checked' : 'filters', verdict: chat.verdict, category: chat.category, model: chat.model ?? null },
+  };
+}
+const roomChatRefusedLine = (ctx, text) => ({ ...roomChat.reports.refusedLine(ctx, text), ...(ctx.k ? { k: ctx.k } : {}) });
+// The third flag or refused contact detail from one sender in one room in a day files one signals report.
+function roomChatSignal(ctx, what, refusedText = '') {
+  if (refusedText) roomChat.reports.remember(ctx, refusedText);
+  if (!rateOk(`chat-soft:${ctx.pid}:${ctx.room}`, 2, 86_400_000)) {
+    roomChat.reports.report(ctx, 'signals', [what], false, roomChat.reports.refusedLines(ctx).map((line) => ({ ...line, ...(ctx.k ? { k: ctx.k } : {}) })));
+  }
+}
+const gateConcern = (verdict, refusedAs = '') => (verdict?.concern || []).map(({ label, text }) => `${label} ("${text}"${refusedAs})`);
+
+// A refusal's audit line (spec 4.4), reports, host alert and glass-room event.
+// The sender's own limits and pauses write nothing.
+function roomChatRefused(msg, outcome) {
+  const { room, roomId, user } = msg;
+  if (outcome.by !== 'gate' && outcome.by !== 'check') return;
+  const base = { ts: Date.now(), room: roomId, userId: user.id, profileId: user.profileId || null, name: user.name };
+  if (outcome.by === 'check') {
+    // D15: refused personal information is never stored. The reports, host
+    // alerts and events of the model's verdicts belong to the check service
+    // (work breakdown steps 8 and 9).
+    appendChatAudit(roomId, { ...base, message: outcome.refused === 'personal_info' ? null : msg.message, blocked: 'check', refused: { by: 'check', c: outcome.refused } });
+    return;
+  }
+  const v = outcome.gate || {};
+  const error = outcome.refused;
+  appendChatAudit(roomId, {
+    ...base, message: error === 'contact_details' ? null : msg.message, blocked: 'gate',
+    refused: { by: 'gate', error, ...(v.rule ? { rule: v.rule } : {}) }, ...(Array.isArray(v.terms) ? { terms: v.terms.slice(0, 6) } : {}),
+  });
+  const text = outcome.clean || msg.message;
+  if (error === 'language') {
+    chatModEvent(room, user.name, text, 'refuse', 'language', 'gate');
+    if (v.report) {
+      const ctx = roomChatReportCtx(msg, { verdict: 'refuse', category: 'language' });
+      roomChat.reports.report(ctx, 'blocked', v.terms || [], v.strong === true, [roomChatRefusedLine(ctx, text)], v.strong !== false);
+      chatHostAlert(room, user, `Chat message stopped (${chatHostLabel('language')})`);
+    }
+  } else if (error === 'contact_details') {
+    chatModEvent(room, user.name, null, 'refuse', 'contact_details', 'gate');
+    const ctx = roomChatReportCtx(msg, { verdict: 'refuse', category: 'contact_details' });
+    // A contact detail that is also an alert phrase ("r u home alone? text me
+    // 555 123 4567") files the urgent report with the refused message as its
+    // last line: the moderator needs the words. Otherwise it is only a signal,
+    // and the contact detail itself is not kept.
+    if (v.alert) {
+      roomChat.reports.report(ctx, 'alert', gateConcern(v, ', refused: contact details'), true, [roomChatRefusedLine(ctx, text)], true);
+      chatHostAlert(room, user, `Chat message stopped (${chatHostLabel('contact_details')})`);
+    }
+    roomChatSignal(ctx, `rejected ${v.rule || 'contact details'}`, '[contact details removed]');
+  }
+  if (isSelfHarmConcern(v)) sendPersonalChatLine(currentChatSender(room, roomId, user) || user, CHAT_SUPPORT_NOTE, { link: CHAT_SUPPORT_LINK });
+  try { roomChat.reports.retry(`chat:${roomId}`); } catch { /* the retry timer tries again */ }
+}
+
+// After a delivery: the gate's alert and flag reports, and the support note.
+function roomChatDelivered(msg, entry, outcome) {
+  const v = outcome.gate;
+  if (!v) return; // a doodle with no text; the AI check's verdicts are the check service's (step 9)
+  const { room, roomId, user } = msg;
+  if (v.alert) {
+    const ctx = roomChatReportCtx(msg, { verdict: 'report', category: 'concern' });
+    roomChat.reports.report(ctx, 'alert', gateConcern(v), true, [], Boolean(v.strong));
+    chatModEvent(room, entry.user.name, entry.message, 'report', 'concern', 'gate');
+    chatHostAlert(room, user, `Chat message flagged (${chatHostLabel('other')})`);
+  } else if (Array.isArray(v.flags) && v.flags.length) {
+    roomChatSignal(roomChatReportCtx(msg, { verdict: 'report', category: 'signals' }), `flagged ${v.flags.join(' and ')}`);
+  }
+  if (isSelfHarmConcern(v)) sendPersonalChatLine(currentChatSender(room, roomId, user) || user, CHAT_SUPPORT_NOTE, { link: CHAT_SUPPORT_LINK });
+  try { roomChat.reports.retry(`chat:${roomId}`); } catch { /* the retry timer tries again */ }
+}
+
+// The pipeline's hooks into this file (server/chatPipeline.js documents each).
+const roomChatHooks = {
+  senderKeys: chatSenderKeys,
+  roomNames: (room) => {
+    const names = new Set();
+    for (const u of room.users.values()) names.add(u.name);
+    for (const c of room.chat || []) if (!c.system && c.user) names.add(c.user.name);
+    return [...names];
+  },
+  isPublic: chatPublicRoom,
+  maskPublic: (text, room) => (chatPublicRoom(room) ? maskPrivateCodes(ACCOUNTS_CONFIGURED ? maskFriendCodes(text) : text, privateRoomCodes) : text),
+  liveRound: (room) => Boolean(room.gameEnabled && room.game && room.game.phase === 'playing'),
+  // Draw & Guess: a message that is (or contains) the secret word is a guess,
+  // scored at once and never shown; a doodle from someone who knows the word is
+  // swallowed too (it could DRAW the word).
+  intercept: (msg, text) => {
+    const sender = currentChatSender(msg.room, msg.roomId, msg.user);
+    if (!sender) return 'gone';
+    const { room, roomId } = msg;
+    if (!(room.gameEnabled && room.game && room.game.phase === 'playing')) return null;
+    const outcome = handleGuess(room, roomId, sender, text || '');
+    if (outcome === 'correct') return 'correct';
+    if (outcome !== 'spoiler' && !(msg.cleanDoodle && (sender.id === room.game.drawerId || room.game.guessed.has(gameKey(sender))))) return null;
+    if (sender.ws.readyState === 1) sender.ws.send(JSON.stringify({ type: 'game_spoiler' }));
+    return 'spoiler';
+  },
+  // The flood guard, as today: 8 per 10 s per socket, 20 in a live round.
+  flood: (msg) => {
+    const { room, user } = msg;
+    const now = Date.now();
+    const cap = room.gameEnabled && room.game && room.game.phase === 'playing' ? 20 : 8;
+    user.chatTimes = (user.chatTimes || []).filter((t) => now - t < 10_000);
+    if (user.chatTimes.length >= cap) return false;
+    user.chatTimes.push(now);
+    return true;
+  },
+  deliver: (msg, text, outcome) => {
+    const k = chatAuthorKey(msg.user.profileId);
+    const unchecked = outcome.unchecked || null;
+    return deliverChat(msg.room, msg.roomId, msg.user, text, msg.data, {
+      cleanDoodle: msg.cleanDoodle,
+      entry: { ...(k ? { k } : {}), ...(unchecked ? { unchecked } : {}) },
+      audit: unchecked ? { unchecked } : {},
+    });
+  },
+  settle: settleRoomChat,
+  refused: roomChatRefused,
+  delivered: roomChatDelivered,
+  coolOffStarted: (msg, started, reason) => chatHostAlert(msg.room, msg.user, chatPausedReason(msg.user.name, reason)),
+};
+
+// Created only while the gate runs: the pool starts its worker on creation.
+const roomChat = { gate: null, coolOffs: null, pipeline: null, reports: null };
+if (CHAT_GATE_ON) {
+  roomChat.coolOffs = createChatCoolOffs();
+  // A line that hangs the gate worker pauses its sender for 10 minutes, so the
+  // same crafted input cannot stall every room's chat again (spec 5.3).
+  roomChat.gate = createChatGate({ onHang: (keys) => roomChat.coolOffs.start(keys, CHAT_COOL_OFF_MS, 'hang'), log: console });
+  roomChat.reports = createAutoReports({
+    now: Date.now, fileReport, updateReport, label: 'room chat', fileArgs: roomChatFileArgs,
+    warn: (kind, scope, outcome) => {
+      if (!rateOk(`chat-auto-warn:${kind}:${scope}`, 1, HOUR_MS)) return;
+      console.warn(`[chat] automatic report budget reached (${kind}, ${scope}); ${outcome === 'reserve' ? 'strong reports use the reserve' : 'held reports are filed by the next message in that room or the retry'}`);
+    },
+  });
+  setInterval(() => { try { roomChat.reports.retry(); } catch { /* next time */ } }, HELD_REPORT_RETRY_MS).unref();
+  roomChat.pipeline = createChatPipeline({ gate: roomChat.gate, coolOffs: roomChat.coolOffs, rateOk, hooks: roomChatHooks, log: console });
+  setTimeout(() => { scanPrivateRoomCodes().catch(() => {}); }, 0).unref();
+  console.log('[chat-check] gate on (worker); AI check off: no dedicated key (strict filters)');
+}
+
+// Report snapshots with room chat in them (kind 'chat' and legacy room reports)
+// are emptied 90 days after the report, like friend-message reports (spec 4.7).
+// Its own daily sweep: room reports exist with accounts unconfigured too.
+const CHAT_REPORT_SNAPSHOT_MS = 90 * 86_400_000;
+function expireRoomReportSnapshots() {
+  try { if (expireChatReports(reports, Date.now() - CHAT_REPORT_SNAPSHOT_MS) > 0) persistReports(); } catch { /* next sweep */ }
+}
+setTimeout(() => {
+  expireRoomReportSnapshots();
+  setInterval(expireRoomReportSnapshots, 86_400_000).unref();
+}, 60_000).unref();
 
 // ---- Room moderation actions, shared by hosts and admin watchers ------------
 // One implementation per action so a host's Clear and an admin's Wipe can never
@@ -8922,6 +9284,10 @@ app.post('/api/account/scrub-chat', async (req, res) => {
     messageStore.scrub(pid);
     messageRoutes.forget(pid); // stamps, refused lines and held automatic reports kept in memory
     scrubMessageReports(reports, pid);
+    // Room chat reports: the sender key and every line this account wrote (chat spec 5.8).
+    roomChat.reports?.forget(pid);
+    roomChat.coolOffs?.scrub([`pb:${sanitizeKey(pid)}`]);
+    scrubChatReports(reports, pid, `pb:${sanitizeKey(pid)}`);
     // Written every time, not only when something changed: after a failed write the
     // change is already in memory, and a retry must still put it on disk.
     if (!persistReports()) throw new Error('reports');
@@ -9897,6 +10263,11 @@ app.get('/api/admin/chat', (req, res) => {
       doodle: entry.doodle || null,
       blocked: entry.blocked || null,
       terms: Array.isArray(entry.terms) ? entry.terms : null,
+      // Chat checks (chat spec 4.4): who refused it, the AI check's verdict, or
+      // the strict filters' reason when the AI never saw the line.
+      ...(entry.refused ? { refused: entry.refused } : {}),
+      ...(entry.check ? { check: entry.check } : {}),
+      ...(entry.unchecked ? { unchecked: entry.unchecked } : {}),
     });
     if (chat.length >= limit) break;
   }
@@ -9977,7 +10348,9 @@ app.post('/api/admin/rooms/:id/flag', (req, res) => {
 
 app.get('/api/admin/reports', (req, res) => {
   if (!adminGuard(req, res)) return;
-  res.json({ reports });
+  // A room chat report's author keys (`k`) stay on the server (chat spec 4.7).
+  res.json({ reports: reports.map((r) => (r.kind === 'chat' && Array.isArray(r.chatContext) && r.chatContext.some((c) => c && c.k)
+    ? { ...r, chatContext: r.chatContext.map((c) => { const line = { ...c }; delete line.k; return line; }) } : r)) });
 });
 
 // The frozen classifier snapshot bound to a report (see case 'flag'). Admin
@@ -13258,6 +13631,9 @@ app.get('/api/admin/metrics', (req, res) => {
     // Trusted-checkpoint pipeline: worker builds/failures, warm-join hits,
     // invalidations (mutation mid-build) and the bounded cache footprint.
     checkpoints: checkpoints.metrics(),
+    // The room-chat gate worker (server/chatGate.js): mode, queue, lines served,
+    // restarts, hangs. Null in the legacy state, where no worker runs.
+    chatGate: roomChat.gate ? roomChat.gate.stats() : null,
     contactOpen: contactInbox.openCount(),
     reports: { open: reports.filter((r) => r.status === 'open').length, total: reports.length },
     sheets: sheets.length,
@@ -13730,6 +14106,7 @@ async function shutdown() {
   clearInterval(dailyRolloverTimer);
   clearInterval(roomWipeTimer);
   aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)
+  void roomChat.gate?.close(); // chat waiting for the gate is refused (`resting`) before the sockets close
   stopRoomTimers();
   try {
     const httpClosed = new Promise((resolve) => server.close(resolve));

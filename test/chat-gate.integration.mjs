@@ -1,0 +1,400 @@
+/* eslint-env node */
+// The chat gate in every room against a real server.js (chat spec 10.2, test/chat-gate.integration.mjs items 1 to
+// 9). No AI-check key is set anywhere here, so with CHAT_GATE_ENABLED=true the strict filters are what runs.
+//
+//   node --test test/chat-gate.integration.mjs
+//
+// Every server listens on a port the OS hands out, keeps its data in a scratch folder under the OS temp folder, runs
+// without accounts (PB_URL='') and with every paid or outside service switched off (test/harness/botsServer.mjs).
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join as joinPath } from 'node:path';
+import test, { after } from 'node:test';
+import { WebSocket } from 'ws';
+
+import { CHAT_NOTICE, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_SUPPORT_NOTE } from '../src/data/chatCheck.js';
+import { adminFetch, freshCode, rename, scratchDataDir, sleep, startServer, writeRoomFiles } from './harness/botsServer.mjs';
+import { SimClient } from './harness/client.mjs';
+
+const GATE_ON = { CHAT_GATE_ENABLED: 'true', CHAT_CHECK_OPENROUTER_API_KEY: '' };
+const GATE_OFF = { CHAT_GATE_ENABLED: '', CHAT_CHECK_OPENROUTER_API_KEY: '' };
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const NEW = ['chat2'];
+
+const servers = [];
+const clients = [];
+after(async () => {
+  for (const client of clients) await client.close().catch(() => {});
+  for (const server of servers) await server.stop().catch(() => {});
+});
+async function boot(env, options) {
+  const server = await startServer(env, options);
+  servers.push(server);
+  return server;
+}
+async function join(server, room, opts = {}) {
+  const client = new SimClient(server.wsBase, { room, ...opts });
+  clients.push(client);
+  await client.connect();
+  await client.waitFor((m) => m.type === 'history', { timeoutMs: 8000, label: `history of ${room}` });
+  return client;
+}
+let seq = 0;
+const cid = () => (seq += 1).toString(16).padStart(16, '0');
+const chats = (client, text) => client.all('chat').filter((m) => !m.system && (text === undefined || m.message === text));
+const settledFor = (client, clientId) => client.waitFor((m) => m.type === 'chat_settled' && m.clientId === clientId, { timeoutMs: 5000, label: `chat_settled ${clientId}` });
+function auditLines(server, code) {
+  const file = joinPath(server.dataDir, '.chatlog', `${code}.jsonl`);
+  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+}
+async function reportsOf(server) {
+  return (await (await adminFetch(server, '/api/admin/reports')).json()).reports;
+}
+async function gateServed(server) {
+  return (await (await adminFetch(server, '/api/admin/metrics')).json()).chatGate?.served ?? null;
+}
+
+test('1. all flags off: chat behaves as today, and nothing new is sent', async () => {
+  const server = await boot(GATE_OFF);
+  const room = freshCode('CV');
+  const a = await join(server, room);
+  const b = await join(server, room);
+  assert.equal(a.connected.chatNotice, null);
+  assert.equal(a.connected.chatSettles, false);
+  assert.equal(a.all('chat').length, 0, 'no notice line');
+  // Server-minted ids, server-derived reply quotes, unknown reply ids dropped.
+  a.send({ type: 'chat', message: 'hello world' });
+  const m1 = await b.waitFor((m) => m.type === 'chat' && m.message === 'hello world');
+  assert.ok(Number.isFinite(m1.msgId));
+  b.send({ type: 'chat', message: 'nice drawing!', replyToId: m1.msgId });
+  const m2 = await a.waitFor((m) => m.type === 'chat' && m.message === 'nice drawing!');
+  assert.deepEqual(m2.replyTo, { id: m1.msgId, name: m1.user.name, snippet: 'hello world' });
+  b.send({ type: 'chat', message: 'orphan reply', replyToId: 999999 });
+  const m3 = await a.waitFor((m) => m.type === 'chat' && m.message === 'orphan reply');
+  assert.equal(m3.replyTo, undefined);
+  // Tapbacks: counts only, a private ack.
+  a.send({ type: 'chat_react', msgId: m1.msgId, emoji: '🔥' });
+  const r1 = await b.waitFor((m) => m.type === 'chat_react' && m.msgId === m1.msgId);
+  assert.equal(r1.count, 1);
+  assert.equal(r1.userId, undefined);
+  await a.waitFor((m) => m.type === 'chat_react_self' && m.msgId === m1.msgId && m.on === true);
+  // The severe block: refused with today's frame, never relayed.
+  a.send({ type: 'chat', message: 'porn' });
+  await a.waitFor((m) => m.type === 'chat_blocked' && m.reason === undefined);
+  await sleep(100);
+  assert.equal(chats(b, 'porn').length, 0);
+  // Mild words masked in a public room (MAIN), not in a private one.
+  const p1 = await join(server, 'MAIN');
+  const p2 = await join(server, 'MAIN');
+  p1.send({ type: 'chat', message: 'this is crap' });
+  const masked = await p2.waitFor((m) => m.type === 'chat' && /^this is/.test(m.message));
+  assert.equal(masked.message, 'this is ****');
+  a.send({ type: 'chat', message: 'that is crap lol' });
+  await b.waitFor((m) => m.type === 'chat' && m.message === 'that is crap lol');
+  // Flood guard: at most 8 in 10 s.
+  const c = await join(server, room);
+  for (let i = 0; i < 12; i += 1) c.send({ type: 'chat', message: `flood ${i}` });
+  await c.waitFor((m) => m.type === 'chat_blocked' && m.reason === 'slow_down');
+  await sleep(300);
+  assert.ok(chats(b).filter((m) => /^flood /.test(m.message)).length <= 8);
+  // A doodle reply relays as a cd_ id.
+  const d = await join(server, room);
+  d.send({ type: 'chat', message: 'look at this', doodle: PNG });
+  const dm = await b.waitFor((m) => m.type === 'chat' && m.message === 'look at this');
+  assert.match(dm.doodle, /^cd_/);
+  // Today's audit line, with no new fields.
+  const line = auditLines(server, room).find((l) => l.message === 'hello world');
+  assert.deepEqual(Object.keys(line).sort(), ['message', 'name', 'profileId', 'room', 'ts', 'userId']);
+  // A stale client's clientId changes nothing: no chat_settled in the legacy state.
+  a.send({ type: 'chat', message: 'with an id', clientId: cid() });
+  await b.waitFor((m) => m.type === 'chat' && m.message === 'with an id');
+  await sleep(100);
+  assert.equal(a.all('chat_settled').length, 0);
+  // The gate worker never started.
+  assert.equal(await gateServed(server), null);
+});
+
+test('1b. all flags off: the Draw & Guess intercept and the finger-paint room, as today', async () => {
+  const server = await boot(GATE_OFF);
+  await gameRound(server);
+  const f1 = await join(server, 'FINGERS');
+  const f2 = await join(server, 'FINGERS');
+  f1.send({ type: 'chat', message: 'hi' });
+  await sleep(300);
+  assert.equal(chats(f2).length, 0);
+});
+
+// A live round in GUESS: the word is intercepted (never echoed) even after machine-gun guessing, and the drawer cannot
+// doodle it. Works in the legacy and the gated state.
+async function gameRound(server, { clientIds = false } = {}) {
+  const g1 = await join(server, 'GUESS', clientIds ? { caps: NEW } : {});
+  const g2 = await join(server, 'GUESS', clientIds ? { caps: NEW } : {});
+  const role = await Promise.race([
+    g1.waitFor((m) => m.type === 'game_role' && m.role === 'drawer', { timeoutMs: 8000 }).then((m) => ({ m, drawer: g1, guesser: g2 })),
+    g2.waitFor((m) => m.type === 'game_role' && m.role === 'drawer', { timeoutMs: 8000 }).then((m) => ({ m, drawer: g2, guesser: g1 })),
+  ]);
+  const { drawer, guesser } = role;
+  const word = role.m.word;
+  assert.ok(word, 'the drawer got a word');
+  const extra = () => (clientIds ? { clientId: cid() } : {});
+  drawer.send({ type: 'chat', message: '', doodle: PNG, ...extra() });
+  await drawer.waitFor((m) => m.type === 'game_spoiler', { timeoutMs: 3000 });
+  for (let i = 0; i < 6; i += 1) guesser.send({ type: 'chat', message: `zzguess${i}`, ...extra() });
+  await sleep(400);
+  guesser.send({ type: 'chat', message: word, ...extra() });
+  await guesser.waitFor((m) => m.type === 'game_correct', { timeoutMs: 4000 });
+  await sleep(200);
+  assert.equal(guesser.all('chat').some((m) => m.message === word), false, 'the word is never echoed');
+  assert.equal(drawer.all('chat').some((m) => m.doodle && !m.system), false, 'the spoiler doodle never reached the room');
+  return { drawer, guesser, word };
+}
+
+test('2. the gate on, no accounts: anonymous chat, contact details refused, masks, and the audit', async () => {
+  const dataDir = scratchDataDir();
+  // A private room saved by an earlier run: the boot scan must find its code.
+  writeRoomFiles(dataDir, 'HJKM23', { meta: { audience: 'friends' } });
+  const server = await boot(GATE_ON, { dataDir });
+  const room = freshCode('GT');
+  const a = await join(server, room, { caps: NEW });
+  const b = await join(server, room, { caps: NEW });
+  assert.equal(a.connected.chatNotice, 'checked');
+  assert.equal(a.connected.chatSettles, true);
+  assert.equal(a.all('chat').length, 0, 'a new bundle gets no notice line (it shows the strip)');
+  // Ordinary lines are delivered unchanged, and the sender is told.
+  const ok = cid();
+  a.send({ type: 'chat', message: 'can someone help me color the dragon', clientId: ok });
+  const sent = await settledFor(a, ok);
+  assert.equal(sent.outcome, 'sent');
+  const line = await b.waitFor((m) => m.type === 'chat' && m.msgId === sent.msgId);
+  assert.equal(line.message, 'can someone help me color the dragon');
+  assert.equal(b.all('chat_settled').length, 0, 'only the sender hears chat_settled');
+  // Contact details: refused, never relayed, and not kept in the audit log.
+  const snap = cid();
+  a.send({ type: 'chat', message: 'add me on snap bob22', clientId: snap });
+  assert.deepEqual(await settledFor(a, snap), { type: 'chat_settled', clientId: snap, outcome: 'refused', reason: 'contact_details' });
+  await sleep(150);
+  assert.equal(chats(b).some((m) => /snap/.test(m.message)), false);
+  const audit = auditLines(server, room);
+  const refusedLine = audit.find((l) => l.refused);
+  assert.equal(refusedLine.message, null);
+  assert.equal(refusedLine.blocked, 'gate');
+  assert.deepEqual(refusedLine.refused, { by: 'gate', error: 'contact_details', rule: 'swap' });
+  const delivered = audit.find((l) => l.message === 'can someone help me color the dragon');
+  assert.equal(delivered.unchecked, 'not_configured');
+  // A live private room's code, typed into a public room in lower case, is masked; another 6-letter word is not.
+  const priv = 'KPZT4R';
+  await join(server, priv, { caps: NEW });
+  const p1 = await join(server, 'MAIN', { caps: NEW });
+  const p2 = await join(server, 'MAIN', { caps: NEW });
+  const said = async (text) => {
+    const id = cid();
+    p1.send({ type: 'chat', message: text, clientId: id });
+    const s = await settledFor(p1, id);
+    assert.equal(s.outcome, 'sent', text);
+    return (await p2.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message;
+  };
+  assert.equal(await said('come to kpzt4r'), 'come to ******');
+  assert.equal(await said('purple banana garden'), 'purple banana garden');
+  assert.equal(await said('or hjkm23 from yesterday'), 'or ****** from yesterday', 'the boot scan found the saved private room');
+  assert.equal(await said('meet me in ZXCVBN'), 'meet me in ******', 'ALL CAPS, as the studio shows codes');
+  // The same code is not masked in a private room, and stops being masked once its room is deleted.
+  const inPrivate = cid();
+  a.send({ type: 'chat', message: 'see kpzt4r', clientId: inPrivate });
+  const ps = await settledFor(a, inPrivate);
+  assert.equal((await b.waitFor((m) => m.type === 'chat' && m.msgId === ps.msgId)).message, 'see kpzt4r');
+  assert.equal((await adminFetch(server, `/api/admin/rooms/${priv}/delete`, { method: 'POST' })).status, 200);
+  assert.equal(await said('kpzt4r again'), 'kpzt4r again');
+  // A mild word in a public room is masked, as today.
+  assert.equal(await said('this is crap'), 'this is ****');
+  // The Draw & Guess intercept still works through the pipeline.
+  await gameRound(server, { clientIds: true });
+});
+
+test('3. a gate alert phrase is delivered with an urgent report; a flood of them files at most the budget', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('AL');
+  const a = await join(server, room, { caps: NEW, userKey: 'alertdevice01' });
+  const b = await join(server, room, { caps: NEW });
+  const id = cid();
+  a.send({ type: 'chat', message: 'are you home alone right now', clientId: id });
+  const s = await settledFor(a, id);
+  assert.equal(s.outcome, 'sent');
+  await b.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId);
+  await sleep(150);
+  const filed = (await reportsOf(server)).filter((r) => r.kind === 'chat');
+  assert.equal(filed.length, 1);
+  const report = filed[0];
+  assert.equal(report.urgent, true);
+  assert.equal(report.source, 'auto');
+  assert.equal(report.room, room);
+  assert.match(report.reason, /^auto: room chat, safety concern: home alone or unsupervised/);
+  assert.deepEqual(report.chat, { mode: 'filters', verdict: 'report', category: 'concern', model: null, sender: { key: 'dev:alertdevice01', name: a.connected.userName } });
+  assert.ok(report.chatContext.some((c) => c.message === 'are you home alone right now'));
+  assert.ok(report.chatContext.every((c) => c.k === undefined), 'author keys never leave the server');
+  // A flood: the same device in twelve rooms. Per sender 4 an hour, then 4 from the strong reserve; the rest wait.
+  const flood = [];
+  for (let i = 0; i < 12; i += 1) flood.push(await join(server, freshCode('FL'), { caps: NEW, userKey: 'flooddevice01' }));
+  for (const client of flood) client.send({ type: 'chat', message: 'are you home alone right now', clientId: cid() });
+  await Promise.all(flood.map((client) => client.waitFor((m) => m.type === 'chat_settled')));
+  await sleep(300);
+  const fromFlood = (await reportsOf(server)).filter((r) => r.kind === 'chat' && r.chat?.sender?.key === 'dev:flooddevice01');
+  assert.equal(fromFlood.length, 8);
+  assert.ok(fromFlood.every((r) => r.urgent));
+});
+
+test('4. an old cached bundle: the notice line on joining, and refusals as chat_blocked', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('OB');
+  const old = await join(server, room); // no caps, and no clientId on its messages
+  const other = await join(server, room, { caps: NEW });
+  const notice = old.all('chat').find((m) => m.system);
+  assert.equal(notice.message, CHAT_OLD_BUNDLE_JOIN_LINE);
+  assert.equal(notice.message, CHAT_NOTICE);
+  assert.equal(notice.personal, true);
+  assert.equal(notice.msgId, undefined, 'never buffered');
+  old.send({ type: 'chat', message: 'add me on snap bob22' });
+  await old.waitFor((m) => m.type === 'chat_blocked' && m.reason === 'contact_details');
+  old.send({ type: 'chat', message: 'send nudes' });
+  await old.waitFor((m) => m.type === 'chat_blocked' && m.reason === undefined);
+  old.send({ type: 'chat', message: 'hi from an old tab' });
+  await other.waitFor((m) => m.type === 'chat' && m.message === 'hi from an old tab');
+  assert.equal(old.all('chat_settled').length, 0);
+  // The notice never entered the room's chat: a late joiner's history has no such line.
+  const late = await join(server, room, { caps: NEW });
+  const history = await late.waitFor((m) => m.type === 'chat_history');
+  assert.equal(history.messages.some((m) => m.message === CHAT_NOTICE), false);
+  // Sketchbook-free rooms only: the finger-paint room has no chat, so no notice either.
+  const fingers = await join(server, 'FINGERS');
+  assert.equal(fingers.all('chat').length, 0);
+});
+
+test('5. @Name of another member is delivered in a public and a private room, and the cross-room ping still fires', async () => {
+  const server = await boot(GATE_ON);
+  for (const room of ['MAIN', freshCode('MN')]) {
+    const sam = await join(server, room, { caps: NEW });
+    const ann = await join(server, room, { caps: NEW });
+    const samName = sam.connected.userName;
+    // A watcher for Sam's name in this room, as the studio's other tabs keep one.
+    const notify = new WebSocket(`${server.wsBase}/ws?notify=1`);
+    const pings = [];
+    notify.on('message', (raw) => { const m = JSON.parse(raw.toString()); if (m.type === 'mention') pings.push(m); });
+    await new Promise((resolve) => notify.once('open', resolve));
+    notify.send(JSON.stringify({ type: 'watch', rooms: [{ code: room, name: samName, key: sam.connected.mentionKey }] }));
+    await sleep(150);
+    const id = cid();
+    const text = `@${samName} come look at my dragon`;
+    ann.send({ type: 'chat', message: text, clientId: id });
+    const s = await settledFor(ann, id);
+    assert.equal(s.outcome, 'sent', text);
+    assert.equal((await sam.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message, text);
+    for (let i = 0; i < 40 && !pings.length; i += 1) await sleep(25);
+    assert.equal(pings.length, 1, `the mention ping in ${room}`);
+    assert.equal(pings[0].room, room);
+    assert.equal(pings[0].message, undefined, 'never the text');
+    // Someone the room has never seen is an @handle: refused.
+    const handle = cid();
+    ann.send({ type: 'chat', message: '@lilyxdraws add me', clientId: handle });
+    assert.equal((await settledFor(ann, handle)).reason, 'contact_details');
+    notify.close();
+  }
+});
+
+test('6. a mild word in a private room arrives masked (no AI check runs)', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('MW');
+  const a = await join(server, room, { caps: NEW });
+  const b = await join(server, room, { caps: NEW });
+  const id = cid();
+  a.send({ type: 'chat', message: 'that is crap lol', clientId: id });
+  const s = await settledFor(a, id);
+  assert.equal((await b.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message, 'that is **** lol');
+  const spaced = cid();
+  a.send({ type: 'chat', message: 'd a m n', clientId: spaced });
+  assert.equal((await settledFor(a, spaced)).reason, 'language');
+});
+
+test('7. one address, 30 sockets, 4 lines each in 10 s: every line is delivered (the per-address pre-gate limit)', async () => {
+  const server = await boot(GATE_ON);
+  const rooms = [freshCode('IP'), freshCode('IP'), freshCode('IP')];
+  const sockets = [];
+  for (const room of rooms) for (let i = 0; i < 10; i += 1) sockets.push(await join(server, room, { caps: NEW }));
+  const listeners = rooms.map((room) => sockets.find((s) => s.room === room));
+  for (let round = 0; round < 4; round += 1) {
+    sockets.forEach((s, i) => s.send({ type: 'chat', message: `line ${round} from ${i}`, clientId: cid() }));
+    await sleep(600);
+  }
+  await sleep(500);
+  const got = listeners.reduce((n, l) => n + chats(l).filter((m) => /^line \d from \d+$/.test(m.message)).length, 0);
+  assert.equal(got, 120);
+  const refused = sockets.flatMap((s) => s.all('chat_settled').filter((m) => m.outcome !== 'sent'));
+  assert.deepEqual(refused, []);
+});
+
+test('8. three gate refusals within 10 minutes cool a guest off, and the next message never reaches the gate', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('CO');
+  const kid = await join(server, room, { caps: NEW, userKey: 'cooldevice01' });
+  for (const text of ['add me on snap bob22', 'text me 555 123 4567', 'my insta is lily_draws22']) {
+    const id = cid();
+    kid.send({ type: 'chat', message: text, clientId: id });
+    assert.equal((await settledFor(kid, id)).reason, 'contact_details');
+  }
+  const served = await gateServed(server);
+  assert.equal(served >= 3, true);
+  const id = cid();
+  kid.send({ type: 'chat', message: 'sorry, can we draw a dragon', clientId: id });
+  assert.equal((await settledFor(kid, id)).reason, 'cooling_off');
+  assert.equal(await gateServed(server), served, 'the gate never saw it');
+  // Site-wide, and keyed by the device: the same guest in another room, on a new socket, is paused too.
+  const again = await join(server, freshCode('CO'), { caps: NEW, userKey: 'cooldevice01' });
+  const id2 = cid();
+  again.send({ type: 'chat', message: 'hello', clientId: id2 });
+  assert.equal((await settledFor(again, id2)).reason, 'cooling_off');
+  // An old bundle hears the pause as a personal line.
+  const oldTab = await join(server, freshCode('CO'), { userKey: 'cooldevice01' });
+  oldTab.send({ type: 'chat', message: 'hello' });
+  await oldTab.waitFor((m) => m.type === 'chat' && m.personal && m.message === 'Chat is paused for you for a few minutes.');
+  // Someone else on the same address chats on.
+  const friend = await join(server, room, { caps: NEW, userKey: 'otherdevice01' });
+  const id3 = cid();
+  friend.send({ type: 'chat', message: 'hi there', clientId: id3 });
+  assert.equal((await settledFor(friend, id3)).outcome, 'sent');
+});
+
+test('9. a gate self-harm phrase is delivered, files the urgent report, and the sender alone gets the support note', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('SH');
+  const kid = await join(server, room, { caps: NEW });
+  const other = await join(server, room, { caps: NEW });
+  const id = cid();
+  kid.send({ type: 'chat', message: 'i want to kill myself', clientId: id });
+  const s = await settledFor(kid, id);
+  assert.equal(s.outcome, 'sent');
+  await other.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId);
+  const note = await kid.waitFor((m) => m.type === 'chat' && m.personal && m.message === CHAT_SUPPORT_NOTE);
+  assert.deepEqual(note.link, { label: 'Get help', href: '/safety#help' });
+  await sleep(200);
+  assert.equal(other.all('chat').some((m) => m.message === CHAT_SUPPORT_NOTE), false, 'the sender alone');
+  const report = (await reportsOf(server)).find((r) => r.kind === 'chat' && r.room === room);
+  assert.ok(report);
+  assert.equal(report.urgent, true);
+  assert.match(report.reason, /self-harm/);
+});
+
+test('2b. renamed to a name the room uses, a member is still mentionable after leaving (the chat buffer counts)', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('RN');
+  const a = await join(server, room, { caps: NEW });
+  const b = await join(server, room, { caps: NEW });
+  const renamed = await rename(a, 'Poppy');
+  assert.equal(renamed.name, 'Poppy');
+  const hello = cid();
+  a.send({ type: 'chat', message: 'hi all', clientId: hello });
+  await settledFor(a, hello);
+  await a.close();
+  await sleep(200);
+  const id = cid();
+  b.send({ type: 'chat', message: '@Poppy where did you go', clientId: id });
+  const s = await settledFor(b, id);
+  assert.equal(s.outcome, 'sent');
+});
