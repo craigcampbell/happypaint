@@ -1133,6 +1133,31 @@ async function inkItems(server, baseServer) {
   }
 }
 
+// Leaving the studio while a path inks stops the slices (fix round 1, D6):
+// the studio unmounts, the pump's handler runs no more, and nothing throws.
+async function inkUnmountItem(server) {
+  const size = INK_SIZES[0];
+  const { page, context, errors } = await openStudio(server.base, '/draw', size.options);
+  await chooseWatercolor120(page, size);
+  await penOn(page);
+  const rect = await T(page, () => window.__T.rect());
+  await placePoints(page, polyline(rect, false), false);
+  await T(page, timeInkSlices);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await T(page, () => window.__T.enter());
+  await until(() => T(page, () => window.__inkSlices.length >= 3), 'a few inking slices', 20_000);
+  await T(page, () => { window.history.pushState({}, '', '/'); window.dispatchEvent(new PopStateEvent('popstate')); });
+  await until(() => T(page, () => !document.querySelector('.overlay-canvas')), 'the studio to unmount', 20_000);
+  const at = await T(page, () => window.__inkSlices.length);
+  await sleep(1500);
+  const later = await T(page, () => window.__inkSlices.length);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  check(30, 'leaving the studio mid-ink stops the inking slices, with no page errors', later === at && errors.length === 0,
+    `slices ${at} at unmount, ${later} 1.5 s later; errors ${errors.slice(0, 3).join(' | ') || 'none'}`);
+  await context.close();
+}
+
 // ---- rot: item 35 -------------------------------------------------------------------
 
 async function rotItems(server) {
@@ -1797,7 +1822,7 @@ try {
   if (want('desk')) await deskItems(server);
   if (want('chip')) await chipItems(server);
   if (want('room')) await roomItems(server);
-  if (want('ink')) await inkItems(server, baseServer);
+  if (want('ink')) { await inkItems(server, baseServer); await inkUnmountItem(server); }
   if (want('rot')) await rotItems(server);
   if (want('undo')) await undoItems(server);
   if (want('touch')) await touchItems(server);

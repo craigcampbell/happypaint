@@ -1063,7 +1063,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     dirty: true,
   });
   const penModeRef = useRef(false);
-  const penInkPortRef = useRef(null); // posts the inking slices (see penScheduleInk)
+  const penInkPortRef = useRef(null); // the MessageChannel that posts the inking slices (see penScheduleInk)
   const penTaperRef = useRef(true);
   const penCanvasRef = useRef(null);
   const penActionsRef = useRef({});
@@ -5723,9 +5723,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (!penInkPortRef.current) {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => penActionsRef.current.inkStep?.();
-      penInkPortRef.current = channel.port2;
+      penInkPortRef.current = channel;
     }
-    penInkPortRef.current.postMessage(0);
+    penInkPortRef.current.port2.postMessage(0);
   };
 
   // The ink is down (finished), or something else ended the stroke part way.
@@ -6300,7 +6300,31 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
       return false;
     },
+    // The studio is going away: stop the inking slices (what is painted
+    // stays, and peers get the stroke's end marker) and the tips' timer.
+    unmount: () => {
+      window.clearTimeout(penHintTimerRef.current);
+      const pen = penRef.current;
+      if (pen.inking) {
+        pen.inking = null;
+        if (activePointerRef.current === PEN_PATH_POINTER_ID) {
+          try {
+            abortActiveStroke();
+          } catch {
+            /* the canvas is already torn down */
+          }
+        }
+      }
+      const channel = penInkPortRef.current;
+      penInkPortRef.current = null;
+      if (channel) {
+        channel.port1.onmessage = null;
+        channel.port1.close();
+        channel.port2.close();
+      }
+    },
   };
+  useEffect(() => () => penActionsRef.current.unmount?.(), []);
 
   const handleCanvasPointerDown = (event) => {
     if (isExportingVideoRef.current || historyReplayActiveRef.current) {
