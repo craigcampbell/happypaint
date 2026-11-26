@@ -50,7 +50,7 @@ import { createMessages, registerMessages, scrubMessageReports, expireMessageRep
 import { maskFriendCodes } from './server/messageGate.js';
 import { createChatGate } from './server/chatGate.js';
 import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
-import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports } from './server/chatPipeline.js';
+import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports, redactRoomChatAuthor } from './server/chatPipeline.js';
 import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
 import { createChatCheck, chatCheckAuditField } from './server/chatCheck.js';
 import { createLegalHolds, registerLegalHolds } from './server/legalHolds.js';
@@ -9510,32 +9510,12 @@ app.post('/api/account/scrub-chat', async (req, res) => {
         }
       }
     }
-    if (sessionIds.size) {
-      const scrubbedIds = new Set();
-      for (const c of room.chat || []) {
-        if (c.user && sessionIds.has(c.user.id)) {
-          c.user.name = '[deleted]';
-          c.message = '[deleted]';
-          // Their doodle images are content too, delete the stored image and
-          // the bubble's reference, not just the text.
-          if (c.doodle) {
-            chatDoodles.delete(c.doodle);
-            delete c.doodle;
-          }
-          if (c.id != null) scrubbedIds.add(c.id);
-          roomTouched = true;
-        }
-      }
-      // Replies embed a VALUE COPY of the quoted name + snippet, redact those
-      // copies too, or the deleted child's words keep shipping to every joiner
-      // inside other kids' reply lines.
-      for (const c of room.chat || []) {
-        if (c.replyTo && scrubbedIds.has(c.replyTo.id)) {
-          c.replyTo = { id: c.replyTo.id, name: '[deleted]', snippet: '[deleted]' };
-          roomTouched = true;
-        }
-      }
-    }
+    // Lines written from a live socket of this profile, and every signed-in line it
+    // wrote (author key `k`), connected or not: name and text become '[deleted]',
+    // the doodle image and the reference go, `k` goes, and reply quotes of those
+    // lines are redacted (they embed a value copy of the name and snippet).
+    const redacted = redactRoomChatAuthor(room.chat, pid, { sessionIds, onDoodle: (id) => chatDoodles.delete(id) });
+    if (redacted) { roomTouched = true; scrubbed += redacted; }
     if (roomTouched) persistRoom(room.code);
   }
   // Doodle images are stamped with their sender's profileId at store time -
@@ -9637,11 +9617,15 @@ app.post('/api/account/scrub-chat', async (req, res) => {
         data.gallery = { ...normalizeGallery(data.gallery), listed: false };
         touched = true;
       }
-      if (touched) {
+      // The saved chat buffer of a room not in memory: every line with this
+      // account's author key `k` (the doodle images left with the store sweep above).
+      const chatRedacted = redactRoomChatAuthor(data.chat, pid);
+      if (touched || chatRedacted) {
         try {
           writeFileSync(`${path}.tmp`, JSON.stringify(data));
           renameSync(`${path}.tmp`, path);
-          artistRoomsScrubbed += 1;
+          if (touched) artistRoomsScrubbed += 1;
+          scrubbed += chatRedacted;
         } catch { /* best effort */ }
       }
     }

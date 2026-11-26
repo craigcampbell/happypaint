@@ -145,6 +145,37 @@ export function scrubChatReports(reports, profileId, senderKey = `pb:${profileId
   return changed;
 }
 
+// Account deletion in a room's chat buffer (live `room.chat` or a persisted room file's `chat`): every line whose
+// author key `k` is the account's, or whose sender id is one of `sessionIds` (the account's live sockets), gets
+// `[deleted]` for its name and text, loses its doodle and its `k`; reply quotes of those lines are redacted too.
+// `onDoodle(id)` is called for each doodle reference removed. Returns how many lines changed.
+export function redactRoomChatAuthor(chat, profileId, { sessionIds = null, onDoodle = null } = {}) {
+  if (!Array.isArray(chat)) return 0;
+  const author = chatAuthorKey(profileId);
+  const ids = new Set();
+  let changed = 0;
+  for (const line of chat) {
+    if (!line || typeof line !== 'object') continue;
+    const mine = (author && line.k === author) || (sessionIds && line.user && sessionIds.has(line.user.id));
+    if (!mine) continue;
+    let touched = false;
+    if (line.user && line.user.name !== '[deleted]') { line.user.name = '[deleted]'; touched = true; }
+    if (line.message !== '[deleted]') { line.message = '[deleted]'; touched = true; }
+    if (line.doodle) { onDoodle?.(line.doodle); delete line.doodle; touched = true; }
+    if ('k' in line) { delete line.k; touched = true; }
+    if (line.id != null) ids.add(line.id);
+    if (touched) changed += 1;
+  }
+  // Replies embed a value copy of the quoted name and snippet: redact those copies too.
+  for (const line of chat) {
+    if (line?.replyTo && ids.has(line.replyTo.id) && (line.replyTo.name !== '[deleted]' || line.replyTo.snippet !== '[deleted]')) {
+      line.replyTo = { id: line.replyTo.id, name: '[deleted]', snippet: '[deleted]' };
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
 // Empty the snapshot (names, messages, doodle images) of room chat reports and of legacy room reports (no `kind`)
 // filed before `cutoff`. The row, its reason and status stay, with `snapshotExpired: true`. Friend-message reports
 // (`kind: 'dm'`) are left to expireMessageReports in server/messages.js. Returns how many reports changed.

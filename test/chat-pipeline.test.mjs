@@ -9,7 +9,9 @@ import { gateChatLine } from '../server/chatGateWorker.js';
 import {
   CHAT_COOL_OFF_LONG_MS, CHAT_COOL_OFF_MS, CHAT_COOL_OFF_WINDOW_MS, createChatCoolOffs,
 } from '../server/chatCoolOffs.js';
-import { CHAT_PRE_GATE, createChatPipeline, createOrderedRelease } from '../server/chatPipeline.js';
+import {
+  CHAT_PRE_GATE, chatAuthorKey, createChatPipeline, createOrderedRelease, redactRoomChatAuthor,
+} from '../server/chatPipeline.js';
 
 const FIXTURE = new URL('./fixtures/chatGateTestWorker.mjs', import.meta.url);
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -327,4 +329,29 @@ test('cool-off keys: a pause on any key pauses the sender; lift and scrub; the s
   assert.ok(offs.stats().active <= 3);
   clock = 2000;
   assert.equal(offs.coolingOff(['dev:x']), 0, 'time lifts it');
+});
+
+test('account deletion redacts every line with the author key, live socket or not, its doodle, k and reply quotes', () => {
+  const k = chatAuthorKey('kid1');
+  const chat = [
+    { id: 1, user: { id: 's9', name: 'Kid' }, message: 'hello', ts: 1, k, doodle: 'd1' },
+    { id: 2, user: { id: 's2', name: 'Pal' }, message: 'hi kid', ts: 2, k: chatAuthorKey('pal2'), replyTo: { id: 1, name: 'Kid', snippet: 'hello' } },
+    { id: 3, user: { id: 's7', name: 'Kid' }, message: 'a guest line from the live socket', ts: 3 },
+    { id: 4, user: { id: 's3', name: 'Guest' }, message: 'not mine', ts: 4 },
+  ];
+  const doodles = [];
+  const changed = redactRoomChatAuthor(chat, 'kid1', { sessionIds: new Set(['s7']), onDoodle: (id) => doodles.push(id) });
+  assert.equal(changed, 3);
+  assert.deepEqual(chat[0], { id: 1, user: { id: 's9', name: '[deleted]' }, message: '[deleted]', ts: 1 });
+  assert.deepEqual(chat[1].replyTo, { id: 1, name: '[deleted]', snippet: '[deleted]' });
+  assert.equal(chat[1].k, chatAuthorKey('pal2'));
+  assert.equal(chat[1].message, 'hi kid');
+  assert.equal(chat[2].message, '[deleted]');
+  assert.equal(chat[3].message, 'not mine');
+  assert.deepEqual(doodles, ['d1']);
+  assert.equal(JSON.stringify(chat).includes(k), false);
+  // Idempotent; a missing buffer or profile id changes nothing.
+  assert.equal(redactRoomChatAuthor(chat, 'kid1', { sessionIds: new Set(['s7']) }), 0);
+  assert.equal(redactRoomChatAuthor(undefined, 'kid1'), 0);
+  assert.equal(redactRoomChatAuthor([{ id: 9, user: { id: 'x', name: 'A' }, message: 'm' }], null), 0);
 });

@@ -8,11 +8,12 @@
 // the mock PocketBase harness for accounts (tokens tok_<id>), and has every paid or outside service switched off
 // (test/harness/botsServer.mjs). No AI-check key is set: the inbox does not depend on the chat check.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
 import test, { after, before } from 'node:test';
 
-import { adminFetch, freshCode, rename, sleep, startServer } from './harness/botsServer.mjs';
+import { chatAuthorKey } from '../server/chatPipeline.js';
+import { adminFetch, freshCode, rename, sleep, startServer, writeRoomFiles } from './harness/botsServer.mjs';
 import { SimClient } from './harness/client.mjs';
 import { startMockPocketbase } from './harness/mockPocketbase.mjs';
 
@@ -185,6 +186,42 @@ test('the line shows only while it is in the room\'s chat: erased, it is gone, a
   assert.equal(files().length, 1);
   assert.equal((await fetch(`${server.base}/api/account/scrub-chat`, { method: 'POST', headers: { authorization: 'Bearer tok_erabob1' } })).status, 200);
   assert.equal(files().length, 0);
+});
+
+test('account deletion: the author key k leaves every room chat line on disk, live rooms and saved ones', async () => {
+  // k is written on signed-in lines while the gate runs (chat spec 4.7), and persisted with the room.
+  const server = await boot({ CHAT_GATE_ENABLED: 'true' });
+  const call = api(server);
+  const k = chatAuthorKey('kerase1');
+  // A room only on disk (not in memory), as a previous run left it, with one of the account's lines.
+  const saved = freshCode('KSV');
+  writeRoomFiles(server.dataDir, saved, { meta: { chat: [
+    { id: 1, user: { id: 'old1', name: 'Kay' }, message: 'a saved line', ts: Date.now() - 5000, k },
+    { id: 2, user: { id: 'old2', name: 'Pal' }, message: 'a reply', ts: Date.now() - 4000, replyTo: { id: 1, name: 'Kay', snippet: 'a saved line' } },
+  ] } });
+  // A live room the account left while another member stays.
+  const live = freshCode('KLV');
+  const kay = await join(server, live, { token: 'tok_kerase1' });
+  const pal = await join(server, live, { token: 'tok_kpal1' });
+  kay.send({ type: 'chat', message: 'hello from kay', clientId: 'a1b2c3d4e5f60801' });
+  const sent = await kay.waitFor((m) => m.type === 'chat_settled' && m.clientId === 'a1b2c3d4e5f60801', { timeoutMs: 8000 });
+  assert.equal(sent.outcome, 'sent');
+  await kay.close();
+  await sleep(200);
+  const erased = await call('/api/account/scrub-chat', { token: 'tok_kerase1', method: 'POST' });
+  assert.equal(erased.status, 200, erased.text);
+  await pal.close();
+  await server.stop({ keep: true });
+  const roomFile = (code) => readFileSync(joinPath(server.dataDir, '.rooms', `${code}.json`), 'utf8');
+  for (const code of [live, saved]) {
+    const text = roomFile(code);
+    assert.equal(text.includes(k), false, `${code} still holds the author key`);
+    assert.equal(text.includes('hello from kay') || text.includes('a saved line'), false, `${code} still holds the text`);
+  }
+  const savedChat = JSON.parse(roomFile(saved)).chat;
+  assert.deepEqual(savedChat[0], { id: 1, user: { id: 'old1', name: '[deleted]' }, message: '[deleted]', ts: savedChat[0].ts });
+  assert.deepEqual(savedChat[1].replyTo, { id: 1, name: '[deleted]', snippet: '[deleted]' });
+  assert.equal(savedChat[1].message, 'a reply');
 });
 
 test('invitations go between accepted friends only, from a room the sender is in; the unread count adds everything', async () => {
