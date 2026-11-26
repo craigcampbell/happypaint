@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-26) 📍
-Production runs `main` at `eaf2916`. Design specs for shipped and upcoming work
+Production runs `main` at `ed34dbb` (deployed 2026-11-26 18:00 UTC). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -37,18 +37,21 @@ once its last speed finding is settled. Coloring-page credits are deployed
 switched off (`COLORING_CREDITS_ENABLED`, `COLORING_CREDITS_PURCHASES_ENABLED`);
 their safety checks already protect Jam Pass AI pages (description check,
 franchise refusals, line-art check, a second image reviewer).
+The "What's new" page (`/news`); a free-plan limit of 10 saved boards (100 with
+Jam Pass; `FREE_BOARD_LIMIT=0` switches it off); Your rooms and Jump back in on
+My studio; the events calendar (`/events`: Drawesome's public drawing days, each
+with its own page and a calendar feed at `/api/calendar/feed.ics`).
 
 **Built but switched off (env flags):** the AI paint buddy (`AI_BUDDY_ENABLED`,
 needs the owner's real-key trial first), social handles
 (`SOCIAL_HANDLES_ENABLED`), friend messages (`FRIEND_MESSAGES_ENABLED`; staying
 off: word filters alone missed about half of realistic risky messages in
-testing; the stronger filter is merged for the chat check to build on).
+testing; the stronger filter is merged for the chat check to build on);
+people planning events for their own rooms (`EVENT_PLANNING_ENABLED`; event
+titles refuse body-word bird names without filing a report).
 
 **Being built (one branch each, deployed as each passes its checks):**
-`wip/site` (a "What's new" page, a free-plan limit of 10 saved boards, Your
-rooms and Jump back in), `wip/events` (an events calendar; people's own event
-planning ships off), `wip/pen` (an editable pen path with Done/Cancel and corner
-handles), `wip/chat` (every chat message in every room checked by the word gate
+`wip/pen` (an editable pen path with Done/Cancel and corner handles), `wip/chat` (every chat message in every room checked by the word gate
 and an AI model, no switch, a hard $20/month budget, strict filters as the
 fallback; plus an inbox). After those: an evaluation of turning on Google ads.
 
@@ -56,7 +59,8 @@ fallback; plus an inbox). After those: an evaluation of turning on Google ads.
 statements still name the other business); purging `https://drawesome.art/sw.js`
 in Cloudflare (an 85-day-old copy is cached at the edge); a dedicated OpenRouter
 key for chat checks (zero-data-retention only, $20 monthly limit) and the paid
-eval; the buddy's real-key trial; whether to switch on social handles;
+eval; the buddy's real-key trial; whether to switch on social handles and
+people's own event planning;
 registering a DMCA designated agent (film fan weeks wait for it); approving the
 AGENTS.md wording for credit purchases; a legal review of chat checking
 (COPPA, UK Children's Code and Online Safety Act).
