@@ -180,6 +180,9 @@
   inset: -8px;
   border-radius: 50%;
 }
+/* A point (or the rubber band's end) under the tips: fade them right down so
+   it shows through (the guide loop sets data-under). */
+.canvas-paper .pen-hint[data-under] { opacity: 0.25; transition-duration: 120ms; }
 .canvas-paper .pen-hint.is-gone { opacity: 0; }
 .canvas-paper .pen-hint.is-gone button { pointer-events: none; }
 

@@ -28,7 +28,8 @@
 //         360 px), 18, 19, 20 and 28 at 375, 36 (a tap that chooses a point
 //         never presses the chip it grows), 37 (the chrome-row dock on a
 //         cramped /draw band), 38 (a room note without data-pen-avoid, and
-//         one that grows), 22 (finger-paint room), 29
+//         one that grows), 39 (a point under the tips fades them), 22
+//         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot,undo,touch] [--base=<rev>] [--keep] [--shots=<dir>]
@@ -1890,6 +1891,40 @@ async function touchItems(server) {
     const g2 = await geo();
     check(38, '375 room: when the note grows over the chip, the chip moves clear of it with no tap', g2.notes[0].b > g1.chip.t && g2.noteMeasured && g2.clear, JSON.stringify(g2));
     check(38, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 39 (fix round 2, D10). A tap on the tips' words places a point under
+  // them (they let taps through): the tips fade right down while it is there,
+  // so the point shows; with no point under them they are back.
+  {
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    const tips = await T(page, () => {
+      const el = document.querySelector('.canvas-paper .pen-hint li');
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    });
+    const look = () => T(page, () => {
+      const el = document.querySelector('.canvas-paper .pen-hint');
+      return { under: el.hasAttribute('data-under'), opacity: Number(getComputedStyle(el).opacity), n: window.__T.state().nodes.length };
+    });
+    const before = await look();
+    await page.touchscreen.tap(tips.x, tips.y); await sleep(500);
+    const onTips = await look();
+    const at = await T(page, () => window.__T.nodeAt(0));
+    const rect = await T(page, () => window.__T.rect());
+    await page.touchscreen.tap(Math.round(rect.x + rect.w * 0.5), Math.round(rect.y + 60)); await sleep(500);
+    const second = await look();
+    await T(page, () => window.__T.acts().cancel()); await sleep(500);
+    const after = await look();
+    check(39, '375 /draw: a tap on the tips\' words places a point there, and the tips fade to 0.25 so it shows; still faded with a second point elsewhere',
+      before.n === 0 && !before.under && before.opacity > 0.9 && onTips.n === 1 && Math.hypot(at.x - tips.x, at.y - tips.y) < 2
+      && onTips.under && onTips.opacity <= 0.3 && second.n === 2 && second.under,
+      `before ${JSON.stringify(before)}, on tips ${JSON.stringify(onTips)} (point ${Math.round(at.x)},${Math.round(at.y)} for tap ${tips.x},${tips.y}), second ${JSON.stringify(second)}`);
+    check(39, '375 /draw: with the path thrown away the tips are back at full strength', after.n === 0 && !after.under && after.opacity > 0.9, JSON.stringify(after));
+    check(39, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

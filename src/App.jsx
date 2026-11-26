@@ -12598,6 +12598,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         label,
         rubber,
       });
+      // The tips pill sits over the canvas and lets taps through, so a point
+      // can land under it: while a point or the rubber band's end lies under
+      // it, it fades right down (data-under) so the point shows through.
+      const tips = canvas.parentElement?.querySelector(".pen-hint");
+      if (tips) {
+        const box = canvas.getBoundingClientRect();
+        const r = tips.getBoundingClientRect();
+        const pad = 6;
+        const under = (p) => p.x >= r.left - box.left - pad && p.x <= r.right - box.left + pad && p.y >= r.top - box.top - pad && p.y <= r.bottom - box.top + pad;
+        const hidden = pen.nodes.some((n) => under(toScreen(n.x, n.y))) || (rubber && under(toScreen(rubber.x, rubber.y)));
+        if (hidden) {
+          tips.dataset.under = "";
+        } else {
+          delete tips.dataset.under;
+        }
+      }
       // The chip: beside the path, clear of every point, of the focus point
       // and of where the next point is likely to go, and of the studio
       // chrome; it stays put after an edit while that spot is still allowed.
