@@ -6,7 +6,8 @@
 // line another screen sees only after the verdict, the support note and its link, the host's chat alert toast, the
 // "Couldn't check" note, and the personal-limit notes (daily, network, cooling off). Step 11 (--only=admin): the
 // /admin Chat checks card from a seeded ledger (the 50, 80 and 100% banners, no pause control), a seeded room chat
-// report (no Clear room) and the chat log's refusal chips.
+// report (no Clear room) and the chat log's refusal chips. Step 12 (in --only=admin): Preserve on that report, the
+// legal holds list under the card, and recording a CyberTipline number.
 //
 //   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai|admin]
 //
@@ -525,7 +526,7 @@ async function adminCard(runtime, level) {
       const report = page.locator('.admin-report', { hasText: `Room ${REPORT_ROOM} · chat` });
       const actions = await report.locator('button').allTextContents();
       check(`${tag}: the chat report renders without Clear room`, (await report.count()) === 1 && !actions.some((t) => /Clear room/.test(t)), actions.join('|'));
-      check(`${tag}: Watch, Block {sender}, Lift chat pause, Resolve`, ['🕵️ Watch (invisible)', 'Block Testy Otter', 'Lift chat pause', 'Resolve'].every((t) => actions.includes(t)), actions.join('|'));
+      check(`${tag}: Watch, Block {sender}, Lift chat pause, Preserve, Resolve`, ['🕵️ Watch (invisible)', 'Block Testy Otter', 'Lift chat pause', 'Preserve', 'Resolve'].every((t) => actions.includes(t)), actions.join('|'));
       const reportText = await report.textContent();
       check(`${tag}: the header, the urgent mark and the refused line`, /flagged automatically \(hate\)/.test(reportText) && /urgent/.test(reportText) && /zz a hateful line \(refused\)/.test(reportText), reportText.slice(0, 160));
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -537,6 +538,35 @@ async function adminCard(runtime, level) {
         await report.locator('button', { hasText: 'Lift chat pause' }).click();
         await until(async () => /has no chat pause/.test(await report.textContent()), 'the lift answer', 6000);
         check(`${tag}: Lift chat pause answers`, true);
+        // Preserve (a legal hold) and the list under the card. One server serves every size: the first size makes
+        // the hold and records its number, the later ones are told it is already preserved.
+        const holdsList = page.locator('section.admin-holds');
+        await holdsList.waitFor({ timeout: 10_000 });
+        await until(async () => !/Loading the legal holds/.test(await holdsList.textContent()), 'the legal holds list', 6000);
+        const first = /No legal holds\./.test(await holdsList.textContent());
+        await report.locator('button', { hasText: /^Preserve$/ }).click();
+        const why = report.locator('.admin-hold-form select');
+        check(`${tag}: Preserve asks why`, (await why.count()) === 1 && (await why.locator('option').count()) === 3);
+        await report.screenshot({ path: join(SHOTS, `admin-chat-preserve-${size.name}.png`) });
+        await report.locator('button', { hasText: 'Preserve this report' }).click();
+        if (first) {
+          await until(async () => /Preserved until/.test(await report.textContent()), 'the preserve answer', 6000);
+          await until(async () => (await holdsList.locator('.admin-hold').count()) === 1, 'the hold in the list', 6000);
+          const holdText = await holdsList.textContent();
+          check(`${tag}: the hold is listed with its reason, dates and the number reminder`, /rep_chatui1/.test(holdText) && /CyberTipline report/.test(holdText) && /Held .* expires /.test(holdText) && /Record the CyberTipline number by/.test(holdText), holdText.slice(0, 200));
+          await holdsList.locator('input').fill('12345678');
+          await holdsList.locator('button', { hasText: 'Save number' }).click();
+          await until(async () => /CyberTipline report 12345678/.test(await holdsList.textContent()), 'the recorded number', 6000);
+          check(`${tag}: the CyberTipline number is recorded and the reminder goes`, !/Record the CyberTipline number by/.test(await holdsList.textContent()));
+        } else {
+          await until(async () => /already preserved/.test(await report.textContent()), 'the already-preserved answer', 6000);
+          check(`${tag}: a second Preserve says it is already preserved`, /CyberTipline report 12345678/.test(await holdsList.textContent()));
+        }
+        const holdButtons = await holdsList.locator('button, input').evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect()).map((r) => [Math.round(r.right), Math.round(r.height), window.innerWidth]));
+        check(`${tag}: the hold controls fit the screen and are tap-sized`, holdButtons.length >= 3 && holdButtons.every(([right, height, width]) => right <= width && height >= 40), JSON.stringify(holdButtons));
+        const wideAfter = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        check(`${tag}: no sideways page scroll with the hold form`, wideAfter <= 0, `${wideAfter}px`);
+        await holdsList.screenshot({ path: join(SHOTS, `admin-legal-holds-${size.name}.png`) });
         // The chat log tab: the refusal and strict-filter chips.
         await page.click('text=Chat log');
         await until(async () => (await page.locator('.admin-chat-chip').count()) >= 3, 'the chat log chips', 15_000).catch(() => {});

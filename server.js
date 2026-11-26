@@ -53,6 +53,7 @@ import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
 import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports } from './server/chatPipeline.js';
 import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
 import { createChatCheck, chatCheckAuditField } from './server/chatCheck.js';
+import { createLegalHolds, registerLegalHolds } from './server/legalHolds.js';
 import { sweepChatLogDir } from './server/chatLogRetention.js';
 import { CHAT_NOTICE_ON, CHAT_CAPS, CHAT_PERSONAL_LIMITS, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_OLD_BUNDLE_GIVEN_BACK_LINE, CHAT_REFUSED_COPY, CHAT_SUPPORT_NOTE, CHAT_SUPPORT_LINK, chatHostLabel, chatPausedReason, isChatClientId } from './src/data/chatCheck.js';
 import { registerWallCard } from './server/wallCard.js';
@@ -8943,6 +8944,23 @@ if (CHAT_CHECK_TEST_CLOCK) {
 }
 for (const line of chatCheck.bootLines(roomChat.gate?.stats().mode || 'worker')) console.log(line);
 
+// Legal holds (chat spec D19, 4.7): a moderator preserves a report, with copies of
+// its evidence and doodle images, outside account erasure; a daily sweep deletes
+// expired holds. Routes: POST /api/admin/reports/:id/preserve, GET and PATCH
+// /api/admin/legal-holds (adminGuard only).
+const legalHolds = createLegalHolds(DATA_DIR, {
+  evidenceDir: EVIDENCE_DIR,
+  doodleImage: (id) => chatDoodles.get(id)?.image || null,
+  accountKeys: (id) => [`pb:${id}`, `pb:${sanitizeKey(id)}`],
+  authorKey: chatAuthorKey,
+  log: console,
+});
+registerLegalHolds(app, { holds: legalHolds, adminGuard, findReport: (id) => reports.find((r) => r.id === id) || null, log: console });
+setTimeout(() => {
+  legalHolds.sweep().catch(() => {});
+  setInterval(() => { legalHolds.sweep().catch(() => {}); }, 86_400_000).unref();
+}, 90_000).unref();
+
 // Report snapshots with room chat in them (kind 'chat' and legacy room reports)
 // are emptied 90 days after the report, like friend-message reports (spec 4.7).
 // Its own daily sweep: room reports exist with accounts unconfigured too.
@@ -9344,6 +9362,11 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   // cool-offs; the store throws when the row may remain (chat spec 5.8).
   try { chatCheck.scrub(pid); }
   catch { return res.status(503).json({ error: 'chat_check_erasure_failed' }); }
+  // Legal holds are never erased (2258A(h), GDPR Art. 17(3)); only their number is logged.
+  try {
+    const held = await legalHolds.countFor(pid);
+    if (held) console.log(`[legal-holds] an account deletion left ${held} legal hold(s) that mention the account in place`);
+  } catch { /* a count only */ }
   try { friendDirectory.scrub(pid); }
   catch { return res.status(503).json({ error: 'friends_erasure_failed' }); }
   refreshStudioProfiles(pid); // the handles left the directory; live studio profiles drop them now

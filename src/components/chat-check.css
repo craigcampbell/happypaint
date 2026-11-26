@@ -151,3 +151,15 @@
   color: #334155;
 }
 .admin-chat-chip.is-refused { background: #fee2e2; color: #991b1b; }
+
+/* Legal holds (chat spec D19): the Preserve form in a chat report row and the list under the Chat checks card. */
+.admin-hold-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.admin-hold-form label,
+.admin-hold-actions label { display: inline-flex; flex-direction: column; gap: 2px; font-size: 12px; max-width: 100%; }
+.admin-hold-form select { max-width: min(100%, 300px); min-height: 40px; }
+.admin-hold-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.admin-hold { border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px 10px; overflow-wrap: anywhere; }
+.admin-hold p { margin: 0 0 4px; }
+.admin-hold-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+.admin-hold-actions input { width: 12em; max-width: 100%; min-height: 40px; }
+.admin-hold-actions button { min-height: 40px; }

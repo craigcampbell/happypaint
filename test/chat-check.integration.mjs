@@ -9,10 +9,10 @@
 // is started with `--import test/fixtures/openrouter-redirect.mjs`: every OpenRouter request goes to the mock here
 // (127.0.0.1) and any other outside host throws, so nothing can reach a paid service. Accounts come from the mock
 // PocketBase harness (tokens tok_<id>). Items 6 and 9 move the check service's clock through an admin route that
-// exists only under NODE_ENV=test. Inbox and legal holds (item 16) belong to later work-breakdown steps.
+// exists only under NODE_ENV=test. Item 16 also preserves the report (a legal hold) before the erasure.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join as joinPath, resolve } from 'node:path';
 import test, { after, before } from 'node:test';
@@ -622,7 +622,7 @@ test('15. SIGTERM with a held message: the sender is handed it back before the s
   assert.equal(server.child.exitCode, 0);
 });
 
-test('16. account erasure: the ledger row and the report sender key are gone', async () => {
+test('16. account erasure: the ledger row and the report sender key are gone; the legal hold is untouched', async () => {
   router.reset();
   const server = await boot({ PB_URL: accounts.url });
   const room = freshCode('ER');
@@ -635,12 +635,24 @@ test('16. account erasure: the ledger row and the report sender key are gone', a
   const row = createHash('sha256').update('chat-check:erasetest1').digest('hex');
   for (let i = 0; i < 80 && !(existsSync(joinPath(server.dataDir, '.chat-check.json')) && readFileSync(joinPath(server.dataDir, '.chat-check.json'), 'utf8').includes(row)); i += 1) await sleep(100);
   assert.ok(readFileSync(joinPath(server.dataDir, '.chat-check.json'), 'utf8').includes(row), 'the sender row was written');
-  assert.equal((await reportsOf(server)).find((r) => r.kind === 'chat').chat.sender.key, 'pb:erasetest1');
+  const filed = (await reportsOf(server)).find((r) => r.kind === 'chat');
+  assert.equal(filed.chat.sender.key, 'pb:erasetest1');
+  // A moderator preserves the report (a legal hold, step 12): a 0600 file outside erasure.
+  const preserved = await adminFetch(server, `/api/admin/reports/${filed.id}/preserve`, { method: 'POST', body: { reason: 'cybertipline' } });
+  assert.equal(preserved.status, 201);
+  const holdFile = joinPath(server.dataDir, '.legal-holds', `${filed.id}.json`);
+  assert.equal(statSync(holdFile).mode & 0o777, 0o600);
+  const holdBefore = readFileSync(holdFile, 'utf8');
   const erased = await fetch(`${server.base}/api/account/scrub-chat`, { method: 'POST', headers: { authorization: 'Bearer tok_erasetest1' } });
   assert.equal(erased.status, 200);
   assert.equal(readFileSync(joinPath(server.dataDir, '.chat-check.json'), 'utf8').includes(row), false, 'the ledger row is gone');
   const report = (await reportsOf(server)).find((r) => r.kind === 'chat');
   assert.deepEqual(report.chat.sender, { key: null, name: '[deleted account]' });
+  assert.equal(readFileSync(holdFile, 'utf8'), holdBefore, 'the legal hold is untouched');
+  assert.equal(JSON.parse(holdBefore).report.chat.sender.key, 'pb:erasetest1');
+  assert.match(server.output(), /an account deletion left 1 legal hold\(s\)/);
+  const holds = await (await adminFetch(server, '/api/admin/legal-holds')).json();
+  assert.deepEqual(holds.holds.map((h) => [h.id, h.reason, h.awaitingNumber]), [[filed.id, 'cybertipline', true]]);
 });
 
 test('17. every request: the dedicated key, zero retention, the order, the room kind, and nothing that names anyone', async () => {

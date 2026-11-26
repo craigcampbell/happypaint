@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LegalHolds } from "./AdminChatReport";
 import "./chat-check.css";
 
 // The "Chat checks" card of /admin (chat spec 2.8): whether every typed chat message is being checked by the AI
@@ -55,7 +56,17 @@ const COUNTS = [
   ["unchecked", "Delivered under the strict filters"],
 ];
 
+// The card, then the legal holds list under it (chat spec 2.8).
 export default function AdminChatCheck({ adminKey, onUnauthorized }) {
+  return (
+    <>
+      <ChatCheckCard adminKey={adminKey} onUnauthorized={onUnauthorized} />
+      <LegalHolds adminKey={adminKey} onUnauthorized={onUnauthorized} />
+    </>
+  );
+}
+
+function ChatCheckCard({ adminKey, onUnauthorized }) {
   const [status, setStatus] = useState(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [trying, setTrying] = useState(false);
