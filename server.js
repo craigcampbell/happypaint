@@ -41,6 +41,8 @@ import { dailyChallenge } from './server/dailyChallenges.js';
 import { COMMUNITY_EVENTS, getCommunityEvent } from './src/data/communityEvents.js';
 import { getDiscoverySeo, getPageSeo, DISCOVERY_PATHS } from './src/data/discoverySeo.js';
 import { renderDiscoveryLanding } from './server/discoverySeo.js';
+import { renderNewsLanding } from './server/newsSeo.js';
+import { NEWS_META } from './src/data/news.js';
 import { applyPosterSwitch } from './server/posterSwitch.js';
 import { drawingPrompts } from './server/drawingPrompts.js';
 import { createCurator } from './server/curator.js';
@@ -12982,6 +12984,7 @@ const PAGE_META = {
   '/privacy': { title: 'Privacy: Drawesome', description: 'What stays in your browser, what reaches our servers even when drawing as a guest, what others can see, and the scope and limits of deletion options.' },
   '/contact': { title: 'Contact the Drawesome team | Drawesome', description: 'Send a private message to the Drawesome team about drawing rooms, Jam Pass, safety, privacy, or a problem with the site.' },
   '/signup': { title: 'Save your art: Drawesome', description: 'An optional free account adds gallery sync across devices where accounts are available. You can keep drawing as a guest.' },
+  '/news': { title: NEWS_META.title, description: NEWS_META.description },
 };
 
 const FAQ_JSON_LD = {
@@ -13180,7 +13183,7 @@ if (existsSync(distPath)) {
     recordPageView(req); // server-side traffic, the number to reconcile GA against
     const over = seoOverridesFor(req.path);
     let html = over ? renderShell(shellHtml, over) : shellHtml;
-    const landing = renderDiscoveryLanding(req.path, [...wallPosts.values()].filter(wallPublished), curator.published().pages);
+    const landing = renderDiscoveryLanding(req.path, [...wallPosts.values()].filter(wallPublished), curator.published().pages) || renderNewsLanding(req.path);
     if (landing) html = html.replace(/<div id="root">[\s\S]*?<\/div>/, () => `<div id="root">${landing}</div>`);
     res.type('html').send(html);
   });

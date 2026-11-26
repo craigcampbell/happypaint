@@ -41,6 +41,7 @@ const ArtistGalleryRoute = lazy(() => import("./components/ArtistGalleryRoute"))
 const DiscoveryPage = lazy(() => import("./components/DiscoveryPage"));
 const CommunityEventPage = lazy(() => import("./components/CommunityEventPage"));
 const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
+const NewsPage = lazy(() => import("./components/NewsPage"));
 
 class RouteErrorBoundary extends Component {
   state = { failed: false };
@@ -209,6 +210,8 @@ export default function Router() {
   } else if (path.startsWith("/play/messy-bots")) {
     // "Play Messy Bots": one button that opens a fresh private room for a game.
     page = <MessyBotsStartPage onNavigate={navigate} />;
+  } else if (path === "/news" || path === "/news/") {
+    page = <NewsPage onNavigate={navigate} />;
   } else {
     page = <HomePage onNavigate={navigate} />;
   }

@@ -7,7 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { NEWS_ENTRIES, COMING_NEXT } from '../src/data/news.js';
+import { NEWS_ENTRIES, COMING_NEXT, NEWS_META } from '../src/data/news.js';
+import { LEGACY_PAGE_META } from '../src/data/legacyPageMeta.js';
 import { validateNews, groupByMonth, shortNewsDate, entrySources, isRealDate } from '../src/utils/newsData.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -84,6 +85,10 @@ test('coming-next items have no date, a branch or spec source, and at most six',
   assert.deepEqual(problemsFor([good()], [{ ...goodComing(), source: 'docs/specs/site.md' }]), []);
   fails([good()], Array.from({ length: 7 }, (_, i) => ({ ...goodComing(), id: `next-${i}` })), /at most 6/);
   assert.deepEqual(problemsFor([good()], []), []);
+});
+
+test('the SPA title and description match the server\'s', () => {
+  assert.deepEqual(LEGACY_PAGE_META['/news'], { title: NEWS_META.title, description: NEWS_META.description });
 });
 
 test('month grouping and short dates', () => {
