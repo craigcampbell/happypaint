@@ -505,7 +505,7 @@ test('15. the sitemap keeps every HEAD URL and adds the published series, no dra
   assert.equal(after.includes('/events/valentines-day'), true);
 });
 
-test('16. robots.txt disallows /plan/; a plan page is generic, noindex and sends no referrer', async (t) => {
+test('16. robots.txt disallows /plan/; a plan page is generic, noindex, has no share URL and sends no referrer', async (t) => {
   const s = await calendarServer(t, '2027-02-10T12:00:00Z');
   const robots = await (await s.get('/robots.txt')).text();
   assert.match(robots, /^Disallow: \/plan\/$/m);
@@ -519,7 +519,13 @@ test('16. robots.txt disallows /plan/; a plan page is generic, noindex and sends
   const html = await res.text();
   assert.equal(titleOf(html), 'You&#39;re invited to a drawing event on Drawesome 🎨');
   assert.equal(html.includes(id), false, 'the capability id is not written into the page head');
-  assert.match(html, /https:\/\/drawesome\.art\/plan"/);
+  // No og:url or canonical (fix round 2, D20): "/plan" alone is the homepage, and an
+  // unfurler that follows og:url would open that instead of the plan.
+  assert.doesNotMatch(html, /data-seo="og:url"|data-seo="canonical"|property="og:url"|rel="canonical"/);
+  assert.doesNotMatch(html, /https:\/\/drawesome\.art\/plan"/);
+  assert.match(html, /property="og:title"/);
+  // Every other page keeps its canonical.
+  assert.match(await (await s.get('/events')).text(), /rel="canonical" href="https:\/\/drawesome\.art\/events"/);
 });
 
 test('18. the /events landing lists what is coming up, escaped', async (t) => {

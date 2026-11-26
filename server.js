@@ -13124,6 +13124,10 @@ function renderShell(shell, over = {}) {
   if (over.url != null) {
     setTag('og:url', 'content', over.url);
     setTag('canonical', 'href', over.url);
+  } else if (over.omitUrl) {
+    // No share target at all (a planned event's page): an unfurler then keeps the link it
+    // was given instead of an og:url that would open some other page.
+    html = html.replace(/[ \t]*<(?:link|meta)\b[^>]*data-seo="(?:og:url|canonical)"[^>]*>\r?\n?/gi, () => '');
   }
   if (over.image != null) {
     setTag('og:image', 'content', over.image);
@@ -13225,8 +13229,10 @@ function seoOverridesFor(reqPath) {
   const calendarSeo = eventCalendar.seoFor(path);
   if (calendarSeo) return { title: calendarSeo.title, description: calendarSeo.description, url: `${SITE_ORIGIN}${calendarSeo.path}` };
   // A planned event's link is a capability: its preview never carries the plan's words or id.
+  // No og:url or canonical either (fix round 2, D20): "/plan" alone renders the homepage, so
+  // an unfurler that follows og:url would lose the plan; the page is noindex anyway.
   if (/^\/plan\/[A-Za-z0-9_-]{22}$/.test(path)) {
-    return { title: "You're invited to a drawing event on Drawesome 🎨", description: 'Open the link to see when it starts where you are.', url: `${SITE_ORIGIN}/plan` };
+    return { title: "You're invited to a drawing event on Drawesome 🎨", description: 'Open the link to see when it starts where you are.', omitUrl: true };
   }
   // The admin glass-room: never a landing page. robots.txt disallows the whole
   // /watch/ prefix; this keeps the <head> honest for anything that ignores that
