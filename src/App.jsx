@@ -12645,7 +12645,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   // A11: measure the chip and the chrome it keeps clear of (the elements
   // marked data-pen-avoid, and the chat pill) in pen canvas px, whenever the
-  // chip's content or the layout changes, then let the guide loop place it.
+  // chip's content or the layout changes (or a room note at the top of the
+  // canvas comes or goes), then let the guide loop place it.
   useLayoutEffect(() => {
     if (!penMode) {
       penMeasureRef.current = null;
@@ -12681,7 +12682,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [penMode, penUi, layoutTier, toolsOpen, showChat, inputPrefs.penTips, penHintFading]);
+  }, [penMode, penUi, layoutTier, toolsOpen, showChat, inputPrefs.penTips, penHintFading, promptDismissed, privateNoticeDismissed]);
 
   useEffect(() => {
     // The overlay only ever shows the shape / line being dragged, and sizes its
@@ -14113,7 +14114,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             ) : null}
 
             {roomPrompt && !promptDismissed && !(roomGame && game) && !(roomPhone && phone) ? (
-              <div className="room-prompt-chip" role="note">
+              <div className="room-prompt-chip" role="note" data-pen-avoid="">
                 <span>🎯 {roomPrompt}</span>
                 <button type="button" onClick={() => setPromptDismissed(true)} aria-label="Dismiss prompt">
                   ✕
@@ -14229,6 +14230,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               <div
                 className="room-prompt-chip"
                 role="note"
+                data-pen-avoid=""
                 style={{ background: "#fff7ed", color: "#9a3412" }}
               >
                 <span>
