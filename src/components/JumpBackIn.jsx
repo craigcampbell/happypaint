@@ -1,16 +1,19 @@
-// "Jump back in" on the homepage (docs/specs/site.md 2.5): up to four of your
-// rooms, newest first, right after the masthead. Data: src/hooks/useMyRooms.js,
-// the same source as My studio and /rooms.
+// "Jump back in" on the homepage (docs/specs/site.md 2.5): your newest rooms in
+// one row right after the masthead (2 on phones, up to 4 from 900 px; the CSS
+// hides the rest). Data: src/hooks/useMyRooms.js, the same source as My studio
+// and /rooms.
 //
 // - Signed in: the account's rooms (boards, co-hosted and visited).
 // - Signed out: this device's rooms that the server vouches for. On a site with
 //   accounts a private room is never shown to a signed-out device.
 // - A first-time visitor (no rooms on this device and no stored session, both
 //   known at once from localStorage) gets no section and no request.
-// - A returning visitor gets the row's height kept from the first paint (one
-//   placeholder card per room it can expect: the device's rooms that carry a
-//   key, or four for a stored session), so the row arriving late never pushes
-//   "Pick a public canvas" under a finger. If nothing is confirmed it goes.
+// - A returning visitor gets the row's height kept from the first paint
+//   (placeholder cards for the rooms it can expect: the device's rooms that
+//   carry a key, or four for a stored session). The row is always exactly one
+//   line of cards, so it is as tall with one confirmed room as with four, and
+//   the row arriving never pushes "Pick a public canvas" under a finger. If
+//   nothing is confirmed it goes (spec 2.5: "collapsed if nothing is confirmed").
 // - A picture only for a private room (its members are invited); every other
 //   room shows its emoji or a plain tile.
 // The live count is people only (room.users); bots are never counted.

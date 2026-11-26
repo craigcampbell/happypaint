@@ -821,6 +821,90 @@ async function partHome() {
     await page.locator('.jump-back-in').screenshot({ path: join(SHOTS, 'home-jump-back-in-row-1440.png') });
     await context.close();
   }
+  // Item 12 for the cases where the expected count and the confirmed count differ: signed in with 1, 2 or 4
+  // rooms (four placeholders were reserved), and a device whose stored rooms have mostly faded. Measured from
+  // the masthead's bottom (main's first child), which holds whether or not the row stays.
+  const probe = () => {
+    window.__shift = [];
+    const tick = () => {
+      const h = document.getElementById('room-picks-title');
+      const head = document.querySelector('#main-content > :first-child');
+      if (h && head) {
+        window.__shift.push({
+          rel: Math.round(h.getBoundingClientRect().top - head.getBoundingClientRect().bottom),
+          row: Boolean(document.querySelector('.jump-back-in')),
+          placeholders: document.querySelectorAll('.jbi-placeholder').length,
+          cards: [...document.querySelectorAll('.jump-back-in .jbi-grid > li:not(.jbi-placeholder)')].filter((li) => li.getClientRects().length).length,
+          // Rows of visible cards or placeholders (distinct tops).
+          rows: new Set([...document.querySelectorAll('.jump-back-in .jbi-grid > li')].filter((li) => li.getClientRects().length).map((li) => Math.round(li.getBoundingClientRect().top))).size,
+        });
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  const shiftOf = async (context, base, slowRoute) => {
+    await context.addInitScript(probe);
+    const page = await context.newPage();
+    await page.route(slowRoute, async (route) => { await sleep(1500); await route.continue(); });
+    await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(4500);
+    const tops = await page.evaluate(() => window.__shift);
+    const first = tops.find((t) => t.placeholders > 0);
+    const last = tops[tops.length - 1];
+    return { first, last, moved: first && last ? last.rel - first.rel : null, page };
+  };
+  const enter = async (room, id) => {
+    const client = new SimClient(server.ws, { room, name: `kid${id}`.slice(0, 20), token: jwt(id) });
+    await client.connect({ timeoutMs: 8000 });
+    await client.waitFor((m) => m.type === 'history', { timeoutMs: 8000, label: `history of ${room}` });
+    await client.close();
+  };
+  const run = Math.random().toString(36).slice(2, 6);
+  const accountsWith = [
+    ['1 room', `one${run}`, ['MAIN']],
+    ['2 rooms', `two${run}`, ['MAIN', 'DOODLE']],
+    ['4 rooms', `four${run}`, ['MAIN', 'DOODLE', 'SPACE', 'OCEAN']],
+    ['no rooms', `none${run}`, []],
+  ];
+  for (const [, id, codes] of accountsWith) for (const code of codes) await enter(code, id);
+  for (const width of [W, 1440]) {
+    for (const [label, id, codes] of accountsWith) {
+      const mobile = width < 900;
+      const context = await browser.newContext({ viewport: { width, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' });
+      await context.addInitScript((rec) => { localStorage.setItem('pocketbase_auth', rec); }, sessionRecord(id));
+      const { first, last, moved, page } = await shiftOf(context, server.base, '**/api/me/rooms');
+      const shown = Math.min(codes.length, mobile ? 2 : 4);
+      const detail = `${first ? first.placeholders : 0} placeholders in ${first ? first.rows : '?'} row(s) -> ${last ? last.cards : '?'} cards; ${first ? first.rel : '?'} -> ${last ? last.rel : '?'} px`;
+      if (codes.length) {
+        check(`12 signed in, ${label}, ${width}: one row of ${shown} card(s), Pick a public canvas moves 4 px or less`, first && first.rows === 1 && last && last.rows === 1 && last.cards === shown && Math.abs(moved) <= 4, detail);
+      } else {
+        // Spec 2.5: "collapsed if nothing is confirmed". The one case that still moves, by the one reserved row.
+        check(`12 signed in, ${label}, ${width}: one reserved row, which collapses when nothing is confirmed`, first && first.rows === 1 && last && !last.row, `${detail} (moved ${moved} px)`);
+      }
+      if (width === W && codes.length === 4) await page.screenshot({ path: join(SHOTS, `home-jump-back-in-four-${W}.png`) });
+      await context.close();
+    }
+  }
+  {
+    // A device with three keyed rooms, two of them faded (codes the server no longer has).
+    const plain = await plainServer();
+    const ctx2 = await browser.newContext({ viewport: { width: W, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    await ctx2.addInitScript(() => {
+      const key = 'happypaint:recent-rooms:v1';
+      if (localStorage.getItem(key)) return;
+      const faded = (code) => ({ code, title: null, ts: Date.now() - 86400000, watchName: 'kid', mentionKey: `faded-key-${code}` });
+      localStorage.setItem(key, JSON.stringify([faded('FADED1'), faded('FADED2')]));
+    });
+    const seed = await ctx2.newPage();
+    await visit(seed, plain.base, 'MAIN'); // the live entry on top of the two faded ones
+    await seed.close();
+    const { first, last, moved } = await shiftOf(ctx2, plain.base, '**/api/rooms/recent');
+    check(`12 device with 3 stored rooms, 2 faded, ${W}: one card, Pick a public canvas moves 4 px or less`, first && first.placeholders === 3 && first.rows === 1 && last && last.cards === 1 && Math.abs(moved) <= 4,
+      `${first ? first.placeholders : 0} placeholders in ${first ? first.rows : '?'} row(s) -> ${last ? last.cards : '?'} cards; ${first ? first.rel : '?'} -> ${last ? last.rel : '?'} px`);
+    await ctx2.close();
+    await plain.stop();
+  }
   await server.stop();
 }
 
