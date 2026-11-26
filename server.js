@@ -29,11 +29,13 @@ import { createCheckpointService } from './server/checkpoints.js';
 import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens } from './server/pocketbaseAuth.js';
 import { createBilling } from './server/billing.js';
 import { createAiColoringStore } from './server/aiColoringStore.js';
-import { secondReviewModelFrom } from './server/aiColoringModels.js';
+import { DEFAULT_COLORING_MODEL, reserveMicroUsdFor, secondReviewModelFrom } from './server/aiColoringModels.js';
+import { createColoringCreditsStore, createColoringUsage, creditCheckStatus, dailyCeilingMicroUsd } from './server/coloringCredits.js';
+import { checkColoringPrompt } from './server/coloringPromptRules.js';
 import { createAiBuddy } from './server/aiBuddy.js';
 import { botOpsIn, botBlockReason } from './server/roomBots.js';
 import { isSkinLikeHex } from './server/botDoodles.js';
-import { AI_COLORING_CONSENT_VERSION, getColoringRecipe } from './src/data/aiColoring.js';
+import { AI_COLORING_CONSENT_VERSION, AI_COLORING_CREDIT_CONSENT_VERSION, getColoringRecipe } from './src/data/aiColoring.js';
 import { createEconomy } from './server/economy.js';
 import { scan } from './server/moderation/textFilter.js';
 import { digestChat, summarizeReports, userRisk, riskBand } from './server/moderation/console.js';
@@ -360,6 +362,20 @@ const aiBuddyEnabled = Boolean(ACCOUNTS_CONFIGURED && process.env.AI_BUDDY_ENABL
 let aiBuddy = null; // created once the bot engine exists (see createAiBuddy below)
 // AI_COLORING_STORE_MB: disk the AI page outlines may use (512 MiB unless set).
 const aiColoring = createAiColoringStore(DATA_DIR, { storeMb: process.env.AI_COLORING_STORE_MB });
+const aiColoringModel = process.env.AI_COLORING_MODEL || DEFAULT_COLORING_MODEL;
+// Coloring-page credits (server/coloringCredits.js). Spending needs the AI coloring
+// generator (so accounts) and COLORING_CREDITS_ENABLED; with it off, balances and
+// history stay readable and holds still settle. The ledger and the site spend
+// meter touch no disk until first used.
+const coloringCreditsEnabled = Boolean(aiColoringEnabled && /^(1|true|yes)$/i.test(process.env.COLORING_CREDITS_ENABLED || ''));
+const coloringCredits = createColoringCreditsStore(DATA_DIR);
+coloringCredits.setStatusOf((pageId) => aiColoring.deliveryStatus(pageId));
+const coloringUsage = createColoringUsage(DATA_DIR);
+// COLORING_CREDITS_GLOBAL_DAILY_USD: the most a UTC day of credit-funded pages may cost ($20; 0 stops them).
+const coloringCreditsDailyMicroUsd = dailyCeilingMicroUsd(process.env.COLORING_CREDITS_GLOBAL_DAILY_USD);
+// Whether credit packs are on sale right now. The purchase side
+// (server/creditPacks.js) answers this once it is wired in.
+const creditPurchasesOpen = () => false;
 const paidColoringTimers = new Map();
 const billing = createBilling({
   aiColoringEnabled,
@@ -3907,14 +3923,33 @@ function roomHasPaidColoring(room) {
   return Boolean(ACCOUNTS_CONFIGURED && room?.audience === 'friends' && billing.isProfilePaidForAiColoring(room.ownerProfileId));
 }
 
-function eligibleColoringOwner(room, user) {
+// The member and mode half of making an AI page: the signed-in owner, able to
+// paint, in a room that is not in a game, Draw Phone, storybook, animation or
+// sketchbook mode.
+function aiPageModesOk(room, user) {
   return Boolean(user?.profileId && user.profileId === room?.ownerProfileId && !user.muted && user.canPaint &&
-    !room.gameEnabled && !room.phoneEnabled && !room.storybook?.enabled && !room.animationEnabled &&
-    !room.sketchbook && roomHasPaidColoring(room));
+    !room.gameEnabled && !room.phoneEnabled && !room.storybook?.enabled && !room.animationEnabled && !room.sketchbook);
+}
+
+// A Jam Pass page (the paint buddy uses this too).
+function eligibleColoringOwner(room, user) {
+  return aiPageModesOk(room, user) && roomHasPaidColoring(room);
+}
+
+// A page paid for with a credit: any signed-in owner of a private room.
+function eligibleCreditOwner(room, user) {
+  return Boolean(coloringCreditsEnabled && ACCOUNTS_CONFIGURED && room?.audience === 'friends' && aiPageModesOk(room, user));
+}
+
+// May this private room show this ai_ page at all? Credit pages always (the
+// owner bought them); Jam Pass pages while the owner's pass is paid.
+function aiSheetAccessible(room, sheetId) {
+  return Boolean(ACCOUNTS_CONFIGURED && room?.audience === 'friends' && aiColoring.belongs(sheetId, room.ownerProfileId) &&
+    (aiColoring.fundingOf(sheetId) === 'credit' || roomHasPaidColoring(room)));
 }
 
 function mayInstallAiSheet(room, user, sheetId) {
-  return eligibleColoringOwner(room, user) && aiColoring.belongs(sheetId, user.profileId);
+  return aiPageModesOk(room, user) && aiColoring.belongs(sheetId, user.profileId) && aiSheetAccessible(room, sheetId);
 }
 
 // Expiry closes an open owner preview and hides shared outlines even when
@@ -3938,17 +3973,19 @@ function watchPaidColoringExpiry(profileId) {
 }
 
 function visibleRoomSheet(room) {
-  if (room.sheetId?.startsWith('ai_') && !roomHasPaidColoring(room)) return null;
+  if (room.sheetId?.startsWith('ai_') && !aiSheetAccessible(room, room.sheetId)) return null;
   return room.sheetId;
 }
 
 function refreshSharedColoringAccess(room) {
-  if (room.wipeReq?.sheetId?.startsWith('ai_') && !roomHasPaidColoring(room)) cancelWipeRequest(room, 'blocked');
+  if (room.wipeReq?.sheetId?.startsWith('ai_') && !aiSheetAccessible(room, room.wipeReq.sheetId)) cancelWipeRequest(room, 'blocked');
   if (!room.sheetId?.startsWith('ai_')) {
     room.aiSheetSuspended = false;
     return false;
   }
-  const suspended = room.audience !== 'friends' || !watchPaidColoringExpiry(room.ownerProfileId);
+  // A credit page needs no pass; a Jam Pass page follows the owner's paid period.
+  const suspended = room.audience !== 'friends' || !ACCOUNTS_CONFIGURED ||
+    (aiColoring.fundingOf(room.sheetId) !== 'credit' && !watchPaidColoringExpiry(room.ownerProfileId));
   if (suspended === Boolean(room.aiSheetSuspended)) return false;
   room.aiSheetSuspended = suspended;
   // Keep the sheet selection for renewal. Neither the rendered join snapshot
@@ -3960,7 +3997,11 @@ function refreshSharedColoringAccess(room) {
 
 function familyBenefits(room, user) {
   const familyRoom = roomHasFamilyEntitlement(room);
-  return { familyRoom, adFree: familyRoom || billing.isProfileEntitled(user.profileId), aiColoringPaid: watchPaidColoringExpiry(user.profileId) };
+  return {
+    familyRoom, adFree: familyRoom || billing.isProfileEntitled(user.profileId), aiColoringPaid: watchPaidColoringExpiry(user.profileId),
+    // Page credits can be spent: the spend flag is on and this socket is signed in.
+    coloringCredits: Boolean(coloringCreditsEnabled && ACCOUNTS_CONFIGURED && user.profileId),
+  };
 }
 
 // The host's private room benefit applies to every invitee. A member's own
@@ -8400,7 +8441,15 @@ app.post('/api/report', (req, res) => {
   if (!rateOk(`report:${clientIp(req)}`, 12, 10 * 60_000)) {
     return res.status(429).json({ error: 'slow_down' });
   }
-  const report = fileReport({ room, reason, reporterName, source: 'user' });
+  // A room showing an AI coloring page: name the page for the moderator and
+  // file it urgent (keywords can't see inside a picture). The reporter's own
+  // words are cut first so the 300-character report cap never cuts them.
+  const live = rooms.get(String(room).toUpperCase().slice(0, 16));
+  const shown = live ? visibleRoomSheet(live) : null;
+  const aiPage = typeof shown === 'string' && shown.startsWith('ai_') ? shown : null;
+  const report = aiPage
+    ? fileReport({ room, reason: `[AI coloring page ${aiPage}] ` + String(reason || '').slice(0, 253), reporterName, source: 'user', urgent: true })
+    : fileReport({ room, reason, reporterName, source: 'user' });
   // Give the reporter a real receipt so a kid knows it went through.
   res.json({ ok: true, received: true, urgent: !!report.urgent });
 });
@@ -8548,6 +8597,9 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   catch { return res.status(503).json({ error: 'coloring_erasure_failed' }); }
   try { aiBuddy.scrub(pid); }
   catch { return res.status(503).json({ error: 'buddy_erasure_failed' }); }
+  // The page-credit balance and history: forfeited on deletion (the account panel warns first).
+  try { coloringCredits.scrub(pid); }
+  catch { return res.status(503).json({ error: 'credits_erasure_failed' }); }
   // 5) ARTIST STUDIOS: unpublish every studio this account owns and cut the
   //    account from every painter/co-host ACL: INCLUDING persisted OFFLINE
   //    room files (a restart must not resurrect access). Ownership itself is
@@ -10562,7 +10614,7 @@ app.get('/api/me/rooms/:code/thumb', async (req, res) => {
   if (!myRoomsFor(pid).some((r) => r.code === code)) return res.status(404).json({ error: 'not_found' });
   try {
     const room = rooms.get(code) || JSON.parse(readFileSync(roomFile(code), 'utf8'));
-    if (room.sheetId?.startsWith('ai_') && (!roomHasPaidColoring(room) || !aiColoring.belongs(room.sheetId, room.ownerProfileId))) {
+    if (room.sheetId?.startsWith('ai_') && !aiSheetAccessible(room, room.sheetId)) {
       return res.status(404).json({ error: 'no_thumbnail' });
     }
     res.type('image/jpeg').send(readFileSync(thumbFile(code)));
@@ -12077,39 +12129,46 @@ function bookHandler(action) {
     try {
       const identity = await sketchbookOptionalIdentity(req);
       if (!ACCOUNTS_CONFIGURED || !identity?.profileId) return res.status(401).json({ error: 'unauthorized' });
+      // A paid pass opens every page; without one the book holds the account's
+      // credit pages only (Jam Pass pages come back with renewal).
       const paidUntil = billing.aiColoringPaidUntil(identity.profileId);
-      if (!paidUntil) return res.status(403).json({ error: 'not_eligible' });
-      return await action(req, res, identity.profileId, paidUntil);
+      if (!paidUntil && !coloringCreditsEnabled && !aiColoring.hasCreditPages(identity.profileId)) {
+        return res.status(403).json({ error: 'not_eligible' });
+      }
+      return await action(req, res, identity.profileId, paidUntil, { includePass: Boolean(paidUntil) });
     } catch (err) {
       return res.status(err.status || 503).json({ error: err.status ? err.code : 'unavailable' });
     }
   };
 }
 
-app.get(bookRoute, bookHandler((req, res, profile, paidUntil) => {
+app.get(bookRoute, bookHandler((req, res, profile, paidUntil, access) => {
   const { limit = '20', offset = '0' } = req.query;
   if (typeof limit !== 'string' || !/^\d+$/.test(limit) || Number(limit) < 1 || Number(limit) > 100 ||
       typeof offset !== 'string' || !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset))) {
     return res.status(400).json({ error: 'invalid_filters' });
   }
-  return res.json({ ...aiColoring.book(profile, Number(offset), Number(limit)), paidUntil });
+  return res.json({
+    ...aiColoring.book(profile, Number(offset), Number(limit), access), paidUntil: paidUntil || null,
+    access: paidUntil ? 'pass' : 'credits',
+  });
 }));
 
-app.get([bookRoute + '/:id/image', bookRoute + '/:id/versions/:versionId/image'], bookHandler((req, res, profile) => {
-  res.type('image/png').send(aiColoring.bookImage(profile, req.params.id, req.params.versionId));
+app.get([bookRoute + '/:id/image', bookRoute + '/:id/versions/:versionId/image'], bookHandler((req, res, profile, _paidUntil, access) => {
+  res.type('image/png').send(aiColoring.bookImage(profile, req.params.id, req.params.versionId, access));
 }));
-app.delete(bookRoute + '/:id/versions/:versionId', bookHandler((req, res, profile) => {
-  aiColoring.deleteVersion(profile, req.params.id, req.params.versionId);
+app.delete(bookRoute + '/:id/versions/:versionId', bookHandler((req, res, profile, _paidUntil, access) => {
+  aiColoring.deleteVersion(profile, req.params.id, req.params.versionId, access);
   res.json({ ok: true });
 }));
 
-app.post(bookRoute + '/:id/versions', bookHandler(async (req, res, profile) => {
+app.post(bookRoute + '/:id/versions', bookHandler(async (req, res, profile, _paidUntil, access) => {
   const key = req.get('Idempotency-Key');
   if (!key || !/^[a-z0-9_-]{8,64}$/i.test(key)) return res.status(400).json({ error: 'invalid_request_key' });
   const id = req.params.id;
   // A response may be lost just before a room closes or changes sheets.
   // Such a retry returns only this owner's already committed version.
-  const saved = aiColoring.versionForKey(profile, id, key);
+  const saved = aiColoring.versionForKey(profile, id, key, access);
   if (saved) return res.json(saved);
   const code = typeof req.body?.room === 'string' && req.body.room.toUpperCase();
   const room = rooms.get(code);
@@ -12136,7 +12195,7 @@ app.post(bookRoute + '/:id/versions', bookHandler(async (req, res, profile) => {
       return res.status(400).json({ error: 'invalid_image' });
     }
     if (!eligible()) return res.status(403).json({ error: 'not_eligible' });
-    return res.json(aiColoring.saveVersion(profile, id, key, png));
+    return res.json(aiColoring.saveVersion(profile, id, key, png, access));
   } finally { bookImagesDecoding--; }
 }));
 
@@ -12147,7 +12206,8 @@ app.all(coloringRoute, async (req, res, next) => {
   if (!ACCOUNTS_CONFIGURED || !identity?.profileId) return res.status(401).json({ error: 'unauthorized' });
   const code = req.params.code.toUpperCase();
   const room = /^[A-Z0-9_-]{1,16}$/.test(code) ? rooms.get(code) : null;
-  if (!eligibleColoringOwner(room, liveColoringMember(room, identity.profileId))) {
+  const live = liveColoringMember(room, identity.profileId);
+  if (!eligibleColoringOwner(room, live) && !eligibleCreditOwner(room, live)) {
     return res.status(403).json({ error: 'not_eligible' });
   }
   res.locals.coloringProfile = identity.profileId;
@@ -12155,40 +12215,169 @@ app.all(coloringRoute, async (req, res, next) => {
   next();
 });
 
+// The Jam Pass allowance as the generator shows it. An owner without paid
+// coverage has none, so a studio tab on an older bundle never offers a pass page.
+function passUsage(profile, room) {
+  const usage = aiColoring.usage(profile);
+  return roomHasPaidColoring(room) ? usage : { ...usage, remaining: 0, attemptsRemaining: 0 };
+}
+
+// What the generator can do next for this owner: `next` is the funding the
+// button would spend ('pass', 'credit' or null with a `reason`). Jam Pass pages
+// come first; a review hold also pauses them.
+function coloringStatus(profile, room) {
+  const live = liveColoringMember(room, profile);
+  const pass = roomHasPaidColoring(room);
+  const usage = passUsage(profile, room);
+  const passOpen = aiColoringEnabled && eligibleColoringOwner(room, live) && usage.remaining > 0 && usage.attemptsRemaining > 0;
+  let next = null;
+  let reason = null;
+  let hold = null;
+  let credits = null;
+  if (coloringCreditsEnabled) {
+    let view = null;
+    try { view = coloringCredits.view(profile); } catch { /* unavailable below */ }
+    const code = view ? coloringCredits.check(profile) : 'unavailable';
+    credits = { enabled: true, balance: view ? view.balance : 0, purchases: creditPurchasesOpen() };
+    if (code === 'review_hold') reason = 'review_hold';
+    else if (passOpen) next = 'pass';
+    else if (!eligibleCreditOwner(room, live)) reason = 'unavailable';
+    else if (code) reason = code;
+    else next = 'credit';
+    if (reason === 'cooling_off' || reason === 'review_hold') hold = view?.hold || null;
+  } else if (passOpen) next = 'pass';
+  else reason = aiColoringEnabled && pass ? 'pass_used' : 'unavailable';
+  const recent = aiColoringEnabled && aiColoring.latest(profile, room.code);
+  return { enabled: aiColoringEnabled, ...usage, pass, credits, next, reason, hold, page: recent ? aiColoring.page(recent) : null };
+}
+
+function statusOrNull(profile, room) {
+  try { return coloringStatus(profile, room); } catch { return null; }
+}
+
+// Added to a delivered (or replayed) page.
+function coloringResult(profile, room, entry) {
+  let credits = null;
+  if (coloringCreditsEnabled) {
+    try { credits = { balance: coloringCredits.view(profile).balance }; } catch { credits = { balance: null }; }
+  }
+  return { ...passUsage(profile, room), funding: entry.funding, credits };
+}
+
+const CREDIT_STATE_CODES = new Set(['no_credits', 'cooling_off', 'daily_limit', 'review_hold']);
+function sendCreditCode(res, code, profile) {
+  const body = { error: code };
+  if (code === 'cooling_off' || code === 'review_hold') {
+    try { body.hold = coloringCredits.view(profile).hold; } catch { /* no detail */ }
+  }
+  return res.status(creditCheckStatus(code)).json(body);
+}
+
+// Why an attempt with no page used no credit (the history row's reason).
+function notChargedReason(err) {
+  if (err?.code === 'content_blocked') return err.stage === 'image' ? 'safety_image' : 'safety_prompt';
+  if (err?.code === 'unusable_page') return 'unusable';
+  if (err?.code === 'not_eligible') return 'not_eligible';
+  if (err?.code === 'brand_blocked') return 'character';
+  return 'failed';
+}
+
 app.get(coloringRoute, (_req, res) => {
-  const profile = res.locals.coloringProfile;
   try {
-    const budget = aiColoring.usage(profile);
-    const recent = aiColoringEnabled && aiColoring.latest(profile, res.locals.coloringRoom.code);
-    res.json({ enabled: aiColoringEnabled, ...budget, page: recent ? aiColoring.page(recent) : null });
+    res.json(coloringStatus(res.locals.coloringProfile, res.locals.coloringRoom));
   } catch {
     res.status(503).json({ error: 'unavailable' });
   }
 });
 
+// `funding` is what the button showed: 'pass' (also when absent, as older
+// clients send) or 'credit', each with its own consent version. A credit is
+// held when the attempt starts and only charged when the page is delivered.
 app.post(coloringRoute, async (req, res) => {
   if (!aiColoringEnabled) return res.status(503).json({ error: 'unavailable' });
-  if (req.body?.consentVersion !== AI_COLORING_CONSENT_VERSION) return res.status(400).json({ error: 'consent_required' });
+  const funding = req.body?.funding === 'credit' ? 'credit' : 'pass';
+  const consent = funding === 'credit' ? AI_COLORING_CREDIT_CONSENT_VERSION : AI_COLORING_CONSENT_VERSION;
+  if (req.body?.consentVersion !== consent) return res.status(400).json({ error: 'consent_required' });
   const recipe = getColoringRecipe(req.body);
   if (!recipe) return res.status(400).json({ error: 'invalid_recipe' });
   const key = req.get('idempotency-key');
   if (key !== undefined && !/^[a-z0-9_-]{8,64}$/i.test(key)) return res.status(400).json({ error: 'invalid_request_key' });
   const profile = res.locals.coloringProfile;
   const room = res.locals.coloringRoom;
-  let entry;
+  if (funding === 'credit' && !coloringCreditsEnabled) return res.status(503).json({ error: 'unavailable' });
+  const fundable = () => {
+    const live = liveColoringMember(room, profile);
+    return funding === 'pass' ? eligibleColoringOwner(room, live) : eligibleCreditOwner(room, live);
+  };
+  if (!fundable()) return res.status(409).json({ error: 'funding_changed', status: statusOrNull(profile, room) });
+  // A retry of a delivered request gets its page back and is charged nothing,
+  // even when the credit it used was the last one.
   try {
-    const reservation = aiColoring.begin(profile, room.code, key, AI_COLORING_CONSENT_VERSION);
-    if (reservation.existing) return res.json({ ...aiColoring.page(reservation.existing), ...aiColoring.usage(profile) });
-    entry = reservation.entry;
-    const { generateColoringPage } = await import('./server/aiColoringProvider.js');
-    const isEligible = () => rooms.get(room.code) === room && eligibleColoringOwner(room, liveColoringMember(room, profile));
-    const image = await generateColoringPage(recipe, {
-      apiKey: process.env.OPENROUTER_API_KEY, model: process.env.AI_COLORING_MODEL || undefined, isEligible,
-      secondReviewModel: aiColoringSecondReviewModel, lineArtCheck: true,
-    });
-    if (!isEligible()) return res.status(403).json({ error: 'not_eligible' });
-    res.json({ ...aiColoring.finish(entry, image), ...aiColoring.usage(profile) });
+    const prior = aiColoring.replay(profile, room.code, key);
+    if (prior) return res.json({ ...aiColoring.page(prior), ...coloringResult(profile, room, prior) });
   } catch (err) {
+    return res.status(err.status || 503).json({ error: err.status ? err.code : 'unavailable' });
+  }
+  if (coloringCreditsEnabled) {
+    // A review hold (earned by credit refusals) also pauses Jam Pass pages; every
+    // other credits state only matters when a credit is being spent.
+    const code = coloringCredits.check(profile);
+    if (code === 'review_hold' || (funding === 'credit' && code)) return sendCreditCode(res, code, profile);
+  }
+  const local = checkColoringPrompt(recipe.prompt);
+  if (local?.code === 'character_not_allowed') return res.status(422).json({ error: 'character_not_allowed' });
+  const isEligible = () => rooms.get(room.code) === room && fundable();
+  let entry;
+  let hold = null;
+  let spend = null;
+  let failure = null;
+  let delivered = false;
+  let imageBilled = false;
+  const cost = { microUsd: 0, unknown: false };
+  try {
+    let reservation;
+    try {
+      reservation = aiColoring.begin(profile, room.code, key, consent, { funding });
+    } catch (err) {
+      // A pass that just ran out is a funding change when credits are on, not a dead end.
+      if (funding === 'pass' && coloringCreditsEnabled && (err.code === 'monthly_limit' || err.code === 'attempt_limit')) {
+        return res.status(409).json({ error: 'funding_changed', status: statusOrNull(profile, room) });
+      }
+      throw err;
+    }
+    if (reservation.existing) {
+      return res.json({ ...aiColoring.page(reservation.existing), ...coloringResult(profile, room, reservation.existing) });
+    }
+    entry = reservation.entry;
+    const reserve = reserveMicroUsdFor(aiColoringModel);
+    if (funding === 'credit' && !coloringUsage.allows(reserve, coloringCreditsDailyMicroUsd)) {
+      throw Object.assign(new Error('daily_ceiling'), { status: 503, code: 'daily_ceiling' });
+    }
+    if (funding === 'credit') hold = coloringCredits.reserve(profile, entry.id);
+    if (coloringCreditsEnabled) spend = coloringUsage.begin(reserve, aiColoringModel, funding);
+    // The local check's safety block counts as an attempt and a refusal, but no model is called.
+    if (local?.code === 'content_blocked') throw Object.assign(new Error('content_blocked'), { code: 'content_blocked', stage: 'prompt' });
+    const { generateColoringPage } = await import('./server/aiColoringProvider.js');
+    const image = await generateColoringPage(recipe, {
+      apiKey: process.env.OPENROUTER_API_KEY, model: aiColoringModel, isEligible,
+      secondReviewModel: aiColoringSecondReviewModel, lineArtCheck: true,
+      onUsage: (microUsd) => {
+        if (microUsd === null) cost.unknown = true;
+        else cost.microUsd += microUsd;
+      },
+      // Leaving the room after a billed image counts toward the day's misses.
+      onImageCall: (state) => { imageBilled = state !== 'refused'; },
+    });
+    if (!isEligible()) {
+      failure = { code: 'not_eligible' };
+      return res.status(403).json({ error: 'not_eligible' });
+    }
+    const page = aiColoring.finish(entry, image);
+    delivered = true;
+    if (hold) coloringCredits.charge(hold); // never throws: a failed write is settled on the next load
+    res.json({ ...page, ...coloringResult(profile, room, entry) });
+  } catch (err) {
+    failure = err;
     if (err.code === 'not_eligible') return res.status(403).json({ error: 'not_eligible' });
     if (err.code === 'content_blocked') {
       try { aiColoring.noteBlocked(entry, err.stage); }
@@ -12203,9 +12392,12 @@ app.post(coloringRoute, async (req, res) => {
     }
     if (err.code === 'unusable_page') return res.status(422).json({ error: 'unusable_page' });
     if (err.code === 'provider_unavailable') return res.status(502).json({ error: 'generation_failed' });
+    if (CREDIT_STATE_CODES.has(err.code)) return sendCreditCode(res, err.code, profile);
     if (err.status) return res.status(err.status).json({ error: err.code });
     res.status(503).json({ error: 'unavailable' });
   } finally {
+    if (hold && !delivered) coloringCredits.release(hold, notChargedReason(failure), { imageBilled });
+    if (spend) coloringUsage.settle(spend, { ...cost, delivered, reason: delivered ? null : notChargedReason(failure) });
     if (entry) aiColoring.release(entry);
   }
 });
@@ -12231,8 +12423,8 @@ app.get('/api/sheets/:id', async (req, res) => {
         typeof req.query.room === 'string' ? req.query.room.toUpperCase() : null;
       const room = entry && rooms.get(code);
       const member = liveColoringMember(room, identity.profileId);
-      if (!member || !roomHasPaidColoring(room) || !aiColoring.belongs(req.params.id, room.ownerProfileId) ||
-          (room.sheetId !== req.params.id && !eligibleColoringOwner(room, member))) {
+      if (!member || !aiSheetAccessible(room, req.params.id) ||
+          (room.sheetId !== req.params.id && !mayInstallAiSheet(room, member, req.params.id))) {
         return res.status(404).json({ error: 'not found' });
       }
       const { id, title: name, image } = aiColoring.page(entry);

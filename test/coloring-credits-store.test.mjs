@@ -10,7 +10,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { createColoringCreditsStore, createColoringUsage, creditCheckStatus, parseAccount } from '../server/coloringCredits.js';
+import {
+  createColoringCreditsStore, createColoringUsage, creditCheckStatus, dailyCeilingMicroUsd, parseAccount,
+} from '../server/coloringCredits.js';
 import { CREDIT_LIMITS } from '../src/data/coloringCredits.js';
 
 const sha = (value) => createHash('sha256').update(String(value)).digest('hex');
@@ -544,4 +546,14 @@ test('totals and purchase lookup scan every account', (t) => {
   assert.equal(s.findPurchase({ paymentIntentId: 'pi_1' }).refundRev, 10);
   assert.equal(s.findPurchase({ paymentIntentId: 'pi_missing' }), null);
   assert.equal(s.findPurchase({}), null);
+});
+
+test('COLORING_CREDITS_GLOBAL_DAILY_USD: default $20, 0 stops, odd values keep the default', () => {
+  for (const value of [undefined, null, '', ' ', 'abc', '-5', '1e3', 'Infinity', '20 dollars']) {
+    assert.equal(dailyCeilingMicroUsd(value), 20_000_000, String(value));
+  }
+  assert.equal(dailyCeilingMicroUsd('0'), 0);
+  assert.equal(dailyCeilingMicroUsd(' 12.5 '), 12_500_000);
+  assert.equal(dailyCeilingMicroUsd('0.000001'), 1);
+  assert.equal(dailyCeilingMicroUsd(5), 5_000_000);
 });

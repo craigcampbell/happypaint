@@ -241,3 +241,19 @@ test('storeUse reports disk use against the cap and flags 90 %', (t) => {
   const full = createAiColoringStore(busy, { storeMb: '49' }).storeUse(); // 45.5 + 4 > 49
   assert.deepEqual([full.full, full.nearlyFull], [true, true]);
 });
+
+test('replay: a delivered page for the same request key, before any allowance check', (t) => {
+  const store = createAiColoringStore(scratch(t));
+  assert.equal(store.replay('ann', 'ROOM', undefined), null);
+  assert.equal(store.replay('ann', 'ROOM', 'key-00000001'), null);
+  const entry = make(store, 'ann', CREDIT, { key: 'key-00000001' });
+  assert.equal(store.replay('ann', 'ROOM', 'key-00000001'), entry);
+  assert.equal(store.replay('ann', 'OTHER', 'key-00000001'), null, 'scoped to the room');
+  assert.equal(store.replay('bob', 'ROOM', 'key-00000001'), null, 'scoped to the owner');
+  const attempt = make(store, 'ann', CREDIT, { key: 'key-00000002', deliver: false });
+  assert.ok(attempt);
+  assert.equal(store.replay('ann', 'ROOM', 'key-00000002'), null, 'an attempt without a page is not replayed');
+  store.moderate(entry.id, 'removed');
+  assert.throws(() => store.replay('ann', 'ROOM', 'key-00000001'), (err) => err.status === 410 && err.code === 'page_removed');
+  assert.deepEqual(store.begin('ann', 'ROOM', 'key-00000003', CREDIT).entry.funding, 'credit');
+});

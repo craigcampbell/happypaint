@@ -171,6 +171,21 @@ export function createAiColoringStore(dataDir, { storeMb } = {}) {
     return { id: entry.id, title: TITLE, image: 'data:image/png;base64,' + readFileSync(entry.path).toString('base64') };
   }
 
+  // The page an earlier request with this key already delivered here, or
+  // null; 410 page_removed once a moderator removed it. Lets a retry be
+  // answered before any allowance or credit check.
+  function replay(profile, room, idempotencyKey) {
+    if (!idempotencyKey) return null;
+    const owner = hash(profile);
+    const requestKey = hash(idempotencyKey);
+    for (const entry of load().values()) {
+      if (entry.owner !== owner || entry.room !== room || entry.requestKey !== requestKey) continue;
+      if (entry.status === 'removed' || entry.status === 'closed') throw reject(410, 'page_removed');
+      if (hasPage(entry)) return entry;
+    }
+    return null;
+  }
+
   // The funding is the consent version's (the filename keeps it); a stated
   // `funding` must agree with it. Credit-funded attempts skip the Jam Pass
   // allowance but not the in-flight locks or the storage cap.
@@ -181,13 +196,8 @@ export function createAiColoringStore(dataDir, { storeMb } = {}) {
     const owner = hash(profile);
     const requestKey = idempotencyKey ? hash(idempotencyKey) : 'none';
     const records = load();
-    if (idempotencyKey) {
-      for (const entry of records.values()) {
-        if (entry.owner !== owner || entry.room !== room || entry.requestKey !== requestKey) continue;
-        if (entry.status === 'removed' || entry.status === 'closed') throw reject(410, 'page_removed');
-        if (hasPage(entry)) return { existing: entry };
-      }
-    }
+    const existing = replay(profile, room, idempotencyKey);
+    if (existing) return { existing };
     if (pending.has(owner)) throw reject(409, 'busy');
     if (pending.size >= MAX_PENDING) throw reject(409, 'server_busy');
     const now = new Date();
@@ -398,7 +408,7 @@ export function createAiColoringStore(dataDir, { storeMb } = {}) {
   }
 
   return {
-    usage, latest, page, begin, finish, release, scrub, closeRoom, noteBlocked, listModeration, preview, moderate,
+    usage, latest, page, replay, begin, finish, release, scrub, closeRoom, noteBlocked, listModeration, preview, moderate,
     book, saveVersion, versionForKey, deliveryStatus, storeUse,
     bookImage(profile, id, versionId, access) {
       const entry = ownedPage(profile, id, access);

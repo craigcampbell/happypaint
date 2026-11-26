@@ -80,6 +80,16 @@ const hasControl = (text) => [...text].some((ch) => ch.charCodeAt(0) < 32 || ch.
 
 export const creditCheckStatus = (code) => CHECK_STATUS[code] || 503;
 
+// COLORING_CREDITS_GLOBAL_DAILY_USD in micro-dollars: the most a UTC day of
+// credit-funded generation may cost. Unset or not a plain amount keeps the
+// default $20; 0 stops credit spending.
+export const DEFAULT_CREDITS_DAILY_USD = 20;
+export function dailyCeilingMicroUsd(value) {
+  const text = value === undefined || value === null ? '' : String(value).trim();
+  const usd = /^\d{1,6}(?:\.\d{1,6})?$/.test(text) ? Number(text) : DEFAULT_CREDITS_DAILY_USD;
+  return Math.round(usd * 1_000_000);
+}
+
 function emptyAccount() {
   return {
     v: 1, balance: 0, holds: {}, grants: {},
