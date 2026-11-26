@@ -153,7 +153,7 @@ It is stored on the server for accounts and erased with the account. Unchanged b
    - Mild words stay unmasked in private rooms, but only while the AI check is running.
 
    In the strict fallback, mild words are masked in every room [owner]. A private room's code typed into a public
-   room is masked, and so is any ALL-CAPS code-shaped word (5.9). The gate runs in a worker thread (8.3) and works
+   room is masked, and so is any ALL-CAPS code-shaped word with a digit (5.9). The gate runs in a worker thread (8.3) and works
    with accounts unconfigured.
 2. **The AI check, always on** (the dedicated key, `CHAT_CHECK_OPENROUTER_API_KEY`). Every typed message in every room
    is held, gated, then checked by a model through `server/openRouter.js`. It is then refused, delivered, or
@@ -354,7 +354,7 @@ Refusals use the table above (`contact_details`, `language`).
 
 Friend codes are still masked in public rooms. `@Sam` still works when Sam is in the room or recently was, while
 `@lilyxdraws` that is nobody's name here is refused as contact details. In a public room, a private room's code and
-any ALL-CAPS code-shaped word appear as `******` (5.9). The gate's alert and flag classes are delivered as today and
+any ALL-CAPS code-shaped word with a digit appear as `******` (5.9); shouted words ("PLEASE", "HAHAHA") do not. The gate's alert and flag classes are delivered as today and
 only create reports.
 
 ### 2.6 Inbox (`/inbox`, exact copy)
@@ -459,7 +459,7 @@ shareRoomLink` at `:11676`) opens a small sheet when the inbox is on and the per
 | D6 | The AI check needs the gate. With the key configured, the gate runs whatever `CHAT_GATE_ENABLED` says, **also when the operator sets `CHAT_CHECK_ENABLED=false`**, and a boot log line says so. | The strict fallback *is* the gate, and the gate is the first stage of every check. Critic: the revision forced the gate on only while the check was enabled. On a deployment without `CHAT_GATE_ENABLED=true`, the operator's outage switch would then have dropped chat to today's word filter, which delivers contact details. That is an unchecked fallback, which the owner ruled out. |
 | D7 | Room chat uses the `wip/gate` gate. With the gate off and no key, today's path is byte-for-byte unchanged. Room chat feeds the gate a **mention-aware** reading: `@name` of a current or recently present member is read without the `@`. While the AI check runs, private rooms deliver the cleaned, unmasked text when the gate's only change was mild-word masking (5.2 step 7b). In the strict fallback they get the masked text. `messageGate.js` itself is not edited (it belongs to `wip/gate`). | Contact-detail blocking everywhere is the cheapest large safety gain. Today's room chat blocks 1 of the corpus's 337 must-refuse lines; the gate refuses all 337 and leaves all 926 ordinary lines alone [ran]. That corpus is the gate's own regression set, so it shows coverage of known patterns, not accuracy on new ones; the hand-written set (27 of 40 risky lines silent) is the honest figure. Review [ran]: unadapted, the gate refuses `@sam come look` (rule `at`), so the mention adaptation is needed (`review/mention-aware-out.txt`, 8 of 8 as intended). Masking mild words in private rooms during the fallback is the owner's strict rule [owner]. |
 | D8 | The gate runs in a worker thread. | `wip/gate`'s gate costs 0.55 ms per typical line on the main thread, and 2.3 ms mean (10 ms worst) for a 300-character line [ran]. In a worker, the main thread's event-loop delay stayed at the 6 ms measuring floor during a 1,806-line flood [ran]. Step 2 runs it inline instead if the gate is first made fast (criterion in 11). Every chat line in every room now goes through the gate, so the worker matters more than before. |
-| D9 | In public rooms, the private-code mask covers (a) codes of rooms that exist and are private, in any case, and (b) any ALL-CAPS 6- or 8-symbol token from the room-code alphabet. Rule (b) matches how the studio shows codes, so a code that does not exist yet is covered when copied as shown. Lower-case words are masked only under (a). | A speed bump on the way public chat can open a private door, not a wall. Clients mint private rooms by joining any new code (`server.js:4933-4944`), so "meet me in FOXHUN" names a room that does not exist yet (review). 138 of 966 ordinary lines contain a code-shaped word in some case, but **none** in ALL CAPS [ran, `review/code-shape-out.txt`]. A lower-case new code still gets through; 7.4 says so and no public page may promise otherwise. |
+| D9 | In public rooms, the private-code mask covers (a) codes of rooms that exist and are private, in any case, and (b) any ALL-CAPS 6- or 8-symbol token from the room-code alphabet **with at least one digit (2 to 9)** (focus round 1, owner decision D4). Rule (b) matches how the studio shows codes, so a code that does not exist yet, or one copied during the boot scan's window, is covered when copied as shown. Letters-only capitals ("PLEASE", "HAHAHA", "PURPLE") are masked only under (a), since every existing private code is in the set. Lower-case words are masked only under (a). | A speed bump on the way public chat can open a private door, not a wall. Clients mint private rooms by joining any new code (`server.js:4933-4944`), so "meet me in FOXHUN" names a room that does not exist yet (review). 138 of 966 ordinary lines contain a code-shaped word in some case, but **none** in ALL CAPS [ran, `review/code-shape-out.txt`]. A lower-case new code still gets through; 7.4 says so and no public page may promise otherwise. |
 | D10 | Primary model `anthropic/claude-haiku-5.5`, fallback `openai/gpt-oss-safeguard-20b`; both env-settable. | Cheapest of the strong candidates. `docs/ai-policy.md:134` prefers Claude models. Both have strict zero-data-retention endpoints on OpenRouter, while every `gemini-3.1-flash-lite` endpoint is "Safety Retention" (Google may keep flagged prompts up to 90 days) [web]. The eval (10.4) can overturn this before switch-on. Public facts re-checked on 2026-11-26 [web, `revision/pub/`]: (a) Haiku 5.5 lists **default reasoning effort `medium`**, so the request must send `effort: 'none'`. (b) OpenRouter lists Haiku 5.5 as `is_moderated: true`, so OpenRouter may answer a 403 before any model sees the input (5.5 treats that as refuse and report). (c) Haiku 5.5 has its own safety classifiers. (d) Of its five endpoints, only Google Vertex and Amazon Bedrock are in the strict-ZDR list. (e) gpt-oss-safeguard's reasoning is mandatory, and its only healthy endpoint is Bedrock us-east-2; Groq's showed 3% uptime over 30 minutes. |
 | D11 | Requests carry `provider: { zdr: true, data_collection: 'deny', require_parameters: true, order, allow_fallbacks: true }`, and the body is built per model family (no `temperature` for Anthropic, no `response_format` for gpt-oss). The check **requires its own OpenRouter key** (`CHAT_CHECK_OPENROUTER_API_KEY`, never the shared key). The owner sets two things on that key in OpenRouter: a guardrail set to **ZDR only**, and a monthly limit (13 Q2). | Haiku 5.5's endpoints list no `temperature`, and the Bedrock gpt-oss endpoint lists no `response_format`; with `require_parameters` either would leave no endpoint [web]. `postRouter` keeps a caller's provider fields and forces `data_collection: 'deny'` (`server/openRouter.js:86`) [read]. Review [web]: OpenRouter's provider-routing guide says a request's `zdr: true` still allows **Safety Retention** endpoints. Only an account or guardrail setting of "ZDR only" excludes them, and the request flag cannot. An account-wide setting would break AI coloring, whose review model (`openRouter.js:5`) has only Safety Retention endpoints, so the setting has to live on a dedicated key. Every child's message now goes through this route, so this matters more than before. |
 | D12 | The model sees the new message, whether its room is `public` or `private`, and up to 12 earlier delivered lines **from the last 30 minutes**. People appear as letters (`A`, `B`…) instead of names, with a `host` flag. There is no room code and no id. | Grooming is a pattern across lines, and names are personal data the check does not need (`docs/ai-policy.md:130`). The room kind matters: "which school do you go to" from a stranger in a public room is more worrying. The 30-minute limit is new: the 200-line buffer persists for days (`server.js:1743`), so without it every check would carry 12 lines from long-finished conversations. |
@@ -469,7 +469,7 @@ shareRoomLink` at `:11676`) opens a small sheet when the inbox is on and the per
 | D15 | Refused **personal information is never stored**, anywhere: not in the audit log, not in a report, not in memory beyond the request. Other refusals keep their text in the report (evidence) for 90 days. | COPPA's "delete all or virtually all personal information from a child's postings before they are made public and from its records" (7.6). This now applies in every room while the AI check runs. |
 | D16 | Notices: one line in every chat panel whenever the gate or the AI check runs (`Chat is checked to keep it kind and safe.`), a personal line for old bundles, and public-page copy. There are no mode-change lines and no consent screen. | The owner wants one short, friendly line and a seamless experience [owner]. The Children's Code asks services to be transparent in language a child understands (7.6). Honesty matters too: the admin chat log already reads private rooms (`LiveAdmin.jsx` chat tab, `server.js:9368`) [read]. The line is true in both the AI and the fallback state. |
 | D17 | Reports reuse `fileReport` with a new `kind: 'chat'` carrying its own context, and `wip/gate`'s automatic-report budgets (moved into `server/autoReports.js`). | One queue, one triage order, and tested budgets that keep floods from pushing real reports out. Checking every room raises report volume, so the budgets matter more. |
-| D18 | Repeat senders get automatic chat cool-offs, **site-wide** and keyed by account, guest device key or (last resort) IP. Three refusals in 10 minutes give 10 minutes. One sexual, grooming, threat or hate refusal gives 30 minutes. Only a moderator or time lifts them. Gate refusals (`language`, `contact_details`) count toward the three-in-ten-minutes rule in both states; only the model's categories start the 30-minute rule. A cool-off is checked **before the gate, in the checked and the strict states alike** (5.2 step 4). | This bounds both harm and budget burn without a destructive action (kick, hide), which the codebase reserves for people (`server.js:8052-8054`) [read]. Site-wide, because a guest refused in one public room could otherwise hop to the next. Hate is added for the owner's priority [owner]. Critic: the revision checked cool-offs only inside the AI check, after the gate. So a sender cooled off for hanging the gate worker (5.3) still reached the worker with the next crafted string, and nobody was cooled off at all while the site ran on the strict filters. |
+| D18 | Repeat senders get automatic chat cool-offs, **site-wide** and keyed by account, guest device key or (last resort) IP. Three refusals in 10 minutes give 10 minutes. One sexual, grooming, threat or hate refusal gives 30 minutes. Only a moderator or time lifts them. Gate refusals (`language`, `contact_details`) count toward the three-in-ten-minutes rule in both states, except a bare @word that names nobody here (`atOnly`, 5.2 step 7a2; focus round 1, owner); only the model's categories start the 30-minute rule. A Draw Phone guess or storybook caption sent while paused is answered `paused` (the studio shows the cool-off copy). A cool-off is checked **before the gate, in the checked and the strict states alike** (5.2 step 4). | This bounds both harm and budget burn without a destructive action (kick, hide), which the codebase reserves for people (`server.js:8052-8054`) [read]. Site-wide, because a guest refused in one public room could otherwise hop to the next. Hate is added for the owner's priority [owner]. Critic: the revision checked cool-offs only inside the AI check, after the gate. So a sender cooled off for hanging the gate worker (5.3) still reached the worker with the next crafted string, and nobody was cooled off at all while the site ran on the strict filters. |
 | D19 | Legal hold: a moderator can preserve a report for one year, exempt from erasure, and record the CyberTipline number. No automatic external report. | 18 U.S.C. 2258A(h) requires one-year preservation after a report; GDPR Art. 17(3)(b) and (e) allow keeping data for legal obligations and claims (7.6). |
 | D20 | The inbox stores only mentions and invitations; friend requests and messages are read live from their own stores. | No second copy to erase and nothing new to keep in sync. |
 | D21 | Mentions reach the inbox only from **private** rooms, only for accounts that were in that room within 14 days and are away, and show the line only while it is in the room's recent chat. | A public-room @mention would let a stranger put words in a child's inbox. Reading the line from the room buffer means erasure and moderation (`[deleted]`, removals) apply automatically. |
@@ -894,6 +894,15 @@ today's code. Otherwise, in order:
      would end @mentions in every room and leave the inbox's mention capture with nothing to capture. The prototype
      passes 8 of 8 cases, including `@lilyxdraws` (refused) and `@sam my snap is …` (refused, rule `swap`)
      (`review/mention-aware.mjs`). Room renames already refuse a name someone in the room uses.
+     **Focus round 1 (owner):** the names also include the room's visible paint bots (`room.bots`: room bots and
+     Messy Bots players, both "Pip the bot" and "Pip"), and, for everyone present now (people and bots), the first
+     word of a multi-word name ("@Crispy" for "Crispy Lynx") (`chatMentionNames` in `server/chatPipeline.js`). Bots
+     never get mention notifications; the names only keep a mention from reading as an @handle.
+   - **(a2) A bare @word (focus round 1, owner).** An `at`-rule refusal whose only contact-like part is an @word that
+     names nobody here (every @ starts a word, no @word is shaped like an account name, no "add/follow/dm me", no app
+     name, no other contact detail, alert or flag in the line) is marked `atOnly` by the worker. It is still refused
+     with the contact copy, and its audit line says `atOnly: true`, but it counts toward neither the cool-off (D18) nor
+     the signals report, and so pauses nobody and alerts no host.
    - **(b) Mild words in private rooms.** The worker always calls `gateMessage` with the real room mask. For a
      non-public room (`audience` not `kid_safe` or artist) **while `state` is `checked`**, an `ok` verdict delivers
      `cleanMessage(message)` instead of the masked `text`. A `language` refusal with `report: false` (a spaced-out
@@ -912,7 +921,7 @@ today's code. Otherwise, in order:
    - `ok` → `message` = the delivered text above; keep `flags` and `alert`.
 
    A `language` or `contact_details` refusal counts toward the three-in-ten-minutes cool-off rule in both states
-   (D18, critic).
+   (D18, critic), except a bare @word refusal (`atOnly`, 7a2).
 8. Friend-code mask as today (`:6051`); **private-code mask** (5.9) in `kid_safe` and artist rooms.
 9. Draw & Guess intercept (`:6053-6069`) and flood guard (`:6070-6082`), exactly as today. A correct guess stops here
    and is never sent to the model (D24). The intercept runs as soon as the gate answers. It does not wait behind the
@@ -1172,12 +1181,16 @@ matching the room-code alphabet is masked when either rule matches:
   That is the alphabet of `server.js:10349` and `src/App.jsx:11666`; 8-character codes are friend-room codes
   (`server.js:10376`).
 - **(a)** Its upper-cased form is in the **private-code set**.
-- **(b)** It is written in ALL CAPS (D9). This covers a code that does not exist yet when it is copied as the studio
-  shows it.
+- **(b)** It is written in ALL CAPS **and has at least one digit, 2 to 9** (D9; focus round 1, owner decision D4). This
+  covers a code that does not exist yet, or one copied before the boot scan has finished, when it is copied as the
+  studio shows it. A word never has a digit, so shouting is left alone: "PLEASE help me", "THANKS everyone", "HAHAHA so
+  funny", "YAYYYY i won" and "PURPLE is best" are delivered unmasked, while "GUJDJ6" is masked. A letters-only code of
+  an existing private room is still masked, in any case, by rule (a): the set is filled at boot and kept current, so
+  rule (b) only guards the boot-scan window.
 
 The private-code set (review) is an in-memory `Set` of codes whose room has `audience === 'friends'`:
 - It is filled at boot by an async scan of room files, off the hot path, in batches. Until the scan finishes, only
-  rule (b) and live rooms apply.
+  rule (b) (codes with a digit) and live rooms apply.
 - It is kept current by `getRoom` and `persistRoom` (add, or remove when the audience changes) and by room deletion.
 
 With accounts unconfigured private rooms are open anyway, so the mask still applies: it keeps strangers out of a
@@ -1185,6 +1198,7 @@ friend's room, which is the point.
 
 **What the mask does not stop** (7.4):
 - a lower-case code that does not exist yet ("meet me in foxhun");
+- a letters-only code that does not exist yet, or that is typed during the boot-scan window, in any case;
 - spaced or spelled-out codes;
 - a code drawn on the canvas;
 - a code in a display name.
@@ -1326,9 +1340,9 @@ must merge first (11 step 0).
 | A guest with no device key | counted against `ip:` at the guest rate (400) and the network rate; cool-offs keyed by `ip:`. |
 | A school network of 30 guests in one public room | each guest has 400 a day; the network has 5,000; in flight 24 per IP. The measured busiest minute site-wide was 20 lines. |
 | One account sends its 601st message today | refused `daily_limit`; the sender's chat resumes at 00:00 UTC. It is not sent through the strict filters (D26). |
-| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@sam22`, nobody's name here → refused `contact_details` (5.2 step 7a). |
+| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me` → refused `contact_details` and counted. |
 | Mild word in a private room | While the AI checks: delivered unmasked, as today. In the strict fallback: masked [owner]. |
-| "meet me in FOXHUN" in a public room, FOXHUN not yet a room | masked (ALL-CAPS rule); the model also reports the invitation. In lower case the code gets through the mask (7.4). |
+| "meet me in GUJDJ6" in a public room, GUJDJ6 not yet a room | masked (ALL-CAPS rule, the code has a digit); the model also reports the invitation. In lower case, or letters-only and not yet a room ("FAXHUN"), the code gets through the mask (7.4). "PLEASE help me" is delivered as typed. |
 | An in-flight cap is full | handed back `busy`; the text stays in the box (D14). |
 | Gate worker hangs on one input | terminated after 2 s and restarted at once; queued items get `resting`; that sender is cooled off for 10 minutes, and their later messages are refused before they reach the worker; the input is never retried and never run inline (5.3). |
 | Worker crashes | messages are refused `resting` until the restart (1, then 5, then 30 s). After three failed starts the gate runs inline for the rest of the process (5.3, critic). Never delivered ungated. |
@@ -1948,7 +1962,8 @@ They never use ports 8787, 8090 or 8931. There is no seeded billing: nothing dep
   - **no room broadcast on any state change**;
   - `stop()` hands back.
 - `test/auto-reports.test.mjs`: the moved `createAutoReports` passes `wip/gate`'s existing cases unchanged.
-- `test/private-code-mask.test.mjs`: masks codes in the private-code set in any case, and ALL-CAPS code-shaped words;
+- `test/private-code-mask.test.mjs`: masks codes in the private-code set in any case, and ALL-CAPS code-shaped words
+  with a digit (never letters-only shouting such as "PLEASE help me");
   leaves ordinary lower-case 6-letter words; the set follows audience changes and deletions; nothing reads a room file
   on the WebSocket thread.
 - `test/chat-log-retention.test.mjs` (review): a log with lines older and newer than the TTL keeps only the newer;
@@ -2484,8 +2499,10 @@ The room copy in 2.4 (in `src/data/chatCheck.js`), the admin card copy (2.8), an
 21. **@mentions with the gate on (review).** **Default: an `@name` of anyone the room has seen (present, in the chat
     buffer, or on the away roster) is allowed; any other `@word` is refused as a possible handle.** Alternative: drop
     the gate's `@` rule in room chat entirely, which is friendlier but lets `@lilyxdraws` through.
-22. **ALL-CAPS code mask in public rooms (review).** **Default: on.** It masks shown-style codes that do not exist
-    yet; 0 of 966 ordinary lines were affected; lower-case new codes still get through.
+22. **ALL-CAPS code mask in public rooms (review).** **Default: on, for tokens with a digit (focus round 1, owner
+    decision D4).** It masks shown-style codes with a digit that do not exist yet; 0 of 966 ordinary lines were
+    affected; lower-case and letters-only new codes still get through. Letters-only shouting ("PLEASE", "HAHAHA") is
+    never masked unless a private room has that code.
 23. **Report snapshot retention (review).** **Default: empty the chat snapshot of every report older than 90 days,
     legacy room reports included.**
 24. **Chat log retention (review).** **Default: trim lines older than 90 days in active rooms too** (S15).

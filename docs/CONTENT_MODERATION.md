@@ -447,15 +447,20 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   kept) and blocked words (`language`), and delivers its alert phrases with an
   urgent report, as section 11 describes;
 - reads `@name` of someone the room has seen (present, in the recent chat, or on
-  the inbox's away roster) without the `@`, so mentions work; any other `@word` is
-  refused as a possible handle;
+  the inbox's away roster) or of a visible paint bot ("Pip the bot", "Pip"), and the
+  first word of a multi-word name present ("@Crispy" for "Crispy Lynx"), without the
+  `@`, so mentions work; any other `@word` is refused as a possible handle. A bare
+  `@word` with nothing else contact-like in the line (no account-shaped name, no
+  "add me" or app name, no other contact detail, alert or flag) is refused but does
+  not count toward a cool-off or the signals report; its audit line says `atOnly`;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
   before);
 - in public rooms, masks the code of an existing private room in any case, and any
-  ALL-CAPS 6- or 8-character word made of room-code letters (A-H, J-N, P-Z, 2-9).
-  This is a speed bump, not a wall: a lower-case code that does not exist yet, a
-  spaced or drawn code, a code in a display name, and codes typed with I, O, 0 or
+  ALL-CAPS 6- or 8-character word made of room-code letters (A-H, J-N, P-Z, 2-9)
+  that has a digit. Shouted words ("PLEASE", "HAHAHA") are left alone. This is a
+  speed bump, not a wall: a lower-case or letters-only code that does not exist yet,
+  a spaced or drawn code, a code in a display name, and codes typed with I, O, 0 or
   1 (any `[A-Z0-9_-]` code can be minted by URL) get through.
 
 A gate worker that hangs on one line is restarted at once; the line is refused
@@ -503,8 +508,9 @@ the glass room get a live `chat_check_event` for every held, refused or reported
 line (text omitted for personal information).
 
 **Cool-offs** are site-wide and live in memory (`server/chatCoolOffs.js`): three
-refusals within 10 minutes (gate or model) pause the sender's chat for 10 minutes
-in every room; one model refusal for `sexual`, `grooming`, `threat` or `hate`
+refusals within 10 minutes (gate or model; a bare `@word` does not count) pause the
+sender's chat for 10 minutes in every room (a Draw Phone guess or storybook caption
+sent meanwhile is answered with the pause, not as unkind); one model refusal for `sexual`, `grooming`, `threat` or `hate`
 pauses it for 30 minutes. A cool-off is checked before the gate in every state. A
 sender over their daily allowance (600 checked lines an account, 400 a guest
 device) or a guest network over 5,000 is paused until 00:00 UTC, never moved to
