@@ -1,5 +1,5 @@
 /* eslint-env node */
-/* global document, window, localStorage, KeyboardEvent, getComputedStyle, requestAnimationFrame */
+/* global document, window, localStorage, KeyboardEvent, getComputedStyle, requestAnimationFrame, MutationObserver */
 // The pen path tool in a real browser: the Playwright checklist of the pen
 // path spec, section 10.3.
 //
@@ -18,8 +18,11 @@
 //         4x CPU, and the inked pixels against the synchronous replay of the
 //         branch point (built from `git archive <base>`, default 8ebb836)
 //   rot   item 35: arrow keys in a rotated room view
+//   undo  undo that understands the path (step 8): items 11 and 12 in a room,
+//         13, 24 to 27 in /draw at 1440 (25 also at 375 with the Actions
+//         Redo), 21 at 375 (the quick bar Undo mid-path)
 //
-//   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot] [--base=<rev>] [--keep]
+//   PATH=<node 22>:$PATH TMPDIR=/tmp/<short> node scripts/pen-path-verify.mjs [desk,chip,room,ink,rot,undo] [--base=<rev>] [--keep]
 //
 // Builds the anonymous studio into a scratch folder under the OS temp folder
 // (an empty env file: no account service, no paid APIs), starts server.js on
@@ -323,6 +326,43 @@ const IN_PAGE = () => {
       gone: el.classList.contains('is-gone'),
       transition: getComputedStyle(el).transitionDuration,
     };
+  };
+  // Every toast shown from now on, in order (the toast element's text when it
+  // appears or changes).
+  T.watchToasts = () => {
+    window.__toasts = [];
+    let last = '';
+    const look = () => {
+      const text = document.querySelector('.save-toast')?.textContent || '';
+      if (text && text !== last) window.__toasts.push(text);
+      last = text;
+    };
+    new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true });
+  };
+  T.toasts = () => window.__toasts || [];
+  // Alpha summed over every layer at a document point.
+  T.alphaAt = (x, y) => T.layers().reduce((sum, layer) => sum + layer.canvas.getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data[3], 0);
+  T.history = () => {
+    T._hist = T._hist || T.findRef((c) => Array.isArray(c) && c.length > 0 && c[0] && typeof c[0] === 'object' && 'sharedMark' in c[0]);
+    return T._hist ? T._hist.current.length : null;
+  };
+  // isExportingVideoRef: three hooks before roomBotsRef (whose value carries
+  // blockUndo), after the export's boolean state.
+  T.exportingRef = () => {
+    const el = document.querySelector('.overlay-canvas');
+    const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+    for (let fiber = el[key]; fiber; fiber = fiber.return) {
+      const hooks = [];
+      for (let hook = fiber.memoizedState, n = 0; hook && n < 20000; hook = hook.next, n += 1) hooks.push(hook.memoizedState);
+      for (let i = 3; i < hooks.length; i += 1) {
+        const bots = hooks[i];
+        const cand = hooks[i - 3];
+        if (bots && typeof bots === 'object' && 'current' in bots && typeof bots.current?.blockUndo === 'function'
+          && cand && typeof cand === 'object' && 'current' in cand && typeof cand.current === 'boolean'
+          && hooks[i - 1] && Array.isArray(hooks[i - 1].current)) return cand;
+      }
+    }
+    return null;
   };
   T.tips = () => { try { return JSON.parse(localStorage.getItem('happypaint:input-prefs:v1') || '{}').penTips; } catch { return undefined; } };
   // Overlap (px^2) of the chip and the tips with each other and the chrome,
@@ -1061,6 +1101,325 @@ async function rotItems(server) {
   check(35, 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 }
 
+// ---- undo: items 11, 12, 13, 21, 24 to 27 ---------------------------------------------
+
+// Three points (a click or tap each, 450 ms apart so none is a double).
+async function threePoints(page, pts, touch) {
+  for (const p of pts) {
+    if (touch) await page.touchscreen.tap(p.x, p.y); else await page.mouse.click(p.x, p.y);
+    await sleep(450);
+  }
+}
+async function freehand(page, a, b) {
+  await page.mouse.move(a.x, a.y); await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 12 }); await page.mouse.up(); await sleep(300);
+}
+async function chipButton(page, text) {
+  await sleep(350); // past the chip's settling
+  await page.locator('.canvas-paper .pen-chip button', { hasText: text }).click();
+  await sleep(150);
+}
+const key = async (page, combo) => { await blur(page); await page.keyboard.press(combo); await sleep(200); };
+// The same toast text shown again while it is still up changes nothing on
+// the page, so "no toast" is only observable once the last one has gone.
+const toastGone = (page) => until(() => T(page, () => !document.querySelector('.save-toast')), 'the toast to go', 8000);
+
+async function undoItems(server) {
+  const desk = { viewport: { width: 1440, height: 900 } };
+
+  // 11 and 12, in a room.
+  {
+    const { page, errors } = await openStudio(server.base, `/join/${roomCode('PU')}`, desk);
+    await T(page, () => window.__T.watchToasts());
+    const rect = await T(page, () => window.__T.rect());
+    const at = (fx, fy) => ({ x: Math.round(rect.x + rect.w * fx), y: Math.round(rect.y + rect.h * fy) });
+    const h0 = await T(page, () => window.__T.layerHash());
+    await freehand(page, at(0.2, 0.7), at(0.5, 0.75)); // the stroke before the path
+    const hS = await T(page, () => window.__T.layerHash());
+    await penOn(page);
+    await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
+    const path11 = (await T(page, () => window.__T.state())).nodes;
+    await chipButton(page, 'Cancel');
+    let st = await T(page, () => window.__T.state());
+    const cancelToast = await T(page, () => window.__T.toasts().at(-1));
+    check(11, 'room: Cancel with 3 points throws the path away with "Path thrown away. Undo brings it back."',
+      st.nodes.length === 0 && cancelToast === 'Path thrown away. Undo brings it back.', `${st.nodes.length} points, toast "${cancelToast}"`);
+    const undoFab = page.locator('.undo-fab');
+    const fabEnabled = await undoFab.isEnabled();
+    await undoFab.click(); await sleep(200); // the desktop Undo button
+    st = await T(page, () => window.__T.state());
+    check(11, 'Undo (the desktop Undo button) brings the path back, every point, nothing chosen',
+      fabEnabled && st.nodes.length === 3 && st.selected === null && JSON.stringify(st.nodes) === JSON.stringify(path11), `${st.nodes.length} points`);
+    await toastGone(page);
+    const toastsBefore = (await T(page, () => window.__T.toasts())).length;
+    await key(page, 'Control+z');
+    st = await T(page, () => window.__T.state());
+    await sleep(200);
+    const toastsAfter = await T(page, () => window.__T.toasts());
+    const hAfter2 = await T(page, () => window.__T.layerHash());
+    check(11, 'Undo again: the path goes away, with no toast, and the canvas is untouched',
+      st.nodes.length === 0 && toastsAfter.length === toastsBefore && hAfter2.hash === hS.hash, `${st.nodes.length} points, new toasts ${toastsAfter.slice(toastsBefore).join(' | ') || 'none'}`);
+    await key(page, 'Control+z');
+    const hAfter3 = await T(page, () => window.__T.layerHash());
+    st = await T(page, () => window.__T.state());
+    check(11, 'Undo again: the stroke before it is undone (canvas), no path comes back', hAfter3.hash === h0.hash && st.nodes.length === 0, `inked ${hS.inked} -> ${hAfter3.inked}`);
+    // 12. Undo straight after Done undoes the stroke and does not reopen it.
+    await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
+    const hBefore = await T(page, () => window.__T.layerHash());
+    await chipButton(page, 'Done');
+    await inked(page);
+    const hInk = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+z');
+    st = await T(page, () => window.__T.state());
+    const hUndo = await T(page, () => window.__T.layerHash());
+    check(12, 'room: Undo straight after Done takes the stroke off (on this screen) and does not reopen the path',
+      hInk.inked > hBefore.inked && hUndo.hash === hBefore.hash && st.nodes.length === 0 && !(await T(page, () => window.__T.toasts())).includes('Path back. Change it, then press Done.'),
+      `inked ${hBefore.inked} -> ${hInk.inked} -> ${hUndo.inked}, ${st.nodes.length} points`);
+    // A path thrown away by P, or by choosing another tool, comes back on
+    // Undo with pen mode (and the brush) back on, as the toast promised. A
+    // path Undo brought back is thrown away again with no note (spec 2.8).
+    const penOnNow = () => T(page, () => ({ n: window.__T.state().nodes.length, pen: document.querySelector('.overlay-canvas').classList.contains('is-pen'), toasts: window.__T.toasts().length, toast: window.__T.toasts().at(-1) }));
+    await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
+    await key(page, 'p');
+    const offP = await penOnNow();
+    await key(page, 'Control+z');
+    const backP = await penOnNow();
+    await toastGone(page);
+    await page.locator('.tool-section .brush-chip', { hasText: 'Line' }).first().click(); await blur(page); await sleep(300);
+    const again = await penOnNow();
+    await key(page, 'Control+z'); // no note: nothing comes back (and the canvas history is empty here)
+    const stillGone = await penOnNow();
+    check(11, 'P throws the path away with the toast; Undo brings it back with pen mode on; thrown away again (the Line tool) it leaves no note and no toast',
+      offP.n === 0 && !offP.pen && offP.toast === 'Path thrown away. Undo brings it back.' && backP.n === 3 && backP.pen
+        && again.n === 0 && !again.pen && again.toasts === backP.toasts && stillGone.n === 0 && !stillGone.pen,
+      `P ${JSON.stringify(offP)} -> ${JSON.stringify(backP)} -> Line ${JSON.stringify(again)} -> Undo ${JSON.stringify(stillGone)}`);
+    await penOn(page);
+    await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
+    await page.locator('.tool-section .brush-chip', { hasText: 'Line' }).first().click(); await blur(page); await sleep(300);
+    const offTool = await penOnNow();
+    await key(page, 'Control+z');
+    const backTool = await penOnNow();
+    const toolNow = await T(page, () => window.__T.findRef((c) => c && typeof c === 'object' && 'tool' in c && 'brush' in c && 'size' in c).current.tool);
+    check(11, 'a fresh path thrown away by the Line tool (with the toast) comes back on Undo with the brush and pen mode',
+      offTool.n === 0 && !offTool.pen && offTool.toasts === stillGone.toasts + 1 && offTool.toast === 'Path thrown away. Undo brings it back.'
+        && backTool.n === 3 && backTool.pen && toolNow === 'brush',
+      `${JSON.stringify(offTool)} -> ${JSON.stringify(backTool)}, tool ${toolNow}`);
+    await key(page, 'Escape');
+    check('11-12', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.context().close();
+  }
+
+  // 13, 24, 25 (desktop), 26, 27 in /draw.
+  {
+    const { page, errors } = await openStudio(server.base, '/draw', desk);
+    await T(page, () => window.__T.watchToasts());
+    const rect = await T(page, () => window.__T.rect());
+    const at = (fx, fy) => ({ x: Math.round(rect.x + rect.w * fx), y: Math.round(rect.y + rect.h * fy) });
+    const P = [at(0.3, 0.45), at(0.45, 0.3), at(0.6, 0.45)];
+    const h0 = await T(page, () => window.__T.layerHash());
+    await penOn(page);
+    // 13. Undo after Done reopens; move a point, Done: one stroke.
+    await threePoints(page, P, false);
+    const bDoc = await T(page, () => { const n = window.__T.penRef().nodes[1]; return { x: n.x, y: n.y }; });
+    await chipButton(page, 'Done');
+    await inked(page);
+    const hP = await T(page, () => window.__T.layerHash());
+    const alphaB = await T(page, (b) => window.__T.alphaAt(b.x, b.y), bDoc);
+    await key(page, 'Control+z');
+    let st = await T(page, () => window.__T.state());
+    let chip = await T(page, () => window.__T.chip());
+    const hOff = await T(page, () => window.__T.layerHash());
+    check(13, '/draw: Undo straight after Done takes the line off and reopens its path, with Put back in the chip and the toast',
+      st.nodes.length === 3 && !st.closed && hOff.hash === h0.hash && chip && chip.buttons.map((b) => b.text).join('|') === 'Put back|✓ Done'
+        && chip.buttons[0].title === 'Put the line back as it was (Redo)' && (await T(page, () => window.__T.toasts().at(-1))) === 'Path back. Change it, then press Done.',
+      `${st.nodes.length} points, canvas blank ${hOff.hash === h0.hash}, chip [${chip ? chip.buttons.map((b) => b.text).join('|') : 'none'}]`);
+    const mid = await T(page, () => window.__T.nodeAt(1));
+    await page.mouse.move(mid.x, mid.y); await page.mouse.down();
+    await page.mouse.move(mid.x + 50, mid.y + 60, { steps: 6 }); await page.mouse.up(); await sleep(200);
+    await chipButton(page, 'Done');
+    await inked(page);
+    const hE = await T(page, () => window.__T.layerHash());
+    const alphaB2 = await T(page, (b) => window.__T.alphaAt(b.x, b.y), bDoc);
+    const hist13 = await T(page, () => window.__T.history());
+    check(13, 'move a point, Done: one stroke on the canvas, the original line gone (no paint left where only it ran)',
+      alphaB > 0 && alphaB2 === 0 && hE.inked > 0 && hE.hash !== hP.hash && hist13 === 1, `alpha at the old point ${alphaB} -> ${alphaB2}, history ${hist13}`);
+    await key(page, 'Control+z');
+    chip = await T(page, () => window.__T.chip());
+    const reopened = (await T(page, () => window.__T.state())).nodes.length;
+    // A point chosen: Put back is the ↩ icon.
+    const m2 = await T(page, () => window.__T.nodeAt(1));
+    await page.mouse.click(m2.x, m2.y); await sleep(200);
+    const chosenChip = await T(page, () => window.__T.chip());
+    await chipButton(page, '↩');
+    st = await T(page, () => window.__T.state());
+    const hBack = await T(page, () => window.__T.layerHash());
+    check(13, 'again: Undo reopens it; with a point chosen Put back is ↩; Put back closes the path and the line is back as it was ("Line put back.")',
+      reopened === 3 && chosenChip && chosenChip.buttons.some((b) => b.label === 'Put the line back' && b.text === '↩') && st.nodes.length === 0
+        && hBack.hash === hE.hash && (await T(page, () => window.__T.toasts().at(-1))) === 'Line put back.',
+      `${reopened} points reopened, after Put back ${st.nodes.length} points, same pixels ${hBack.hash === hE.hash}`);
+
+    // 24. Undo reopens; Undo again closes it with the line off; Undo again
+    // takes the stroke before it; Redo twice brings both back in order.
+    await key(page, 'Control+z'); // reopen the edited line
+    const r24 = (await T(page, () => window.__T.state())).nodes.length;
+    await key(page, 'Control+z');
+    st = await T(page, () => window.__T.state());
+    const h24a = await T(page, () => window.__T.layerHash());
+    check(24, 'Undo reopens the line; Undo again closes the path and the line stays off', r24 === 3 && st.nodes.length === 0 && h24a.hash === h0.hash, `${r24} -> ${st.nodes.length} points`);
+    // (Build "the stroke before it": a freehand line, then a pen line.)
+    await key(page, 'Control+Shift+z'); // the edited line back
+    await key(page, 'p');
+    await freehand(page, at(0.2, 0.75), at(0.5, 0.8));
+    const hF = await T(page, () => window.__T.layerHash());
+    await penOn(page);
+    await threePoints(page, P, false);
+    await key(page, 'Enter');
+    await inked(page);
+    const hFP = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+z'); // reopen
+    await key(page, 'Control+z'); // close, line off
+    const h24b = await T(page, () => window.__T.layerHash());
+    st = await T(page, () => window.__T.state());
+    await key(page, 'Control+z'); // the freehand line
+    const h24c = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+Shift+z');
+    const h24d = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+Shift+z');
+    const h24e = await T(page, () => window.__T.layerHash());
+    check(24, 'Undo again takes the stroke before it off; Redo twice brings both back in order',
+      h24b.hash === hF.hash && st.nodes.length === 0 && h24c.hash === hE.hash && h24d.hash === hF.hash && h24e.hash === hFP.hash,
+      `line off ${h24b.hash === hF.hash}, stroke before off ${h24c.hash === hE.hash}, redo 1 ${h24d.hash === hF.hash}, redo 2 ${h24e.hash === hFP.hash}`);
+
+    // (A line brought back by a plain Redo leaves no note: Undo is then an
+    // ordinary undo. 25 and 26 each ink a fresh path.)
+    await key(page, 'Control+z');
+    const plain = await T(page, () => ({ n: window.__T.state().nodes.length, h: window.__T.layerHash().hash }));
+    await key(page, 'Control+Shift+z');
+    check(24, 'a line brought back by a plain Redo is not reopened by the next Undo (no note): it just comes off again',
+      plain.n === 0 && plain.h === hF.hash, `${plain.n} points, off ${plain.h === hF.hash}`);
+
+    // 25. Ink, Undo, then the top bar Redo: the line is back once, the path closed.
+    const hBefore25 = await T(page, () => window.__T.layerHash());
+    await threePoints(page, [at(0.62, 0.55), at(0.72, 0.48), at(0.82, 0.55)], false);
+    await key(page, 'Enter');
+    await inked(page);
+    const hInk25 = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+z');
+    const r25 = (await T(page, () => window.__T.state())).nodes.length;
+    const h25off = await T(page, () => window.__T.layerHash());
+    const redoTop = page.locator('.topbar-actions button', { hasText: /^Redo$/ });
+    if (!(await redoTop.isVisible())) { await page.locator('.desktop-studio-toggle').click(); await sleep(300); }
+    const redoEnabled = await redoTop.isEnabled();
+    // (At 1440 x 900 the open top bar's brand covers its Redo and Step back,
+    // an older layout issue, so the click goes to the button itself.)
+    await redoTop.dispatchEvent('click'); await sleep(250);
+    st = await T(page, () => window.__T.state());
+    const h25 = await T(page, () => window.__T.layerHash());
+    check(25, 'desktop: ink, Undo reopens (line off), the top bar Redo puts the line back (exactly the plain ink\'s pixels) and closes the path',
+      r25 === 3 && h25off.hash === hBefore25.hash && redoEnabled && st.nodes.length === 0 && h25.hash === hInk25.hash,
+      `${r25} points reopened, Redo enabled ${redoEnabled}, after ${st.nodes.length} points, same pixels ${h25.hash === hInk25.hash}`);
+    if (await page.locator('.desktop-studio-toggle[aria-expanded="true"]').count()) { await page.locator('.desktop-studio-toggle').click(); await sleep(200); }
+    await key(page, 'Control+z'); // Put back renewed the note: this reopens again
+    const r25b = (await T(page, () => window.__T.state())).nodes.length;
+    await key(page, 'Escape');
+    st = await T(page, () => window.__T.state());
+    const h25b = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+Shift+z');
+    const h25c = await T(page, () => window.__T.layerHash());
+    check(25, 'Undo reopens it again; Esc on the reopened line closes it and leaves the line off; Redo brings it back',
+      r25b === 3 && st.nodes.length === 0 && h25b.hash === hBefore25.hash && h25c.hash === hInk25.hash,
+      `${r25b} reopened, ${st.nodes.length} points after Esc, off ${h25b.hash === hBefore25.hash}, back ${h25c.hash === hInk25.hash}`);
+
+    // 26. Ink, Undo, then add a layer: the old line can't come back; Done
+    // inks one line. (A clear spot, so the line overlaps nothing.)
+    const hBefore26 = await T(page, () => window.__T.layerHash());
+    await threePoints(page, [at(0.08, 0.2), at(0.16, 0.12), at(0.24, 0.2)], false);
+    await key(page, 'Enter');
+    await inked(page);
+    const hInk26 = await T(page, () => window.__T.layerHash());
+    await key(page, 'Control+z');
+    const r26 = (await T(page, () => window.__T.state())).nodes.length;
+    const toasts26 = (await T(page, () => window.__T.toasts())).length;
+    await page.locator('button[aria-label="Add layer"]').first().click(); await sleep(400);
+    chip = await T(page, () => window.__T.chip());
+    const said = (await T(page, () => window.__T.toasts())).slice(toasts26);
+    check(26, 'ink, Undo reopens; adding a layer: the chip shows Cancel again and says "The old line can\'t come back now. Done inks this path."',
+      r26 === 3 && chip && chip.buttons[0].text === 'Cancel' && said.includes("The old line can't come back now. Done inks this path.")
+        && (await T(page, () => window.__T.state())).nodes.length === 3,
+      `chip [${chip ? chip.buttons.map((b) => b.text).join('|') : 'none'}], toasts ${said.join(' | ')}`);
+    await chipButton(page, 'Done');
+    await inked(page);
+    const h26 = await T(page, () => window.__T.layerHash());
+    check(26, 'Done inks one line (the plain ink\'s inked pixels once, now on the new layer)',
+      h26.inked - hBefore26.inked === hInk26.inked - hBefore26.inked && h26.inked > hBefore26.inked, `+${hInk26.inked - hBefore26.inked} plain, +${h26.inked - hBefore26.inked} now`);
+
+    // 27. Undo refused (a video export running): nothing reopens, the line stays.
+    await threePoints(page, [at(0.35, 0.2), at(0.5, 0.15), at(0.65, 0.2)], false);
+    await key(page, 'Enter');
+    await inked(page);
+    const h27 = await T(page, () => window.__T.layerHash());
+    const forced = await T(page, () => { const ref = window.__T.exportingRef(); if (!ref) return false; ref.current = true; return true; });
+    await key(page, 'Control+z');
+    st = await T(page, () => window.__T.state());
+    const h27b = await T(page, () => window.__T.layerHash());
+    await T(page, () => { window.__T.exportingRef().current = false; });
+    check(27, 'with isExportingVideoRef forced true, Undo right after Done neither reopens the path nor removes the line',
+      forced && st.nodes.length === 0 && h27b.hash === h27.hash, `ref found ${forced}, ${st.nodes.length} points, line kept ${h27b.hash === h27.hash}`);
+    await key(page, 'Control+z');
+    const r27 = (await T(page, () => window.__T.state())).nodes.length;
+    check(27, 'once the export is over, the same Undo reopens it', r27 === 3, `${r27} points`);
+    check('13-27', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.context().close();
+  }
+
+  // 21 and 25 at 375: the quick bar Undo mid-path; the Actions Redo.
+  {
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    const cdp = await context.newCDPSession(page);
+    const rect = await T(page, () => window.__T.rect());
+    const pts = [
+      { x: Math.round(rect.x + rect.w * 0.25), y: Math.round(rect.y + 90) },
+      { x: Math.round(rect.x + rect.w * 0.5), y: Math.round(rect.y + 50) },
+      { x: Math.round(rect.x + rect.w * 0.75), y: Math.round(rect.y + 90) },
+    ];
+    // A finger stroke first: "the stroke underneath".
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1, radiusX: 3, radiusY: 3, force: 0.5 }] });
+    await touch('touchStart', rect.x + 40, rect.y + 150);
+    for (let k = 1; k <= 12; k += 1) await touch('touchMove', rect.x + 40 + k * 20, rect.y + 150 + k * 3);
+    await touch('touchEnd'); await sleep(400);
+    const hS = await T(page, () => window.__T.layerHash());
+    await penOn(page);
+    await threePoints(page, pts, true);
+    const qbUndo = page.locator('.mobile-quickbar .qb-undo');
+    const counts = [];
+    for (let i = 0; i < 3; i += 1) { await qbUndo.tap(); await sleep(200); counts.push((await T(page, () => window.__T.state())).nodes.length); }
+    const hMid = await T(page, () => window.__T.layerHash());
+    check(21, '375: the quick bar Undo mid-path steps back one point at a time and never the stroke underneath',
+      counts.join(',') === '2,1,0' && hMid.hash === hS.hash && hS.inked > 0, `points ${counts.join(' -> ')}, stroke kept ${hMid.hash === hS.hash}`);
+    const disabledEmpty = await qbUndo.isDisabled();
+    await qbUndo.tap(); await sleep(250);
+    const hGone = await T(page, () => window.__T.layerHash());
+    check(21, 'then the next Undo is the canvas undo: the finger stroke comes off', !disabledEmpty && hGone.inked < hS.inked, `inked ${hS.inked} -> ${hGone.inked}`);
+    // 25 at 375: ink, Undo (reopen), the Actions Redo.
+    await threePoints(page, pts, true);
+    await chipButton(page, 'Done');
+    await inked(page);
+    const hP = await T(page, () => window.__T.layerHash());
+    await qbUndo.tap(); await sleep(250);
+    const reopened = (await T(page, () => window.__T.state())).nodes.length;
+    await page.locator('.mobile-quickbar .qb-btn', { hasText: 'Tools' }).tap(); await sleep(500);
+    const redoBtn = page.locator('.mobile-actions-grid button', { hasText: 'Redo' });
+    const redoEnabled = await redoBtn.isEnabled();
+    await redoBtn.tap(); await sleep(300);
+    const st = await T(page, () => window.__T.state());
+    const hBack = await T(page, () => window.__T.layerHash());
+    check(25, '375: Undo reopens, the Actions Redo puts the line back (the plain ink\'s pixels) and closes the path',
+      reopened === 3 && redoEnabled && st.nodes.length === 0 && hBack.hash === hP.hash, `${reopened} reopened, Redo enabled ${redoEnabled}, ${st.nodes.length} points after, same pixels ${hBack.hash === hP.hash}`);
+    check('21-25', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+}
+
 // ---- run --------------------------------------------------------------------------------
 
 try {
@@ -1074,6 +1433,7 @@ try {
   if (want('room')) await roomItems(server);
   if (want('ink')) await inkItems(server, baseServer);
   if (want('rot')) await rotItems(server);
+  if (want('undo')) await undoItems(server);
 } catch (error) {
   check(0, `the run itself: ${error && error.stack ? error.stack.split('\n').slice(0, 4).join(' / ') : error}`, false);
 } finally {

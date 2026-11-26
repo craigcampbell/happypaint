@@ -1061,6 +1061,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const penObstaclesRef = useRef({ chip: null, obstacles: [], layout: "", boxW: 0, boxH: 0 });
   const penMeasureRef = useRef(null);
   const penHintTimerRef = useRef(0);
+  // One in-memory note for Undo (pen path spec 2.8): { kind: "cancelled" |
+  // "inked", path, taper, historyTop, redoTop }. Valid only while the canvas
+  // history still has those same objects on top (identity, not length), so
+  // any other stroke, fill, undo or redo since then voids it.
+  const penMemoRef = useRef(null);
   const brushTipCanvasRef = useRef(null); // the ring's inner canvas: one dab of the brush
   const brushTipSigRef = useRef(""); // brush|color|size the tip was last drawn for
   const brushCursorHideRef = useRef(null);
@@ -1274,8 +1279,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [fillShape, setFillShape] = useState(false);
   const [penMode, setPenMode] = useState(false);
   // Taper the pen path's ends (session state). Its checkbox moves from the old
-  // pen bar to the brush menu's "Draw with" row (pen path spec, step 9).
-  // eslint-disable-next-line no-unused-vars -- set again by step 8 / step 9
+  // pen bar to the brush menu's "Draw with" row (pen path spec, step 9); a
+  // path Undo brings back keeps the taper it had.
   const [penTaper, setPenTaper] = useState(true);
   // What the pen path controls show, set from penTouched only when a field
   // changes (press, release and edits, never per move).
@@ -5479,9 +5484,45 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   const penToScreen = (x, y) => worldToScreen(viewRef.current, x, y);
 
+  // Where the canvas history stands: a note is valid while both tops are
+  // still these same objects.
+  const penHistoryMark = () => ({
+    historyTop: historyRef.current[historyRef.current.length - 1],
+    redoTop: redoRef.current[redoRef.current.length - 1],
+  });
+  const penMemoValid = (memo) =>
+    Boolean(memo) &&
+    historyRef.current[historyRef.current.length - 1] === memo.historyTop &&
+    redoRef.current[redoRef.current.length - 1] === memo.redoTop;
+  // Would Undo use the note now? A thrown-away path anywhere; an inked line
+  // only in a drawing that never leaves the device, with pen mode on.
+  const penMemoUsable = () => {
+    const memo = penMemoRef.current;
+    if (!penMemoValid(memo)) {
+      return false;
+    }
+    return memo.kind === "cancelled" || (memo.kind === "inked" && initialLocal && penModeRef.current);
+  };
+  const penPathCopy = (pen) => ({ nodes: pen.nodes.map((node) => ({ ...node })), closed: pen.closed });
+
+  // A reopened line can come back only while its undo is still on top of the
+  // redo stack. Anything that pushes history (a layer action, Clear, an
+  // import, a coloring page, a draft restore) or swaps the stack (a frame
+  // switch) takes that away: say so, and keep the path as an ordinary one.
+  const penReEditLost = () => {
+    const pen = penRef.current;
+    if (!pen.reEdit || pen.inking || redoRef.current[redoRef.current.length - 1] === pen.reEdit.redoTop) {
+      return false;
+    }
+    pen.reEdit = null;
+    showToast("The old line can't come back now. Done inks this path.");
+    return true;
+  };
+
   const penTouched = () => {
     const pen = penRef.current;
     pen.dirty = true;
+    penReEditLost();
     const chosen = pen.selected != null ? pen.nodes[pen.selected] : null;
     const next = {
       count: pen.nodes.length,
@@ -5490,7 +5531,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       reEdit: Boolean(pen.reEdit),
       canUndo: pen.past.length > 0,
       canRedo: pen.future.length > 0,
-      memo: false,
+      memo: penMemoUsable(),
       curved: pen.curved,
       inking: Boolean(pen.inking),
     };
@@ -5567,9 +5608,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     penTouched();
   };
 
+  // Throw the path away (Cancel, Esc, P, another tool). A path of 2+ points
+  // leaves a note so Undo can bring it back, unless Undo had already brought
+  // it back once. A reopened line closes with the line left off (its undo
+  // stands; Redo brings the line back), with no note.
   const cancelPenPath = () => {
-    if (penRef.current.inking) {
+    const pen = penRef.current;
+    if (pen.inking) {
       return; // already on its way to the layer
+    }
+    if (!pen.reEdit && !pen.restored && pen.nodes.length >= 2) {
+      penMemoRef.current = { kind: "cancelled", path: penPathCopy(pen), taper: penTaperRef.current, ...penHistoryMark() };
+      showToast("Path thrown away. Undo brings it back.");
     }
     penClear();
   };
@@ -5577,6 +5627,40 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const penModeOff = () => {
     penModeRef.current = false;
     setPenMode(false);
+  };
+
+  const penModeOn = () => {
+    penModeRef.current = true;
+    setPenMode(true);
+    penRef.current.curved = false;
+    handToolRef.current = false;
+    setHandTool(false);
+    setSelectedTool("brush");
+    hideBrushCursor();
+    // Hand the keyboard back to the canvas: a focused toolbar button would
+    // swallow Enter / Space meant for the path.
+    if (document.activeElement?.classList?.contains("zoom-pen")) {
+      document.activeElement.blur();
+    }
+  };
+
+  // Open `path` again as the path being edited (nothing chosen, a fresh edit
+  // history), with the taper it was made with.
+  const penOpen = (path, taper, { restored = false, reEdit = null } = {}) => {
+    const pen = penRef.current;
+    pen.nodes = path.nodes.map((node) => ({ ...node }));
+    pen.closed = path.closed;
+    pen.selected = null;
+    pen.drag = null;
+    pen.lastDown = null;
+    pen.hover = { type: "none" };
+    pen.past = [];
+    pen.future = [];
+    pen.restored = restored;
+    pen.reEdit = reEdit;
+    pen.chipAt = null;
+    penTaperRef.current = taper;
+    setPenTaper(taper);
   };
 
   // A replayed pointer event carrying document-space points (getPoint reads
@@ -5624,15 +5708,24 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   };
 
   // The ink is down (finished), or something else ended the stroke part way.
+  // A finished ink in a drawing that never leaves the device leaves an
+  // "inked" note bound to the stroke's own history entry, so Undo straight
+  // after it can reopen the path (rooms: Undo only hides a line on this
+  // screen, so it is never reopened there).
   const penInkDone = (finished) => {
     const pen = penRef.current;
-    const afterInk = pen.inking?.afterInk;
+    const inking = pen.inking;
     pen.inking = null;
+    if (finished && inking) {
+      penMemoRef.current = initialLocal
+        ? { kind: "inked", path: inking.path, taper: inking.taper, ...inking.mark }
+        : null;
+    }
     penClear();
     if (finished) {
       penTipsAdvance(inputPrefsRef.current.penTips); // 0 -> 1 (fading), 1 -> 2
     }
-    afterInk?.();
+    inking?.afterInk?.();
   };
 
   // One slice of inking: continueStroke batches until about PEN_INK_SLICE_MS
@@ -5722,7 +5815,20 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     pen.drag = null;
     pen.lastDown = null;
     pen.hover = { type: "none" };
-    pen.inking = { points, next: 1, batch: 16, settings: settingsRef.current, afterInk: null };
+    // The stroke's own history entry (startStroke pushed it just now) and the
+    // path it came from, for the "inked" note. A reopened line is replaced
+    // by this ink.
+    pen.reEdit = null;
+    pen.inking = {
+      points,
+      next: 1,
+      batch: 16,
+      settings: settingsRef.current,
+      afterInk: null,
+      path: penPathCopy(pen),
+      taper: penTaperRef.current,
+      mark: penHistoryMark(),
+    };
     penTouched();
     penScheduleInk();
     return true;
@@ -5947,8 +6053,49 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     penTouched();
   };
 
+  // Undo straight after inking, in a local drawing: take the line off and
+  // reopen its path. Only if undo() really took it off (it does nothing
+  // during a video export, a history replay or a paint gate); the line's
+  // undo, now on top of the redo stack, is what Put back / Redo restore.
+  const penReopen = (memo) => {
+    const redoBefore = redoRef.current[redoRef.current.length - 1];
+    undo();
+    const redoTop = redoRef.current[redoRef.current.length - 1];
+    if (historyRef.current.includes(memo.historyTop) || !redoTop || redoTop === redoBefore) {
+      return;
+    }
+    penMemoRef.current = null;
+    penOpen(memo.path, memo.taper, { reEdit: { redoTop, path: memo.path, taper: memo.taper } });
+    showToast("Path back. Change it, then press Done.");
+    penTouched();
+  };
+
+  // Put back (the chip, or Redo with no path redo left): close the reopened
+  // path and redo the line as it was, then renew the note so Undo can
+  // reopen it again.
+  const penPutBack = () => {
+    const pen = penRef.current;
+    if (pen.inking || pen.drag || !pen.reEdit) {
+      return;
+    }
+    if (penReEditLost()) {
+      penTouched();
+      return;
+    }
+    const { redoTop, path, taper } = pen.reEdit;
+    redo();
+    if (redoRef.current[redoRef.current.length - 1] === redoTop) {
+      return; // redo() refused: the path stays open
+    }
+    penMemoRef.current = { kind: "inked", path, taper, ...penHistoryMark() };
+    penClear();
+    showToast("Line put back.");
+  };
+
   // Undo / Redo with a path open step through the path's own changes; with
-  // no path open they are the canvas undo / redo.
+  // no path open, a valid note comes first (the thrown-away path comes back;
+  // in a local drawing the line just inked is reopened), else the canvas
+  // undo / redo.
   const penAwareUndo = () => {
     const pen = penRef.current;
     if (pen.inking || pen.drag) {
@@ -5957,7 +6104,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (pen.nodes.length) {
       const snap = pen.past.pop();
       if (!snap) {
-        penClear(); // nothing left to step back: the path goes away
+        // Nothing left to step back: the path goes away, with no note (a
+        // brought-back path goes again; a reopened line stays off).
+        penClear();
         return;
       }
       pen.future.push(penSnapshot(pen));
@@ -5969,6 +6118,24 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
       penTouched();
       return;
+    }
+    const memo = penMemoRef.current;
+    if (penMemoValid(memo)) {
+      if (memo.kind === "cancelled") {
+        // The thrown-away path comes back (pen mode too, if the throw-away
+        // was P or another tool).
+        penMemoRef.current = null;
+        if (!penModeRef.current) {
+          penModeOn();
+        }
+        penOpen(memo.path, memo.taper, { restored: true });
+        penTouched();
+        return;
+      }
+      if (memo.kind === "inked" && initialLocal && penModeRef.current) {
+        penReopen(memo);
+        return;
+      }
     }
     undo();
   };
@@ -5983,6 +6150,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       penRestore(pen.future.pop());
       pen.lastDown = null;
       penTouched();
+      return;
+    }
+    if (pen.nodes.length && pen.reEdit) {
+      penPutBack(); // a reopened line with no path redo left: Put back
       return;
     }
     redo();
@@ -6066,21 +6237,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       inking.afterInk = inking.afterInk ? null : penModeOff;
       return;
     }
-    const next = !penModeRef.current;
-    penModeRef.current = next;
-    setPenMode(next);
-    if (next) {
-      penRef.current.curved = false;
-      handToolRef.current = false;
-      setHandTool(false);
-      setSelectedTool("brush");
-      hideBrushCursor();
-      // Hand the keyboard back to the canvas: a focused toolbar button would
-      // swallow Enter / Space meant for the path.
-      if (document.activeElement?.classList?.contains("zoom-pen")) {
-        document.activeElement.blur();
-      }
+    if (!penModeRef.current) {
+      penModeOn();
+      penTouched(); // an inked note is usable again with pen mode on
     } else {
+      penModeOff();
       cancelPenPath();
     }
   };
@@ -6092,6 +6253,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     toggle: togglePenMode,
     undo: penAwareUndo,
     redo: penAwareRedo,
+    putBack: penPutBack,
+    touched: penTouched,
+    checkReEdit: () => {
+      if (penReEditLost()) {
+        penTouched();
+      }
+    },
     deleteChosen: penDeleteChosen,
     deselect: penDeselect,
     nudge: penNudge,
@@ -12298,6 +12466,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       if (penMode && (penObstaclesRef.current.boxW !== w || penObstaclesRef.current.boxH !== h)) {
         penMeasureRef.current?.(); // the canvas changed size: the chrome moved
       }
+      if (penMode) {
+        penActionsRef.current.checkReEdit?.(); // can a reopened line still come back?
+      }
       if (!pen.dirty && viewSig === lastView) {
         return;
       }
@@ -12407,6 +12578,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       setPenHoverAttr(overlay, null);
     };
   }, [penMode, symmetryMode, symmetryCopies]);
+
+  // The canvas history moved (a stroke, an undo, a layer action ...): the
+  // Undo / Redo buttons' pen state and a reopened line's Put back follow.
+  useEffect(() => {
+    penActionsRef.current.touched?.();
+  }, [historyCount, redoCount]);
 
   // A11: measure the chip and the chrome it keeps clear of (the elements
   // marked data-pen-avoid, and the chat pill) in pen canvas px, whenever the
@@ -13178,7 +13355,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           <div className="topbar-actions">
             {/* Undo is not here: it is the floating ↶ over the canvas
                 top-right (.undo-fab), within reach of the drawing hand. */}
-            <button type="button" onClick={redo} disabled={redoCount === 0}>
+            <button type="button" onClick={penAwareRedo} disabled={redoCount === 0 && !penUi.canRedo && !penUi.reEdit}>
               Redo
             </button>
             <button type="button" onClick={openStepBackPreview} disabled={isPreparingStepBack}>
@@ -13611,6 +13788,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 mac={isMac}
                 onDone={() => penActionsRef.current.commit()}
                 onCancel={() => penActionsRef.current.cancel()}
+                onPutBack={() => penActionsRef.current.putBack()}
                 onKind={(kind) => penActionsRef.current.setKind(kind)}
                 onDelete={() => penActionsRef.current.deleteChosen()}
               />
@@ -13833,8 +14011,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 type="button"
                 className="undo-fab"
                 data-pen-avoid=""
-                onClick={undo}
-                disabled={historyCount === 0}
+                onClick={penAwareUndo}
+                disabled={historyCount === 0 && penUi.count === 0 && !penUi.memo}
                 title="Undo my last stroke (Ctrl+Z), nobody else's"
                 aria-label="Undo my last stroke"
               >
@@ -14568,7 +14746,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               🚪 Rooms
             </button>
             {/* Undo is not here: it has its own ↶ button on the quick bar. */}
-            <button type="button" onClick={redo} disabled={redoCount === 0}>
+            <button type="button" onClick={penAwareRedo} disabled={redoCount === 0 && !penUi.canRedo && !penUi.reEdit}>
               ↷ Redo
             </button>
             <button type="button" onClick={openStepBackPreview} disabled={isPreparingStepBack}>
@@ -15376,8 +15554,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         <button
           type="button"
           className="qb-btn qb-undo"
-          onClick={undo}
-          disabled={historyCount === 0}
+          onClick={penAwareUndo}
+          disabled={historyCount === 0 && penUi.count === 0 && !penUi.memo}
           title="Undo my last stroke, nobody else's"
           aria-label="Undo my last stroke"
         >
