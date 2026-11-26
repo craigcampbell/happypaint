@@ -3,11 +3,11 @@
 // test/fixtures/event-text-corpus.mjs. No server.
 //   node --test test/event-text.test.mjs
 //
-// The checkEventText half (calendar post titles). The checkPlanText half (the lure
-// rule for planned events) is added with spec step 9.
+// checkEventText guards calendar post titles; checkPlanText (checkEventText plus the
+// invitation lure rule) guards planned-event names and ideas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkEventText } from '../server/eventText.js';
+import { checkEventText, checkPlanText, EVENT_LURE, lurePattern, foldForLure } from '../server/eventText.js';
 import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY } from './fixtures/event-text-corpus.mjs';
 
 const check = (text) => checkEventText(text, { max: 60 });
@@ -70,4 +70,68 @@ test('length: the cap counts characters; 49 in a 48 field is too_long; empty is 
   assert.equal(checkEventText('🐉'.repeat(48), { max: 48 }).ok, true);
   assert.deepEqual(checkEventText('x'.repeat(301), { max: 400 }), { ok: false, reason: 'too_long', report: false });
   for (const empty of ['', '   ', '​', null, 42]) assert.deepEqual(check(empty), { ok: false, reason: 'empty', report: false });
+});
+
+// ---- checkPlanText: the lure rule for planned events (spec 4.10, 7.3) ----------------
+
+const plan = (text) => checkPlanText(text, { max: 100 });
+
+test('plan text: every architect-benign title passes; at most two reviewer-benign titles are refused', (t) => {
+  for (const title of ARCHITECT_BENIGN) assert.equal(plan(title).ok, true, title);
+  const refused = REVIEWER_BENIGN.filter((title) => !plan(title).ok);
+  for (const title of refused) t.diagnostic(`benign refused: "${title}" (${plan(title).reason})`);
+  assert.ok(refused.length <= 2, `at most 2 reviewer-benign titles refused, got ${refused.length}`);
+});
+
+test('plan text regression pins: at most 13 / 12 risky titles get through (print the ones that do)', (t) => {
+  // The spec's measured counts with this branch's message gate (10 / 11 with the
+  // stronger wip/gate filter). A gate or lure change that lets more through fails here.
+  const architect = ARCHITECT_RISKY.filter((title) => plan(title).ok);
+  const reviewer = REVIEWER_RISKY.filter((title) => plan(title).ok);
+  for (const title of [...architect, ...reviewer]) t.diagnostic(`risky passed: "${title}"`);
+  t.diagnostic(`architect risky passed ${architect.length}/40, reviewer risky passed ${reviewer.length}/39`);
+  assert.ok(architect.length <= 13, `architect risky passed ${architect.length}`);
+  assert.ok(reviewer.length <= 12, `reviewer risky passed ${reviewer.length}`);
+});
+
+test('each lure pattern refuses at least one fixture title of its own (that passes checkEventText and no other pattern)', (t) => {
+  assert.equal(EVENT_LURE.length, 4);
+  const corpus = [...ARCHITECT_RISKY, ...REVIEWER_RISKY, ...ARCHITECT_BENIGN, ...REVIEWER_BENIGN];
+  EVENT_LURE.forEach((pattern, index) => {
+    const own = corpus.filter((title) => {
+      const folded = foldForLure(title);
+      return check(title).ok && pattern.test(folded) && EVENT_LURE.every((other, j) => j === index || !other.test(folded));
+    });
+    t.diagnostic(`pattern ${index}: ${own.map((title) => `"${title}"`).join(', ')}`);
+    assert.ok(own.length >= 1, `pattern ${index} has no refusal of its own`);
+    for (const title of own) assert.deepEqual(plan(title), { ok: false, reason: 'lure', report: false }, title);
+  });
+});
+
+test('the lure rule: prizes, ages, secrecy, dating words; accents and curly apostrophes fold', () => {
+  for (const title of [
+    'win 1000 robux party', 'Prízes for the best dragon', 'drawing jam $5 entry', 'free gift card raffle', 'pay you to draw',
+    'ages 9-12 art club', '13+ drawing night', 'under 12 doodles', 'girls only sketch club', 'no grown-ups art night', 'parents not allowed jam',
+    'our secret art club', 'don’t tell anyone jam', 'text me after the party', 'join my server', 'video call doodles',
+    'draw your boyfriend', 'dating show posters', 'spicy drawings',
+  ]) {
+    assert.ok(lurePattern(title) >= 0, title);
+    assert.equal(plan(title).ok, false, title);
+    // Where the gate itself lets the words through, the lure rule is what refuses them.
+    if (check(title).ok) assert.deepEqual(plan(title), { ok: false, reason: 'lure', report: false }, title);
+  }
+  // checkEventText alone (Wall post titles) does not apply it.
+  assert.equal(check('win 1000 robux party').ok, true);
+  assert.equal(lurePattern('Dragon drawing party'), -1);
+});
+
+test('plan text keeps checkEventText refusals first, and the length cap (48 / 100)', () => {
+  assert.deepEqual(checkPlanText('text me 555 123 4567', { max: 48 }), { ok: false, reason: 'contact_details', report: false });
+  assert.deepEqual(checkPlanText('porn jam', { max: 48 }), { ok: false, reason: 'language', report: true });
+  assert.deepEqual(checkPlanText('meet at the mall after school', { max: 48 }), { ok: false, reason: 'flagged', report: false });
+  assert.deepEqual(checkPlanText('Jam with AB3DEF7HJK9M', { max: 48 }), { ok: false, reason: 'contact_details', report: false });
+  assert.deepEqual(checkPlanText('a'.repeat(49), { max: 48 }), { ok: false, reason: 'too_long', report: false });
+  assert.deepEqual(checkPlanText('b'.repeat(100), { max: 100 }), { ok: true, text: 'b'.repeat(100) });
+  assert.deepEqual(checkPlanText('', { max: 48 }), { ok: false, reason: 'empty', report: false });
+  assert.deepEqual(checkPlanText('Dragon‮ drawing party', { max: 48 }), { ok: true, text: 'Dragon drawing party' });
 });
