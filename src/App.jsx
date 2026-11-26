@@ -433,6 +433,18 @@ function isInteractiveElement(el) {
   }
   return PEN_KEY_ROLES.has(el.getAttribute?.("role") || "");
 }
+// A field the person types into, which has its own Undo / Redo.
+const TEXT_INPUT_TYPES = new Set(["", "text", "search", "email", "url", "tel", "password", "number"]);
+function isTextEntry(el) {
+  if (!el || typeof el.tagName !== "string") {
+    return false;
+  }
+  const tag = el.tagName.toLowerCase();
+  if (tag === "textarea" || el.isContentEditable) {
+    return true;
+  }
+  return tag === "input" && TEXT_INPUT_TYPES.has((el.getAttribute("type") || "").toLowerCase());
+}
 // What the pen overlay's data-pen-hover says (the cursor follows it), written
 // only when it changes. null removes it.
 function penHoverName(hit) {
@@ -12939,6 +12951,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
 
       const key = event.key.toLowerCase();
+      // Undo / Redo in a text field (chat, a name, a prompt) are the field's
+      // own: they never undo the canvas or bring a pen path back.
+      if ((key === "z" || key === "y") && isTextEntry(event.target)) {
+        return;
+      }
       // Undo / Redo go through the pen path first: with a path open they step
       // through its own changes (and leave a focused control alone).
       if ((key === "z" || key === "y") && penRef.current.nodes.length && isInteractiveElement(event.target)) {

@@ -1229,6 +1229,31 @@ async function undoItems(server) {
       offTool.n === 0 && !offTool.pen && offTool.toasts === stillGone.toasts + 1 && offTool.toast === 'Path thrown away. Undo brings it back.'
         && backTool.n === 3 && backTool.pen && toolNow === 'brush',
       `${JSON.stringify(offTool)} -> ${JSON.stringify(backTool)}, tool ${toolNow}`);
+    // Ctrl+Z typed in the chat box is the field's own: it brings no thrown-
+    // away path back, turns no pen mode on and undoes nothing on the canvas
+    // (fix round 1, D5).
+    await key(page, 'Escape'); // throw the brought-back path away first
+    await toastGone(page);
+    await threePoints(page, [at(0.3, 0.4), at(0.45, 0.3), at(0.6, 0.4)], false);
+    await key(page, 'p'); // pen off: the path is thrown away with a note
+    await toastGone(page);
+    const chatPill = page.locator('button.cc-pill[aria-label="Open chat"]').first();
+    if (await chatPill.count()) { await chatPill.click(); await sleep(500); }
+    const field = page.locator('input[placeholder="Type a message…"]').first();
+    const hField = await T(page, () => window.__T.layerHash());
+    let typed = null;
+    if (await field.count()) {
+      await field.click(); await page.keyboard.type('hello'); await sleep(100);
+      await page.keyboard.press('Control+z'); await sleep(400);
+      typed = await T(page, () => ({ n: window.__T.state().nodes.length, pen: document.querySelector('.overlay-canvas').classList.contains('is-pen'), focus: document.activeElement?.tagName, value: document.activeElement?.value }));
+    }
+    const hTyped = await T(page, () => window.__T.layerHash());
+    check(11, 'Ctrl+Z in the chat box leaves the thrown-away path, pen mode and the canvas alone (the field undoes its own typing)',
+      typed && typed.n === 0 && !typed.pen && typed.focus === 'INPUT' && typed.value !== 'hello' && hTyped.hash === hField.hash, JSON.stringify(typed));
+    await blur(page);
+    await key(page, 'Control+z'); // focus back on the page: the note still brings the path back
+    const afterField = await penOnNow();
+    check(11, 'with focus back on the page, Undo still brings that path back', afterField.n === 3 && afterField.pen, JSON.stringify(afterField));
     await key(page, 'Escape');
     check('11-12', 'no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
     await page.context().close();
