@@ -528,9 +528,13 @@
       if (!dab || (dab.mixModel !== "km" && dab.mixModel !== "vivid")) return null;
       return { dry: (dab.mix || 0) > 0, wet: (dab.pickup || 0) > 0, model: dab.mixModel };
     };
-    // The explicit override the vivid gates paint with (until the presets
-    // write "vivid" themselves, the authoring dabs still say "km").
+    // The explicit overrides the vivid gates and the CPU walks paint with.
+    // Since deploy B (2026-11-28) the seven presets write "vivid" themselves;
+    // KM_DAB keeps a frozen-K-M reference walk in every run (every stroke
+    // saved before deploy B replays through it), so the km budget still
+    // measures km and the vivid scrub gate has a same-run km baseline.
     const VIVID_DAB = Object.freeze({ mixModel: "vivid" });
+    const KM_DAB = Object.freeze({ mixModel: "km" });
 
     const show = (title, canvas) => {
       const h3 = document.createElement("h3");
@@ -1784,7 +1788,8 @@
             // walk over a km scrub, a vivid walk over a vivid scrub: what a
             // canvas holds today and after deploy B), then a green walk
             // across them, the hue that churns most (tester's worst case).
-            // The vivid delta is gated on the same budget; km's is reported.
+            // brush-lab.mjs gates the vivid delta relative to km's from the
+            // same run (VIVID_SCRUB_MARGIN / VIVID_SCRUB_CEILING, deploy B).
             const SCRUB_WALK_COLOR = VIVID_COLORS.green;
             const paintScrub = (dab) => {
               const work = makeCanvas(TILE_W, TILE_H);
@@ -1797,19 +1802,19 @@
               }
               return work;
             };
-            const scrubKm = paintScrub({ mixModel: "km" });
+            const scrubKm = paintScrub(KM_DAB);
             const scrubVivid = paintScrub(VIVID_DAB);
             const cpuNoMixScrub = [];
             const cpuMixScrub = [];
             const cpuNoMixScrubVivid = [];
             const cpuMixScrubVivid = [];
             for (let run = 0; run < KM_RUNS; run += 1) {
-              cpuNoMix.push(walkCpu(false));
-              cpuMix.push(walkCpu(true));
+              cpuNoMix.push(walkCpu(false, KM_DAB));
+              cpuMix.push(walkCpu(true, KM_DAB));
               cpuNoMixVivid.push(walkCpu(false, VIVID_DAB));
               cpuMixVivid.push(walkCpu(true, VIVID_DAB));
-              cpuNoMixScrub.push(walkCpu(false, null, null, SCRUB_WALK_COLOR));
-              cpuMixScrub.push(walkCpu(true, { mixModel: "km" }, scrubKm, SCRUB_WALK_COLOR));
+              cpuNoMixScrub.push(walkCpu(false, KM_DAB, null, SCRUB_WALK_COLOR));
+              cpuMixScrub.push(walkCpu(true, KM_DAB, scrubKm, SCRUB_WALK_COLOR));
               cpuNoMixScrubVivid.push(walkCpu(false, VIVID_DAB, null, SCRUB_WALK_COLOR));
               cpuMixScrubVivid.push(walkCpu(true, VIVID_DAB, scrubVivid, SCRUB_WALK_COLOR));
             }

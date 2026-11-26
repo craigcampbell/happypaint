@@ -70,12 +70,13 @@
 // vivid carry recovery, a hostile rgb() color, the pinned cross-engine digest
 // of the vivid chain computed in the page), the vivid determinism pair (oil,
 // paint; dry and wet) and the vivid CPU walk under the same KM budget, all on
-// an explicit { mixModel: "vivid" } dab override, so they run before and
-// after the presets write "vivid". The CPU walk also runs over a red / blue
-// scrub (km and vivid, each over a scrub painted in its own model), which a
-// solid fill hides: the tint churn of bucket changes. A vivid scrub overrun
-// is a DEPLOY-B BLOCKER (listed, exit 0) while the brush's preset writes
-// "km", and a failure once it writes "vivid".
+// an explicit { mixModel: "vivid" } dab override (the km walks use an
+// explicit { mixModel: "km" }, so both stay measured now that the seven
+// presets write "vivid", deploy B 2026-11-28). The CPU walk also runs over a
+// red / blue scrub (km and vivid, each over a scrub painted in its own
+// model), which a solid fill hides: the tint churn of bucket changes. The
+// vivid scrub gate is relative to km's scrub in the same run (VIVID_SCRUB_*
+// below, spec section 8).
 //
 // Stage 4 gates (full run): the smudge scenario's checks, v3 drag / blend
 // feathered vs the legacy square (no hard edge across the motion, no
@@ -146,6 +147,40 @@ const GPU_ARGS = ["--use-angle=d3d11", "--enable-gpu-rasterization", "--ignore-g
 const KM_BUDGET = 0.3;
 const KM_BUDGET_SOFTWARE = 0.5;
 const kmBudget = useGpu ? KM_BUDGET : KM_BUDGET_SOFTWARE;
+// brushmix deploy B: the vivid walk over a red / blue scrub (tint churn:
+// ribbon strings and tint-ring re-tints on 5-bit bucket changes) is gated
+// RELATIVE to the km walk over its own scrub, same brush, size and run, so
+// machine load and the renderer's ring re-tints (which km pays too: the wet
+// washes' km scrub alone is 0.42-0.64 here, over the solid-fill budget)
+// cancel out. Fail when vivid's scrub delta exceeds km's by more than
+// VIVID_SCRUB_MARGIN, or exceeds VIVID_SCRUB_CEILING outright (ms per 100
+// estimated dabs). Chosen from six runs (five --only timing, one full) on
+// the software renderer (2026-11-26, Ryzen 7 5850U, load average 3.4-6.1
+// from other work), 14 brush / size rows each: worst vivid - km 0.223
+// (watercolor 32), next 0.204 (paint 80, at load 6); worst vivid scrub
+// 0.729 (watercolor 80); worst km scrub 0.639. The timer quantizes these to
+// ~0.02-0.07 per tick. 0.30 over km is about 3 us per estimated dab.
+// Proved in a scratch copy: ~4 us injected per vividize call failed all 14
+// rows; ~4 us injected per chroma-keeping tint (tintLab), which the
+// solid-fill gate above passed (0.26-0.29), failed all four oil / acrylic
+// rows (0.50 over km, or over the ceiling) while paint passed. Sub-
+// microsecond drift is below the timer's noise and does not fail. The
+// owner accepted vivid's measured extra cost (spec section 8). Not measured
+// on a GPU canvas, where the ring re-tints are cheaper: the same numbers
+// are only looser there. The solid-fill KM budget above is unchanged and
+// still gates both km and vivid.
+const VIVID_SCRUB_MARGIN = 0.3;
+const VIVID_SCRUB_CEILING = 1.0;
+// Why a vivid scrub delta fails the gate, or "" when it passes. Fails closed:
+// a missing or non-numeric measurement is a failure, not a pass.
+function vividScrubOver(vs, ks) {
+  if (typeof vs !== "number" || !Number.isFinite(vs) || typeof ks !== "number" || !Number.isFinite(ks)) {
+    return "scrub delta not measured";
+  }
+  if (vs > VIVID_SCRUB_CEILING) return `over the ${VIVID_SCRUB_CEILING} ceiling`;
+  if (vs - ks > VIVID_SCRUB_MARGIN) return `${+(vs - ks).toFixed(3)} over km, margin ${VIVID_SCRUB_MARGIN}`;
+  return "";
+}
 // Stage 4: max ms per dab for the v3 smudge modes (drag / blend, size 40,
 // pressure 0.7) on the real 4000x2500 layer, fenced, median of 3 runs.
 // The GPU number is the representative gate (measured ~0.06 / ~0.10 ms per
@@ -616,10 +651,6 @@ function checkFixture() {
 
 // ---- Main -----------------------------------------------------------------------
 const failures = [];
-// brushmix: budget overruns that only matter once a preset writes "vivid"
-// (deploy B). While every authoring dab still says "km" they are listed,
-// not failed; on a brush whose preset says "vivid" the same overrun fails.
-const deployBBlockers = [];
 const guard = runGuard();
 if (!guard.ok) {
   failures.push({ scenario: "guard", error: `${guard.hits.length} forbidden call(s) on the dab path, see above` });
@@ -643,7 +674,6 @@ const report = {
   scenarios: {},
   images: {},
   failures,
-  deployBBlockers,
 };
 
 const base = externalBase || (await startVite());
@@ -750,18 +780,17 @@ try {
           if (t.km && t.km.vividCpuDeltaPer100Dabs != null && t.km.vividCpuDeltaPer100Dabs > kmBudget) {
             failures.push({ scenario: spec.kind, error: `${brush} ${size}: vivid path adds ${t.km.vividCpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer)` });
           }
-          // brushmix (tester D1): the same walk over a red / blue scrub (tint
-          // churn: ribbon strings and ring re-tints on bucket changes), vivid
-          // held to the same budget. km's scrub delta is reported only (the
-          // shipped engine; on the wet washes it is itself near or over the
-          // budget, from ring re-tints). A vivid overrun fails once this
-          // brush's preset writes "vivid" (deploy B, step 6); before that it
-          // is a deploy-B blocker: the owner either sees it fixed or accepts
-          // revised spec section 8 numbers and budget before flipping.
-          if (t.km && t.km.vividScrubCpuDeltaPer100Dabs != null && t.km.vividScrubCpuDeltaPer100Dabs > kmBudget) {
-            const error = `${brush} ${size}: vivid path over a scrub adds ${t.km.vividScrubCpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer; km over its own scrub: ${t.km.scrubCpuDeltaPer100Dabs})`;
-            if (t.km.model === "vivid") failures.push({ scenario: spec.kind, error });
-            else deployBBlockers.push({ scenario: spec.kind, error });
+          // brushmix (tester D1, deploy B): the same walk over a red / blue
+          // scrub (tint churn), vivid gated relative to km's scrub in this
+          // run, plus an absolute ceiling (VIVID_SCRUB_*, above). A missing
+          // number fails too: the gate must not pass by not measuring.
+          if (t.km) {
+            const vs = t.km.vividScrubCpuDeltaPer100Dabs;
+            const ks = t.km.scrubCpuDeltaPer100Dabs;
+            const scrubOver = vividScrubOver(vs, ks);
+            if (scrubOver) {
+              failures.push({ scenario: spec.kind, error: `${brush} ${size}: vivid path over a scrub adds ${vs} ms/100 dabs of CPU work, km over its own scrub ${ks} (${scrubOver}, on the ${report.renderer} renderer)` });
+            }
           }
         }
       }
@@ -828,12 +857,12 @@ if (Object.keys(timing).length) {
     console.log("\nKM PATH (Stage 3; cpu = the dab walk against a no-op ctx, with vs without a sampling mix map, the pigment math + bucket bookkeeping alone, best-of-N;");
     console.log(`  Δcpu per 100 dabs is what the budget gates: ${KM_BUDGET} ms on the GPU renderer, ${KM_BUDGET_SOFTWARE} ms on the software one (its ring re-tints); this run: ${kmBudget}.`);
     console.log("  raster = the same stroke rasterised over blank paper / solid / gradient under-paint (best-of-N, prefetched map): context only)");
-    console.log("  Δscrub / Δvscrub = the same walk (green) over a red / blue scrub painted in its own model, km / vivid: the tint churn a solid fill hides (vivid gated).");
+    console.log(`  Δscrub / Δvscrub = the same walk (green) over a red / blue scrub painted in its own model, km / vivid: the tint churn a solid fill hides (gate: Δvscrub <= Δscrub + ${VIVID_SCRUB_MARGIN} and <= ${VIVID_SCRUB_CEILING}).`);
     console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("Δscrub", 8, true)} ${pad("Δvscrub", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
     for (const [brush, size, t] of kmRows) {
       const k = t.km;
       const over = (v) => v != null && v > kmBudget;
-      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) || over(k.vividScrubCpuDeltaPer100Dabs) ? "  OVER BUDGET" : "";
+      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) || vividScrubOver(k.vividScrubCpuDeltaPer100Dabs, k.scrubCpuDeltaPer100Dabs) ? "  OVER BUDGET" : "";
       console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.vividCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.scrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.vividScrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
     }
   }
@@ -979,12 +1008,6 @@ for (const [name, info] of Object.entries(report.images)) {
 }
 console.log(`report: ${path.join(outDir, "lab-report.json")}`);
 
-if (deployBBlockers.length) {
-  console.error(`\nbrush-lab: ${deployBBlockers.length} DEPLOY-B BLOCKER(S) (not failures while every preset writes "km"; they fail once a preset writes "vivid"):`);
-  for (const f of deployBBlockers) {
-    console.error(`  [${f.scenario}] ${f.error}`);
-  }
-}
 if (failures.length) {
   console.error(`\nbrush-lab: ${failures.length} failure(s):`);
   for (const f of failures) {
@@ -992,5 +1015,5 @@ if (failures.length) {
   }
   process.exit(1);
 }
-console.log(`\nbrush-lab: all scenarios passed${deployBBlockers.length ? ` (${deployBBlockers.length} deploy-B blocker(s) listed above)` : ""}`);
+console.log("\nbrush-lab: all scenarios passed");
 process.exit(0);
