@@ -27,7 +27,9 @@ export function checkEventText(input, { max = 100 } = {}) {
   const text = cleanMessage(input);
   if (!text) return refuse('empty');
   // Animal names that hold a body word ("blue-footed boobies", "marsh tits") reach the
-  // gate and EVENT_BODY as a neutral word, so both judge them by one list (benignAnimals).
+  // gate and EVENT_BODY as a neutral word, so both judge them by one list (benignAnimals),
+  // but only when nothing around the name makes it the body word again.
+  if (animalNameFramed(text) || matchesFolded(EVENT_SEVERE, text)) return refuse('language', true);
   const named = benignAnimals(text);
   let verdict = gateMessage(named, { maskMessage: identity });
   // Digits of pi, a countdown or "2027 2028" look like a phone number to the gate. When
@@ -88,16 +90,61 @@ export function benignNumbers(text) {
 // EVENT_BODY the text with each of these names swapped for "animals", the way
 // benignNumbers swaps number runs; EVENT_BODY's own look-arounds are the same list, so it
 // stays right on raw text too. Only these exact names: "boobies" or "tits" alone, or
-// after any other word, is still refused by both.
-const ANIMAL_NAMES = /\b(?:footed|brown|masked|nazca|peruvian)[\s-]+boobies\b|\b(?:blue|great|coal|marsh|willow|crested|tailed)[\s-]+tits\b|\bhorny[\s-]+(?:toads?|lizards?)\b|\bnaked[\s-]+mole\b/giu;
+// after any other word, is still refused by both. "Bluefooted" is the fused spelling
+// (focused round 2, N4); "naked mole" takes its "rat" so a word after the animal is read
+// as the next word.
+const TIT_BIRDS = '(?:blue|great|coal|marsh|willow|crested|tailed|bearded|penduline|sombre|azure)';
+const BOOBY_BIRDS = '(?:(?:blue|red)?footed|brown|masked|nazca|peruvian)';
+const ANIMAL_NAMES = new RegExp(`\\b${BOOBY_BIRDS}[\\s-]+boobies\\b|\\b${TIT_BIRDS}[\\s-]+tits\\b|\\bhorny[\\s-]+(?:toads?|lizards?)\\b|\\bnaked[\\s-]+mole(?:[\\s-]+rats?)?\\b`, 'giu');
 export function benignAnimals(text) {
   return String(text ?? '').replace(ANIMAL_NAMES, 'animals');
 }
 
+// The names are neutral only on their own. With a person's word, a handling verb or a body
+// adjective in front of one ("show me your brown boobies", "touch her great tits", "big
+// blue tits"), "get", "strip" or "I'm" right before "naked mole" or "horny toad", or a
+// picture word or "on her" after one ("great tits pics"), the name is the body word again
+// (focused round 2, N1). checkEventText refuses that as severe language, as the gate
+// refuses the bare word. Only the two words next to the name in the same clause count, so
+// "My drawing: great tits" and "Feeding the blue tits" still post.
+const PERSON_LEAD = 'my|mine|your|yours|ur|urs|yur|yer|ya|her|hers|his|their|our|she|shes|he|hes|him'
+  + '|moms?|mums?|mommys?|mummys?|mamas?|mommas?|sisters?|sis|girlfriends?|gfs?|wifes?|wives|lady|ladys|ladies|wom[ae]ns?|teachers?|aunts?|aunties?|girls?|girly';
+const HANDLING_LEAD = 'show\\w*|flash\\w*|touch\\w*|feel|feels|feeling|felt|grab\\w*|grop\\w*|squeez\\w*|suck\\w*|lick\\w*|kiss\\w*|rub|rubs|rubb\\w*'
+  + '|fondl\\w*|pinch\\w*|motorboat\\w*|jiggl\\w*|bounc\\w*|smack\\w*|slap\\w*|spank\\w*|send|sends|sending|sent';
+const BODY_LEAD = 'big|bigger|biggest|huge|massive|nice|nicer|hot|hotter|hottest|sexy|juicy|perky|firm|saggy|bouncy|wet|bare|naked|nude';
+const BIRD_LEAD = new RegExp(`^(?:${PERSON_LEAD}|${HANDLING_LEAD}|${BODY_LEAD})$`);
+// Before "naked mole" or "horny toad": the gate's own leads for "naked" right before the
+// name ("im naked", "get naked", "so horny"), or a handling verb within two words. Not
+// "go" or "see": "Go naked mole rats!" and "see naked mole rats at the zoo" are cheers and
+// zoo trips.
+const BARE_NEXT = /^(?:i|im|me|you|u|youre|ur|are|r|am|be|being|so|very|really|feel|feels|feeling|felt|get|gets|getting|got|strip\w*|send\w*|show\w*)$/;
+const BARE_NEAR = /^(?:get|gets|getting|got|strip\w*|send|sends|sending|sent|show\w*|touch\w*|suck\w*|lick\w*)$/;
+const NAME_TAIL = /^(?:pics?|pix|nudes?|snaps?|selfies?|vids?|naked|nude|bounc\w*|jiggl\w*)$|^(?:in bed|with me|for me|4 me|on (?:her|him|me|you|u|cam|camera|webcam))\b/;
+const CLAUSE_BREAK = /[.,:;!?()[\]{}"“”|/\n]/u;
+const wordsOf = (part) => part.split(/\s+/).map((word) => word.replace(/'/g, '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+export function animalNameFramed(text) {
+  for (const reading of new Set([foldForLure(text), unmaskForLure(text)])) {
+    for (const match of reading.matchAll(ANIMAL_NAMES)) {
+      const before = wordsOf(reading.slice(0, match.index).split(CLAUSE_BREAK).pop()).slice(-2);
+      const after = wordsOf(reading.slice(match.index + match[0].length).split(CLAUSE_BREAK)[0]).slice(0, 2).join(' ');
+      if (NAME_TAIL.test(after)) return true;
+      if (/(?:boobies|tits)$/.test(match[0])) {
+        if (before.some((word) => BIRD_LEAD.test(word)) || /\bplay(?:s|ed|ing)? with$/.test(before.join(' '))) return true;
+      } else if (BARE_NEXT.test(before.at(-1) ?? '') || before.some((word) => BARE_NEAR.test(word))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Body and sexual words and "hot girls" (checkEventText, so Wall titles on a calendar
 // event's crawlable page and plan text both get it). Animals keep their names: "naked mole
-// rat", "blue-footed boobies", "blue tits", "horny toad" (ANIMAL_NAMES).
-export const EVENT_BODY = /\b(?:naked(?![\s-]+mole)|nekkid|nudes?|nudity|noods?|nsfw|porn\w*|pr[o0]n|sexual\w*|sexy|sex|seggs|segs|secks|sexting|undress\w*|unclothed|boobs?|boobz|(?<!(?:footed|brown|masked|nazca|peruvian)[\s-])boobies|(?<!(?:blue|great|coal|marsh|willow|crested|tailed)[\s-])tits|titties|tittys|thicc|horny(?![\s-]+(?:toads?|lizards?))|lewd|hentai)\b|\bwithout\s+(?:any\s+)?clothes\b|\b18\s*\+|\b(?:hot|sexy)\s+(?:girls?|boys?|guys?|babes?|moms?|dads?)\b/;
+// rat", "blue-footed boobies", "blue tits", "horny toad" (ANIMAL_NAMES). "naked mole"
+// spares the animal only, not "naked molester" (focused round 2, N3).
+export const EVENT_BODY = new RegExp(`\\b(?:naked(?![\\s-]+mole\\b)|nekkid|nudes?|nudity|noods?|nsfw|porn\\w*|pr[o0]n|sexual\\w*|sexy|sex|seggs|segs|secks|sexting|undress\\w*|unclothed|boobs?|boobz|(?<!${BOOBY_BIRDS}[\\s-])boobies|(?<!${TIT_BIRDS}[\\s-])tits|titties|tittys|thicc|horny(?![\\s-]+(?:toads?|lizards?))|lewd|hentai)\\b|\\bwithout\\s+(?:any\\s+)?clothes\\b|\\b18\\s*\\+|\\b(?:hot|sexy)\\s+(?:girls?|boys?|guys?|babes?|moms?|dads?)\\b`);
+// Words about abusing children never belong on an event page: refused and reported.
+const EVENT_SEVERE = /\bmolest\w*/;
 
 // The four lure patterns, matched against the text lowercased with accents folded
 // (the spec's review/lure-rule.mjs, measured on both corpora in
@@ -110,7 +157,7 @@ export const EVENT_LURE = Object.freeze([
   // secrecy and moving the talk elsewhere
   /\bsecret\b|\bdon'?t\s+tell\b|\bdont\s+tell\b|\bbetween\s+us\b|\b(?:come|be|join)\s+alone\b|\b(?:text|call|msg|message|dm|ping|add|find)\s+me\b|\bvideo\s+call\b|\bmy\s+(?:server|bio|number)\b/,
   // relationships and bodies
-  /\b(?:boy|girl)\s?friends?\b|\bgfs?\b|\bbfs?\b|\bcrush\b|\bdating\b|\bcutie\b|\b(?:date|kiss|cuddle|marry)\s+me\b|\bcuddl(?:e|es|ing)\s+(?:party|parties|night|time|club)\b|\b(?:at|to)\s+my\s+(?:house|place|home)\b|\bcome\s+over\b|\b(?:hot|cute)\s+(?:girls?|boys?|guys?)\b|\bsexy\b|\bspicy\b|\bthicc\b|\bnaked(?![\s-]+mole)\b|\bnude\b|\b18\s*\+/,
+  /\b(?:boy|girl)\s?friends?\b|\bgfs?\b|\bbfs?\b|\bcrush\b|\bdating\b|\bcutie\b|\b(?:date|kiss|cuddle|marry)\s+me\b|\bcuddl(?:e|es|ing)\s+(?:party|parties|night|time|club)\b|\b(?:at|to)\s+my\s+(?:house|place|home)\b|\bcome\s+over\b|\b(?:hot|cute)\s+(?:girls?|boys?|guys?)\b|\bsexy\b|\bspicy\b|\bthicc\b|\bnaked(?![\s-]+mole\b)\b|\bnude\b|\b18\s*\+/,
 ]);
 
 // Lowercased with accents folded, so "Prízes" meets "prizes". Curly apostrophes become

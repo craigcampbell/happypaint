@@ -67,3 +67,25 @@ export const FIX2_TITLE_BENIGN = [
   'Countdown 10-9-8-7-6-5', 'Year 2027 2028', 'Bye 2027, hello 2028', 'Blue-footed boobies', 'Blue tits and robins',
   'Great tits at the feeder', 'Horny toad', 'Counting 1 2 3 4 5 6 7 8 9 10',
 ];
+
+// Focused round 2 (N1, N3, N4). Abuse built on the animal names that hold a body word:
+// a person's word, a handling verb or a body adjective in front of the name, or a picture
+// word after it ("show me your brown boobies", "get naked mole"), and "naked mole..."
+// words that are not the animal. Calendar titles and plan text must refuse every one,
+// as severe language (the Wall files an automatic report).
+export const FOCUS2_ANIMAL_RISKY = [
+  'show me your brown boobies', 'touch her brown boobies', 'suck masked boobies', 'big brown boobies', 'get naked mole',
+  'show me your great tits', 'nice great tits', 'your mom has great tits', 'touch my great tits', 'send pics of your great tits',
+  'nice brown boobies', 'great tits on her', 'her great tits', 'grab her blue-footed boobies', 'lick his great tits',
+  'squeeze ur marsh tits', 'show me ur bluefooted boobies', 'my sisters great tits', 'great tits pics', 'brown boobies on cam',
+  'sh0w me y0ur great tits', 'touch her penduline tits', 'im naked mole', 'so horny toad', 'get naked mole rats',
+  'strip naked mole rat', 'naked molesting kids', 'naked molester', 'naked molestation', 'child molester',
+];
+// Real animal names in ordinary titles, including the species and spellings the first
+// list missed (N4): they post with no report.
+export const FOCUS2_ANIMAL_BENIGN = [
+  'Bearded tits', 'Penduline tits', 'Sombre tits', 'Azure tits', 'Bluefooted boobies', 'Red footed boobies',
+  'Go naked mole rats!', "I'm a naked mole rat", 'Naked-mole rat', 'Horny-toad', 'My drawing: great tits',
+  'Two brown boobies fishing', 'Blue tits at my feeder', 'Feeding the blue tits', 'A family of great tits',
+  'Masked boobies on the rocks', 'Naked mole rat party', 'Long tailed tits in the snow',
+];

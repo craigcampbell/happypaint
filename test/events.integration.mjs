@@ -400,9 +400,19 @@ test('11. refused and ordinary posts: closed window, two associations, Inktober,
   // A severe word in a calendar title files an automatic report.
   res = await postToWall(s, { title: 'nudes drawing challenge', calendarEvent: 'valentines-day' });
   assert.equal(res.status, 400);
+  // The animal names are neutral only on their own: abuse built on one is refused and
+  // reported like the bare word (focused round 2, N1).
+  for (const title of ['show me your brown boobies', 'get naked mole']) {
+    res = await postToWall(s, { title, calendarEvent: 'valentines-day' });
+    assert.equal(res.status, 400, title);
+    assert.deepEqual(await res.json(), { error: 'language' }, title);
+  }
   const reports = await (await adminCall(s, '/api/admin/reports')).json();
   const list = Array.isArray(reports) ? reports : (reports.reports || []);
   assert.ok(list.some((r) => String(r.reason || '').includes('nudes drawing challenge')), 'an automatic report was filed');
+  for (const title of ['show me your brown boobies', 'get naked mole']) {
+    assert.ok(list.some((r) => String(r.reason || '') === `wall post rejected for language: "${title}"`), `an automatic report for "${title}"`);
+  }
   assert.equal(list.some((r) => String(r.reason || '').includes('Blue-footed boobies')), false, 'no report for a bird');
 });
 

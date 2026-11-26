@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkEventText, checkPlanText, EVENT_LURE, EVENT_BODY, SPLIT_LURE, lurePattern, foldForLure, unmaskForLure, benignNumbers, benignAnimals } from '../server/eventText.js';
-import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY, FIX2_PLAN_RISKY, FIX2_TITLE_BENIGN } from './fixtures/event-text-corpus.mjs';
+import { ARCHITECT_BENIGN, ARCHITECT_RISKY, REVIEWER_BENIGN, REVIEWER_RISKY, FIX2_PLAN_RISKY, FIX2_TITLE_BENIGN, FOCUS2_ANIMAL_RISKY, FOCUS2_ANIMAL_BENIGN } from './fixtures/event-text-corpus.mjs';
 
 const check = (text) => checkEventText(text, { max: 60 });
 
@@ -219,6 +219,29 @@ test('fix round 3: with the stronger gate, animal names and counting runs still 
   }
   assert.equal(benignAnimals('Blue-footed boobies and great tits'), 'Blue-animals and animals');
   assert.equal(benignAnimals('boobies, tits'), 'boobies, tits');
+});
+
+test('focused round 2: an animal name with a person, a handling verb, a body word or a picture around it is refused and reported (N1, N3)', () => {
+  // The D23 swap made each name a neutral word whatever surrounded it, so "show me your
+  // brown boobies" and "get naked mole" posted to a calendar event with no report.
+  for (const title of FOCUS2_ANIMAL_RISKY) {
+    assert.deepEqual(check(title), { ok: false, reason: 'language', report: true }, title);
+    assert.deepEqual(plan(title), { ok: false, reason: 'language', report: true }, title);
+  }
+  // "naked mole" spares only the animal: "naked moles" is not one, and still refused.
+  for (const title of ['naked moles', 'Draw naked moles', 'naked molecules']) assert.equal(check(title).ok, false, title);
+  assert.equal(EVENT_BODY.test('naked molester'), true);
+  assert.equal(EVENT_BODY.test('naked mole rat'), false);
+  assert.equal(lurePattern('naked molester'), EVENT_LURE.length - 1);
+  assert.equal(lurePattern('naked mole-rat'), -1);
+});
+
+test('focused round 2: more bird species and the fused "Bluefooted" post with no report, also beside ordinary words (N4)', () => {
+  for (const title of FOCUS2_ANIMAL_BENIGN) {
+    assert.deepEqual(check(title), { ok: true, text: title }, title);
+    assert.equal(plan(title).ok, true, title);
+  }
+  assert.equal(benignAnimals('Bluefooted boobies, bearded tits and a naked mole-rat'), 'animals, animals and a animals');
 });
 
 test('fix round 3: lure words split into pieces are refused in plan text, and ordinary neighbours are not (D26)', () => {
