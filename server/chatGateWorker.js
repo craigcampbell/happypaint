@@ -7,6 +7,7 @@
 // has seen, so a mention is not read as an @handle; it defaults to the line itself) and returns both texts the
 // pipeline may deliver: `masked`, with the room-chat mask on mild words, and `clean`, the line only cleaned.
 // Which one goes out is the pipeline's choice, because it depends on the room and on whether the AI check runs.
+// The verdict is gateMessage's, plus `atOnly: true` on a refusal that only a bare @word caused (atRuleOnly below).
 //
 // As a worker (spawned by server/chatGate.js with workerData.chatGateWorker === true) it answers
 //   { id, text, forGate? }  with  { id, verdict, masked, clean }
@@ -29,6 +30,33 @@ const maskWords = (clean) => clean.split(/(\s+)/).map((tok) => (/^\s*$/.test(tok
 
 const GATE_FAILED = Object.freeze({ ok: false, error: 'gate_failed' });
 
+// An @ that starts a word ("@pip", "hi @pip!"), never the @ inside an email ("bob@gmail"), and the word it starts.
+const AT_WORD = /(^|[^\p{L}\p{N}_.+-])@(?=[\p{L}\p{N}_])/gu;
+const AT_NAME = /(?:^|[^\p{L}\p{N}_.+-])@([\p{L}\p{N}_.]+)/gu;
+const AT_LEFT = /@(?=[\p{L}\p{N}_])/u;
+// An @word shaped like an account name: a digit, an underscore or an inner dot ("@lily_draws22", "@bob.art").
+const HANDLE_SHAPED = /[\p{N}_]|[\p{L}\p{N}]\.[\p{L}\p{N}]/u;
+// Asking to be added, followed or messaged, or naming an app, a game account or an address book word: with any of
+// these in the line, its @word is read as a handle.
+const FIND_ME_WORDS = /\b(?:add|follow|dm|pm|msg|message|text|call|find|friend|sub|subscribe|hit|look|search)\s+(?:me|my|u|you|up|back|for|to)\b|\b(?:hmu|f4f|l4l|sub4sub|followback|follow4follow)\b|\b(?:discord|disc|dc|snap\s?chat|snap|sc|kik|insta(?:gram)?|ig|tik\s?tok|tt|whats\s?app|telegram|messenger|face\s?time|skype|twitter|twitch|facebook|fb|youtube|yt|wechat|viber|bereal|threads|reddit|roblox|fortnite|minecraft|xbox|psn|playstation|steam|epic|gmail|e-?mail|mail|number|phone|account|acc|channel|profile|handle|user\s?name|username|ign|gamer\s?tag|gt)\b/iu;
+// A refusal by the gate's `at` rule alone (focus round 1, owner): an @word that names nobody the room knows, with
+// nothing else contact-like in the line. Every @ before a word starts that word, no @word is shaped like an account
+// name, the line asks nobody to add, follow or message anyone and names no app, and the line read without those @
+// signs is no contact detail and raises no alert and no flag (neither contact nor concern: "how old are you" stays a
+// signal). Such a line is still refused (the room does not know the name); the pipeline counts it toward neither the
+// cool-off nor the signals report. Anything else stays counted, as before.
+function atRuleOnly(gated, verdict) {
+  if (verdict.ok || verdict.error !== 'contact_details' || verdict.rule !== 'at' || verdict.alert) return false;
+  const line = cleanMessage(gated);
+  const names = [...line.matchAll(AT_NAME)].map((m) => m[1]);
+  if (!names.length || names.some((name) => HANDLE_SHAPED.test(name))) return false;
+  const words = line.replace(AT_WORD, '$1');
+  if (AT_LEFT.test(words) || FIND_ME_WORDS.test(words)) return false; // an email shape, a glued @, or contact talk
+  let again;
+  try { again = gateMessage(words, { maskMessage }); } catch { return false; }
+  return again.ok === true && !again.alert && !(Array.isArray(again.flags) && again.flags.length);
+}
+
 // One chat line through the gate. `verdict` is gateMessage's answer for `forGate`. `masked` is the text to deliver
 // with mild words masked (null when the gate refused the line); `clean` is cleanMessage(text), which the pipeline
 // delivers instead in a private room while the AI check runs.
@@ -37,6 +65,7 @@ export function gateChatLine({ text, forGate } = {}) {
   const gated = typeof forGate === 'string' ? forGate : line;
   let verdict;
   try { verdict = gateMessage(gated, { maskMessage }); } catch { return { verdict: GATE_FAILED, masked: null, clean: '' }; }
+  if (atRuleOnly(gated, verdict)) verdict = { ...verdict, atOnly: true };
   const clean = cleanMessage(line);
   let masked = null;
   if (verdict.ok) masked = gated === line ? verdict.text : verdict.masked ? maskWords(clean) : clean;

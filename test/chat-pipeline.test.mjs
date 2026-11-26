@@ -10,7 +10,8 @@ import {
   CHAT_COOL_OFF_LONG_MS, CHAT_COOL_OFF_MS, CHAT_COOL_OFF_WINDOW_MS, createChatCoolOffs,
 } from '../server/chatCoolOffs.js';
 import {
-  CHAT_PRE_GATE, chatAuthorKey, createChatPipeline, createOrderedRelease, maskPrivateCodes, redactRoomChatAuthor,
+  CHAT_PRE_GATE, chatAuthorKey, chatGateInput, chatMentionNames, chatRefusalCategory, createChatPipeline, createOrderedRelease,
+  maskPrivateCodes, redactRoomChatAuthor,
 } from '../server/chatPipeline.js';
 
 const FIXTURE = new URL('./fixtures/chatGateTestWorker.mjs', import.meta.url);
@@ -279,6 +280,45 @@ test('three gate refusals within 10 minutes start a 10-minute cool-off; the mode
   assert.ok(limits.log.settled.every((s) => s.reason === 'daily_limit'));
   assert.equal(coolOffs.lift('dev:hater'), true);
   assert.equal(coolOffs.coolingOff(['dev:hater']), 0);
+});
+
+test('a bare @word refusal is refused but counts toward no cool-off; real contact details still pause the sender', async () => {
+  const coolOffs = createChatCoolOffs({ now: () => 5_000_000 });
+  const { pipeline, log } = harness({ coolOffs, rateOk: () => true });
+  const u = user({ deviceKey: 'mentioner' });
+  let n = 0;
+  const send = async (text) => { n += 1; pipeline.submit(msgOf(room(), u, text, n)); await until(() => log.settled.length >= n); return log.settled.at(-1); };
+  for (const text of ['@Pip draw a cat', '@zorblax look', '@kittyqueen hi', '@Pip can you draw a dog']) {
+    const s = await send(text);
+    assert.equal(s.outcome, 'refused', text);
+    assert.equal(s.reason, 'contact_details', text);
+  }
+  assert.equal(log.refused.length, 4, 'the refusal side effects (audit) still run');
+  assert.ok(log.refused.every((r) => r.gate?.atOnly === true));
+  assert.equal(log.coolOffs.length, 0);
+  assert.equal(coolOffs.coolingOff(['dev:mentioner']), 0);
+  assert.equal((await send('ok i will draw the sky')).outcome, 'sent');
+  for (const text of ['add me on snap bob22', '@lilyxdraws add me', 'text me 555 123 4567']) assert.equal((await send(text)).reason, 'contact_details', text);
+  assert.equal(log.coolOffs.length, 1, 'three real contact details pause the sender');
+  assert.equal((await send('sorry')).reason, 'cooling_off');
+  // The shared rule (Draw Phone guesses and storybook captions use it too).
+  assert.equal(chatRefusalCategory({ refused: 'contact_details', by: 'gate', gate: { atOnly: true } }), null);
+  assert.equal(chatRefusalCategory({ refused: 'contact_details', by: 'gate', gate: { rule: 'at' } }), 'contact_details');
+  assert.equal(chatRefusalCategory({ refused: 'language', by: 'gate', gate: {} }), 'language');
+  assert.equal(chatRefusalCategory({ refused: 'resting', by: 'gate' }), null);
+  assert.equal(chatRefusalCategory({ refused: 'hate', by: 'check' }), 'hate');
+  assert.equal(chatRefusalCategory({ refused: 'daily_limit' }), null);
+});
+
+test('mention names: every name the room has seen, and the first word of a multi-word name present now', () => {
+  const names = chatMentionNames({ present: ['Crispy Lynx', 'Pip the bot', 'Sam', ' ', null], seen: ['Old Friend', 'Sam', 'Crispy Lynx'] });
+  assert.deepEqual([...names].sort(), ['Crispy', 'Crispy Lynx', 'Old Friend', 'Pip', 'Pip the bot', 'Sam']);
+  assert.equal(chatGateInput('@Crispy come look', names), 'Crispy come look');
+  assert.equal(chatGateInput('@Pip draw a cat', names), 'Pip draw a cat');
+  assert.equal(chatGateInput('@Pip the bot hi', names), 'Pip the bot hi');
+  assert.equal(chatGateInput('@Old come back', names), '@Old come back', 'someone who left: the whole name only');
+  assert.equal(chatGateInput('@Old Friend come back', names), 'Old Friend come back');
+  assert.equal(chatGateInput('@Crispy22 hi', names), '@Crispy22 hi', 'a longer word is not the name');
 });
 
 test("a correct Draw & Guess guess is scored while the sender's earlier wrong guess is still being checked", async () => {

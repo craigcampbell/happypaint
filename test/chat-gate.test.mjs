@@ -13,6 +13,8 @@ import { mustAlert, mustDeliverQuietly, mustFlag, mustRefuse } from './fixtures/
 
 const FIXTURE = new URL('./fixtures/chatGateTestWorker.mjs', import.meta.url);
 const CORPUS = [...mustRefuse, ...mustAlert, ...mustDeliverQuietly, ...mustFlag];
+// Must-refuse corpus lines whose only contact-like part is a bare @word (see the atOnly test below).
+const AT_ONLY_IN_CORPUS = [];
 const quietLog = () => {
   const lines = [];
   return { lines, warn: (line) => lines.push(line), log: (line) => lines.push(line) };
@@ -45,13 +47,20 @@ test('worker and inline modes give identical answers on the whole corpus, and th
   try {
     const answers = await Promise.all(CORPUS.map((text) => pool.run({ text })));
     let refused = 0;
+    const atOnlyLines = [];
     CORPUS.forEach((text, i) => {
       const inline = gateChatLine({ text });
       assert.deepEqual(answers[i], { verdict: inline.verdict, masked: inline.masked, clean: inline.clean }, text);
-      assert.deepEqual(answers[i].verdict, gateMessage(text, { maskMessage: serverMask }), text);
+      // The room-chat worker adds only `atOnly` (a bare @word refusal) to the gate's verdict.
+      const { atOnly, ...gated } = answers[i].verdict;
+      assert.deepEqual(gated, gateMessage(text, { maskMessage: serverMask }), text);
+      if (atOnly !== undefined) atOnlyLines.push(text);
       if (!answers[i].verdict.ok) refused += 1;
     });
     assert.equal(refused, mustRefuse.length);
+    // Every must-refuse line is still refused. The ones refused only for a bare @word (which count toward no
+    // cool-off) are listed here, so a change in that set shows up in review.
+    assert.deepEqual(atOnlyLines, AT_ONLY_IN_CORPUS);
     assert.equal(pool.stats().served, CORPUS.length);
     assert.equal(pool.stats().mode, 'worker');
   } finally {
@@ -109,6 +118,29 @@ test('a mention-aware reading is gated, and the delivered texts keep the @', asy
   } finally {
     await pool.close();
   }
+});
+
+test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked atOnly; other contact details are not', () => {
+  // Refused all the same (the room does not know these names), but the pipeline counts them toward nothing.
+  for (const text of ['@Pip can you draw a cat', '@zorblax look', 'hi @kittyqueen draw with me', '@Pip the bot hi', '@Crispy come look']) {
+    const { verdict } = gateChatLine({ text });
+    assert.equal(verdict.error, 'contact_details', text);
+    assert.equal(verdict.rule, 'at', text);
+    assert.equal(verdict.atOnly, true, text);
+  }
+  // An @word with a contact detail or contact talk, an email shape, an account-shaped @word, an app name, an alert
+  // phrase or a concern signal: not atOnly, so it counts as every contact refusal did.
+  for (const text of ['@lilyxdraws add me', '@sam my snap is lily_draws22', 'email me bob@gmail.com', 'bob@gmail',
+    '@bobdraws22', '@sam text me 555 123 4567', '@bob are you home alone', '@bob add me on insta', '@bob bit.ly/abc',
+    '@lily_draws22 hi', '@sam22 your turn', '@bob.art hi', '@tiktokstar follow me', '@insta hi', '@lily dm me',
+    '@lily how old are you']) {
+    const { verdict } = gateChatLine({ text });
+    assert.equal(verdict.ok, false, text);
+    assert.equal(verdict.atOnly, undefined, text);
+  }
+  // A mention the room knows (forGate without the @) and an ordinary line are delivered without it.
+  assert.equal(gateChatLine({ text: '@Pip draw a cat', forGate: 'Pip draw a cat' }).verdict.atOnly, undefined);
+  assert.equal(gateChatLine({ text: 'hi everyone' }).verdict.atOnly, undefined);
 });
 
 test('a hung line times out as resting, terminates the worker, calls onHang with its keys, and a fresh worker serves the next line within 1 s', async () => {

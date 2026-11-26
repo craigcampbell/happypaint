@@ -407,6 +407,52 @@ test('2b. renamed to a name the room uses, a member is still mentionable after l
   assert.equal(s.outcome, 'sent');
 });
 
+test('11. paint bots and first names are mentionable; a bare @word is refused but never pauses or reports, unlike contact details', async () => {
+  const server = await boot(GATE_ON);
+  const room = freshCode('BM');
+  const host = await join(server, room, { caps: NEW, userKey: 'botmentionhost1' });
+  const kid = await join(server, room, { caps: NEW, userKey: 'botmentionkid1' });
+  host.sendBots('doodle_on');
+  const state = await host.waitFor((m) => m.type === 'bots_state' && m.doodle === true && m.bots?.length >= 1, { timeoutMs: 8000, label: 'doodle bots' });
+  const botName = state.bots[0].name; // "Pip the bot"
+  const first = botName.split(' ')[0];
+  assert.match(botName, / the bot$/);
+  const hostFirst = host.connected.userName.split(' ')[0];
+  assert.notEqual(hostFirst, host.connected.userName, 'guest names have two words');
+  const say = async (client, text) => {
+    const id = cid();
+    client.send({ type: 'chat', message: text, clientId: id });
+    return settledFor(client, id);
+  };
+  // The bots by their full and bare names (doodle bots here; Messy Bots players live in the same roster), and a
+  // person by the first word of their name: delivered with the @.
+  for (const text of [`@${first} draw a cat`, `@${botName} hi`, `@${first} can you draw a dog`, `@${hostFirst} come look`]) {
+    const s = await say(kid, text);
+    assert.equal(s.outcome, 'sent', text);
+    assert.equal((await host.waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message, text);
+  }
+  // Three bare @words nobody here is called: refused with the contact copy, but no pause, no host alert, no report.
+  for (const text of ['@zorblax look at this', '@kittyqueen draw with me', '@Fernando hi']) {
+    assert.equal((await say(kid, text)).reason, 'contact_details', text);
+  }
+  assert.equal((await say(kid, 'ok i will draw the sky')).outcome, 'sent', 'not paused');
+  await sleep(300);
+  assert.deepEqual((await reportsOf(server)).filter((r) => r.room === room).map((r) => r.reason), []);
+  assert.equal(host.all('mod_alert').length, 0, 'the host is not told about a pause');
+  // Three real contact details (one of them after an @word) still pause the sender, file the signals report, and
+  // tell the host.
+  for (const text of ['add me on snap bob22', '@lilyxdraws add me', 'text me 555 123 4567']) {
+    assert.equal((await say(kid, text)).reason, 'contact_details', text);
+  }
+  assert.equal((await say(kid, 'sorry')).reason, 'cooling_off');
+  await host.waitFor((m) => m.type === 'mod_alert' && /paused/i.test(m.reason || m.message || ''), { timeoutMs: 3000, label: 'host alert' });
+  for (let i = 0; i < 40 && !(await reportsOf(server)).some((r) => r.room === room); i += 1) await sleep(50);
+  const reports = (await reportsOf(server)).filter((r) => r.room === room);
+  assert.equal(reports.length, 1, JSON.stringify(reports.map((r) => r.reason)));
+  assert.match(reports[0].reason, /repeated contact or concern signals/);
+  assert.equal(JSON.stringify(reports).includes('bob22') || JSON.stringify(reports).includes('zorblax'), false, 'contact details and bare @words are not kept');
+});
+
 test('10. Draw Phone guesses: as today with every flag off; with the gate on, contact details are refused and codes masked', async () => {
   const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
   // Three players draw round 0, send the round-1 guesses (the first player's two in turn), and read the round-2 prompts.

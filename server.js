@@ -57,8 +57,8 @@ import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
 import { maskFriendCodes } from './server/messageGate.js';
 import { createChatGate } from './server/chatGate.js';
-import { createChatCoolOffs, CHAT_COOL_OFF_MS, CHAT_GATE_REFUSALS } from './server/chatCoolOffs.js';
-import { createChatPipeline, maskPrivateCodes, chatAuthorKey, isSelfHarmConcern, scrubChatReports, expireChatReports, redactRoomChatAuthor } from './server/chatPipeline.js';
+import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
+import { createChatPipeline, maskPrivateCodes, chatAuthorKey, chatMentionNames, chatRefusalCategory, isSelfHarmConcern, scrubChatReports, expireChatReports, redactRoomChatAuthor } from './server/chatPipeline.js';
 import { createAutoReports, HELD_REPORT_RETRY_MS } from './server/autoReports.js';
 import { createChatCheck, chatCheckAuditField } from './server/chatCheck.js';
 import { createLegalHolds, registerLegalHolds } from './server/legalHolds.js';
@@ -9105,7 +9105,7 @@ const typedTextMsg = (room, roomId, user, text, state, via) => ({
 // never kept, as in chat).
 function typedTextRefused(msg, outcome) {
   try {
-    const category = outcome.by === 'gate' ? (CHAT_GATE_REFUSALS.includes(outcome.refused) ? outcome.refused : null) : outcome.refused;
+    const category = chatRefusalCategory(outcome);
     const started = category && roomChat.coolOffs ? roomChat.coolOffs.noteRefusal(msg.keys, category) : null;
     roomChatRefused(msg, outcome);
     if (started) roomChatHooks.coolOffStarted(msg, started, outcome.refused);
@@ -9289,7 +9289,7 @@ function roomChatRefused(msg, outcome) {
   const error = outcome.refused;
   appendChatAudit(roomId, {
     ...base, message: error === 'contact_details' ? null : msg.message, blocked: 'gate',
-    refused: { by: 'gate', error, ...(v.rule ? { rule: v.rule } : {}) }, ...(Array.isArray(v.terms) ? { terms: v.terms.slice(0, 6) } : {}),
+    refused: { by: 'gate', error, ...(v.rule ? { rule: v.rule } : {}), ...(v.atOnly ? { atOnly: true } : {}) }, ...(Array.isArray(v.terms) ? { terms: v.terms.slice(0, 6) } : {}),
   });
   const text = outcome.clean || msg.message;
   if (error === 'language') {
@@ -9310,7 +9310,8 @@ function roomChatRefused(msg, outcome) {
       noteUrgentChatReport(roomChat.reports.report(ctx, 'alert', gateConcern(v, ', refused: contact details'), true, [roomChatRefusedLine(ctx, text)], true), true);
       chatHostAlert(room, user, `Chat message stopped (${chatHostLabel('contact_details')})`);
     }
-    roomChatSignal(ctx, `rejected ${v.rule || 'contact details'}`, '[contact details removed]');
+    // A bare @word that names nobody here (atOnly) is refused, but it is no signal (focus round 1, owner).
+    if (!v.atOnly) roomChatSignal(ctx, `rejected ${v.rule || 'contact details'}`, '[contact details removed]');
   }
   if (isSelfHarmConcern(v)) sendPersonalChatLine(currentChatSender(room, roomId, user) || user, CHAT_SUPPORT_NOTE, { link: CHAT_SUPPORT_LINK });
   try { roomChat.reports.retry(`chat:${roomId}`); } catch { /* the retry timer tries again */ }
@@ -9346,12 +9347,17 @@ function roomChatDelivered(msg, entry, outcome) {
 // The pipeline's hooks into this file (server/chatPipeline.js documents each).
 const roomChatHooks = {
   senderKeys: chatSenderKeys,
+  // Who an @mention may name (chatMentionNames): the people here and the room's visible paint bots (room bots and
+  // Messy Bots players alike live in room.bots, "Pip the bot"), with the first word of a multi-word name, and the
+  // names the room has seen (earlier chat authors, the inbox's away members).
   roomNames: (room) => {
-    const names = new Set();
-    for (const u of room.users.values()) names.add(u.name);
-    for (const c of room.chat || []) if (!c.system && c.user) names.add(c.user.name);
-    for (const name of inbox.awayNames(room.code)) names.add(name); // away members (the inbox)
-    return [...names];
+    const present = [];
+    for (const u of room.users.values()) present.push(u.name);
+    if (room.bots instanceof Map) for (const bot of room.bots.values()) present.push(bot.name);
+    const seen = [];
+    for (const c of room.chat || []) if (!c.system && c.user) seen.push(c.user.name);
+    for (const name of inbox.awayNames(room.code)) seen.push(name); // away members (the inbox)
+    return chatMentionNames({ present, seen });
   },
   isPublic: chatPublicRoom,
   maskPublic: (text, room) => (chatPublicRoom(room) ? maskPrivateCodes(ACCOUNTS_CONFIGURED ? maskFriendCodes(text) : text, privateRoomCodes) : text),

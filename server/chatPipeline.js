@@ -73,6 +73,23 @@ export function createOrderedRelease({ onError = () => {} } = {}) {
 
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// The names an @mention may use (5.2 step 7a, with focus round 1's two additions): every display name the room has
+// seen (`seen`: earlier chat authors, the inbox's away members) and every one present now (`present`: the people in
+// the room and its visible paint bots, "Pip the bot" from room bots and Messy Bots alike), plus, for those present,
+// the first word of a multi-word name ("@Crispy" for "Crispy Lynx", "@Pip" for "Pip the bot"). Bots never get a
+// mention notification: these names only keep an @mention from reading as an @handle.
+export function chatMentionNames({ present = [], seen = [] } = {}) {
+  const names = new Set();
+  const tidy = (name) => String(name ?? '').trim();
+  for (const name of [...present, ...seen]) if (tidy(name)) names.add(tidy(name));
+  for (const name of present) {
+    const whole = tidy(name);
+    const first = whole.split(/\s+/)[0];
+    if (first && first !== whole) names.add(first);
+  }
+  return [...names];
+}
+
 // What the gate reads (5.2 step 7a): the line with the `@` dropped from every @name whose name is the display name of
 // someone the room has seen, so a mention is not read as an @handle (the gate's `at` contact rule). The match is the
 // whole-token rule of nameMentioned in server.js ("@sam" is not "@sam22"), longest names first ("@bob the builder"
@@ -310,8 +327,7 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
 
   function countRefusal(msg, outcome) {
     if (!coolOffs) return null;
-    const category = outcome.by === 'gate' ? (CHAT_GATE_REFUSALS.includes(outcome.refused) ? outcome.refused : null)
-      : outcome.by === 'check' ? outcome.refused : null;
+    const category = chatRefusalCategory(outcome);
     return category ? coolOffs.noteRefusal(msg.keys, category) : null;
   }
 
@@ -343,6 +359,16 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
   }
 
   return { submit, inFlight: (user) => order.inFlight(user) };
+}
+
+// What a refusal counts toward the cool-off (D18): a gate refusal for language or contact details, or the model's
+// category; null for everything else (a sender's own limits, a resting gate). A bare @word that names nobody here
+// (the gate's `at` rule with nothing else contact-like in the line: `atOnly`, server/chatGateWorker.js) is still
+// refused with the contact copy, but counts toward neither the cool-off nor the signals report (focus round 1, owner).
+// Draw Phone guesses and storybook captions (server.js typedTextRefused) count the same way.
+export function chatRefusalCategory(outcome) {
+  if (outcome?.by === 'gate') return CHAT_GATE_REFUSALS.includes(outcome.refused) && !outcome.gate?.atOnly ? outcome.refused : null;
+  return outcome?.by === 'check' ? outcome.refused || null : null;
 }
 
 // The gate's self-harm alert class ("self-harm (the sender may be at risk)" in server/messageGate.js) matched this
