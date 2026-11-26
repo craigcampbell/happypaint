@@ -538,14 +538,19 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 // come back when the path ends). Items in the top half of the box (the zoom
 // pill sits top right on a landscape phone) do not count. The chip is
 // right-aligned at the box's 8 px margin, so Done sits in the same spot in
-// every chip state, and its bottom lines up with the row's; with no row in the
-// bottom half it sits 8 px above the bottom of the box.
+// every chip state, and centred on the row's height (the chip is 56 to 58 px
+// tall, the zoom pill 54 and the reactions button 44, so it reaches 2 to 7 px
+// above them); with no row in the bottom half it sits 8 px above the bottom
+// of the box.
 //   -> { x, y }
 export function phoneDock({ box, chip, row = [] }) {
   const M = CHIP_MARGIN;
+  const x = Math.max(M, box.w - M - chip.w);
   const lower = row.filter((o) => (o.t + o.b) / 2 > box.h / 2);
-  const bottom = Math.min(box.h - M, lower.length ? Math.max(...lower.map((o) => o.b)) : box.h - M);
-  return { x: Math.max(M, box.w - M - chip.w), y: Math.max(M, bottom - chip.h) };
+  if (!lower.length) return { x, y: Math.max(M, box.h - M - chip.h) };
+  const top = Math.min(...lower.map((o) => o.t));
+  const bottom = Math.max(...lower.map((o) => o.b));
+  return { x, y: Math.max(M, Math.min(box.h - M - chip.h, Math.round((top + bottom - chip.h) / 2))) };
 }
 
 // Where the Done / Cancel chip goes, in the canvas box's CSS px.

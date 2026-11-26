@@ -1840,14 +1840,17 @@ async function touchItems(server) {
   // 37 (fix round 3, D1, D12, D13; replaces fix round 2's cramped-band row
   // gap). On the phone tier the chip has one fixed place in the bottom chrome
   // row in every state: right-aligned on the 8 px margin (Done in one spot),
-  // bottom on the reactions button's bottom, out of the drawing band. The
+  // centred on the row's chrome (the reactions button, the zoom pill on a
+  // portrait phone), out of the drawing band (at most 7 px above it). The
   // reactions button and (portrait) the zoom pill step aside meanwhile, and
   // come back when the path ends. Done always reads "✓ Done". After a tap
   // chooses a point, no other point (or 8 px around it) is under the chip.
   // The dock does not move as the tips come and go (D12), and the round-3
-  // tester's tall zigzag at 360 x 740 never taps it.
+  // tester's tall zigzag at 360 x 740 never taps it. The tips (stage 0 here)
+  // do not move when the first point lands either, and never meet the chip
+  // (on a landscape phone they used to jump up over the next tap).
   const phoneLayouts = [[320, 568, '/draw'], [360, 640, '/draw'], [360, 740, '/draw'], [375, 667, '/draw'], [390, 844, '/draw'], [412, 732, '/draw'],
-    [320, 568, `/join/${roomCode('PD')}`], [375, 667, `/join/${roomCode('PD')}`]];
+    [320, 568, `/join/${roomCode('PD')}`], [375, 667, `/join/${roomCode('PD')}`], [667, 375, `/join/${roomCode('PD')}`]];
   for (const [w, h, path] of phoneLayouts) {
     const where = `${w}x${h} ${path.startsWith('/join') ? 'room' : '/draw'}`;
     const { page, context, errors } = await openStudio(server.base, path, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
@@ -1872,9 +1875,12 @@ async function touchItems(server) {
       return { emoji: look('.reaction-picker'), zoom: look('.zoom-controls') };
     });
     const before = await chrome();
+    const tipsBox = () => T(page, () => { const el = document.querySelector('.canvas-paper .pen-hint'); if (!el) return null; const r = el.getBoundingClientRect(); return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom) }; });
+    const tips0 = await tipsBox();
     const zoomInRow = w <= 430; // portrait phones: the zoom pill is in the bottom row
-    const my = Math.round((band.y0 + band.y1) / 2);
-    const pts = [[0.25, 0.3], [0.5, -0.1], [0.75, 0.3]].map(([fx, fy]) => ({ x: Math.round(band.x0 + (band.x1 - band.x0) * fx), y: Math.round(my + (band.y1 - band.y0) * fy) }));
+    // Left of the tips' close button (on a landscape phone the tips sit in
+    // the band's middle, their ✕ at about 75% across).
+    const pts = [[0.2, 0.55], [0.42, 0.3], [0.64, 0.55]].map(([fx, fy]) => ({ x: Math.round(band.x0 + (band.x1 - band.x0) * fx), y: Math.round(band.y0 + (band.y1 - band.y0) * fy) }));
     for (const p of pts) { await page.touchscreen.tap(p.x, p.y); await sleep(500); }
     await sleep(350);
     const look = () => T(page, () => {
@@ -1897,9 +1903,16 @@ async function touchItems(server) {
     });
     const plain = await look();
     const during = await chrome();
-    const docked = (c) => c.where === 'row' && Math.abs(c.r - (w - 8)) <= 1 && Math.abs(c.b - before.emoji.b) <= 1 && c.t >= band.y1 - 4 && c.l >= 8 && !c.hscroll && c.under.length === 0;
+    const tips1 = await tipsBox();
+    const apart = (a, b) => !a || !b || a.r <= b.l || b.r <= a.l || a.b <= b.t || b.b <= a.t;
+    check(37, `${where}: the tips stay where they were when the points land, clear of the chip, and every tap added a point`,
+      tips0 && tips1 && JSON.stringify(tips0) === JSON.stringify(tips1) && apart(tips1, plain) && plain.n === 3,
+      `tips before ${JSON.stringify(tips0)} after ${JSON.stringify(tips1)}; chip ${plain.l}..${plain.r} x ${plain.t}..${plain.b}; ${plain.n} points`);
+    const rowT = zoomInRow ? Math.min(before.emoji.t, before.zoom.t) : before.emoji.t;
+    const rowB = zoomInRow ? Math.max(before.emoji.b, before.zoom.b) : before.emoji.b;
+    const docked = (c) => c.where === 'row' && Math.abs(c.r - (w - 8)) <= 1 && Math.abs((c.t + c.b) / 2 - (rowT + rowB) / 2) <= 1.5 && c.t >= band.y1 - 8 && c.l >= 8 && !c.hscroll && c.under.length === 0;
     check(37, `${where}: with 3 points the plain chip (Cancel | ✓ Done) sits in the bottom chrome row, right-aligned, out of the band, over no point`,
-      plain.n === 3 && docked(plain) && plain.labels === 'Cancel path|✓ Done' && plain.doneText === '✓ Done', `${JSON.stringify(plain)} band ${band.y0}..${band.y1} row bottom ${before.emoji.b}`);
+      plain.n === 3 && docked(plain) && plain.labels === 'Cancel path|✓ Done' && plain.doneText === '✓ Done', `${JSON.stringify(plain)} band ${band.y0}..${band.y1} row ${rowT}..${rowB}`);
     check(37, `${where}: the reactions button${zoomInRow ? ' and the zoom pill' : ''} step aside while it is docked (not shown, not tappable)`,
       before.emoji.tappable && !before.emoji.hidden && during.emoji.hidden && !during.emoji.tappable && (!zoomInRow || (before.zoom.tappable && during.zoom.hidden && !during.zoom.tappable)),
       `before ${JSON.stringify(before)} during ${JSON.stringify(during)}`);

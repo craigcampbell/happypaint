@@ -819,23 +819,25 @@ test("phone dock: one fixed place in the bottom chrome row, right-aligned, whate
   const g = PHONE_BOXES["draw 375x667"];
   const [plain, chosenChip] = g.chip;
   const [emoji, zoom] = g.row;
-  // Right edge on the 8 px margin, bottom on the row's bottom (the zoom pill
-  // and the reactions button end at 350 there).
-  assert.deepEqual(phoneDock({ box: g.box, chip: plain, row: g.row }), { x: 375 - 8 - 145, y: 350 - 56 });
-  assert.deepEqual(phoneDock({ box: g.box, chip: chosenChip, row: g.row }), { x: 375 - 8 - 307, y: 350 - 58 });
+  // Right edge on the 8 px margin, centred on the row's height (the zoom
+  // pill and the reactions button span 296..350 there).
+  assert.deepEqual(phoneDock({ box: g.box, chip: plain, row: g.row }), { x: 375 - 8 - 145, y: 323 - 28 });
+  assert.deepEqual(phoneDock({ box: g.box, chip: chosenChip, row: g.row }), { x: 375 - 8 - 307, y: 323 - 29 });
   // So Done (the chip's last button) is in the same spot in both states, and
-  // the chip is out of the drawing band (it starts at most 4 px above the
-  // zoom pill's top: the chosen chip is 58 px tall, the pill 54).
+  // the chip is out of the drawing band (it starts at most 2 px above the
+  // zoom pill's top) and clear of the quick bar.
+  const quickBar = g.obstacles[3];
   for (const chip of [plain, chosenChip]) {
     const d = phoneDock({ box: g.box, chip, row: g.row });
     assert.equal(d.x + chip.w, 367);
-    assert.equal(d.y + chip.h, Math.max(emoji.b, zoom.b));
-    assert.ok(d.y >= g.free.y1 - 4, `dock top ${d.y}`);
+    assert.ok(Math.abs(d.y + chip.h / 2 - (zoom.t + Math.max(emoji.b, zoom.b)) / 2) <= 0.5, `dock ${d.y}`);
+    assert.ok(d.y >= g.free.y1 - 2, `dock top ${d.y}`);
+    assert.ok(d.y + chip.h <= quickBar.t - 8, `dock bottom ${d.y + chip.h}`);
   }
   // A landscape phone keeps the zoom pill top right: only the bottom half's
-  // row counts (the reactions button there).
+  // row counts (the reactions button, 247..291 there).
   const land = { w: 667, h: 375 };
-  assert.deepEqual(phoneDock({ box: land, chip: plain, row: [{ l: 12, t: 247, r: 56, b: 291 }, { l: 493, t: 10, r: 657, b: 64 }] }), { x: 667 - 8 - 145, y: 291 - 56 });
+  assert.deepEqual(phoneDock({ box: land, chip: plain, row: [{ l: 12, t: 247, r: 56, b: 291 }, { l: 493, t: 10, r: 657, b: 64 }] }), { x: 667 - 8 - 145, y: 269 - 28 });
   // No row: 8 px above the bottom of the box.
   assert.deepEqual(phoneDock({ box: land, chip: plain, row: [] }), { x: 514, y: 375 - 8 - 56 });
 });
