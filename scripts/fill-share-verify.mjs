@@ -4,7 +4,7 @@
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/claude-1000/bugs-tmp node scripts/fill-share-verify.mjs [sections]
 //
-// sections (comma list, default all): share, replay, checkpoint, oldbundle, vanish, round2
+// sections (comma list, default all): share, replay, checkpoint, oldbundle, vanish, round2, spray
 //
 // share: a painter on a desktop studio fills inside an outline that a third
 //   party drew; a friend on a phone, a late joiner and the painter after a
@@ -25,6 +25,11 @@
 //   the refused fill and matches a phone friend and a late joiner. Then a
 //   socket sends a run of recolours of that square at once: the phone friend
 //   (which floods the run once) matches the painter and a late joiner.
+// spray (fill fix round 4, L1): a desktop painter sprays rings and a line with
+//   the mouse, a phone friend sprays with a finger, and the painter fills
+//   inside the dense ring: the friend, the painter, a late joiner and the
+//   painter after a reload hold byte-identical layer pixels after each step
+//   (the painter's own Spray walks the wire points with the wire's dice).
 // oldbundle: a studio built from 06b3cfe (before the fill op existed) joins a
 //   room whose history holds fills and receives a live one: no page error, and
 //   it keeps painting what it knows.
@@ -689,6 +694,105 @@ async function main() {
       await host.close();
       await watch.close();
       for (const studio of [p, q, late, late2]) await studio.context.close();
+    }
+
+    if (want('spray')) {
+      // Fill fix round 4, L1: the painter's own Spray strokes are the ones
+      // every other screen replays from the wire (same points, same dice), so
+      // a fill poured into a Spray outline floods the same pixels everywhere.
+      const runtime = await buildRuntime();
+      const server = await startServer(runtime);
+      stops.push(() => server.stop());
+      const room = roomCode('FY');
+      const painter = await openStudio(browser, server.base, room, { width: 1280, height: 800 });
+      const friend = await openStudio(browser, server.base, room, { width: 390, height: 844, touch: true });
+      // Document point -> client px on a studio (its view at the time of asking).
+      const mapper = async (studio) => {
+        const v = await studio.page.evaluate(() => ({ ...window.__T.view(), r: document.querySelector('.display-canvas').getBoundingClientRect().toJSON() }));
+        const c = Math.cos(v.rot);
+        const s = Math.sin(v.rot);
+        return (wx, wy) => ({ x: v.r.left + v.scale * (c * wx - s * wy) + v.tx, y: v.r.top + v.scale * (s * wx + c * wy) + v.ty });
+      };
+      const ringPoints = (cx, cy, r, loops) => Array.from({ length: Math.round(loops * 72) + 1 }, (_, i) => [cx + r * Math.cos((i / 72) * Math.PI * 2), cy + r * Math.sin((i / 72) * Math.PI * 2)]);
+      const mouseStroke = async (studio, points) => {
+        const at = await mapper(studio);
+        const [first, ...rest] = points.map(([x, y]) => at(x, y));
+        await studio.page.mouse.move(first.x, first.y);
+        await studio.page.mouse.down();
+        for (const p of rest) await studio.page.mouse.move(p.x, p.y);
+        await studio.page.mouse.up();
+        await sleep(250);
+      };
+      const fingerStroke = async (studio, points) => {
+        const at = await mapper(studio);
+        const client = points.map(([x, y]) => at(x, y));
+        const touch = (p) => [{ x: p.x, y: p.y, id: 1, radiusX: 3, radiusY: 3, force: 0.5 }];
+        await studio.cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touch(client[0]) });
+        for (const p of client.slice(1)) {
+          await studio.cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touch(p) });
+          await sleep(8);
+        }
+        await studio.cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: touch(client.at(-1)) });
+        await sleep(250);
+      };
+      const sameEverywhere = async (studios, reference) => settle(async () => {
+        const hashes = await Promise.all(studios.map(layerHash));
+        return hashes.every((h) => h?.hash === reference.hash) ? hashes : null;
+      });
+
+      await painter.page.locator('.tool-section .brush-chip', { hasText: 'Spray' }).first().click();
+      await painter.page.evaluate(() => document.activeElement?.blur?.());
+      for (let i = 0; i < 3; i += 1) { await painter.page.keyboard.press(']'); await sleep(60); } // a bigger, denser cloud
+      check('spray: the painter has the Spray brush', (await painter.page.evaluate(() => window.__T.settings()?.brush)) === 'spray');
+      await mouseStroke(painter, ringPoints(1500, 1050, 170, 3)); // a dense ring, three times round
+      await mouseStroke(painter, ringPoints(2350, 1150, 130, 1));
+      await mouseStroke(painter, Array.from({ length: 40 }, (_, i) => [1100 + i * 40, 1600 + Math.sin(i / 3) * 60]));
+      const painted = await layerHash(painter);
+      check('spray: the painter\'s Spray strokes landed', painted.ink > 20_000, `${painted.ink} px`);
+      const live = await sameEverywhere([friend], painted);
+      check('spray: a friend\'s phone shows the painter\'s Spray strokes pixel for pixel', live, `${(await layerHash(friend)).hash}/${(await layerHash(friend)).ink} vs ${painted.hash}/${painted.ink}`);
+
+      // The friend sprays with a finger: the painter replays it from the wire.
+      await friend.page.locator('.mobile-quickbar .qb-btn', { hasText: 'Tools' }).tap(); await sleep(450);
+      const chip = friend.page.locator('.tool-section .brush-chip', { hasText: 'Spray' }).first();
+      await chip.scrollIntoViewIfNeeded(); await sleep(150);
+      await chip.tap(); await sleep(200);
+      await friend.page.locator('.mobile-quickbar .qb-btn', { hasText: 'Tools' }).tap(); await sleep(450);
+      check('spray: the friend has the Spray brush', (await friend.page.evaluate(() => window.__T.settings()?.brush)) === 'spray');
+      await fingerStroke(friend, Array.from({ length: 30 }, (_, i) => [2900 + i * 12, 700 + Math.cos(i / 4) * 80]));
+      const fingered = await settle(async () => {
+        const h = await layerHash(friend);
+        return h.ink > painted.ink + 1_000 ? h : null;
+      });
+      check('spray: the friend\'s finger Spray stroke landed', fingered, fingered ? `${painted.ink} -> ${fingered.ink} px` : 'no stroke');
+      const both = fingered && await sameEverywhere([painter], fingered);
+      check('spray: the painter shows the friend\'s finger Spray stroke pixel for pixel', both, `${(await layerHash(painter)).hash} vs ${fingered?.hash}`);
+
+      // A fill inside the dense ring, then a late joiner and a reload.
+      await painter.page.locator('.tool-section .brush-chip', { hasText: 'Fill' }).first().click();
+      const fillPicker = painter.page.locator('label.color-picker input[type=color]').first();
+      if (await fillPicker.count()) await fillPicker.fill('#2a9d8f');
+      await painter.page.evaluate(() => document.activeElement?.blur?.());
+      await sleep(200);
+      const at = await mapper(painter);
+      const center = at(1500, 1050);
+      await painter.page.mouse.click(center.x, center.y);
+      const poured = await settle(async () => {
+        const h = await layerHash(painter);
+        return fingered && h.ink !== fingered.ink ? h : null;
+      });
+      check('spray: the painter\'s fill inside the Spray ring landed', poured, poured ? `${fingered?.ink} -> ${poured.ink} px` : 'no fill');
+      const late = await openStudio(browser, server.base, room, { width: 1280, height: 800 });
+      const after = poured && await sameEverywhere([friend, late], poured);
+      check('spray: the friend and a late joiner hold the painter\'s pixels after the fill', after, (await Promise.all([friend, late].map(layerHash))).map((h) => `${h.hash}/${h.ink}`).join(' ') + ` vs ${poured?.hash}/${poured?.ink}`);
+      await painter.page.reload({ waitUntil: 'networkidle' });
+      await painter.ready();
+      const reloaded = poured && await sameEverywhere([painter], poured);
+      check('spray: the painter gets the same pixels back after a reload', reloaded, `${(await layerHash(painter))?.hash}`);
+      for (const [name, studio] of [['painter', painter], ['friend', friend], ['late joiner', late]]) {
+        check(`spray: no page errors (${name})`, studio.errors.length === 0, studio.errors.join(' | '));
+      }
+      for (const studio of [painter, friend, late]) await studio.context.close();
     }
 
     if (want('oldbundle')) {

@@ -4193,9 +4193,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         // buffer-grow history and copy paths are byte-identical to what every
         // remote / spectator / replay consumer derives from the op. A point
         // the dedupe drops is not fed at all (remotes never see it; the walk
-        // would skip it as stationary anyway). Legacy drawBrushSegment
-        // strokes (spray / eraser / custom) keep the raw point as they always
-        // have; lastPointRef, the orchestra and the cursor relay stay raw.
+        // would skip it as stationary anyway). Seeded legacy drawBrushSegment
+        // strokes (spray / custom, buffered; the eraser, direct) walk the
+        // wire points too (see wiredLegacy / wiredEraser below); lastPointRef,
+        // the orchestra and the cursor relay stay raw.
         let wirePoint = null;
         const nx = Math.round(point.x * 4) / 4;
         const ny = Math.round(point.y * 4) / 4;
@@ -4231,11 +4232,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         // remote / history replay / cold-frame raster derives, a deduped
         // point paints nothing, because remotes never see it either.
         const wiredEraser = !stroke && net?.settings?.brush === "eraser" && net.settings.seed != null;
-        const walkPoint = (dabWalk || wiredEraser) ? wirePoint : point;
+        // A buffered stroke of a dab-less brush (Spray, custom) with a seed is
+        // wired the same way (fill fix round 4, L1): each segment runs from
+        // the PREVIOUS WIRE point to this one (a stroke's first point is a
+        // tap on itself) and rolls the stroke seed's dice for the wire point,
+        // copy by copy, exactly as opReplay and applyRemoteOp walk the op.
+        // Raw points and raw-point dice made the painter's Spray differ from
+        // every other screen (~12% of a ring's pixels), and a fill poured
+        // into it with them.
+        const wiredLegacy = !!stroke && !dabWalk && net?.settings?.seed != null;
+        const walkPoint = (dabWalk || wiredEraser || wiredLegacy) ? wirePoint : point;
         if (walkPoint) {
           const activeSymmetry = normalizeSymmetry(net?.settings?.symmetry || "none");
           const symmetricPoints = transformPointBySymmetry(walkPoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT);
-          const symmetricLastPoints = transformPointBySymmetry(lastPoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT);
+          const symmetricLastPoints = wiredLegacy
+            ? (prevWirePoint ? transformPointBySymmetry(prevWirePoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT) : symmetricPoints)
+            : transformPointBySymmetry(lastPoint, activeSymmetry, CANVAS_WIDTH, CANVAS_HEIGHT);
           if (stroke?.copies) {
             stroke.copies.forEach((copy, copyIndex) => {
               const copyPoint = symmetricPoints[copyIndex];
@@ -4251,7 +4263,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               if (copy.renderer) {
                 copy.renderer.addPoints(copy.buf.getCtx(), [copyPoint], copy.buf.base());
               } else {
-                drawBrushSegment(copy.buf.getCtx(), copyLast, copyPoint, stroke.drawSettings, pointRand(stroke.seed + copyIndex, copyPoint.x, copyPoint.y));
+                // Wired: every copy rolls the stroke's own seed at its own
+                // point, as opReplay's symmetry expansion does.
+                drawBrushSegment(copy.buf.getCtx(), copyLast, copyPoint, stroke.drawSettings, pointRand(wiredLegacy ? stroke.seed : stroke.seed + copyIndex, copyPoint.x, copyPoint.y));
               }
             });
           } else if (stroke) {
@@ -4276,7 +4290,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               // (matching how remote batches are unpacked per point).
               stroke.renderer.addPoints(stroke.buf.getCtx(), [walkPoint], stroke.buf.base());
             } else {
-              drawBrushSegment(stroke.buf.getCtx(), lastPoint, walkPoint, stroke.drawSettings, pointRand(stroke.seed, walkPoint.x, walkPoint.y));
+              drawBrushSegment(stroke.buf.getCtx(), wiredLegacy ? symmetricLastPoints[0] : lastPoint, walkPoint, stroke.drawSettings, pointRand(stroke.seed, walkPoint.x, walkPoint.y));
             }
           } else {
             // Seeded eraser: each segment starts at the PREVIOUS WIRE point
