@@ -34,6 +34,17 @@ const NOT_CHARGED = {
 };
 const FINE_PRINT = "Credits are for making coloring pages on Drawesome. They don’t expire, have no cash value, and can’t be traded, given to someone else or turned into Drops. You only use a credit when you get a page. Ask us within 14 days to refund a pack you haven’t used.";
 
+// Where a checkout return ends when Stripe has not confirmed a grant.
+const CONFIRM_STILL = "Stripe is still confirming this payment. Your page credits will show here once it does.";
+const CONFIRM_ENDINGS = {
+  invalid_checkout_session: "We couldn’t find that checkout on this account. If you were charged, contact us.",
+  checkout_session_not_found: "We couldn’t find that checkout on this account. If you were charged, contact us.",
+  checkout_session_not_owned: "We couldn’t find that checkout on this account. If you were charged, contact us.",
+  account_deleted: "This account is being deleted, so no page credits were added. Contact us about a refund.",
+  account_deletion_pending: "This account is being deleted, so no page credits were added. Contact us about a refund.",
+  sign_in_required: "Sign in again to see your page credits.",
+};
+
 const pageCredits = (n) => `${n} page ${Math.abs(n) === 1 ? "credit" : "credits"}`;
 const dollars = (cents) => (Number.isSafeInteger(cents) && cents >= 0 ? `$${(cents / 100).toFixed(2)}` : "");
 const signedDelta = (n) => (n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : "0");
@@ -168,19 +179,25 @@ export default function CreditsPage({ onNavigate }) {
           }
           return;
         }
-        if (res.status === 409 && (data.error === "payment_pending" || data.error === "checkout_not_complete") && tries < 8) {
+        const settling = res.status === 409 && (data.error === "payment_pending" || data.error === "checkout_not_complete");
+        if (settling && tries < 8) {
           timer = window.setTimeout(attempt, 2000);
           return;
         }
-        // Anything else: the webhook still grants the pack; show what we have.
-        loadMe();
+        // Anything else ends here with a message that stays true; the webhook
+        // still grants a paid pack, so show what we have.
+        if (res.status === 401) setMe({ profileId, status: "expired", data: null });
+        else loadMe();
+        setMessage(CONFIRM_ENDINGS[data.error] || CONFIRM_STILL);
       } catch {
-        if (active && tries < 8) timer = window.setTimeout(attempt, 2000);
+        if (!active) return;
+        if (tries < 8) timer = window.setTimeout(attempt, 2000);
+        else setMessage(CONFIRM_STILL);
       }
     };
     attempt();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [token, loadMe]);
+  }, [token, loadMe, profileId]);
 
   const credits = config?.coloringCredits;
   const available = Boolean(isCloudConfigured && credits?.enabled === true);
@@ -273,7 +290,9 @@ export default function CreditsPage({ onNavigate }) {
                 <h2 id="credits-balance-title" className="credits-visually-hidden">Your page credits</h2>
                 {account.balance > 0 ? <>
                   <p className="credits-balance-count"><strong>{account.balance}</strong> page {account.balance === 1 ? "credit" : "credits"}</p>
-                  <p>Use them in a private Art Jam you own: Coloring sheets → Make an AI page.</p>
+                  <p>{available
+                    ? "Use them in a private Art Jam you own: Coloring sheets → Make an AI page."
+                    : "Making pages with credits is paused on this site right now. Your credits are safe."}</p>
                 </> : account.balance === 0
                   ? <p className="credits-balance-count">You don’t have any page credits yet.</p>
                   : <p className="credits-balance-count">Your balance is {account.balance} because a payment was refunded or disputed. New credits pay this back first.</p>}
