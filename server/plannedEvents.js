@@ -783,11 +783,15 @@ export function createPlannedEvents({
     // person signed in and again signed out counts once. Reports go to the
     // fixed @PLANS label, never the room, so no private room's chat is copied into them.
     app.post('/api/plans/:id/report', limit('plans-report', 5, 10 * MINUTE), async (req, res) => {
-      const plan = visiblePlan(req.params.id);
-      if (!plan) return fail(res, 404, { error: 'not_found' });
+      if (!visiblePlan(req.params.id)) return fail(res, 404, { error: 'not_found' });
       const input = body(req);
       const note = typeof input.reason === 'string' ? input.reason.replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, PLAN_LIMITS.reportReasonMax) : '';
       const pid = await whoIs(req);
+      // Read the plan again after the await: a moderator's Remove, the owner's edit or
+      // another report may have landed meanwhile, and saving the copy read before it
+      // would undo that.
+      const plan = visiblePlan(req.params.id);
+      if (!plan) return fail(res, 404, { error: 'not_found' });
       if (pid && pid === plan.owner) return res.json({ ok: true });
       const keys = [...(pid ? [reporterKey(`pb:${pid}`)] : []), reporterKey(`ip:${ip(req)}`)];
       if (plan.reporters.some((entry) => entryKeys(entry).some((k) => keys.includes(k)))) return res.json({ ok: true });

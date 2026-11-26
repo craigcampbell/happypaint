@@ -6,7 +6,7 @@
 // plans is read from EVENTS_CLOCK_FILE in the data folder.
 //   node --test test/planned-events.integration.mjs
 //
-// Items (the spec's numbering): 1 to 16. Item 8 (friend invites) also sets
+// Items (the spec's numbering): 1 to 16; 17 and 18 come from the fix rounds. Item 8 (friend invites) also sets
 // FRIEND_MESSAGES_ENABLED=true. Item 11's spectator half cannot run: a private room cannot
 // be watched (the spectator handshake refuses every audience but public and studio rooms).
 import { test } from 'node:test';
@@ -56,7 +56,7 @@ async function planServer(t, { at = AT, env = {}, dataDir: given = null, account
     room, title: 'Dragon drawing party', theme: 'Dragons who bake cookies', startsAt: NOW + 2 * DAY, durationMin: 60, tz: 'America/Los_Angeles', ...extra,
   });
   const plan = (room, as = 'host', extra = {}) => api('/api/plans', { method: 'POST', as, body: draft(room, extra) });
-  return { ...server, clients, api, enter, setClock, draft, plan, clockFile };
+  return { ...server, clients, api, enter, setClock, draft, plan, clockFile, pb };
 }
 
 // A private room the account owns: its first signed-in visitor claims it.
@@ -496,4 +496,51 @@ test('17. plan creation cannot be used to test room codes: one answer for every 
   // A second account behind the same address shares the budget; another address does not.
   assert.equal((await s.plan(victim.body.code, 'attacker2')).status, 429);
   assert.equal((await s.api('/api/plans', { method: 'POST', as: 'attacker3', ip: '203.0.113.5', body: s.draft('QQ7XK2') })).status, 400);
+});
+
+test('18. a report waiting on the account check never undoes a Remove, an edit or another report (fix round 2, D16)', async (t) => {
+  const s = await planServer(t);
+  const host = await ownRoom(s, 'PL1');
+  void host;
+  const read = async (id) => (await (await adminFetch(s, '/api/admin/plans?filter=reported')).json()).plans.find((p) => p.id === id);
+  // Every report below names a new account, so its token is not in the server's cache
+  // and the identity check really waits on the (slowed) account service.
+
+  // A moderator removes the plan while the report waits.
+  const one = (await s.plan('PL1', 'host', { title: 'Race one' })).body.plan;
+  s.pb.setLatency(500);
+  const pending = s.api(`/api/plans/${one.id}/report`, { method: 'POST', as: 'racer1', ip: '192.0.2.31', body: {} });
+  await sleep(120);
+  const removed = await (await adminFetch(s, `/api/admin/plans/${one.id}/remove`, { method: 'POST' })).json();
+  assert.equal(removed.plan.status, 'removed');
+  await pending;
+  assert.equal((await s.api(`/api/plans/${one.id}`)).status, 404);
+  assert.equal((await read(one.id)).status, 'removed');
+
+  // The owner renames the plan while the report waits.
+  s.pb.setLatency(0);
+  const two = (await s.plan('PL1', 'host', { title: 'Race two' })).body.plan;
+  s.pb.setLatency(500);
+  const pending2 = s.api(`/api/plans/${two.id}/report`, { method: 'POST', as: 'racer2', ip: '192.0.2.32', body: {} });
+  await sleep(120);
+  s.pb.setLatency(0);
+  const edit = await s.api(`/api/plans/${two.id}`, { method: 'PATCH', as: 'host', body: { title: 'Race two renamed' } });
+  assert.equal(edit.status, 200);
+  assert.equal(edit.body.plan.sequence, 1);
+  await pending2;
+  const after = (await s.api(`/api/plans/${two.id}`)).body.plan;
+  assert.equal(after.title, 'Race two renamed');
+  assert.equal(after.sequence, 1);
+  assert.equal((await read(two.id)).reports, 1);
+
+  // Two people report at the same moment: both count, and the plan is held.
+  const three = (await s.plan('PL1', 'host', { title: 'Race three' })).body.plan;
+  s.pb.setLatency(300);
+  await Promise.all([
+    s.api(`/api/plans/${three.id}/report`, { method: 'POST', as: 'racer3', ip: '192.0.2.33', body: {} }),
+    s.api(`/api/plans/${three.id}/report`, { method: 'POST', as: 'racer4', ip: '192.0.2.34', body: {} }),
+  ]);
+  s.pb.setLatency(0);
+  assert.equal((await s.api(`/api/plans/${three.id}`)).body.plan.status, 'held');
+  assert.equal((await read(three.id)).reports, 2);
 });
