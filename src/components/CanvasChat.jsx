@@ -354,7 +354,8 @@ export default function CanvasChat({
             </a>
           ) : null}
 
-          {panelExtras}
+          {/* The room rows scroll here when the panel is short, so the composer stays pinned (chat-check.css). */}
+          {panelExtras ? <div className="cc-extras">{panelExtras}</div> : null}
 
           <div className="cc-log" ref={logRef} onClick={() => setPickerFor(null)}>
             {visible.length === 0 && !pending.length && !notes.length ? (

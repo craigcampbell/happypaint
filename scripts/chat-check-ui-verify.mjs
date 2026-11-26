@@ -7,9 +7,11 @@
 // "Couldn't check" note, and the personal-limit notes (daily, network, cooling off). Step 11 (--only=admin): the
 // /admin Chat checks card from a seeded ledger (the 50, 80 and 100% banners, no pause control), a seeded room chat
 // report (no Clear room) and the chat log's refusal chips. Step 12 (in --only=admin): Preserve on that report, the
-// legal holds list under the card, and recording a CyberTipline number.
+// legal holds list under the card, and recording a CyberTipline number. Focus round 3 (F2-2, in strict and
+// --only=pinned): the composer stays pinned and tappable with 1 to 6 people at 375x667, 375x812, 390x844 and 768x1024,
+// and in MAIN with five people at 375x812 (N8).
 //
-//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai|admin]
+//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai|admin|pinned]
 //
 // It builds the studio into a scratch folder under the OS temp folder, starts server.js twice on ports the OS hands
 // out (the gate on; everything off), with accounts and every paid or outside service switched off, and drives
@@ -330,6 +332,102 @@ async function legacy(server, size) {
   }
   check(`[${size.name}] legacy: no page errors`, handle.errors.length === 0, handle.errors.join(' | '));
   await handle.context.close();
+}
+
+// ---- The composer stays pinned (focus round 3, F2-2) ---------------------------------------------------------
+
+// With the people roster on two or three rows (long names, 3 to 6 people) the chat panel once pushed the message box
+// under the quickbar when chat opened. The room rows now scroll inside the panel and the conversation gives up height
+// first: the header, the strip and the composer always stay in view, and every person can be reached in the panel.
+const PINNED_SIZES = [
+  { name: '375x667', viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true },
+  { name: '375x812', viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true },
+  { name: '390x844', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+  { name: '768x1024', viewport: { width: 768, height: 1024 }, isMobile: true, hasTouch: true },
+];
+const PINNED_PEOPLE = ['Crispy Fox', 'Disco Lark', 'Neon Whale', 'Zesty Koala', 'Doodle Seal'];
+
+const pinnedGeometry = (page) => page.evaluate(() => {
+  const rect = (node) => { const r = node.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }; };
+  const panel = document.querySelector('.cc-panel');
+  const hits = (node) => {
+    if (!node) return false;
+    const r = node.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return Boolean(at && (at === node || node.contains(at)));
+  };
+  const extras = panel.querySelector('.cc-extras');
+  const people = [...panel.querySelectorAll('.mp-participant:not(.rb-roster-bot)')];
+  // Every person can be reached: scroll the room rows to the end and the last chip is inside them.
+  let lastReachable = true;
+  if (extras && people.length) {
+    extras.scrollTop = extras.scrollHeight;
+    const e = extras.getBoundingClientRect();
+    const last = people[people.length - 1].getBoundingClientRect();
+    lastReachable = last.top >= e.top - 1 && last.bottom <= e.bottom + 1;
+    extras.scrollTop = 0;
+  }
+  return {
+    people: people.length,
+    panel: rect(panel),
+    form: rect(panel.querySelector('.cc-form')),
+    notice: panel.querySelector('.cc-notice') ? rect(panel.querySelector('.cc-notice')) : null,
+    head: rect(panel.querySelector('.cc-head')),
+    log: rect(panel.querySelector('.cc-log')),
+    panelScrolls: panel.scrollHeight - panel.clientHeight,
+    panelScrollTop: panel.scrollTop,
+    inputHit: hits(panel.querySelector('.cc-form input')),
+    sendHit: hits(panel.querySelector('.cc-send')),
+    noticeHit: hits(panel.querySelector('.cc-notice')),
+    lastReachable,
+    wide: document.documentElement.scrollWidth - window.innerWidth,
+  };
+});
+
+async function composerPinned(gated) {
+  for (const size of PINNED_SIZES) {
+    for (const room of [freshCode('CP'), ...(size.name === '375x812' ? ['MAIN'] : [])]) {
+      const where = `[${size.name}] ${room === 'MAIN' ? 'MAIN' : 'private room'}`;
+      const handle = await newPage(size);
+      const { page } = handle;
+      await openStudio(handle, gated.base, room);
+      const others = [];
+      const counts = room === 'MAIN' ? [5] : [1, 2, 3, 4, 5, 6];
+      try {
+        for (const want of counts) {
+          while (others.length < want - 1) {
+            const name = PINNED_PEOPLE[others.length];
+            const other = new SimClient(gated.ws, { room, caps: ['chat2'], userKey: `pinned${size.name}${room}${others.length}` });
+            await other.connect();
+            others.push(other);
+            other.send({ type: 'rename', name });
+            await other.waitFor((m) => m.type === 'userList' && m.users?.some((u) => u.id === other.connected.userId && u.name === name), { timeoutMs: 5000, label: `renamed ${name}` });
+          }
+          await until(() => page.evaluate((n) => document.querySelectorAll('.cc-panel .mp-participant:not(.rb-roster-bot)').length === n, want), `${want} people in the roster`, 8000);
+          await sleep(300);
+          const g = await pinnedGeometry(page);
+          const detail = JSON.stringify(g);
+          check(`${where}, ${want} people: the composer is inside the panel`, g.form.top >= g.panel.top && g.form.bottom <= g.panel.bottom + 1, detail);
+          check(`${where}, ${want} people: the message box and Send can be tapped`, g.inputHit && g.sendHit, detail);
+          check(`${where}, ${want} people: the header and the strip stay in view`, g.head.top >= g.panel.top && g.notice && g.notice.bottom <= g.panel.bottom && g.noticeHit, detail);
+          check(`${where}, ${want} people: the panel itself does not scroll; the conversation keeps room`, g.panelScrolls <= 1 && g.panelScrollTop === 0 && g.log.bottom - g.log.top >= 48, detail);
+          check(`${where}, ${want} people: every person can be reached in the panel`, g.lastReachable, detail);
+          check(`${where}, ${want} people: no sideways page scroll`, g.wide <= 0, detail);
+          if (want === 4 || want === 5 || want === 6) await page.screenshot({ path: join(SHOTS, `chat-pinned-${size.name}-${room === 'MAIN' ? 'main' : 'private'}-${want}p.png`) });
+        }
+        // Typing still works where it is.
+        await composer(page).fill('hello there');
+        await page.locator('.cc-panel .cc-send').click();
+        await page.waitForSelector('.cc-row.is-mine .cc-text', { timeout: 5000 });
+        const g = await pinnedGeometry(page);
+        check(`${where}: after a message the composer is still pinned and tappable`, g.form.bottom <= g.panel.bottom + 1 && g.inputHit && g.panelScrolls <= 1, JSON.stringify(g));
+        check(`${where}: no page errors`, handle.errors.length === 0, handle.errors.join(' | '));
+      } finally {
+        for (const other of others) await other.close().catch(() => {});
+        await handle.context.close();
+      }
+    }
+  }
 }
 
 // ---- The AI check on (step 10) ------------------------------------------------------------------------------
@@ -689,6 +787,7 @@ try {
     for (const size of SIZES) await stripAndOwnLine(gated, size);
     for (const size of SIZES.filter((s) => s.name !== '390')) await legacy(plain, size);
   }
+  if (!args.only || args.only === 'strict' || args.only === 'pinned') await composerPinned(gated);
   if (!args.only || args.only === 'ai') {
     await startModel();
     for (const size of SIZES) await aiNotes(runtime, size);

@@ -78,6 +78,27 @@
 .cc-sys-link:focus-visible { color: #fff; text-decoration: underline; }
 .cc-sys-link:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
 
+/* The composer stays pinned at every size (focus re-verification 2, F2-2): the
+   header, the strip and the composer never shrink; when the panel is short the
+   conversation gives up height first (down to a few lines), then the room rows
+   (room line, vote card, people, paint bots) shrink and scroll inside
+   .cc-extras. A two-row people roster at 375 px (3 or 4 people) or five people
+   in MAIN no longer push the message box under the quickbar. Doubled class:
+   this file loads before App.css, whose .cc-log rule sets flex: 1 and
+   min-height: 120px. The doodle pad's focus mode (App.css .has-pad, loaded
+   later) and the short-screen rule below still win. */
+.cc-panel.cc-panel .cc-extras {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.cc-panel.cc-panel .cc-log {
+  flex-shrink: 1000;
+  min-height: min(120px, 14vh);
+  min-height: min(120px, 14dvh);
+}
+
 /* A short phone or tablet screen (the on-screen keyboard is open): the panel
    keeps the strip, the conversation and the composer, and drops the room rows,
    as it does while the doodle pad is open (App.css), so the input and Send
