@@ -3592,6 +3592,9 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* Its own words' width, up to the cap: at left 50% a wrapping chip would
+     otherwise shrink to half the canvas. */
+  width: max-content;
   max-width: min(80%, 480px);
   padding: 6px 6px 6px 14px;
   border: 1px solid #cdd7e0;
@@ -3604,6 +3607,7 @@ button:disabled {
   z-index: 28; /* below .clear-banner (30) and .studio-rooms-fab (45) */
 }
 .room-prompt-chip span {
+  display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3618,6 +3622,47 @@ button:disabled {
   color: #6b7a89;
   font-size: 13px;
 }
+/* A tap on the words shows all of them (RoomNoteChip), above the countdown chip.
+   The words are a <button> for the keyboard, drawn exactly as the plain text they
+   were: none of the button looks above, nor the ✕'s size, colour or touch minimum. */
+.room-prompt-chip span { cursor: pointer; }
+.room-prompt-chip .room-note-words {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  transform: none;
+  transition: none;
+  appearance: none;
+  cursor: pointer;
+}
+.room-prompt-chip .room-note-words:hover:not(:disabled),
+.room-prompt-chip .room-note-words:active:not(:disabled) {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  transform: none;
+}
+.room-prompt-chip.is-open { z-index: 29; }
+.room-prompt-chip.is-open span {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: none;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The private-room notice under the prompt chip (a planned event's theme, a vote
+   winner) instead of on top of it: the folded prompt chip is one 40px line here. */
+.room-prompt-chip.is-stacked { top: 58px; }
 
 .confirm-overlay {
   position: fixed;
@@ -9905,7 +9950,42 @@ img.cc-doodle { background: #fff; }
     font-size: 0.72rem;
     padding: 4px 9px;
   }
-  .room-prompt-chip:has(~ .wipe-chip) { max-width: none; }
+  /* The chip spans the width but never past it: a calendar idea or Event Jam's
+     "Next up" line runs to 100 characters, so the words wrap instead of pushing
+     the chip and its ✕ off both sides of a phone. Two lines beside the countdown
+     (the chip keeps its 56px row above it), three elsewhere (the private-room
+     notice); a tap shows the rest. */
+  .room-prompt-chip,
+  .room-prompt-chip:has(~ .wipe-chip) { max-width: calc(100% - 16px); }
+  .room-prompt-chip span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+  }
+  /* The words are a tap target too: as tall as the ✕ beside them. */
+  .room-prompt-chip .room-note-words { display: flex; align-items: center; min-height: 44px; }
+  .room-prompt-chip:has(~ .wipe-chip) span,
+  .room-prompt-chip:has(~ .room-prompt-chip.is-stacked) span { -webkit-line-clamp: 2; line-clamp: 2; }
+  .room-prompt-chip.is-open span,
+  .room-prompt-chip.is-open:has(~ .wipe-chip) span,
+  .room-prompt-chip.is-open:has(~ .room-prompt-chip.is-stacked) span { display: block; -webkit-line-clamp: unset; line-clamp: none; }
+  /* Under a two-line prompt chip (56px from 56px). The side panels that drop under
+     the prompt chip (the host's symmetry picker, quests, the orchestra) drop under
+     the stacked notice (three lines at most) too, so it never covers them. */
+  .room-prompt-chip.is-stacked { top: 118px; }
+  .room-prompt-chip ~ .symmetry-panel:has(~ .room-prompt-chip.is-stacked),
+  .room-prompt-chip ~ .quest-panel:has(~ .room-prompt-chip.is-stacked),
+  .room-prompt-chip ~ .paint-orchestra-panel:has(~ .room-prompt-chip.is-stacked) { top: 190px; }
+  /* The private-room notice on its own (a fresh private room, no prompt chip) sits
+     where the prompt chip would, after these panels in the page: they drop under its
+     three lines at most too, so it never covers the host's symmetry picker. */
+  .symmetry-panel:has(~ .room-prompt-chip),
+  .quest-panel:has(~ .room-prompt-chip),
+  .paint-orchestra-panel:has(~ .room-prompt-chip) { top: 128px; }
   .wipe-panel { top: 136px; right: 8px; }
 }
 

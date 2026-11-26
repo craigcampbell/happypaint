@@ -10,7 +10,10 @@
 //
 //   node scripts/brush-lab.mjs [--out <dir>] [--brushes a,b,c] [--port 5199]
 //   node scripts/brush-lab.mjs --golden            # guard + fixture --check + mixPrefetch equivalence + golden replay vs golden.json
-//   node scripts/brush-lab.mjs --golden-record     # guard + fixture --check + golden replay, REWRITE golden.json
+//   node scripts/brush-lab.mjs --golden-record     # first baseline only: refuses when golden.json exists (see below)
+//   node scripts/brush-lab.mjs --golden-record --force-golden-record   # REWRITE every group of an existing golden.json (keeps appends[])
+//   node scripts/brush-lab.mjs --golden-append     # like --golden, then ADD missing groups to golden.json (existing entries kept)
+//   node scripts/brush-lab.mjs --golden --allow-baseline-drift a,b   # report named known mismatches as DRIFT, not FAIL
 //   node scripts/brush-lab.mjs --guard             # static dab-path guard only (no browser)
 //   node scripts/brush-lab.mjs --only strokes,timing   # a subset of the full run's scenarios
 //   node scripts/brush-lab.mjs --gpu --only timing     # real-GPU canvas (see GPU_ARGS), timing only
@@ -35,6 +38,24 @@
 // replays the fixture first proves the committed golden-ops.json is what
 // make-golden-ops.mjs --check regenerates (fixture / engine drift fails).
 //
+// --golden-record refuses (exit 1, before any replay) when golden.json
+// exists: it is for a first baseline. Re-recording every group on purpose
+// takes --force-golden-record as well; it keeps the appends[] provenance and
+// adds a record of the re-record to it.
+//
+// Recording is append-only in practice: --golden-record rewrites golden.json
+// wholesale from whatever this machine paints, which would silently replace
+// a baseline recorded elsewhere (golden.json was recorded 2026-09-08 on the
+// owner's Windows machine; on Linux / Chromium 149 v2-catalog and
+// v3-natural-wet already hash differently, and `text` is machine-bound).
+// --golden-append keeps every existing entry byte for byte, adds the groups
+// golden.json does not have yet, and updates the fixture hash, and it refuses
+// (writes nothing) when any existing deterministic group's hash differs,
+// unless that group is named in --allow-baseline-drift (meant only for the
+// known machine mismatches, and only when they also mismatch at the base
+// commit). The same flag lets --golden / a full run report those named
+// groups as DRIFT instead of FAIL; it never changes a stored hash.
+//
 // Stage 3 gates (full run): the mixing scenario's checks (km brushes read
 // green, not gray, dry and wet; carry recovery; sample-free brushes hash
 // identical with and without a mix map), the km determinism pair, the
@@ -44,6 +65,17 @@
 // --gpu the golden rows are informational (recorded on the software
 // renderer) and a <= 1-unit pixel wobble after a readback is tolerated in
 // mixPrefetch when the sample sequences match.
+//
+// brushmix gates (full run): the vivid scenario (red over blue, scrub, many,
+// vivid carry recovery, a hostile rgb() color, the pinned cross-engine digest
+// of the vivid chain computed in the page), the vivid determinism pair (oil,
+// paint; dry and wet) and the vivid CPU walk under the same KM budget, all on
+// an explicit { mixModel: "vivid" } dab override, so they run before and
+// after the presets write "vivid". The CPU walk also runs over a red / blue
+// scrub (km and vivid, each over a scrub painted in its own model), which a
+// solid fill hides: the tint churn of bucket changes. A vivid scrub overrun
+// is a DEPLOY-B BLOCKER (listed, exit 0) while the brush's preset writes
+// "km", and a failure once it writes "vivid".
 //
 // Stage 4 gates (full run): the smudge scenario's checks, v3 drag / blend
 // feathered vs the legacy square (no hard edge across the motion, no
@@ -67,8 +99,14 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LAB_PATH = "/scripts/lab/index.html";
 const GOLDEN_FILE = path.join(ROOT, "scripts/lab/golden.json");
 const FIXTURE_FILE = path.join(ROOT, "scripts/lab/golden-ops.json");
-// BRUSH_LAB_GUARD_FILE: point the guard at a scratch copy (self-test only).
-const DAB_PATH_FILE = process.env.BRUSH_LAB_GUARD_FILE || path.join(ROOT, "src/utils/brushes.js");
+// The files whose `// DAB-PATH-BEGIN` / `// DAB-PATH-END` regions the guard
+// scans: the renderer's dab walk and the vivid pigment math it calls per
+// sampled dab. BRUSH_LAB_GUARD_FILE: point the guard at scratch copies
+// instead (self-test only; several paths joined with the platform's
+// path.delimiter).
+const DAB_PATH_FILES = process.env.BRUSH_LAB_GUARD_FILE
+  ? process.env.BRUSH_LAB_GUARD_FILE.split(path.delimiter).filter(Boolean)
+  : [path.join(ROOT, "src/utils/brushes.js"), path.join(ROOT, "src/utils/paintMix.js")];
 const DEFAULT_PORT = 5199; // vite.config.js pins 5175 strictPort, stay off it
 // Default output: this session's scratchpad (override with --out).
 const DEFAULT_OUT = "C:/Users/CRAIGC~1/AppData/Local/Temp/claude/C--Users-Craig-Campbell-Projects-happypaint/66293c84-59a3-4ed7-ad44-97f3771b84dc/scratchpad/lab";
@@ -93,6 +131,9 @@ const onlyFilter = (argValue("--only") || "").split(",").map((s) => s.trim()).fi
 const port = Number(argValue("--port") || DEFAULT_PORT);
 const externalBase = process.env.BASE ? process.env.BASE.replace(/\/$/, "") : null;
 const useGpu = args.includes("--gpu");
+// Known machine mismatches that may differ from golden.json without failing
+// (reported as DRIFT; their stored entries are never rewritten).
+const allowDrift = new Set((argValue("--allow-baseline-drift") || "").split(",").map((s) => s.trim()).filter(Boolean));
 // A GPU-accelerated 2D canvas in headless Chromium (Windows: ANGLE on D3D11).
 const GPU_ARGS = ["--use-angle=d3d11", "--enable-gpu-rasterization", "--ignore-gpu-blocklist", "--enable-accelerated-2d-canvas"];
 // Stage 3: max ms per 100 dabs of CPU work the pigment path may add when
@@ -128,9 +169,25 @@ const mode = args.includes("--guard")
   ? "guard"
   : args.includes("--golden-record")
     ? "golden-record"
-    : args.includes("--golden")
-      ? "golden"
-      : "full";
+    : args.includes("--golden-append")
+      ? "golden-append"
+      : args.includes("--golden")
+        ? "golden"
+        : "full";
+if (mode === "golden-append" && groupFilter.length) {
+  fail("--golden-append replays every group (it re-verifies the existing ones against the new fixture); drop --groups");
+}
+if ((mode === "golden-append" || mode === "golden-record") && useGpu) {
+  fail(`${mode} needs the software renderer (drop --gpu): golden.json is the software renderer's bytes`);
+}
+// tester D3: a re-record would drop the appends[] provenance and replace the
+// baselines recorded on other machines with this one's bytes.
+if (mode === "golden-record" && fs.existsSync(GOLDEN_FILE) && !args.includes("--force-golden-record")) {
+  fail("--golden-record refuses: scripts/lab/golden.json exists (it holds baselines recorded on other machines and the appends[] provenance). Add new groups with --golden-append; re-record every group only on purpose, with --force-golden-record");
+}
+if (mode === "golden-append" && !fs.existsSync(GOLDEN_FILE)) {
+  fail("--golden-append needs an existing scripts/lab/golden.json to append to (a first baseline is --golden-record)");
+}
 
 function fail(message) {
   console.error(`brush-lab: ${message}`);
@@ -138,8 +195,9 @@ function fail(message) {
 }
 
 // ---- Static guard: the per-dab hot path ----------------------------------------
-// Scans src/utils/brushes.js between `// DAB-PATH-BEGIN` and `// DAB-PATH-END`
-// (Stage 1 adds the markers around emitDab and friends) for calls that must
+// Scans every file in DAB_PATH_FILES (src/utils/brushes.js, whose markers
+// Stage 1 put around emitDab and friends, and src/utils/paintMix.js) between
+// `// DAB-PATH-BEGIN` and `// DAB-PATH-END` for calls that must
 // never run per dab: pixel readbacks, ctx.filter / shadowBlur, and any
 // allocation (canvas, image, typed array). Comments are stripped first so a
 // "never a getImageData here" note can't trip it; a trailing `// guard-ok`
@@ -190,61 +248,67 @@ function stripComments(source) {
 }
 
 function runGuard() {
-  const raw = fs.readFileSync(DAB_PATH_FILE, "utf8");
-  const rawLines = raw.split("\n");
-  const lines = stripComments(raw).split("\n");
-  const regions = [];
-  let open = null;
-  rawLines.forEach((line, index) => {
-    if (/^\s*\/\/\s*DAB-PATH-BEGIN\b/.test(line)) {
-      if (open != null) {
-        fail(`guard: nested DAB-PATH-BEGIN at ${DAB_PATH_FILE}:${index + 1}`);
-      }
-      open = index;
-    } else if (/^\s*\/\/\s*DAB-PATH-END\b/.test(line)) {
-      if (open == null) {
-        fail(`guard: DAB-PATH-END without BEGIN at ${DAB_PATH_FILE}:${index + 1}`);
-      }
-      regions.push({ from: open, to: index });
-      open = null;
-    }
-  });
-  if (open != null) {
-    fail(`guard: DAB-PATH-BEGIN at line ${open + 1} never closed`);
-  }
-  if (!regions.length) {
-    console.log("brush-lab: guard, no // DAB-PATH-BEGIN / // DAB-PATH-END markers in src/utils/brushes.js yet (Stage 1 adds them); passing");
-    return { ok: true, regions: 0, hits: [], warnings: [] };
-  }
   const hits = [];
   const warnings = [];
-  for (const region of regions) {
-    for (let i = region.from + 1; i < region.to; i += 1) {
-      if (/\/\/\s*guard-ok\b/.test(rawLines[i])) {
-        continue;
-      }
-      const code = lines[i];
-      for (const rule of GUARD_FORBIDDEN) {
-        if (rule.re.test(code)) {
-          hits.push({ line: i + 1, id: rule.id, code: rawLines[i].trim() });
+  let regionCount = 0;
+  let scanned = 0;
+  for (const file of DAB_PATH_FILES) {
+    const name = path.relative(ROOT, file) || file;
+    const raw = fs.readFileSync(file, "utf8");
+    const rawLines = raw.split("\n");
+    const lines = stripComments(raw).split("\n");
+    const regions = [];
+    let open = null;
+    rawLines.forEach((line, index) => {
+      if (/^\s*\/\/\s*DAB-PATH-BEGIN\b/.test(line)) {
+        if (open != null) {
+          fail(`guard: nested DAB-PATH-BEGIN at ${name}:${index + 1}`);
         }
+        open = index;
+      } else if (/^\s*\/\/\s*DAB-PATH-END\b/.test(line)) {
+        if (open == null) {
+          fail(`guard: DAB-PATH-END without BEGIN at ${name}:${index + 1}`);
+        }
+        regions.push({ from: open, to: index });
+        open = null;
       }
-      for (const rule of GUARD_WARN) {
-        if (rule.re.test(code)) {
-          warnings.push({ line: i + 1, id: rule.id, code: rawLines[i].trim() });
+    });
+    if (open != null) {
+      fail(`guard: DAB-PATH-BEGIN at ${name}:${open + 1} never closed`);
+    }
+    if (!regions.length) {
+      // A listed file without markers would silently scan nothing.
+      fail(`guard: no // DAB-PATH-BEGIN / // DAB-PATH-END markers in ${name}; every guarded file must mark its dab path`);
+    }
+    for (const region of regions) {
+      for (let i = region.from + 1; i < region.to; i += 1) {
+        if (/\/\/\s*guard-ok\b/.test(rawLines[i])) {
+          continue;
+        }
+        const code = lines[i];
+        for (const rule of GUARD_FORBIDDEN) {
+          if (rule.re.test(code)) {
+            hits.push({ file: name, line: i + 1, id: rule.id, code: rawLines[i].trim() });
+          }
+        }
+        for (const rule of GUARD_WARN) {
+          if (rule.re.test(code)) {
+            warnings.push({ file: name, line: i + 1, id: rule.id, code: rawLines[i].trim() });
+          }
         }
       }
     }
+    regionCount += regions.length;
+    scanned += regions.reduce((n, r) => n + (r.to - r.from - 1), 0);
   }
-  const scanned = regions.reduce((n, r) => n + (r.to - r.from - 1), 0);
-  console.log(`brush-lab: guard, ${regions.length} DAB-PATH region(s), ${scanned} lines: ${hits.length} forbidden, ${warnings.length} warning(s)`);
+  console.log(`brush-lab: guard, ${regionCount} DAB-PATH region(s) in ${DAB_PATH_FILES.length} file(s), ${scanned} lines: ${hits.length} forbidden, ${warnings.length} warning(s)`);
   for (const hit of hits) {
-    console.error(`  FORBIDDEN ${hit.id.padEnd(16)} brushes.js:${hit.line}  ${hit.code}`);
+    console.error(`  FORBIDDEN ${hit.id.padEnd(16)} ${hit.file}:${hit.line}  ${hit.code}`);
   }
   for (const warning of warnings) {
-    console.log(`  warn      ${warning.id.padEnd(16)} brushes.js:${warning.line}  ${warning.code}`);
+    console.log(`  warn      ${warning.id.padEnd(16)} ${warning.file}:${warning.line}  ${warning.code}`);
   }
-  return { ok: hits.length === 0, regions: regions.length, scanned, hits, warnings };
+  return { ok: hits.length === 0, files: DAB_PATH_FILES.map((f) => path.relative(ROOT, f) || f), regions: regionCount, scanned, hits, warnings };
 }
 
 // ---- Vite dev server (child process) ----------------------------------------
@@ -320,6 +384,9 @@ const sha1Text = (file) => createHash("sha1").update(fs.readFileSync(file, "utf8
 // Everything a golden replay passes through, recorded for provenance.
 const engineFiles = [
   "src/utils/brushes.js",
+  "src/utils/pigment.js",
+  "src/utils/paintMix.js",
+  "src/utils/srgbTables.js",
   "src/utils/brushSprites.js",
   "src/utils/strokeBuffer.js",
   "src/utils/mixMap.js",
@@ -388,35 +455,72 @@ function readGolden() {
   return JSON.parse(fs.readFileSync(GOLDEN_FILE, "utf8"));
 }
 
-function verifyGolden(result, { record, failures }) {
-  if (record && useGpu) {
-    fail("golden-record needs the software renderer (drop --gpu): golden.json is the software renderer's bytes");
+// The stored form of one group's result (record and append write the same).
+const goldenEntry = (g) => ({ hash: g.hash, deterministic: g.deterministic, machineBound: g.machineBound, painted: g.painted, ops: g.ops });
+
+function verifyGolden(result, { mode: runMode, failures }) {
+  const record = runMode === "golden-record";
+  const append = runMode === "golden-append";
+  if ((record || append) && useGpu) {
+    fail(`${runMode} needs the software renderer (drop --gpu): golden.json is the software renderer's bytes`);
   }
   const fixtureSha = sha1Text(FIXTURE_FILE);
   const engine = Object.fromEntries(engineFiles.map((f) => [f, sha1Text(path.join(ROOT, f))]));
+  // A forced re-record still reads the old file, to carry its appends[].
+  const previous = record ? readGolden() : null;
   const golden = record ? null : readGolden();
   const rows = [];
+  if (append && !golden) {
+    fail("golden-append needs an existing scripts/lab/golden.json to append to (a first baseline is --golden-record)");
+  }
   if (!record && !golden) {
     console.log("brush-lab: golden, no scripts/lab/golden.json yet; hashes below are unverified (run --golden-record to baseline)");
   }
-  if (golden && golden.fixture !== fixtureSha) {
+  // Appending changes the fixture by definition (new groups at the end);
+  // every existing group is re-verified against the new fixture below.
+  if (golden && golden.fixture !== fixtureSha && !append) {
     failures.push({ scenario: "golden", error: `golden-ops.json (${fixtureSha}) is not the fixture golden.json was recorded from (${golden.fixture}), re-record deliberately` });
   }
+  if (append) {
+    // An existing group that vanished from the fixture is not an append.
+    for (const name of Object.keys(golden.groups)) {
+      if (!result.report[name]) {
+        failures.push({ scenario: "golden", error: `${name}: in golden.json but not in golden-ops.json, golden-append only adds groups` });
+      }
+    }
+  }
+  const added = [];
+  const drifted = {};
   for (const [name, g] of Object.entries(result.report)) {
     let status;
     let detail = "";
+    const stored = golden?.groups[name];
+    if (append && stored && stored.ops !== g.ops) {
+      // Cheap op-list check that also covers the nondeterministic group,
+      // whose pixels cannot vouch for its ops.
+      failures.push({ scenario: "golden", error: `${name}: ${g.ops} ops ≠ ${stored.ops} in golden.json, an existing group's ops changed (golden-append only adds groups)` });
+    }
     if (!g.deterministic) {
       status = "INFO";
       detail = g.stable ? "nondeterministic group came out stable this run" : "nondeterministic (as flagged)";
+      if (append && !stored) {
+        status = "ADD ";
+        added.push(name);
+        detail = `new nondeterministic group, stored for information; ${detail}`;
+      }
     } else if (!g.stable) {
       status = "FAIL";
       detail = `unstable within one run: ${g.hashes.map((h) => h.slice(0, 12)).join(" ≠ ")}`;
       failures.push({ scenario: "golden", error: `${name}: ${detail}` });
     } else if (record || !golden) {
       status = record ? "REC " : "NEW ";
-    } else if (!golden.groups[name]) {
+    } else if (!stored && append) {
+      status = "ADD ";
+      added.push(name);
+      detail = "new group, appended to golden.json";
+    } else if (!stored) {
       status = "FAIL";
-      detail = "group missing from golden.json, re-record";
+      detail = "group missing from golden.json, append it with --golden-append";
       failures.push({ scenario: "golden", error: `${name}: ${detail}` });
     } else if (useGpu) {
       // golden.json is recorded on the software renderer (see the header):
@@ -426,6 +530,12 @@ function verifyGolden(result, { record, failures }) {
       detail = golden.groups[name].hash === g.hash ? "matches the software golden" : "GPU renderer AA differs from the software renderer golden.json was recorded with, informational";
     } else if (golden.groups[name].hash === g.hash) {
       status = "PASS";
+    } else if (allowDrift.has(name)) {
+      // A known machine mismatch, named on the command line: reported, not
+      // gated, and its stored entry is never rewritten.
+      status = "DRIFT";
+      detail = `allowed baseline drift: stored ${golden.groups[name].hash.slice(0, 12)} (painted ${golden.groups[name].painted}) kept, this machine paints ${g.hash.slice(0, 12)} (painted ${g.painted})`;
+      drifted[name] = { stored: golden.groups[name].hash, painted: g.hash };
     } else {
       status = "FAIL";
       detail = `expected ${golden.groups[name].hash.slice(0, 12)} (painted ${golden.groups[name].painted})${g.machineBound ? ", machine-bound group (system fonts)" : ""}`;
@@ -441,12 +551,33 @@ function verifyGolden(result, { record, failures }) {
       fixtureSeed: result.fixture?.seed,
       canvas: result.fixture?.canvas,
       groups: Object.fromEntries(
-        Object.entries(result.report).map(([name, g]) => [name, { hash: g.hash, deterministic: g.deterministic, machineBound: g.machineBound, painted: g.painted, ops: g.ops }]),
+        Object.entries(result.report).map(([name, g]) => [name, goldenEntry(g)]),
       ),
     };
+    if (previous) {
+      // --force-golden-record over an existing file: keep the provenance
+      // trail and say that every group was re-recorded here.
+      const appends = Array.isArray(previous.appends) ? previous.appends.slice() : [];
+      appends.push({ at: out.recordedAt, fixture: fixtureSha, previousFixture: previous.fixture, rerecorded: Object.keys(out.groups), previousRecordedAt: previous.recordedAt, engine });
+      out.appends = appends;
+    }
     fs.writeFileSync(GOLDEN_FILE, `${JSON.stringify(out, null, 2)}\n`);
   }
-  return { rows, golden, engine, fixtureSha };
+  // Append: every existing key and group entry kept as stored, new groups
+  // after them in fixture order, the fixture hash moved to the new file, and
+  // one provenance line per append. Written by the caller only when the
+  // whole run passed (nothing is written on any failure).
+  let appendOut = null;
+  if (append) {
+    const groups = { ...golden.groups };
+    for (const name of added) {
+      groups[name] = goldenEntry(result.report[name]);
+    }
+    const appends = Array.isArray(golden.appends) ? golden.appends.slice() : [];
+    appends.push({ at: new Date().toISOString(), fixture: fixtureSha, previousFixture: golden.fixture, added, allowedDrift: drifted, engine });
+    appendOut = { ...golden, fixture: fixtureSha, groups, appends };
+  }
+  return { rows, golden, engine, fixtureSha, appendOut, added };
 }
 
 function printGolden({ rows, golden, engine }) {
@@ -465,9 +596,11 @@ function printGolden({ rows, golden, engine }) {
 }
 
 // ---- Fixture gate: the committed fixture must be what the generator emits ---------
-// golden-ops.json embeds the v3 dabs via getAuthoringDab at generation time,
-// so a NATURAL_DABS edit without a regenerate (or a hand-edited fixture)
-// leaves golden.json's hashes describing ops the studio no longer persists.
+// golden-ops.json embeds the v3 dabs from frozen snapshots
+// (golden-stage2-dabs.json, golden-2026-11-dabs.json and literals), so a
+// NATURAL_DABS edit never changes it; a generator edit without a regenerate
+// (or a hand-edited fixture) would leave golden.json's hashes describing
+// other ops.
 // `make-golden-ops.mjs --check` diffs the file against a fresh generation -
 // run it before any golden replay so that drift fails the lab instead of
 // silently passing against stale ops.
@@ -483,6 +616,10 @@ function checkFixture() {
 
 // ---- Main -----------------------------------------------------------------------
 const failures = [];
+// brushmix: budget overruns that only matter once a preset writes "vivid"
+// (deploy B). While every authoring dab still says "km" they are listed,
+// not failed; on a brush whose preset says "vivid" the same overrun fails.
+const deployBBlockers = [];
 const guard = runGuard();
 if (!guard.ok) {
   failures.push({ scenario: "guard", error: `${guard.hits.length} forbidden call(s) on the dab path, see above` });
@@ -502,10 +639,11 @@ const report = {
   renderer: useGpu ? "gpu" : "software",
   engine: Object.fromEntries(engineFiles.map((f) => [f, sha1Text(path.join(ROOT, f))])),
   brushFilter,
-  guard: { ok: guard.ok, regions: guard.regions, hits: guard.hits, warnings: guard.warnings },
+  guard: { ok: guard.ok, files: guard.files, regions: guard.regions, hits: guard.hits, warnings: guard.warnings },
   scenarios: {},
   images: {},
   failures,
+  deployBBlockers,
 };
 
 const base = externalBase || (await startVite());
@@ -546,6 +684,7 @@ try {
     ? [
       { kind: "strokes" },
       { kind: "mixing" },
+      { kind: "vivid" },
       { kind: "smudge" },
       { kind: "goo" },
       { kind: "determinism" },
@@ -590,7 +729,7 @@ try {
     if (spec.kind === "determinism" && result.ok === false) {
       failures.push({ scenario: spec.kind, error: "determinism mismatch, see report.scenarios.determinism" });
     }
-    if (spec.kind === "mixing" && result.ok === false) {
+    if ((spec.kind === "mixing" || spec.kind === "vivid") && result.ok === false) {
       for (const c of (result.checks || []).filter((c) => !c.pass)) {
         failures.push({ scenario: spec.kind, error: `${c.brush} ${c.name}: ${c.detail}` });
       }
@@ -606,6 +745,23 @@ try {
         for (const [size, t] of Object.entries(sizes)) {
           if (t.km && t.km.cpuDeltaPer100Dabs != null && t.km.cpuDeltaPer100Dabs > kmBudget) {
             failures.push({ scenario: spec.kind, error: `${brush} ${size}: km path adds ${t.km.cpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer)` });
+          }
+          // brushmix: the vivid path (explicit override), same budget.
+          if (t.km && t.km.vividCpuDeltaPer100Dabs != null && t.km.vividCpuDeltaPer100Dabs > kmBudget) {
+            failures.push({ scenario: spec.kind, error: `${brush} ${size}: vivid path adds ${t.km.vividCpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer)` });
+          }
+          // brushmix (tester D1): the same walk over a red / blue scrub (tint
+          // churn: ribbon strings and ring re-tints on bucket changes), vivid
+          // held to the same budget. km's scrub delta is reported only (the
+          // shipped engine; on the wet washes it is itself near or over the
+          // budget, from ring re-tints). A vivid overrun fails once this
+          // brush's preset writes "vivid" (deploy B, step 6); before that it
+          // is a deploy-B blocker: the owner either sees it fixed or accepts
+          // revised spec section 8 numbers and budget before flipping.
+          if (t.km && t.km.vividScrubCpuDeltaPer100Dabs != null && t.km.vividScrubCpuDeltaPer100Dabs > kmBudget) {
+            const error = `${brush} ${size}: vivid path over a scrub adds ${t.km.vividScrubCpuDeltaPer100Dabs} ms/100 dabs of CPU work (budget ${kmBudget} on the ${report.renderer} renderer; km over its own scrub: ${t.km.scrubCpuDeltaPer100Dabs})`;
+            if (t.km.model === "vivid") failures.push({ scenario: spec.kind, error });
+            else deployBBlockers.push({ scenario: spec.kind, error });
           }
         }
       }
@@ -641,8 +797,8 @@ try {
       failures.push({ scenario: spec.kind, error: "wet-mix prefetch is not op-order-equivalent to the lazy flush (or the case lost its teeth), see report.scenarios.mixPrefetch" });
     }
     if (spec.kind === "golden") {
-      goldenResult = verifyGolden(result, { record: mode === "golden-record", failures });
-      report.golden = { file: GOLDEN_FILE, fixture: goldenResult.fixtureSha, recorded: mode === "golden-record", rows: goldenResult.rows.map((r) => ({ status: r.status.trim(), group: r.name, hash: r.g.hash, detail: r.detail })) };
+      goldenResult = verifyGolden(result, { mode, failures });
+      report.golden = { file: GOLDEN_FILE, fixture: goldenResult.fixtureSha, recorded: mode === "golden-record", appended: mode === "golden-append" ? goldenResult.added : undefined, allowedDrift: [...allowDrift], rows: goldenResult.rows.map((r) => ({ status: r.status.trim(), group: r.name, hash: r.g.hash, detail: r.detail })) };
     }
     console.log(`brush-lab: ${spec.kind} done (${Date.now() - started} ms, ${(images || []).length} image(s))`);
   }
@@ -672,11 +828,13 @@ if (Object.keys(timing).length) {
     console.log("\nKM PATH (Stage 3; cpu = the dab walk against a no-op ctx, with vs without a sampling mix map, the pigment math + bucket bookkeeping alone, best-of-N;");
     console.log(`  Δcpu per 100 dabs is what the budget gates: ${KM_BUDGET} ms on the GPU renderer, ${KM_BUDGET_SOFTWARE} ms on the software one (its ring re-tints); this run: ${kmBudget}.`);
     console.log("  raster = the same stroke rasterised over blank paper / solid / gradient under-paint (best-of-N, prefetched map): context only)");
-    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
+    console.log("  Δscrub / Δvscrub = the same walk (green) over a red / blue scrub painted in its own model, km / vivid: the tint churn a solid fill hides (vivid gated).");
+    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("Δscrub", 8, true)} ${pad("Δvscrub", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
     for (const [brush, size, t] of kmRows) {
       const k = t.km;
-      const flag = k.cpuDeltaPer100Dabs != null && k.cpuDeltaPer100Dabs > kmBudget ? "  OVER BUDGET" : "";
-      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
+      const over = (v) => v != null && v > kmBudget;
+      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) || over(k.vividScrubCpuDeltaPer100Dabs) ? "  OVER BUDGET" : "";
+      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.vividCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.scrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.vividScrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
     }
   }
 }
@@ -699,16 +857,18 @@ if (Object.keys(determinism).length) {
   console.log("  growCopy = per-point-grow flow vs pre-sized buffer, informational: a buffer grow's drawImage copy is not pixel-lossless)");
   for (const [brush, d] of Object.entries(determinism)) {
     const kmOk = !d.km || (d.km.rerunIdentical && d.km.batchIdentical);
-    const flag = d.rerunIdentical && d.batchIdentical && kmOk ? "ok  " : "FAIL";
+    const vividOk = !d.vivid || Object.values(d.vivid).every((v) => v.rerunIdentical && v.batchIdentical);
+    const flag = d.rerunIdentical && d.batchIdentical && kmOk && vividOk ? "ok  " : "FAIL";
     const batchNote = d.batchIdentical ? "" : ` (diff ${d.batching.differingPixels}px, max delta ${d.batching.maxChannelDelta})`;
     const grow = d.growCopy.lossless ? "lossless" : `${d.growCopy.differingPixels}px raw<=${d.growCopy.maxChannelDelta} visible<=${d.growCopy.maxVisibleDelta}`;
     const km = d.km ? ` km(${d.km.wet ? "wet" : "dry"}): rerun=${d.km.rerunIdentical} batch=${d.km.batchIdentical}${d.km.batchIdentical ? "" : ` (diff ${d.km.batching.differingPixels}px)`}` : "";
-    console.log(`  ${flag} ${pad(brush, 11)} rerun=${d.rerunIdentical} batch=${d.batchIdentical}${batchNote} painted=${d.paintedPixels} growCopy=${grow}${km}`);
+    const vivid = d.vivid ? Object.entries(d.vivid).map(([w, v]) => ` vivid(${w}): rerun=${v.rerunIdentical} batch=${v.batchIdentical}${v.batchIdentical ? "" : ` (diff ${v.batching.differingPixels}px)`}`).join("") : "";
+    console.log(`  ${flag} ${pad(brush, 11)} rerun=${d.rerunIdentical} batch=${d.batchIdentical}${batchNote} painted=${d.paintedPixels} growCopy=${grow}${km}${vivid}`);
   }
 }
 const mixing = report.scenarios.mixing?.report || {};
 if (Object.keys(mixing).length) {
-  console.log("\nMIXING overlap mean RGB on white (yellow #f9d423 × blue #1e88e5, size 40) with HSL hue° / saturation; gate = yellow over blue hue 70..170, sat >= 0.2 (watercolor: dry only, sat >= 0.08)");
+  console.log("\nMIXING overlap mean RGB on white (yellow #f9d423 × blue #1e88e5, size 40) with HSL hue° / saturation; gate = yellow over blue hue 70..170, sat >= 0.2 (watercolor, Wet Wash: dry only, sat >= 0.08)");
   console.log(`${pad("brush", 11)} ${pad("dry yellow/blue", 30)} ${pad("dry blue/yellow", 30)} ${pad("wet yellow/blue", 30)} ${pad("wet blue/yellow", 30)}`);
   const cellText = (v) => (v ? `[${v.overlapMeanRgb}] h${v.hue} s${v.sat}` : "-");
   for (const [brush, cells] of Object.entries(mixing)) {
@@ -731,6 +891,24 @@ if (Object.keys(mixing).length) {
   }
   const failed = (report.scenarios.mixing?.checks || []).filter((c) => !c.pass);
   console.log(failed.length ? `  ${failed.length} mixing check(s) FAILED` : `  all ${(report.scenarios.mixing?.checks || []).length} mixing checks passed`);
+}
+const vividRun = report.scenarios.vivid;
+if (vividRun) {
+  const v = vividRun.report || {};
+  console.log("\nVIVID (brushmix; mixModel \"vivid\" through an explicit dab override; OKLab on white: median pixel chroma C, gray = painted px with C < 0.04;");
+  console.log("  gates: red over blue median C >= 0.08 and gray <= 5%; scrub gray <= 5% after strokes 2, 4, 10; oil many median C >= 0.08; km shown for contrast)");
+  const cell = (st) => (st ? `C ${st.medianC} gray ${Math.round(st.gray * 100)}%` : "-");
+  for (const [brush, cells] of Object.entries(v.redOverBlue || {})) {
+    console.log(`  ${pad(brush, 15)} red/blue dry: km ${pad(cell(cells.dry_km), 18)} vivid ${pad(cell(cells.dry_vivid), 18)}  wet: km ${pad(cell(cells.wet_km), 18)} vivid ${cell(cells.wet_vivid)}`);
+  }
+  for (const [brush, sets] of Object.entries(v.scrub || {})) {
+    const row = Object.entries(sets).map(([k, series]) => `${k} ${series.map((st) => `${st.strokes}:${Math.round(st.gray * 100)}%`).join(" ")}`).join("  ");
+    console.log(`  ${pad(brush, 15)} scrub gray after 2/4/10: ${row}`);
+  }
+  for (const [k, st] of Object.entries(v.many || {})) console.log(`  ${pad(k, 15)} many: ${cell(st)}`);
+  if (v.digest) console.log(`  digest ${v.digest.same ? "matches" : "DIFFERS from"} the pinned constants (${v.digest.userAgent})`);
+  const failedV = (vividRun.checks || []).filter((c) => !c.pass);
+  console.log(failedV.length ? `  ${failedV.length} vivid check(s) FAILED` : `  all ${(vividRun.checks || []).length} vivid checks passed`);
 }
 const mixPrefetch = report.scenarios.mixPrefetch?.report || {};
 if (Object.keys(mixPrefetch).length) {
@@ -784,6 +962,16 @@ if (goldenResult) {
   if (mode === "golden-record") {
     console.log(`  recorded → ${GOLDEN_FILE}`);
   }
+  if (mode === "golden-append") {
+    if (failures.length) {
+      console.error(`  golden-append: NOT written, ${failures.length} failure(s) below; golden.json is unchanged`);
+    } else if (!goldenResult.added.length && goldenResult.appendOut.fixture === goldenResult.golden.fixture) {
+      console.log("  golden-append: nothing to append, golden.json is unchanged");
+    } else {
+      fs.writeFileSync(GOLDEN_FILE, `${JSON.stringify(goldenResult.appendOut, null, 2)}\n`);
+      console.log(`  golden-append: appended ${goldenResult.added.length ? goldenResult.added.join(", ") : "no group (fixture hash only)"} → ${GOLDEN_FILE}`);
+    }
+  }
 }
 console.log(`\nIMAGES: ${Object.keys(report.images).length} written to ${outDir}`);
 for (const [name, info] of Object.entries(report.images)) {
@@ -791,6 +979,12 @@ for (const [name, info] of Object.entries(report.images)) {
 }
 console.log(`report: ${path.join(outDir, "lab-report.json")}`);
 
+if (deployBBlockers.length) {
+  console.error(`\nbrush-lab: ${deployBBlockers.length} DEPLOY-B BLOCKER(S) (not failures while every preset writes "km"; they fail once a preset writes "vivid"):`);
+  for (const f of deployBBlockers) {
+    console.error(`  [${f.scenario}] ${f.error}`);
+  }
+}
 if (failures.length) {
   console.error(`\nbrush-lab: ${failures.length} failure(s):`);
   for (const f of failures) {
@@ -798,5 +992,5 @@ if (failures.length) {
   }
   process.exit(1);
 }
-console.log("\nbrush-lab: all scenarios passed");
+console.log(`\nbrush-lab: all scenarios passed${deployBBlockers.length ? ` (${deployBBlockers.length} deploy-B blocker(s) listed above)` : ""}`);
 process.exit(0);

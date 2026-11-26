@@ -39,6 +39,7 @@ export function ArtworkCards({ posts, onNavigate }) {
       <img src={`/api/wall/${encodeURIComponent(post.id)}/frame/0`} alt={post.title || "Community drawing"} loading="lazy" decoding="async" />
     </DiscoveryLink><figcaption><strong>{post.title || "Untitled drawing"}</strong><span>by {post.artist || "a community artist"}</span>
       {getCommunityEvent(post.event) ? <DiscoveryLink href={getCommunityEvent(post.event).path} onNavigate={onNavigate}>{getCommunityEvent(post.event).title}</DiscoveryLink> : null}
+      {!getCommunityEvent(post.event) && post.calendarEvent?.href ? <DiscoveryLink href={post.calendarEvent.href} onNavigate={onNavigate}>{post.calendarEvent.title}</DiscoveryLink> : null}
       {post.frames > 1 ? <small>Animation · open to view</small> : null}
     </figcaption></figure>)}</div>;
 }

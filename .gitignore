@@ -36,6 +36,9 @@ server.err.log
 .analytics.json
 .billing.json
 .ai-coloring/
+.coloring-credits/
+.coloring-usage.json
+.coloring-usage.json.tmp
 .ai-buddy.json
 .ai-buddy.json.tmp
 .blocked.json

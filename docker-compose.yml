@@ -89,6 +89,11 @@ services:
       - STRIPE_PAST_DUE_GRACE_DAYS=${STRIPE_PAST_DUE_GRACE_DAYS:-3}
       - STRIPE_PAST_DUE_GRACE_HOURS=${STRIPE_PAST_DUE_GRACE_HOURS:-}
       - FAMILY_TERMS_VERSION=${FAMILY_TERMS_VERSION:-2026-09-04}
+      # Saved boards: free accounts keep up to 10 boards (the owner asked for a
+      # fixed free-plan limit); it applies only with accounts and the Jam Pass
+      # catalog. Set FREE_BOARD_LIMIT=0 in .env to switch the limit off.
+      - FREE_BOARD_LIMIT=${FREE_BOARD_LIMIT:-10}
+      - JAM_PASS_BOARD_LIMIT=${JAM_PASS_BOARD_LIMIT:-100}
       # Optional Jam Pass paint buddy, read by Node at runtime. Uses OPENROUTER_API_KEY below.
       - AI_BUDDY_ENABLED=${AI_BUDDY_ENABLED:-false}
       - AI_BUDDY_MODEL=${AI_BUDDY_MODEL:-anthropic/claude-haiku-5.5}
@@ -103,9 +108,26 @@ services:
       - AI_COLORING_ENABLED=${AI_COLORING_ENABLED:-false}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - AI_COLORING_MODEL=${AI_COLORING_MODEL:-x-ai/grok-imagine-image-2.0}
+      # Second image reviewer for AI coloring pages; set it empty to turn it off.
+      - AI_COLORING_SECOND_REVIEW_MODEL=${AI_COLORING_SECOND_REVIEW_MODEL-anthropic/claude-haiku-5.5}
+      # Disk the AI coloring page outlines may use, in MiB.
+      - AI_COLORING_STORE_MB=${AI_COLORING_STORE_MB:-512}
+      # Coloring-page credits: spending (off unless true) and the daily credit spend ceiling in USD.
+      - COLORING_CREDITS_ENABLED=${COLORING_CREDITS_ENABLED:-false}
+      - COLORING_CREDITS_GLOBAL_DAILY_USD=${COLORING_CREDITS_GLOBAL_DAILY_USD:-20}
+      # Credit packs: buying is its own switch (off unless true) on top of the spend switch and Stripe Checkout.
+      - COLORING_CREDITS_PURCHASES_ENABLED=${COLORING_CREDITS_PURCHASES_ENABLED:-false}
+      - STRIPE_PRODUCT_CREDITS=${STRIPE_PRODUCT_CREDITS:-}
+      - STRIPE_PRICE_CREDITS_10=${STRIPE_PRICE_CREDITS_10:-}
+      - STRIPE_PRICE_CREDITS_25=${STRIPE_PRICE_CREDITS_25:-}
+      - STRIPE_PRICE_CREDITS_60=${STRIPE_PRICE_CREDITS_60:-}
+      # Card-statement suffix for credit packs; set it empty to leave it off.
+      - STRIPE_STATEMENT_SUFFIX=${STRIPE_STATEMENT_SUFFIX-DRAWESOME}
       # Connect: friends-only messages and social handles. Off unless enabled.
       - FRIEND_MESSAGES_ENABLED=${FRIEND_MESSAGES_ENABLED:-false}
       - SOCIAL_HANDLES_ENABLED=${SOCIAL_HANDLES_ENABLED:-false}
+      # Events calendar: people planning events for their own rooms. Off unless enabled.
+      - EVENT_PLANNING_ENABLED=${EVENT_PLANNING_ENABLED:-false}
       # Google publisher ID for /ads.txt (pub- followed by 16 digits).
       # Empty = /ads.txt serves 404 and no inventory is claimed.
       - GAM_ADS_TXT_PUBLISHER_ID=${GAM_ADS_TXT_PUBLISHER_ID:-}

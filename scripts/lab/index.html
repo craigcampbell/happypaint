@@ -40,15 +40,26 @@
     const out = document.getElementById("out");
 
     let engine;
+    // The pigment modules and the cross-engine digest probe, kept apart from
+    // `engine` (window.lab spreads it; the vivid scenario uses these).
+    let pigment;
+    let paintMix;
+    let mixProbe;
     try {
-      const [brushes, strokeBuffer, mixMap, layers, opReplay] = await Promise.all([
+      const [brushes, strokeBuffer, mixMap, layers, opReplay, pigmentMod, paintMixMod, probeMod] = await Promise.all([
         import("/src/utils/brushes.js"),
         import("/src/utils/strokeBuffer.js"),
         import("/src/utils/mixMap.js"),
         import("/src/utils/layers.js"),
         import("/src/utils/opReplay.js"),
+        import("/src/utils/pigment.js"),
+        import("/src/utils/paintMix.js"),
+        import("/scripts/lab/paint-mix-probe.mjs"),
       ]);
       engine = { ...brushes, ...strokeBuffer, ...mixMap, ...layers, ...opReplay };
+      pigment = pigmentMod;
+      paintMix = paintMixMod;
+      mixProbe = probeMod;
     } catch (error) {
       status.textContent = `engine import failed: ${error?.message || error}`;
       window.lab = { ready: false, error: String(error?.stack || error) };
@@ -132,13 +143,16 @@
     };
 
     // Build settings exactly like App.jsx startStroke does for a fresh stroke.
-    const makeSettings = (brushId, { color, size, opacity = 1, seed, wet = false }) => {
+    // `dab` (optional): fields laid over the authoring dab, the way an inline
+    // v3 op may carry them (the vivid gates pass { mixModel: "vivid" }); the
+    // engine normalizes the result like any op's dab.
+    const makeSettings = (brushId, { color, size, opacity = 1, seed, wet = false, dab = null }) => {
       const authoring = getAuthoringDab(brushId);
       const settings = { brush: brushId, color, size, opacity, variation: 0, seed };
       if (authoring) {
         settings.v = authoring.version;
         if (authoring.version >= 3) {
-          settings.dab = authoring.dab;
+          settings.dab = dab ? { ...authoring.dab, ...dab } : authoring.dab;
         }
         if (wet) {
           settings.wet = true;
@@ -506,12 +520,17 @@
     const rgbDistance = (a, b) => Math.round(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
 
     // Brushes whose NEXT stroke mixes pigment (Stage 3): the authoring dab
-    // says mixModel "km" and has a dry mix or a wet pickup to sample with.
+    // says mixModel "km" or "vivid" (brushmix: the same sampling, K-M hue and
+    // lightness with the chroma kept) and has a dry mix or a wet pickup to
+    // sample with. `model` says which.
     const kmParams = (brushId) => {
       const dab = getAuthoringDab(brushId)?.dab;
-      if (!dab || dab.mixModel !== "km") return null;
-      return { dry: (dab.mix || 0) > 0, wet: (dab.pickup || 0) > 0 };
+      if (!dab || (dab.mixModel !== "km" && dab.mixModel !== "vivid")) return null;
+      return { dry: (dab.mix || 0) > 0, wet: (dab.pickup || 0) > 0, model: dab.mixModel };
     };
+    // The explicit override the vivid gates paint with (until the presets
+    // write "vivid" themselves, the authoring dabs still say "km").
+    const VIVID_DAB = Object.freeze({ mixModel: "vivid" });
 
     const show = (title, canvas) => {
       const h3 = document.createElement("h3");
@@ -574,9 +593,9 @@
     // (not just across it) so wet pickup has something to drag. Overlap
     // region = the shared stretch; its mean RGB on white is recorded, with
     // its HSL hue / saturation, the Stage-3 gate:
-    //   km brushes (oil / acrylic / paint / gouache): yellow over blue reads
+    //   km brushes (oil / knife / acrylic / paint / gouache): yellow over blue reads
     //     GREEN dry AND wet, hue 70..170°, saturation >= 0.2 (not gray);
-    //   watercolor: dry mixing is the multiply glaze (mix 0), hue 70..170°
+    //   watercolor, Wet Wash: dry mixing is the multiply glaze (mix 0), hue 70..170°
     //     (its saturation floor is lower: a thin wash on white is pale);
     //   sample-free brushes (marker, ink, pencil, crayon, glow, spray): a
     //     stroke pair with a mix map, dry or flagged wet, hashes identical
@@ -585,10 +604,11 @@
     // crosses a blue patch, then runs 300 px on over blank paper, the mean
     // color of its last 20% must be closer to the brush color than to blue
     // (the carried color fades out; the legacy lerp never recovered).
-    const MIX_BRUSHES = ["watercolor", "oil", "acrylic", "gouache", "marker", "paint"];
+    const MIX_BRUSHES = ["watercolor", "watercolor-wet", "oil", "knife", "acrylic", "gouache", "marker", "paint"];
     const MIX_HUE = [70, 170];
     const MIX_SAT = 0.2;
     const WASH_SAT = 0.08;
+    const WASH_BRUSHES = ["watercolor", "watercolor-wet"]; // gated on the dry multiply glaze
     const RECOVERY_PATCH = { x: 60, w: 200 }; // the blue patch, in tile px
     const RECOVERY_TAIL = 300; // px of blank paper after the patch
     const mixPath = ({ x0, y0, w, h, along }) => {
@@ -688,10 +708,13 @@
           };
           if (cell.key === "dry_yellowOverBlue" || cell.key === "wet_yellowOverBlue") {
             // The gate: yellow over blue reads green. km brushes dry via
-            // `mix`, wet via `pickup`; watercolor dry via the multiply glaze.
-            const gated = brushId === "watercolor" ? cell.key === "dry_yellowOverBlue" : !!km && (cell.wet ? km.wet : km.dry);
+            // `mix`, wet via `pickup`; watercolor and Wet Wash dry via the
+            // multiply glaze (their thin wet wash reads blue-green: Wet Wash
+            // wet lands at hue ~175, a K-M result this gate never pinned).
+            const glaze = WASH_BRUSHES.includes(brushId);
+            const gated = glaze ? cell.key === "dry_yellowOverBlue" : !!km && (cell.wet ? km.wet : km.dry);
             if (gated) {
-              const satFloor = brushId === "watercolor" ? WASH_SAT : MIX_SAT;
+              const satFloor = glaze ? WASH_SAT : MIX_SAT;
               check(brushId, cell.key, inHue(hs) && hs.sat >= satFloor, `overlap [${overlapMeanRgb}] hue ${hs.hue} sat ${hs.sat} (want hue ${MIX_HUE[0]}..${MIX_HUE[1]}, sat >= ${satFloor})`);
             }
           }
@@ -765,6 +788,259 @@
         work.width = 0;
       }
       return { images, report, sampleFree, checks, ok: checks.every((c) => c.pass) };
+    };
+
+    // (b2) VIVID (brushmix): the mixing brushes painted with mixModel
+    // "vivid" through an explicit dab override (VIVID_DAB), so the gates run
+    // before any preset writes "vivid" and keep running after. Everything is
+    // measured in OKLab on pixels composited on white: median pixel chroma
+    // and the share of painted pixels (alpha > 128) with chroma < 0.04
+    // ("gray"). Gates (spec 10.2; every threshold measured on the software
+    // rasteriser, the lab's default):
+    //   redOverBlue  #e53935 over #1e88e5 in the mixing pair geometry, dry
+    //                for brushes with mix > 0, wet for every one with a
+    //                pickup: median C >= 0.08, gray <= 5%;
+    //   scrub        ten strokes back and forth over one band (dry, mix > 0),
+    //                red/blue and four rainbow colors: gray <= 5% after
+    //                strokes 2, 4 and 10;
+    //   many         16 strokes cycling 8 colors, oil dry: median C >= 0.08;
+    //   carry        the carry-recovery strip, vivid (wet pickup brushes);
+    //   hostile      a vivid oil stroke in "rgb(999,0,0)" paints the same
+    //                pixels as one in "#ff0000", dry and wet, over paint;
+    //   digest       the pinned cross-engine digest of the vivid chain
+    //                (scripts/lab/paint-mix-probe.mjs) computed in this page.
+    // A `km` row of the same red-over-blue / scrub cases is reported for
+    // contrast (not gated).
+    const VIVID_COLORS = { red: "#e53935", blue: "#1e88e5", green: "#2ecc71", yellow: "#fbd400", purple: "#8e44ad" };
+    const VIVID_MIN_C = 0.08;
+    const VIVID_MAX_GRAY = 0.05;
+    const VIVID_GRAY_C = 0.04;
+    const MANY_COLORS = ["#e53935", "#fbd400", "#1e88e5", "#2ecc71", "#8e44ad", "#e67e22", "#e84393", "#0e9c7c"];
+    const SCRUB_SETS = [
+      { name: "red/blue", colors: [VIVID_COLORS.red, VIVID_COLORS.blue] },
+      { name: "rainbow4", colors: [VIVID_COLORS.red, VIVID_COLORS.yellow, VIVID_COLORS.blue, VIVID_COLORS.purple] },
+    ];
+    const vividLab = new Float64Array(3);
+    const oklabStats = (canvas, rect) => {
+      const d = canvas.getContext("2d").getImageData(rect.x, rect.y, rect.w, rect.h).data;
+      const cs = [];
+      let gray = 0;
+      let sL = 0;
+      let sa = 0;
+      let sb = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] <= 128) continue;
+        const al = d[i + 3] / 255;
+        const r = Math.round(d[i] * al + 255 * (1 - al));
+        const g = Math.round(d[i + 1] * al + 255 * (1 - al));
+        const b = Math.round(d[i + 2] * al + 255 * (1 - al));
+        paintMix.byteToOklab(r, g, b, vividLab);
+        const c = Math.sqrt(vividLab[1] * vividLab[1] + vividLab[2] * vividLab[2]);
+        cs.push(c);
+        if (c < VIVID_GRAY_C) gray += 1;
+        sL += vividLab[0];
+        sa += vividLab[1];
+        sb += vividLab[2];
+      }
+      cs.sort((x, y) => x - y);
+      const n = cs.length || 1;
+      let h = (Math.atan2(sb / n, sa / n) * 180) / Math.PI;
+      if (h < 0) h += 360;
+      return {
+        painted: cs.length,
+        medianC: cs.length ? +cs[cs.length >> 1].toFixed(3) : 0,
+        gray: cs.length ? +(gray / cs.length).toFixed(3) : 0,
+        L: +(sL / n).toFixed(3),
+        C: +Math.sqrt((sa / n) ** 2 + (sb / n) ** 2).toFixed(3),
+        h: Math.round(h),
+      };
+    };
+    const scenarioVivid = ({ brushes, size = 40 }) => {
+      const images = [];
+      const report = { redOverBlue: {}, scrub: {}, many: {}, carry: {}, hostile: {}, digest: null };
+      const checks = [];
+      const check = (brushId, name, pass, detail) => {
+        checks.push({ brush: brushId, name, pass, detail });
+        return pass;
+      };
+      const vividOk = (st) => st.painted > 0 && st.medianC >= VIVID_MIN_C && st.gray <= VIVID_MAX_GRAY;
+      const statText = (st) => `median C ${st.medianC}, gray ${(st.gray * 100).toFixed(1)}%, h ${st.h} (${st.painted} px)`;
+      const wanted = brushes.filter((id) => kmParams(id));
+      const tw = TILE_W / 2;
+      const th = TILE_H / 2;
+
+      // red over blue, the mixing scenario's pair geometry and overlap band.
+      for (const brushId of wanted) {
+        const km = kmParams(brushId);
+        const modes = [...(km.dry ? [false] : []), ...(km.wet ? [true] : [])];
+        report.redOverBlue[brushId] = {};
+        const sheet = makeCanvas(tw * modes.length, th * 2);
+        const sctx = sheet.getContext("2d");
+        sctx.fillStyle = "#ffffff";
+        sctx.fillRect(0, 0, sheet.width, sheet.height);
+        modes.forEach((wet, col) => {
+          for (const [row, model] of [[0, "km"], [1, "vivid"]]) {
+            const work = makeCanvas(tw, th);
+            const ctx = work.getContext("2d");
+            const mix = createMixMap(() => work, tw, th);
+            const box = { x0: 0, y0: 0, w: tw, h: th };
+            const dab = { mixModel: model };
+            paintStroke(ctx, brushId, mixPath({ ...box, along: true }), { color: VIVID_COLORS.blue, size, seed: SEED_A, wet, mix, dab });
+            paintStroke(ctx, brushId, mixPath({ ...box, along: false }), { color: VIVID_COLORS.red, size, seed: SEED_B, wet, mix, dab });
+            const overlap = { x: Math.round(tw * 0.4), y: Math.round(th * 0.5 - size / 4), w: Math.round(tw * 0.2), h: Math.round(size / 2) };
+            const st = oklabStats(work, overlap);
+            const key = `${wet ? "wet" : "dry"}_${model}`;
+            report.redOverBlue[brushId][key] = st;
+            if (model === "vivid") check(brushId, `redOverBlue ${wet ? "wet" : "dry"}`, vividOk(st), `${statText(st)} (want median C >= ${VIVID_MIN_C}, gray <= ${VIVID_MAX_GRAY * 100}%)`);
+            sctx.drawImage(work, col * tw, row * th);
+            label(sctx, `${brushId} ${wet ? "wet" : "dry"} red over blue, ${model}: C ${st.medianC} gray ${Math.round(st.gray * 100)}%`, col * tw + 8, row * th + 6, 13);
+            sctx.strokeStyle = "rgba(0,0,0,.35)";
+            sctx.strokeRect(col * tw + overlap.x + 0.5, row * th + overlap.y + 0.5, overlap.w, overlap.h);
+            work.width = 0;
+          }
+        });
+        emit(images, `vivid-pairs-${brushId}.png`, sheet);
+      }
+
+      // scrub: ten strokes back and forth over one band (the owner's case).
+      const scrubW = 300;
+      const scrubH = 160;
+      const scrubBrushes = wanted.filter((id) => kmParams(id).dry);
+      if (scrubBrushes.length) {
+        const sheet = makeCanvas(scrubW * SCRUB_SETS.length * 2, scrubH * scrubBrushes.length);
+        const sctx = sheet.getContext("2d");
+        sctx.fillStyle = "#ffffff";
+        sctx.fillRect(0, 0, sheet.width, sheet.height);
+        scrubBrushes.forEach((brushId, row) => {
+          report.scrub[brushId] = {};
+          let col = 0;
+          for (const set of SCRUB_SETS) {
+            for (const model of ["km", "vivid"]) {
+              const work = makeCanvas(scrubW, scrubH);
+              const ctx = work.getContext("2d");
+              const mix = createMixMap(() => work, scrubW, scrubH);
+              const region = { x: Math.round(scrubW * 0.3), y: Math.round(scrubH * 0.5 - size / 3), w: Math.round(scrubW * 0.4), h: Math.round((size * 2) / 3) };
+              const series = [];
+              for (let k = 0; k < 10; k += 1) {
+                const points = [];
+                for (let i = 0; i < 300; i += 1) {
+                  const t = i / 299;
+                  const u = (t * 3) % 2;
+                  const xx = u < 1 ? u : 2 - u;
+                  const x = scrubW * (0.12 + 0.76 * (k % 2 ? 1 - xx : xx));
+                  const y = scrubH * 0.5 + size * 0.18 * Math.sin(t * 17 + k);
+                  points.push({ x: q4(x), y: q4(y), pressure: 0.8 });
+                }
+                paintStroke(ctx, brushId, points, { color: set.colors[k % set.colors.length], size, seed: (0xabc00 + k * 104729) >>> 0, mix, dab: { mixModel: model } });
+                if (k === 1 || k === 3 || k === 9) series.push({ strokes: k + 1, ...oklabStats(work, region) });
+              }
+              report.scrub[brushId][`${set.name}_${model}`] = series;
+              if (model === "vivid") {
+                for (const st of series) {
+                  check(brushId, `scrub ${set.name} after ${st.strokes}`, st.painted > 0 && st.gray <= VIVID_MAX_GRAY, `${statText(st)} (want gray <= ${VIVID_MAX_GRAY * 100}%)`);
+                }
+              }
+              const last = series[series.length - 1];
+              sctx.drawImage(work, col * scrubW, row * scrubH);
+              label(sctx, `${brushId} ${set.name} x10 ${model}`, col * scrubW + 6, row * scrubH + 4, 12);
+              label(sctx, `C ${last.medianC} gray ${Math.round(last.gray * 100)}%`, col * scrubW + 6, row * scrubH + scrubH - 18, 12);
+              work.width = 0;
+              col += 1;
+            }
+          }
+        });
+        emit(images, "vivid-scrub.png", sheet);
+      }
+
+      // many: 16 strokes cycling 8 colors over one region, oil dry.
+      if (wanted.includes("oil") && kmParams("oil").dry) {
+        const mw = 420;
+        const mh = 280;
+        const sheet = makeCanvas(mw * 2, mh);
+        const sctx = sheet.getContext("2d");
+        sctx.fillStyle = "#ffffff";
+        sctx.fillRect(0, 0, sheet.width, sheet.height);
+        ["km", "vivid"].forEach((model, col) => {
+          const work = makeCanvas(mw, mh);
+          const ctx = work.getContext("2d");
+          const mix = createMixMap(() => work, mw, mh);
+          const region = { x: Math.round(mw * 0.25), y: Math.round(mh * 0.35), w: Math.round(mw * 0.5), h: Math.round(mh * 0.3) };
+          for (let k = 0; k < 16; k += 1) {
+            const points = [];
+            const dir = k % 2 ? -1 : 1;
+            const off = (((k * 37) % 9) - 4) * (mh * 0.025);
+            for (let i = 0; i < 360; i += 1) {
+              const t = i / 359;
+              const x = mw * (dir > 0 ? 0.06 + 0.88 * t : 0.94 - 0.88 * t);
+              const y = mh * 0.5 + off + mh * 0.12 * Math.sin(t * Math.PI * (2 + (k % 3)) + k * 0.9);
+              points.push({ x: q4(x), y: q4(y), pressure: 0.8 });
+            }
+            paintStroke(ctx, "oil", points, { color: MANY_COLORS[k % MANY_COLORS.length], size, seed: (0x5eed00 + k * 7919) >>> 0, mix, dab: { mixModel: model } });
+          }
+          const st = oklabStats(work, region);
+          report.many[`oil_dry_${model}`] = st;
+          if (model === "vivid") check("oil", "many 16 strokes", st.painted > 0 && st.medianC >= VIVID_MIN_C, `${statText(st)} (want median C >= ${VIVID_MIN_C})`);
+          sctx.drawImage(work, col * mw, 0);
+          label(sctx, `oil dry, 16 strokes of 8 colors, ${model}: C ${st.medianC} gray ${Math.round(st.gray * 100)}%`, col * mw + 6, 4, 12);
+          work.width = 0;
+        });
+        emit(images, "vivid-many.png", sheet);
+      }
+
+      // carry recovery, vivid: wet yellow through a blue patch, then paper.
+      for (const brushId of wanted.filter((id) => kmParams(id).wet)) {
+        const strip = makeCanvas(TILE_W, th);
+        const stripCtx = strip.getContext("2d");
+        const y = th / 2;
+        stripCtx.fillStyle = COLORS.mixBlue;
+        stripCtx.fillRect(RECOVERY_PATCH.x, y - 100, RECOVERY_PATCH.w, 200);
+        const x1 = RECOVERY_PATCH.x + RECOVERY_PATCH.w + RECOVERY_TAIL;
+        const points = [];
+        for (let i = 0; i < STROKE_POINTS; i += 1) {
+          const t = i / (STROKE_POINTS - 1);
+          points.push({ x: q4(40 + (x1 - 40) * t), y: q4(y), pressure: 0.75 });
+        }
+        const stripMix = createMixMap(() => strip, strip.width, strip.height);
+        paintStroke(stripCtx, brushId, points, { color: COLORS.yellow, size, seed: SEED_A, wet: true, mix: stripMix, dab: VIVID_DAB });
+        const tailStart = x1 - RECOVERY_TAIL * 0.2;
+        const last = meanOnWhite(strip, { x: Math.round(tailStart), y: Math.round(y - size / 4), w: Math.round(x1 - tailStart - 4), h: Math.round(size / 2) });
+        const toBrush = rgbDistance(last, [249, 212, 35]);
+        const toBlue = rgbDistance(last, [30, 136, 229]);
+        report.carry[brushId] = { lastFifthMeanRgb: last, distanceToBrush: toBrush, distanceToBlue: toBlue };
+        check(brushId, "vivid carryRecovery", toBrush < toBlue, `last 20% [${last}] is ${toBrush} from the brush color, ${toBlue} from blue`);
+        strip.width = 0;
+      }
+
+      // hostile color: rgb(999,0,0) must read as #ff0000 on the vivid path.
+      if (wanted.includes("oil")) {
+        for (const wet of [false, true]) {
+          const render = (color) => {
+            const work = makeCanvas(tw, th);
+            const ctx = work.getContext("2d");
+            const mix = createMixMap(() => work, tw, th);
+            const box = { x0: 0, y0: 0, w: tw, h: th };
+            paintStroke(ctx, "oil", mixPath({ ...box, along: true }), { color: VIVID_COLORS.blue, size, seed: SEED_A, wet, mix, dab: VIVID_DAB });
+            paintStroke(ctx, "oil", mixPath({ ...box, along: false }), { color, size, seed: SEED_B, wet, mix, dab: VIVID_DAB });
+            return work;
+          };
+          const a = render("rgb(999,0,0)");
+          const b = render("#ff0000");
+          const cmp = comparePixels(a, b);
+          report.hostile[wet ? "wet" : "dry"] = cmp;
+          check("oil", `hostile rgb(999,0,0) ${wet ? "wet" : "dry"}`, cmp.identical, `differs from #ff0000 in ${cmp.differingPixels}px (max visible delta ${cmp.maxVisibleDelta})`);
+          a.width = 0;
+          b.width = 0;
+        }
+      }
+
+      // The pinned digest, computed by this page's JS engine.
+      const got = mixProbe.paintMixProbe({ km: pigment, pm: paintMix }, mixProbe.PAINT_MIX_PROBE_N);
+      const want = { ...mixProbe.PAINT_MIX_PROBE_DIGEST };
+      const same = Object.keys(want).every((k) => got[k] === want[k]) && Object.keys(got).length === Object.keys(want).length;
+      report.digest = { got, want, same, userAgent: navigator.userAgent };
+      check("-", "digest", same, `this engine's vivid digest ${JSON.stringify(got)} differs from the pinned ${JSON.stringify(want)}: report it, never update the constants`);
+
+      return { images, report, checks, ok: checks.every((c) => c.pass) };
     };
 
     // (c) SMUDGE (Stage 4): the three smudge renderers, the legacy square
@@ -1287,6 +1563,7 @@
     // the grow relative to the dabs. The app's consumers all ensure() per
     // point, so they share one grow history, that lossiness is reported
     // separately as `growCopy` (informational, not a failure).
+    const VIVID_DETERMINISM = ["oil", "paint"];
     const scenarioDeterminism = ({ brushes, size = 32 }) => {
       const report = {};
       let allIdentical = true;
@@ -1338,6 +1615,31 @@
           report[brushId].km = { wet, rerunIdentical: kRerun.identical, batchIdentical: kBatching.identical, rerun: kRerun, batching: kBatching };
           if (!kRerun.identical || !kBatching.identical) allIdentical = false;
           [kOne, kTwo, kOnePre, kSevenPre].forEach((c) => { c.width = 0; });
+        }
+        // brushmix: the same pair on the vivid path (explicit dab override),
+        // for oil and paint, dry AND wet: rerun and batch 1 vs 7 identical.
+        if (km && VIVID_DETERMINISM.includes(brushId)) {
+          report[brushId].vivid = {};
+          for (const wet of [false, true]) {
+            if (wet ? !km.wet : !km.dry) continue;
+            const renderVivid = (batch, preEnsure) => {
+              const work = makeCanvas(TILE_W, TILE_H);
+              const ctx = work.getContext("2d");
+              const mix = createMixMap(() => work, work.width, work.height);
+              paintStroke(ctx, brushId, makeStroke({ flip: true }), { color: VIVID_COLORS.blue, size, seed: SEED_B, mix, dab: VIVID_DAB });
+              paintStroke(ctx, brushId, makeStroke(), { color: VIVID_COLORS.red, size, seed: SEED_A, wet, mix, batch, preEnsure, dab: VIVID_DAB });
+              return work;
+            };
+            const vOne = renderVivid(1, false);
+            const vTwo = renderVivid(1, false);
+            const vOnePre = renderVivid(1, true);
+            const vSevenPre = renderVivid(7, true);
+            const vRerun = comparePixels(vOne, vTwo);
+            const vBatching = comparePixels(vOnePre, vSevenPre);
+            report[brushId].vivid[wet ? "wet" : "dry"] = { rerunIdentical: vRerun.identical, batchIdentical: vBatching.identical, rerun: vRerun, batching: vBatching };
+            if (!vRerun.identical || !vBatching.identical) allIdentical = false;
+            [vOne, vTwo, vOnePre, vSevenPre].forEach((c) => { c.width = 0; });
+          }
         }
       }
       return { images: [], report, ok: allIdentical };
@@ -1448,16 +1750,17 @@
             // reported for context.
             const cpuNoMix = [];
             const cpuMix = [];
-            const walkCpu = (withMix) => {
-              const work = makeCanvas(TILE_W, TILE_H);
-              const ctx = work.getContext("2d");
+            // `under` (optional): a ready under-paint canvas to sample
+            // instead of the solid fill; `color` the walked stroke's color.
+            const walkCpu = (withMix, dab = null, under = null, color = COLORS.blue) => {
+              const work = under || makeCanvas(TILE_W, TILE_H);
               let mix = null;
               if (withMix) {
-                fillSolid(ctx);
+                if (!under) fillSolid(work.getContext("2d"));
                 mix = createMixMap(() => work, work.width, work.height);
                 mix.flush();
               }
-              const { settings } = makeSettings(brushId, { color: COLORS.blue, size, seed: SEED_A, wet: withMix ? wet : false });
+              const { settings } = makeSettings(brushId, { color, size, seed: SEED_A, wet: withMix ? wet : false, dab });
               const { buf, renderer, pad } = makeStrokeEntryCore(settings, mix ? mix.sample : undefined);
               for (const point of points) buf.ensure(point.x, point.y, pad);
               const base = buf.base();
@@ -1465,19 +1768,64 @@
               for (const point of points) renderer.addPoints(NOOP_CTX, [point], base);
               const ms = performance.now() - t0;
               buf.dispose();
-              work.width = 0;
+              if (!under) work.width = 0;
               return ms;
             };
+            // brushmix: the same walk on the vivid path (explicit override),
+            // gated by the same budget.
+            const cpuNoMixVivid = [];
+            const cpuMixVivid = [];
+            // brushmix (tester D1): a solid fill settles the carry in a few
+            // dabs, so the walk above barely changes color bucket and never
+            // measures the tint churn (ribbon strings, ring re-tints) a real
+            // scrub causes. The scrub case: six red / blue strokes back and
+            // forth along the walk's own path (offset, so every dab of the
+            // walk samples them), painted mixing, in the walk's model (a km
+            // walk over a km scrub, a vivid walk over a vivid scrub: what a
+            // canvas holds today and after deploy B), then a green walk
+            // across them, the hue that churns most (tester's worst case).
+            // The vivid delta is gated on the same budget; km's is reported.
+            const SCRUB_WALK_COLOR = VIVID_COLORS.green;
+            const paintScrub = (dab) => {
+              const work = makeCanvas(TILE_W, TILE_H);
+              const ctx = work.getContext("2d");
+              const scrubMix = createMixMap(() => work, TILE_W, TILE_H);
+              for (let k = 0; k < 6; k += 1) {
+                const path = makeStroke({ y0: Math.round((k - 2.5) * size * 0.12), pressure: 0.8 });
+                if (k % 2) path.reverse();
+                paintStroke(ctx, brushId, path, { color: k % 2 ? VIVID_COLORS.blue : VIVID_COLORS.red, size, seed: (0xabc00 + k * 104729) >>> 0, mix: scrubMix, dab });
+              }
+              return work;
+            };
+            const scrubKm = paintScrub({ mixModel: "km" });
+            const scrubVivid = paintScrub(VIVID_DAB);
+            const cpuNoMixScrub = [];
+            const cpuMixScrub = [];
+            const cpuNoMixScrubVivid = [];
+            const cpuMixScrubVivid = [];
             for (let run = 0; run < KM_RUNS; run += 1) {
               cpuNoMix.push(walkCpu(false));
               cpuMix.push(walkCpu(true));
+              cpuNoMixVivid.push(walkCpu(false, VIVID_DAB));
+              cpuMixVivid.push(walkCpu(true, VIVID_DAB));
+              cpuNoMixScrub.push(walkCpu(false, null, null, SCRUB_WALK_COLOR));
+              cpuMixScrub.push(walkCpu(true, { mixModel: "km" }, scrubKm, SCRUB_WALK_COLOR));
+              cpuNoMixScrubVivid.push(walkCpu(false, VIVID_DAB, null, SCRUB_WALK_COLOR));
+              cpuMixScrubVivid.push(walkCpu(true, VIVID_DAB, scrubVivid, SCRUB_WALK_COLOR));
             }
+            scrubKm.width = 0;
+            scrubVivid.width = 0;
             km = {
               wet,
+              model: params.model,
               runs: KM_RUNS,
               cpuMsNoMix: +Math.min(...cpuNoMix).toFixed(3),
               cpuMsMix: +Math.min(...cpuMix).toFixed(3),
               cpuDeltaPer100Dabs: per100(Math.min(...cpuMix) - Math.min(...cpuNoMix)),
+              cpuMsMixVivid: +Math.min(...cpuMixVivid).toFixed(3),
+              vividCpuDeltaPer100Dabs: per100(Math.min(...cpuMixVivid) - Math.min(...cpuNoMixVivid)),
+              scrubCpuDeltaPer100Dabs: per100(Math.min(...cpuMixScrub) - Math.min(...cpuNoMixScrub)),
+              vividScrubCpuDeltaPer100Dabs: per100(Math.min(...cpuMixScrubVivid) - Math.min(...cpuNoMixScrubVivid)),
               addMsMedianBlank: +median(blank).toFixed(2),
               addMsMedianSolid: +median(solid).toFixed(2),
               addMsMedianGradient: +median(gradient).toFixed(2),
@@ -1773,6 +2121,7 @@
     const SCENARIOS = {
       strokes: scenarioStrokes,
       mixing: scenarioMixing,
+      vivid: scenarioVivid,
       smudge: scenarioSmudge,
       goo: scenarioGoo,
       determinism: scenarioDeterminism,

@@ -12,7 +12,7 @@ export const CURATOR_LINKS = [QUICK_JOIN_PATH, '/wall', '/draw', '/gallery', '/e
 const defaults = {
   home: { kicker: 'Multiplayer drawing', title: 'Come draw\nwith us.', description: 'Join a public Art Jam to draw with someone new, or share a private canvas with friends and family.', note: 'Free to join · Ad-supported rooms', ctaLabel: 'Join an Art Jam', ctaHref: QUICK_JOIN_PATH, palette: 'acid', art: 'ink' },
   gallery: { kicker: '', title: 'Community\ngallery.', description: 'Browse finished drawings, look up an artist, or open a sketchbook to see how an idea developed.', note: '', ctaLabel: 'Open the Fridge Wall', ctaHref: '/wall', palette: 'paper', art: 'orbit' },
-  events: { kicker: '', title: 'Drawing\ninvitations.', description: 'Choose a community prompt. Each invitation opens its own drawing activity and explains how to share your contribution.', note: '', ctaLabel: 'Explore Inktober', ctaHref: '/inktober', palette: 'paper', art: 'ink' },
+  events: { kicker: 'A reason to pick up a brush', title: 'Drawing\ndays.', description: 'Holidays, fan weeks and Drawesome days, each with an idea to draw. Draw your own privately, or join the shared room when a day has one.', note: '', ctaLabel: 'Open a blank canvas', ctaHref: '/draw', palette: 'paper', art: 'ink' },
   studios: { kicker: '', title: 'Artist\nstudios.', description: 'Pick a public studio to watch its canvas as it changes. The artist chooses who can join them to paint.', note: '', ctaLabel: 'Find a shared canvas', ctaHref: '/rooms', palette: 'paper', art: 'orbit' },
 };
 export function getCuratorDefaults(page) { return Object.hasOwn(defaults, page) ? { ...defaults[page] } : null; }

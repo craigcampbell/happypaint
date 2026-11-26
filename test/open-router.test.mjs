@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  CONTACT_DETAIL, REVIEW_MODEL, REVIEW_RULES, failure, postRouter, review, usageCostMicroUsd,
+  BRAND_RULE, CONTACT_DETAIL, REVIEW_MODEL, REVIEW_RULES, failure, postRouter, review, usageCostMicroUsd,
 } from '../server/openRouter.js';
 
 const KEY = 'test-key';
@@ -279,4 +279,82 @@ test('failure and CONTACT_DETAIL keep their shapes', () => {
   assert.equal(CONTACT_DETAIL.test('call 555 123 4567'), true);
   assert.equal(CONTACT_DETAIL.test('a cat in a hat'), false);
   assert.equal(CONTACT_DETAIL.test('3 little pigs'), false);
+});
+
+test('with readErrorMeta a moderation reply is marked moderated, and nothing of it is copied', async () => {
+  const flagged = 'secret flagged words';
+  const bodies = [
+    { error: { code: 403, message: 'Input flagged', metadata: { reasons: ['sexual'], flagged_input: flagged, provider_name: 'x' } } },
+    { error: { code: 403, message: 'Input flagged', metadata: { reasons: [], flagged_input: flagged } } },
+  ];
+  for (const body of bodies) {
+    const { fetchImpl } = scripted(reply(403, JSON.stringify(body)));
+    await assert.rejects(postRouter('/x', {}, options(fetchImpl, { readErrorMeta: true }), 1024), (error) => {
+      assert.equal(error.code, 'provider_unavailable');
+      assert.equal(error.httpStatus, 403);
+      assert.equal(error.moderated, true);
+      assert.equal(error.limitSource, null);
+      const own = JSON.stringify(Object.fromEntries(Object.getOwnPropertyNames(error).map((k) => [k, error[k]])));
+      assert.equal(own.includes(flagged), false);
+      assert.equal(own.includes('sexual'), false);
+      return true;
+    });
+  }
+  // No reasons array (a budget limit, a string, an object): not a moderation reply.
+  const others = [
+    { error: { metadata: { limit_source: 'openrouter_key_limit' } } },
+    { error: { metadata: { reasons: 'sexual' } } },
+    { error: { metadata: { reasons: { a: 1 } } } },
+    { error: { message: 'no metadata' } },
+  ];
+  for (const body of others) {
+    const { fetchImpl } = scripted(reply(403, JSON.stringify(body)));
+    await assert.rejects(postRouter('/x', {}, options(fetchImpl, { readErrorMeta: true }), 1024), (error) => {
+      assert.equal('moderated' in error, false);
+      return true;
+    });
+  }
+  // Without readErrorMeta the body is never read, so nothing is marked.
+  const { fetchImpl } = scripted(reply(403, JSON.stringify(bodies[0])));
+  await assert.rejects(postRouter('/x', {}, options(fetchImpl), 1024), (error) => {
+    assert.equal('moderated' in error, false);
+    return true;
+  });
+});
+
+test('review sends the model it is given; the default stays the shared reviewer', async () => {
+  const other = scripted(chat('ALLOW'));
+  await review('image', 'c', options(other.fetchImpl), 'anthropic/claude-haiku-5.5');
+  assert.equal(other.calls[0].body.model, 'anthropic/claude-haiku-5.5');
+  assert.deepEqual(other.calls[0].body.messages[0], { role: 'system', content: REVIEW_RULES });
+  const fallback = scripted(chat('ALLOW'));
+  await review('image', 'c', options(fallback.fetchImpl), undefined);
+  assert.equal(fallback.calls[0].body.model, REVIEW_MODEL);
+});
+
+test('review with the BRAND verdict: BRAND throws brand_blocked; without it BRAND is unclear', async () => {
+  const verdicts = { verdicts: ['ALLOW', 'BLOCK', 'BRAND'] };
+  const brand = scripted(chat('BRAND'));
+  await assert.rejects(review('prompt', 'c', options(brand.fetchImpl), REVIEW_MODEL, verdicts), (error) => {
+    assert.equal(error.code, 'brand_blocked');
+    assert.equal(error.stage, 'prompt');
+    return true;
+  });
+  assert.equal(brand.calls[0].body.messages[0].content, REVIEW_RULES + ' ' + BRAND_RULE);
+  assert.equal(brand.calls[0].body.model, REVIEW_MODEL);
+  // ALLOW and BLOCK keep their meaning with three verdicts.
+  await review('prompt', 'c', options(scripted(chat('ALLOW')).fetchImpl), REVIEW_MODEL, verdicts);
+  await assert.rejects(review('prompt', 'c', options(scripted(chat('BLOCK')).fetchImpl), REVIEW_MODEL, verdicts),
+    (error) => error.code === 'content_blocked' && error.stage === 'prompt');
+  await assert.rejects(review('prompt', 'c', options(scripted(chat('BRAND.')).fetchImpl), REVIEW_MODEL, verdicts),
+    (error) => error.code === 'provider_unavailable' && error.unclear === true);
+  // The paint buddy's two-verdict call: BRAND is an unclear answer and the rules are unchanged.
+  const two = scripted(chat('BRAND'));
+  await assert.rejects(review('review', 'c', options(two.fetchImpl)), (error) => {
+    assert.equal(error.code, 'provider_unavailable');
+    assert.equal(error.unclear, true);
+    return true;
+  });
+  assert.equal(two.calls[0].body.messages[0].content, REVIEW_RULES);
+  assert.equal(REVIEW_RULES.includes('BRAND'), false);
 });

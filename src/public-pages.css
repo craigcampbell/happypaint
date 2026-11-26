@@ -67,6 +67,14 @@ footer.site-footer, .site-page.discovery-page footer.site-footer {
   .site-footer .site-footer-brand p { max-width: 38ch; }
   .site-footer .site-footer-col a { min-height: 40px; }
 }
+/* The floating "Doodle here" tray sits bottom right; keep the footer's last line clear of it. The second
+   selector matches the discovery footer rule above, which is more specific than the first. */
+.page-ink-workspace footer.site-footer, .page-ink-workspace .site-page.discovery-page footer.site-footer {
+  padding-bottom: calc(26px + 64px + env(safe-area-inset-bottom, 0px));
+}
+/* The page's blue focus ring is too faint on the dark footer (WCAG 1.4.11 asks 3:1); acid yellow is 11.85:1. */
+footer.site-footer :is(a, button):focus-visible,
+.site-page.discovery-page footer.site-footer :is(a, button):focus-visible { outline: 3px solid #e9f35a; outline-offset: 3px; }
 
 .site-page:is(.field-guide, .room-directory, .watch-page) {
   display: block; color: #272922; background: #f8f4e8; font-family: var(--body-font); min-height: 100vh;

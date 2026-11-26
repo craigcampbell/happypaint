@@ -199,10 +199,10 @@ export default function PublicWatch({ roomCode = "", onNavigate }) {
           <span
             style={{
               padding: "3px 10px",
-              border: "2px solid #2d6cdf",
+              border: "2px solid #2457b8",
               borderRadius: 10,
               background: "#eef4ff",
-              color: "#2d6cdf",
+              color: "#2457b8",
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
               fontWeight: 900,
               letterSpacing: "0.08em",

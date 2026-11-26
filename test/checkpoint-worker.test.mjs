@@ -15,7 +15,7 @@
 // Requires a Chromium/Chrome executable (CHECKPOINT_CHROME_PATH, else
 // /usr/bin/google-chrome); the whole file skips cleanly without one.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createCheckpointWorker } from '../server/checkpointWorker.js';
@@ -43,6 +43,24 @@ const stroke = (id, seed, color, pts, extra = {}) => ({
   end: true,
   ...(extra.op || {}),
 });
+
+// brushmix: the frozen November 2026 oil / gouache dabs with mixModel "vivid"
+// (the v3-vivid golden group's literals), so this test never follows a preset.
+const VIVID_DABS = JSON.parse(readFileSync(new URL('../scripts/lab/golden-2026-11-vivid-dabs.json', import.meta.url), 'utf8'));
+const wavePts = (y0, n = 90) => Array.from({ length: n }, (_, i) => [200 + i * 10, y0 + Math.round(30 * Math.sin(i / 9))]);
+// A blue gouache under-stroke, then a wet red oil stroke along it whose dabs
+// sample the layer-0 mix map and mix (vivid: K-M hue with the chroma kept).
+function vividJob(oilColor, mixModel = 'vivid') {
+  const v3 = (brush, dab, extra = {}) => ({ settings: { v: 3, brush, size: 40, dab, ...extra } });
+  return makeJob({
+    throughOpId: 2,
+    layers: [{ id: 'L0', visible: true, opacity: 1 }],
+    ops: [
+      stroke('u1', 101, '#1e88e5', wavePts(600), v3('gouache', VIVID_DABS.gouache)),
+      stroke('v1', 202, oilColor, wavePts(610), v3('oil', { ...VIVID_DABS.oil, mixModel }, { wet: true })),
+    ],
+  });
+}
 
 function makeJob(overrides = {}) {
   return {
@@ -104,6 +122,27 @@ test('trusted checkpoint worker (real chromium)', { skip: !CHROME && 'no chrome 
     assert.ok(ms.dirty === null || [ms.dirty.x0, ms.dirty.y0, ms.dirty.w, ms.dirty.h].every(Number.isFinite));
     const stats = worker.stats();
     assert.equal(stats.completed, 1);
+    assert.equal(stats.failed, 0);
+  });
+
+  await t.test('renders a vivid wet oil op (paintMix.js + srgbTables.js served to the page)', async () => {
+    const worker = createCheckpointWorker({ chromePath: CHROME, timeoutMs: 60000 });
+    const vivid = await worker.submit(vividJob('#ff0000'));
+    // A hostile rgb() channel reads as 255 on the vivid path (spec 10.1 item 11).
+    const hostile = await worker.submit(vividJob('rgb(999,0,0)'));
+    const km = await worker.submit(vividJob('#ff0000', 'km'));
+    // What a renderer that does not know "vivid" paints (normalized to "").
+    const plain = await worker.submit(vividJob('#ff0000', ''));
+    const stats = worker.stats();
+    await worker.close();
+    assert.equal(vivid.throughOpId, 2);
+    assert.equal(vivid.layers.length, 1);
+    assert.match(vivid.layers[0].rgbaSha256, /^[a-f0-9]{64}$/);
+    assert.equal(hostile.layers[0].rgbaSha256, vivid.layers[0].rgbaSha256, 'rgb(999,0,0) paints the same pixels as #ff0000');
+    assert.notEqual(km.layers[0].rgbaSha256, vivid.layers[0].rgbaSha256, 'the vivid op took the vivid path (mix and chroma-keeping tints), not km');
+    assert.notEqual(plain.layers[0].rgbaSha256, vivid.layers[0].rgbaSha256, 'the vivid op was not dropped to the legacy path');
+    assert.notEqual(plain.layers[0].rgbaSha256, km.layers[0].rgbaSha256, 'the under-stroke is really sampled');
+    assert.equal(stats.completed, 4);
     assert.equal(stats.failed, 0);
   });
 

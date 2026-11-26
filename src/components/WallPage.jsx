@@ -64,6 +64,7 @@ function WallCard({ post, onVote, onReport, onRemix, onShare }) {
           </button> : null}
         </div>
         {getCommunityEvent(post.event) ? <a href={getCommunityEvent(post.event).path}>{getCommunityEvent(post.event).title}</a> : null}
+        {!getCommunityEvent(post.event) && post.calendarEvent?.href ? <a href={post.calendarEvent.href}>{post.calendarEvent.title}</a> : null}
         <div className="wall-meta">
           <span className="wall-artist">by {post.artist}</span>
           <span className="wall-meta-actions">

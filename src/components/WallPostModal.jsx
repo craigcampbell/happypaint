@@ -16,9 +16,15 @@ function deviceKey() {
   }
 }
 
-export default function WallPostModal({ draft, defaultArtist, room, eventId = "", remixSource, onClose, onPosted }) {
+// `calendarEvent` ({ id, title }) is the calendar event this picture can be shared to:
+// the one holding a calendar room now, or the open event of a "Draw my own" canvas.
+// Sharing to it is always the artist's choice: the box is ticked by default and says so.
+export default function WallPostModal({ draft, defaultArtist, room, eventId = "", calendarEvent = null, remixSource, onClose, onPosted }) {
   const event = getCommunityEvent(eventId);
   const [confirmed, setConfirmed] = useState(false);
+  const [addToEvent, setAddToEvent] = useState(true);
+  const offerCalendar = !event && calendarEvent?.id && calendarEvent?.title ? calendarEvent : null;
+  const sharingCalendar = offerCalendar && addToEvent ? offerCalendar : null;
   const [title, setTitle] = useState("My drawing");
   const [artist, setArtist] = useState(defaultArtist || "");
   const [tags, setTags] = useState([]);
@@ -70,16 +76,19 @@ export default function WallPostModal({ draft, defaultArtist, room, eventId = ""
           // today's challenge gallery on the homepage.
           room: room || null,
           event: event?.id || null,
+          calendarEvent: sharingCalendar ? sharingCalendar.id : undefined,
           allowRemix: event?.sensitive ? false : allowRemix,
           parentPostId: event?.sensitive ? null : remixSource?.id || null,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.id) {
-        onPosted({ id: data.id, event: data.event || null });
+        onPosted({ id: data.id, event: data.event || null, calendarEvent: data.calendarEvent || null });
         return;
       }
-      if (data.error === "language") {
+      if (data.error === "bad_calendar_event" && offerCalendar) {
+        setError(`${offerCalendar.title} has closed for sharing. Untick “Add it to ${offerCalendar.title}” to pin your picture to the Wall.`);
+      } else if (data.error === "language") {
         setError("Some of those words can't go on the wall, try different ones! 💛");
       } else if (res.status === 429) {
         setError("Whoa, speedy! Wait a little before posting again.");
@@ -183,7 +192,17 @@ export default function WallPostModal({ draft, defaultArtist, room, eventId = ""
           Let other artists remix this drawing
         </label> : <p>Remixing is off for this tribute.</p>}
 
-        <p>{event ? `This picture will appear publicly in ${event.title} and on the Fridge Wall.` : "This picture will appear publicly on the Fridge Wall."} Anyone can view or save it. {room ? "This publishes a picture of the shared room." : "Your private canvas stays private."}</p>
+        {offerCalendar ? (
+          <label className="wall-post-remix-toggle">
+            <input type="checkbox" checked={addToEvent} onChange={(e) => { setAddToEvent(e.target.checked); setError(""); }} />
+            Add it to {offerCalendar.title}
+          </label>
+        ) : null}
+        <p>{event
+          ? `This picture will appear publicly in ${event.title} and on the Fridge Wall. Event drawings stay up for about four months.`
+          : sharingCalendar
+            ? `This picture will appear publicly in ${sharingCalendar.title} and on the Fridge Wall. Event drawings stay up for about four months.`
+            : "This picture will appear publicly on the Fridge Wall."} Anyone can view or save it. {room ? "This publishes a picture of the shared room." : "Your private canvas stays private."}</p>
         <label className="wall-post-remix-toggle">
           <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
           I want to publish this picture publicly

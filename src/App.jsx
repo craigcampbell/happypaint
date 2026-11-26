@@ -188,6 +188,7 @@ import ColoringSheetModal from "./components/ColoringSheetModal";
 import KeepColoringVersion from "./components/KeepColoringVersion";
 import GameHud from "./components/GameHud";
 import WipeCountdown from "./components/WipeCountdown";
+import RoomNoteChip from "./components/RoomNoteChip";
 import DrawPhonePanel from "./components/DrawPhonePanel";
 import { useRoomBots } from "./hooks/useRoomBots";
 import RoomBotsLayer, { BotRosterRows } from "./components/RoomBotsLayer";
@@ -202,7 +203,10 @@ import { SOUNDTRACK_MAX_BYTES, decodeSoundtrack, fileToDataUrl, playSoundtrack, 
 import { VIDEO_TRACE_MAX_BYTES, createVideoTrace, disposeVideoTrace, drawVideoTrace, framesToCoverClip, seekVideoTrace } from "./utils/videoTrace";
 import ArtPostcard from "./components/ArtPostcard";
 import ShareInviteSheet from "./components/ShareInviteSheet";
+import BoardLimitCard from "./components/BoardLimitCard";
+import { fetchBoardQuota } from "./utils/boardsApi";
 import ShareArtSheet from "./components/ShareArtSheet";
+import PlanEventSheet from "./components/PlanEventSheet";
 import SketchbookRoomBanner from "./components/SketchbookRoomBanner";
 import { openSketchbookPrompt } from "./utils/sketchbookApi";
 import { saveGuestSketchbook } from "./utils/guestSketchbook";
@@ -783,7 +787,7 @@ async function migrateDeviceArtToAccount(deviceKey, token) {
   }
 }
 
-export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
+export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialCalendarEvent = null, initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
   const drawingEvent = initialLocal ? getCommunityEvent(initialEvent) : null;
   const displayCanvasRef = useRef(null);
   const displayContextRef = useRef(null);
@@ -1440,6 +1444,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [signinGate, setSigninGate] = useState(null); // server says this room needs a real account
   const [roomFull, setRoomFull] = useState(false); // server said the room is at capacity
   const [roomBlocked, setRoomBlocked] = useState(false); // server refused this room
+  // { reason: "board_limit", owned, limit, plan, fromLink } while the board limit card is up, else null.
+  const [roomBlockedInfo, setRoomBlockedInfo] = useState(null);
   // Join curtain: how far this room has got hooking up, as milestones rather
   // than a timer: 0 opening the socket, 1 socket open, 2 handshake in,
   // 3 the shared history is on the canvas. RoomLoadingCurtain paints the bar.
@@ -1481,6 +1487,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const inkOnlyRef = useRef(false);
   const [inkOnly, setInkOnly] = useState(false);
   const [seasonalEvent, setSeasonalEvent] = useState(null);
+  // The calendar event holding this room now ({ id, title, emoji, href } from the
+  // handshake and seasonal_prompt; calendar rooms only): the publish dialog offers it.
+  const [roomCalendarEvent, setRoomCalendarEvent] = useState(null);
+  // Planned events: may this person plan one for this room (handshake canPlan: its
+  // signed-in host, planning switched on), and is the plan sheet open.
+  const [canPlanHere, setCanPlanHere] = useState(false);
+  const [showPlanSheet, setShowPlanSheet] = useState(false);
   // Artist studios (audience 'artist_public'): whether THIS client may draw,
   // server-authoritative via the handshake (connected.canPaint) and
   // role_changed. Default TRUE, the anonymous commons and every non-artist
@@ -10213,6 +10226,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           // Today's drawing prompt for this room (public prompt rooms / the
           // last theme-vote winner).
           setRoomPrompt(data.prompt || null);
+          setRoomCalendarEvent(data.calendarEvent || null);
+          setCanPlanHere(data.canPlan === true);
           // Wet-canvas state + any theme vote already running ride the
           // handshake, so late joiners (and reconnects) sync both.
           roomWetRef.current = !!data.wetCanvas;
@@ -10235,6 +10250,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             data.roomTitle || null,
             Date.now(),
             data.mentionKey ? { name: data.userName, key: data.mentionKey } : undefined,
+            { private: data.audience ? data.audience === "friends" : undefined },
           );
           // Mute is re-applied by the server on (re)connect for signed-in users,
           // so trust the handshake rather than optimistically clearing it.
@@ -10303,8 +10319,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
         case "seasonal_prompt": {
           // Inktober prompt rotation pushed to already-connected artists: the
-          // shared room's prompt (and its event state) updates live.
+          // shared room's prompt (and its event state) updates live. Calendar
+          // rooms send calendarEvent (never `event`) when the day's event changes.
           setRoomPrompt(data.prompt || null);
+          if (data.calendarEvent !== undefined) setRoomCalendarEvent(data.calendarEvent || null);
           if (data.event !== undefined) {
             setSeasonalEvent(data.event || null);
             // Inktober-opted-in artist studios enforce ink/pencil only while
@@ -10364,6 +10382,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "role_changed": {
           isRoomHostRef.current = !!data.isHost;
           setIsRoomHost(!!data.isHost);
+          // Promoted to co-host (or demoted) mid-session: "Plan an event" follows.
+          if (data.canPlan !== undefined) setCanPlanHere(data.canPlan === true);
           if (data.isHost) setStatus("⭐ You're a co-host now");
           // Artist studios: the server flipped our paint access (approve /
           // revoke, co-hosting never grants paint). A live revoke aborts the
@@ -11609,7 +11629,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 : data.reason === "locked" ? "A host locked this room."
                   : data.reason === "muted" ? "You're muted by a host right now."
                     : data.reason === "not_forkable" ? "This room doesn't refresh, so there's nothing to rescue."
-                      : "Couldn't make your copy, try again in a bit.",
+                      : data.reason === "board_limit" ? `Your ${data.limit ? `${data.limit} ` : ""}${data.plan === "jam_pass" ? "Jam Pass" : "free"} boards are full. Delete one in My studio to make a private copy.`
+                        : "Couldn't make your copy, try again in a bit.",
           );
           break;
         case "fork_ready":
@@ -11633,6 +11654,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "room_blocked":
           mpRef.current?.disconnect?.();
           setRoomBlocked(true);
+          setRoomBlockedInfo(data.reason === "board_limit" ? { ...data, fromLink: true } : null);
           setStatus("This room isn't available.");
           break;
         case "room_closed":
@@ -11666,6 +11688,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // The round's HUD sits where the private-room notice does; the notice
   // steps aside while a round is on.
   const roomBotsHudUp = roomBots.messy?.phase === "countdown" || roomBots.messy?.phase === "playing" || roomBots.messy?.phase === "sweeping";
+  // The room's prompt chip is showing. The private-room notice then takes the row under
+  // it, so a planned event's theme (or a vote winner) is not hidden under the notice.
+  const promptChipUp = Boolean(roomPrompt) && !promptDismissed && !(roomGame && game) && !(roomPhone && phone);
 
   // Join curtain: the socket is up. The handshake and the history frame that
   // hydrate the canvas still have to land (steps 2 and 3, in handleMpMessage).
@@ -13356,7 +13381,19 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     ) : null;
 
   // Create a fresh private (invite-only) room with a random code and go there.
-  const createPrivateRoom = () => {
+  // Signed in, ask first whether the boards are full: if so, show the board
+  // limit card here instead of leaving for a room the server would refuse. If
+  // the server can't be asked, go anyway and let its door decide.
+  const createPrivateRoom = async () => {
+    if (isCloudConfigured && session?.access_token) {
+      try {
+        const quota = await fetchBoardQuota(session.access_token);
+        if (quota.enforced && quota.full) {
+          setRoomBlockedInfo({ reason: "board_limit", owned: quota.owned, limit: quota.limit, plan: quota.plan, fromLink: false });
+          return;
+        }
+      } catch { /* the server decides */ }
+    }
     // The code is the room's only secret from non-members: mint it from the
     // crypto RNG (32 symbols divides 256 evenly, so the byte → symbol map is
     // unbiased), never Math.random.
@@ -13412,8 +13449,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const inPrivateDrawingRoom = Boolean(session) && mp.connected && mp.canPaint
     && roomAudience === "friends" && joinStep >= 3 && !initialLocal;
   const postcardAvailable = inPrivateDrawingRoom && mp.familyRoom;
-  const canGenerateColoring = inPrivateDrawingRoom && mp.aiColoringPaid && isRoomOwner && !roomAnimation
+  const aiPageModes = inPrivateDrawingRoom && isRoomOwner && !roomAnimation
     && !inkOnly && !roomPhone && !roomGame && !storybook?.enabled && !mpSketchbookPage;
+  // Jam Pass pages, page credits, or credit pages the owner already holds: any opens the book,
+  // a requested outline and Keep this version. The generator tab follows the server's answer.
+  const canUseAiPages = aiPageModes && (mp.aiColoringPaid || mp.coloringCredits || mp.aiPages);
   const paintBuddy = usePaintBuddy({
     roomId,
     token: session?.access_token || "",
@@ -13440,13 +13480,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     const id = requestedOutline.current;
     requestedOutline.current = null;
     if (id || initialMakePage) window.history.replaceState({}, "", window.location.href);
-    if (id && canGenerateColoring && !historyCount) {
+    if (id && canUseAiPages && !historyCount) {
       setAwaitingBookSheet(id);
       mpRef.current?.sendSheet(id);
     } else {
       setShowSheetModal(true);
     }
-  }, [joinStep, canGenerateColoring, historyCount, initialMakePage]);
+  }, [joinStep, canUseAiPages, historyCount, initialMakePage]);
   useEffect(() => {
     if (!awaitingBookSheet) return;
     if (sheetId === awaitingBookSheet) { setAwaitingBookSheet(""); return; }
@@ -13881,7 +13921,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           </div>
         </div>
 
-        {initialLocal ? <EventDrawingBanner event={drawingEvent} prompt={initialPrompt} onShare={openWallPost} /> : null}
+        {initialLocal ? <EventDrawingBanner event={drawingEvent || initialCalendarEvent} prompt={initialPrompt} onShare={openWallPost} /> : null}
 
         {/* Inktober sketchbook page rooms: the pinned prompt banner lives
             IN-FLOW between the room bar and the canvas stage, so it is
@@ -14190,13 +14230,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               </button>
             ) : null}
 
-            {roomPrompt && !promptDismissed && !(roomGame && game) && !(roomPhone && phone) ? (
-              <div className="room-prompt-chip" role="note" data-pen-avoid="">
-                <span>🎯 {roomPrompt}</span>
-                <button type="button" onClick={() => setPromptDismissed(true)} aria-label="Dismiss prompt">
-                  ✕
-                </button>
-              </div>
+            {promptChipUp ? (
+              <RoomNoteChip onDismiss={() => setPromptDismissed(true)} dismissLabel="Dismiss prompt">
+                🎯 {roomPrompt}
+              </RoomNoteChip>
             ) : null}
 
             {/* Artist studios: the watcher's banner (guests get the sign-in
@@ -14304,21 +14341,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             ) : null}
 
             {roomAudience && roomAudience !== "kid_safe" && !privateNoticeDismissed && !roomBotsHudUp ? (
-              <div
-                className="room-prompt-chip"
-                role="note"
-                data-pen-avoid=""
+              <RoomNoteChip
+                onDismiss={() => setPrivateNoticeDismissed(true)}
+                stacked={promptChipUp}
                 style={{ background: "#fff7ed", color: "#9a3412" }}
               >
-                <span>
-                  {soloRoom
-                    ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
-                    : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
-                </span>
-                <button type="button" onClick={() => setPrivateNoticeDismissed(true)} aria-label="Dismiss">
-                  ✕
-                </button>
-              </div>
+                {soloRoom
+                  ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
+                  : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
+              </RoomNoteChip>
             ) : null}
 
             {clearBanner ? (
@@ -14671,6 +14702,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             }}
             onToast={showToast}
             onClose={() => setShowLobby(false)}
+            onBoardLimit={(info) => {
+              setShowLobby(false);
+              setRoomBlockedInfo({ reason: "board_limit", owned: info.owned, limit: info.limit, plan: info.plan, fromLink: false });
+            }}
           />
         ) : null}
 
@@ -15117,7 +15152,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               🎨 {sheetId ? "Change coloring sheet" : "Browse 6,000+ coloring sheets"}
             </button>
           ) : null}
-          {canGenerateColoring && sheetId?.startsWith("ai_") && <KeepColoringVersion key={sheetId + session.access_token}
+          {canUseAiPages && sheetId?.startsWith("ai_") && <KeepColoringVersion key={sheetId + session.access_token}
             sheetId={sheetId} room={roomId} token={session.access_token} capture={captureColoringVersion} />}
           {/* Trace-a-photo: private rooms (friends) or the host of an owned
               public room. The hostless public drawing rooms never see it, a
@@ -15932,7 +15967,22 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         </div>
       ) : null}
 
-      {roomFull || roomBlocked ? (
+      {roomBlockedInfo?.reason === "board_limit" ? (
+        <BoardLimitCard
+          info={roomBlockedInfo}
+          code={roomId}
+          fromLink={roomBlockedInfo.fromLink === true}
+          onMyStudio={() => { window.location.href = "/me#studio-boards-title"; }}
+          onPublicRoom={() => {
+            setRoomBlockedInfo(null);
+            setRoomFull(false);
+            setRoomBlocked(false);
+            setShowLobby(true);
+          }}
+          onDrawAlone={() => { window.location.href = "/draw"; }}
+          onClose={roomFull || roomBlocked ? null : () => setRoomBlockedInfo(null)}
+        />
+      ) : roomFull || roomBlocked ? (
         <div className="modal-backdrop" role="presentation">
           <section className="studio-modal" role="dialog" aria-modal="true">
             <h2>{roomFull ? "This room is packed! 🎨" : "This room isn't available"}</h2>
@@ -15963,7 +16013,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
       {showSheetModal ? (
         <ColoringSheetModal onClose={() => { setShowSheetModal(false); setStartWithGenerator(false); }} onApply={applyColoringSheet} initialMakePage={startWithGenerator}
-          roomCode={roomId} ownerToken={canGenerateColoring ? session.access_token : null} removedAiSheets={removedAiSheets} />
+          roomCode={roomId} ownerToken={canUseAiPages ? session.access_token : null} removedAiSheets={removedAiSheets} />
       ) : null}
 
       {showPostcard && postcardAvailable && <ArtPostcard getArt={getInviteArt} onClose={() => setShowPostcard(false)} />}
@@ -15980,7 +16030,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             ? { year: sketchbookPageMeta.year, day: sketchbookPageMeta.day, prompt: sketchbookPageMeta.prompt }
             : null}
           onSharePicture={isCloudConfigured ? () => { setShowShareInvite(false); openShareArt(); } : null}
+          onPlanEvent={canPlanHere ? () => { setShowShareInvite(false); setShowPlanSheet(true); } : null}
         />
+      ) : null}
+      {showPlanSheet && canPlanHere && !initialLocal ? (
+        <PlanEventSheet room={{ code: roomId, title: roomTitle }} token={session?.access_token || null} onClose={() => setShowPlanSheet(false)} />
       ) : null}
       {showShareArt ? <ShareArtSheet getImage={getShareArt} onClose={() => setShowShareArt(false)} /> : null}
 
@@ -15990,12 +16044,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           defaultArtist={nameDraft || mp.self?.name || ""}
           room={initialLocal ? null : roomId}
           eventId={drawingEvent?.id || mp.roomProfile?.event?.id || seasonalEvent?.id || (seasonalEvent?.room === "INKTOBER" ? "inktober-2026" : "")}
+          calendarEvent={initialLocal ? initialCalendarEvent : roomCalendarEvent}
           remixSource={drawingEvent?.sensitive ? null : remixSource}
           onClose={() => setWallPostDraft(null)}
-          onPosted={({ id, event }) => {
+          onPosted={({ id, event, calendarEvent }) => {
             setWallPostDraft(null);
             const destination = getCommunityEvent(event);
-            navigateToPath(destination ? `${destination.path}?post=${encodeURIComponent(id)}` : `/wall/${encodeURIComponent(id)}`);
+            const calendarHref = !destination && typeof calendarEvent?.href === "string" && calendarEvent.href.startsWith("/events/") ? calendarEvent.href : "";
+            navigateToPath(destination
+              ? `${destination.path}?post=${encodeURIComponent(id)}`
+              : calendarHref ? `${calendarHref}?post=${encodeURIComponent(id)}` : `/wall/${encodeURIComponent(id)}`);
           }}
         />
       ) : null}
