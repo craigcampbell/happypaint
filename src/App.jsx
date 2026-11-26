@@ -8854,6 +8854,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             data.roomTitle || null,
             Date.now(),
             data.mentionKey ? { name: data.userName, key: data.mentionKey } : undefined,
+            { private: data.audience ? data.audience === "friends" : undefined },
           );
           // Mute is re-applied by the server on (re)connect for signed-in users,
           // so trust the handshake rather than optimistically clearing it.

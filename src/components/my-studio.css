@@ -66,6 +66,13 @@
 .my-studio .myroom-thumb { border-radius: 0; border: 1px solid #181916; }
 .my-studio .myroom-go { min-height: 44px; border: 2px solid #181916; border-radius: 0; background: #181916; color: #fffdf0; }
 .my-studio .account-note { margin: 0; font: 520 1rem/1.5 var(--body-font); color: #181916; }
+/* Delete (two steps) and "Remove from this list" on the cards (MyRooms.jsx). */
+.my-studio .myroom-actions, .my-studio .myroom-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.my-studio .myroom-confirm { font: 650 .9rem/1.35 var(--body-font); color: #181916; }
+.my-studio .myroom-quiet { min-height: 44px; padding: 0 14px; border: 2px solid #181916; border-radius: 0; background: transparent; color: #181916; font: 760 .9rem/1 var(--body-font); cursor: pointer; }
+.my-studio .myroom-quiet.is-danger { border-color: #a3261a; background: #a3261a; color: #fffdf0; }
+.my-studio .myroom-quiet:disabled { opacity: .6; cursor: default; }
+.my-studio .myroom-note { font: 650 .85rem/1.35 var(--body-font); color: #7a2a12; }
 
 .studio-art { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 22px 18px; }
 .studio-art li { display: grid; gap: 3px; min-width: 0; }

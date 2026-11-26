@@ -1,16 +1,28 @@
 // "My rooms", pick up where you left off. A signed-in person's own rooms,
 // most recently touched first: rooms they own or co-host and rooms they've
-// painted in, each with its picture, whether anyone is there right now, and
-// their OWN last chat line there (never anyone else's words). Server:
-// GET /api/me/rooms (server.js myRoomsFor). Signed out, or if the server
-// can't answer, it falls back to this device's recent rooms.
+// been in, each with whether anyone is there right now and their OWN last
+// chat line there (never anyone else's words). Signed out, this device's
+// recent rooms that the server can vouch for. Data: src/hooks/useMyRooms.js.
 //
-// Two layouts: "grid" (the /rooms page) and "list" (the studio's Rooms modal).
+// A picture is shown only for a private room (its members are invited); every
+// other room shows its featured emoji or a plain tile, because room pictures
+// come from one member's browser and are not checked against the canvas.
+//
+// Two layouts: "grid" (/rooms and My studio) and "list" (the studio's Rooms modal).
+//
+// Optional props:
+//   roles     which kinds of room to show (src/utils/boardsApi.js roomKind):
+//             ["owner"] for My boards, ["owned", "cohost", "visited"] for the rest
+//   onDelete  show a two-step Delete on board cards; called with the server's
+//             answer after a board is deleted ({ ok: true, quota })
+//   onHide    show "Remove from this list" on rooms you only visited; called
+//             with the code once it is removed
+//   data      another useMyRooms result to show (two lists, one request)
+//   empty     the line shown when there is nothing to list (null: show nothing)
 
-import { useEffect, useMemo, useState } from "react";
-import { getRecentRooms } from "../utils/recentRooms";
-
-const THUMBS_MAX = 12; // each card picture is its own authed fetch
+import { useState } from "react";
+import useMyRooms from "../hooks/useMyRooms";
+import { filterRoomsByRoles, roomKind } from "../utils/boardsApi";
 
 function ago(ts) {
   if (!ts) return "";
@@ -28,111 +40,159 @@ function fadesIn(ms) {
   return `Fades in ${Math.max(1, Math.floor(ms / 3600_000))}h, draw to keep it`;
 }
 
-export default function MyRooms({ token = null, currentRoom = null, onJoin, variant = "grid" }) {
-  const [remote, setRemote] = useState(null); // null = loading; { rooms } | { error }
-  const [thumbs, setThumbs] = useState({}); // code -> object URL
-  const local = useMemo(() => getRecentRooms(), []);
+const DELETE_ERRORS = {
+  in_use: "Someone is painting here right now. Try again when the board is empty.",
+  busy: "This board can't be deleted right now. Try again later.",
+};
 
-  useEffect(() => {
-    if (!token) return undefined;
-    let alive = true;
-    fetch("/api/me/rooms", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
-      .then((data) => alive && setRemote({ rooms: Array.isArray(data.rooms) ? data.rooms : [] }))
-      .catch(() => alive && setRemote({ error: true }));
-    return () => {
-      alive = false;
-    };
-  }, [token]);
+export default function MyRooms({
+  token = null,
+  currentRoom = null,
+  onJoin,
+  variant = "grid",
+  roles = null,
+  onDelete = null,
+  onHide = null,
+  data = null,
+  empty,
+}) {
+  const own = useMyRooms({ token, enabled: !data });
+  const source = data || own;
+  const rooms = filterRoomsByRoles(source.allRooms, roles);
+  const thumbs = source.thumbs;
+  const [confirming, setConfirming] = useState(null); // code waiting for "Yes, delete"
+  const [busyCode, setBusyCode] = useState(null);
+  const [note, setNote] = useState(null); // { code, text } next to a card, or { text } for the list
 
-  // Card pictures: authed fetches → object URLs, one at a time (a grid is a
-  // dozen requests; no need to fire them all at once). Revoked on unmount.
-  useEffect(() => {
-    const list = remote && !remote.error ? remote.rooms.filter((r) => r.thumb).slice(0, THUMBS_MAX) : [];
-    if (!token || !list.length) return undefined;
-    let alive = true;
-    const urls = [];
-    (async () => {
-      for (const room of list) {
-        if (!alive) break;
-        try {
-          const res = await fetch(`/api/me/rooms/${encodeURIComponent(room.code)}/thumb`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (!res.ok) continue;
-          const url = URL.createObjectURL(await res.blob());
-          urls.push(url);
-          if (alive) setThumbs((current) => ({ ...current, [room.code]: url }));
-        } catch { /* a missing picture just shows the emoji */ }
-      }
-    })();
-    return () => {
-      alive = false;
-      urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [remote, token]);
-
-  const fromServer = Boolean(token && remote && !remote.error);
-  const loading = Boolean(token && remote === null);
-  const rooms = fromServer
-    ? remote.rooms
-    : local.map((r) => ({ code: r.code, title: r.title || null, lastVisit: r.ts || null, local: true }));
-
-  if (loading) {
+  if (source.status === "loading") {
     return <p className="account-note">Finding your rooms…</p>;
   }
   if (!rooms.length) {
+    if (empty === null) return note ? <p className="account-note" role="status">{note.text}</p> : null;
     return (
-      <p className="account-note">
-        {token
-          ? "No rooms yet, jump into a public room or start your own below, and it'll show up here."
-          : "Rooms you visit will show up here."}
-      </p>
+      <>
+        {note ? <p className="account-note" role="status">{note.text}</p> : null}
+        <p className="account-note">
+          {empty !== undefined
+            ? empty
+            : token
+              ? "No rooms yet, jump into a public room or start your own below, and it'll show up here."
+              : "Rooms you visit will show up here."}
+        </p>
+      </>
     );
   }
 
+  async function confirmDelete(room) {
+    setBusyCode(room.code);
+    const answer = await source.deleteBoard(room.code);
+    setBusyCode(null);
+    setConfirming(null);
+    if (answer.ok) {
+      setNote({ text: "Board deleted." });
+      if (onDelete) onDelete(answer);
+    } else {
+      setNote({ code: room.code, text: DELETE_ERRORS[answer.error] || "Couldn't delete the board. Try again in a bit." });
+    }
+  }
+
+  async function hide(room) {
+    setBusyCode(room.code);
+    const answer = await source.remove(room.code);
+    setBusyCode(null);
+    if (answer.ok) {
+      if (onHide) onHide(room.code);
+    } else {
+      setNote({ code: room.code, text: "Couldn't remove it from your list. Try again in a bit." });
+    }
+  }
+
   return (
-    <ul className={variant === "list" ? "myrooms-list" : "myrooms-grid"}>
-      {rooms.map((room) => {
-        const here = room.code === currentRoom;
-        const status = room.users > 0
-          ? `🟢 ${room.users} here now`
-          : room.lastVisit
-            ? `You were here ${ago(room.lastVisit)}`
-            : room.lastActivity
-              ? `Active ${ago(room.lastActivity)}`
-              : `Room ${room.code}`;
-        const chat = room.myLastChat;
-        const fade = room.private ? fadesIn(room.expiresInMs) : "";
-        return (
-          <li key={room.code} className={`myroom${here ? " is-here" : ""}${room.users > 0 ? " is-live" : ""}`}>
-            <span className="myroom-thumb" aria-hidden="true">
-              {thumbs[room.code] ? <img src={thumbs[room.code]} alt="" /> : <span>{room.emoji || (room.private ? "🔒" : "🎨")}</span>}
-            </span>
-            <span className="myroom-body">
-              <span className="myroom-title">{room.title || `Room ${room.code}`}</span>
-              {room.local ? null : (
-                <span className="myroom-badges">
-                  <span>{room.private ? "🔒 Private" : "🌍 Public"}</span>
-                  {room.role === "owner" ? <span>👑 Yours</span> : room.role === "cohost" ? <span>⭐ Co-host</span> : null}
-                  {room.animation ? <span>🎬 Film</span> : null}
-                  <span className="myroom-code">{room.code}</span>
+    <>
+      {note && !note.code ? <p className="account-note myrooms-status" role="status">{note.text}</p> : null}
+      <ul className={variant === "list" ? "myrooms-list" : "myrooms-grid"}>
+        {rooms.map((room) => {
+          const here = room.code === currentRoom;
+          const kind = roomKind(room);
+          const status = room.users > 0
+            ? `🟢 ${room.users} here now`
+            : room.lastVisit
+              ? `You were here ${ago(room.lastVisit)}`
+              : room.lastActivity
+                ? `Active ${ago(room.lastActivity)}`
+                : `Room ${room.code}`;
+          // A board nobody has drawn on stops using one of its owner's slots a
+          // day after it was made (server/boards.js usesSlot).
+          const idleBoard = kind === "owner" && room.board === true && room.usesSlot === false;
+          const chat = room.myLastChat;
+          const fade = room.private ? fadesIn(room.expiresInMs) : "";
+          const showDelete = Boolean(onDelete) && kind === "owner" && room.board === true;
+          const showHide = Boolean(onHide) && kind === "visited";
+          const title = room.title || `Room ${room.code}`;
+          const cardNote = note && note.code === room.code ? note.text : null;
+          return (
+            <li key={room.code} className={`myroom${here ? " is-here" : ""}${room.users > 0 ? " is-live" : ""}`}>
+              <span className="myroom-thumb" aria-hidden="true">
+                {room.private && thumbs[room.code]
+                  ? <img src={thumbs[room.code]} alt="" />
+                  : <span>{room.emoji || (room.private ? "🔒" : "🎨")}</span>}
+              </span>
+              <span className="myroom-body">
+                <span className="myroom-title">{title}</span>
+                {room.local ? null : (
+                  <span className="myroom-badges">
+                    <span>{room.private ? "🔒 Private" : "🌍 Public"}</span>
+                    {room.role === "owner" ? <span>👑 Yours</span> : room.role === "cohost" ? <span>⭐ Co-host</span> : null}
+                    {room.animation ? <span>🎬 Film</span> : null}
+                    <span className="myroom-code">{room.code}</span>
+                  </span>
+                )}
+                <span className="myroom-meta">
+                  {here ? "You're here now" : idleBoard ? "Nothing drawn yet · doesn't use a board" : status}
                 </span>
-              )}
-              <span className="myroom-meta">{here ? "You're here now" : status}</span>
-              {chat ? (
-                <span className="myroom-chat" title={chat.message || "a doodle"}>
-                  💬 You: {chat.message ? `“${chat.message}”` : "a doodle"} · {ago(chat.ts)}
+                {chat ? (
+                  <span className="myroom-chat" title={chat.message || "a doodle"}>
+                    💬 You: {chat.message ? `“${chat.message}”` : "a doodle"} · {ago(chat.ts)}
+                  </span>
+                ) : null}
+                {fade ? <span className="myroom-fade">⏳ {fade}</span> : null}
+                {cardNote ? <span className="myroom-note" role="status">{cardNote}</span> : null}
+              </span>
+              <button type="button" className="myroom-go" disabled={here} onClick={() => onJoin(room.code)}>
+                {here ? "Here" : "Continue →"}
+              </button>
+              {showDelete || showHide ? (
+                <span className="myroom-actions">
+                  {showDelete && confirming !== room.code ? (
+                    <button type="button" className="myroom-quiet" disabled={busyCode === room.code}
+                      onClick={() => { setNote(null); setConfirming(room.code); }}>
+                      Delete
+                    </button>
+                  ) : null}
+                  {showDelete && confirming === room.code ? (
+                    <span className="myroom-confirm" role="group" aria-label={`Delete ${title}`}>
+                      <span>Delete “{title}” for good? Everyone’s drawings on it go too.</span>
+                      <button type="button" className="myroom-quiet is-danger" disabled={busyCode === room.code}
+                        onClick={() => confirmDelete(room)}>
+                        Yes, delete
+                      </button>
+                      <button type="button" className="myroom-quiet" disabled={busyCode === room.code}
+                        onClick={() => setConfirming(null)}>
+                        Keep
+                      </button>
+                    </span>
+                  ) : null}
+                  {showHide ? (
+                    <button type="button" className="myroom-quiet" disabled={busyCode === room.code} onClick={() => hide(room)}>
+                      Remove from this list
+                    </button>
+                  ) : null}
                 </span>
               ) : null}
-              {fade ? <span className="myroom-fade">⏳ {fade}</span> : null}
-            </span>
-            <button type="button" className="myroom-go" disabled={here} onClick={() => onJoin(room.code)}>
-              {here ? "Here" : "Continue →"}
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
