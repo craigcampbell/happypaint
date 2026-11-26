@@ -11,6 +11,13 @@
 
 export const NEWS_ENTRIES = [
   {
+    id: "paint-mixing",
+    date: "2026-11-28",
+    title: "Five paint brushes mix without turning gray",
+    body: "Paint, Oil, Acrylic, Gouache and the Palette Knife mix better now: red and blue make purple, blue and yellow make green, and mixing no longer turns your colors gray.",
+    source: "docs/brushmix-deploy-b-release-2026-11-28.md",
+  },
+  {
     id: "shared-fill",
     date: "2026-11-26",
     title: "Fill that everyone in the room sees",
