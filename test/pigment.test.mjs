@@ -3,12 +3,15 @@ import test from "node:test";
 
 import {
   LATENT_SIZE,
+  latentToLinear,
   latentToRgb,
+  linearToLatent,
   mixLatent,
   mixRgb,
   mixRgbFloat,
   rgbToLatent,
 } from "../src/utils/pigment.js";
+import { SRGB_TO_LINEAR } from "../src/utils/srgbTables.js";
 
 // --- helpers ------------------------------------------------------------------
 
@@ -365,4 +368,59 @@ test("example mixes (for eyeballing)", () => {
     return `  ${a} + ${b} @ t=${t} -> ${rgbToHex(mix)}`;
   });
   console.log(lines.join("\n"));
+});
+
+// --- linear-light access for paintMix.js ("vivid") ------------------------------
+
+test("latentToLinear, clamped and companded, gives latentToRgb's bytes (5-step grid, plain and mixed)", () => {
+  // The same clamp + companding latentToRgb applies (pigment.js linearToByte).
+  const compandByte = (x) => {
+    if (!(x > 0)) return 0;
+    if (x >= 1) return 255;
+    return Math.round((x > 0.0031308 ? 1.055 * Math.pow(x, 1 / 2.4) - 0.055 : x * 12.92) * 255);
+  };
+  const lat = new Float64Array(LATENT_SIZE);
+  const mixed = new Float64Array(LATENT_SIZE);
+  const blue = rgbToLatent(...BLUE);
+  const lin = new Float64Array(3);
+  const ref = [0, 0, 0];
+  let mismatches = 0;
+  for (let r = 0; r <= 255; r += 5) {
+    for (let g = 0; g <= 255; g += 5) {
+      for (let b = 0; b <= 255; b += 5) {
+        rgbToLatent(r, g, b, lat);
+        for (const latent of [lat, mixLatent(lat, blue, 0.4, mixed)]) {
+          latentToLinear(latent, lin);
+          latentToRgb(latent, ref);
+          if (compandByte(lin[0]) !== ref[0] || compandByte(lin[1]) !== ref[1] || compandByte(lin[2]) !== ref[2]) mismatches += 1;
+        }
+      }
+    }
+  }
+  assert.equal(mismatches, 0);
+});
+
+test("linearToLatent from the literal sRGB table matches rgbToLatent within 1e-12 per band", () => {
+  // The literal table and pigment.js's Math.pow LUT may differ in the last
+  // bit for some entries, so this is a tolerance, not equality.
+  const viaTable = new Float64Array(LATENT_SIZE);
+  const viaRgb = new Float64Array(LATENT_SIZE);
+  let worst = 0;
+  for (let r = 0; r <= 255; r += 5) {
+    for (let g = 0; g <= 255; g += 5) {
+      for (let b = 0; b <= 255; b += 5) {
+        linearToLatent(SRGB_TO_LINEAR[r], SRGB_TO_LINEAR[g], SRGB_TO_LINEAR[b], viaTable);
+        rgbToLatent(r, g, b, viaRgb);
+        for (let i = 0; i < LATENT_SIZE; i++) {
+          const d = Math.abs(viaTable[i] - viaRgb[i]) / Math.max(1, Math.abs(viaRgb[i]));
+          if (d > worst) worst = d;
+        }
+      }
+    }
+  }
+  assert.ok(worst <= 1e-12, `worst per-band difference ${worst}`);
+  // A missing or short out buffer gets a fresh latent, like rgbToLatent.
+  const fresh = linearToLatent(1, 0, 0);
+  assert.equal(fresh.length, LATENT_SIZE);
+  assert.deepEqual(Array.from(fresh), Array.from(rgbToLatent(255, 0, 0)));
 });
