@@ -492,7 +492,9 @@ test('15. the sitemap keeps every HEAD URL and adds the published series, no dra
   const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
   for (const url of HEAD_SITEMAP) assert.ok(locs.includes(url), `kept ${url}`);
   assert.equal(new Set(locs).size, locs.length, 'no duplicates');
-  const added = locs.filter((url) => !HEAD_SITEMAP.includes(url));
+  // Other features add pages of their own after the recorded baseline (wip/site adds
+  // /news), so only the additions under /events/ are this feature's (fix round 3, D24).
+  const added = locs.filter((url) => !HEAD_SITEMAP.includes(url) && url.startsWith('https://drawesome.art/events/'));
   assert.ok(added.includes('https://drawesome.art/events/valentines-day'));
   assert.ok(added.includes('https://drawesome.art/events/oz-day'));
   assert.ok(added.every((url) => /^https:\/\/drawesome\.art\/events\/[a-z0-9-]+$/.test(url)), added.join(' '));
