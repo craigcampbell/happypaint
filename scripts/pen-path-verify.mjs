@@ -1,5 +1,5 @@
 /* eslint-env node */
-/* global document, window, localStorage, KeyboardEvent, getComputedStyle, requestAnimationFrame, MutationObserver */
+/* global document, window, localStorage, KeyboardEvent, getComputedStyle, requestAnimationFrame, MutationObserver, MessagePort, performance, PopStateEvent */
 // The pen path tool in a real browser: the Playwright checklist of the pen
 // path spec, section 10.3.
 //
@@ -15,8 +15,9 @@
 //   room  two contexts in one room: items 10 and 31
 //   ink   inking in slices, item 30 (1440 and 375 x 667 touch): the longest
 //         task while inking against the same polyline painted freehand, at
-//         4x CPU, and the inked pixels against the synchronous replay of the
-//         branch point (built from `git archive <base>`, default 8ebb836)
+//         4x CPU (medians of three runs each), and the inked pixels against
+//         the synchronous replay of the branch point (built from
+//         `git archive <base>`, default 8ebb836)
 //   rot   item 35: arrow keys in a rotated room view
 //   undo  undo that understands the path (step 8): items 11 and 12 in a room,
 //         13, 24 to 27 in /draw at 1440 (25 also at 375 with the Actions
@@ -986,18 +987,17 @@ async function chooseWatercolor120(page, size) {
   return settings;
 }
 
-// A 6-point zigzag on the desktop. On the phone, a gentle arc along the top
-// band of the canvas: the tips and the zoom pill sit over the lower part of
-// /draw's 375 x 667 canvas, and in what is left a zigzag's 4th tap lands on
-// the Done / Cancel chip (it has nowhere clear of the points and the
-// look-ahead, spec 8.2), which would ink a 3-point path.
+// A 6-point zigzag. On the phone it keeps to the top band of the canvas (the
+// tips and the zoom pill sit over the lower part of /draw's 375 x 667
+// canvas). Fix round 1 (D1) put the phone zigzag back: before, its 4th tap
+// landed on the Done / Cancel chip and inked a 3-point path, so stage C had
+// swapped it for an arc. "6 points placed" is checked below.
 function polyline(rect, touch) {
   const cx = rect.x + rect.w / 2;
-  if (touch) {
-    return [70, 50, 40, 40, 50, 70].map((dy, i) => ({ x: Math.round(cx - 2.5 * 55 + i * 55), y: Math.round(rect.y + dy) }));
-  }
-  const cy = rect.y + rect.h * 0.5;
-  return [0, 1, 2, 3, 4, 5].map((i) => ({ x: Math.round(cx - 250 + i * 100), y: Math.round(cy + (i % 2 ? -120 : 120)) }));
+  const cy = touch ? rect.y + 62 : rect.y + rect.h * 0.5;
+  const dx = touch ? 55 : 100;
+  const dy = touch ? 40 : 120;
+  return [0, 1, 2, 3, 4, 5].map((i) => ({ x: Math.round(cx - 2.5 * dx + i * dx), y: Math.round(cy + (i % 2 ? -dy : dy)) }));
 }
 
 async function placePoints(page, poly, touch) {
@@ -1007,69 +1007,110 @@ async function placePoints(page, poly, touch) {
   }
 }
 
+// Times every inking slice: the pump's MessagePort handler (the one that
+// calls inkStep), set when the first ink creates its channel.
+function timeInkSlices() {
+  window.__inkSlices = [];
+  const desc = Object.getOwnPropertyDescriptor(MessagePort.prototype, 'onmessage');
+  Object.defineProperty(MessagePort.prototype, 'onmessage', {
+    configurable: true,
+    get() { return desc.get.call(this); },
+    set(fn) {
+      if (typeof fn !== 'function' || !String(fn).includes('inkStep')) { desc.set.call(this, fn); return; }
+      desc.set.call(this, function timed(event) {
+        const t0 = performance.now();
+        try { return fn.call(this, event); } finally { window.__inkSlices.push(performance.now() - t0); }
+      });
+    },
+  });
+}
+
+const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+const INK_ROUNDS = 3;
+
 async function inkItems(server, baseServer) {
   for (const size of INK_SIZES) {
-    // Freehand: the same polyline painted with the same brush at 4x CPU.
-    let freehandMax = null;
-    {
-      const { page, context } = await openStudio(server.base, '/draw', size.options);
-      const set = await chooseWatercolor120(page, size);
-      const rect = await T(page, () => window.__T.rect());
-      const poly = polyline(rect, size.touch);
-      const cdp = await context.newCDPSession(page);
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
-      await T(page, () => { window.__lt.length = 0; });
-      if (size.touch) {
-        const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y]) => ({ x, y, id: 1, radiusX: 3, radiusY: 3, force: 0.5 })) });
-        await touch('touchStart', [[poly[0].x, poly[0].y]]);
-        for (let i = 1; i < poly.length; i += 1) {
-          for (let k = 1; k <= 40; k += 1) {
-            await touch('touchMove', [[poly[i - 1].x + ((poly[i].x - poly[i - 1].x) * k) / 40, poly[i - 1].y + ((poly[i].y - poly[i - 1].y) * k) / 40]]);
+    // Three rounds of the same polyline painted freehand and inked as a pen
+    // path, with the same brush at 4x CPU; the bound compares the medians of
+    // each run's longest task (one run of each was within the noise of
+    // headless Chromium's throttling, about +-60 ms here).
+    const freehandMax = [];
+    const penMax = [];
+    const sliceMax = [];
+    const hashes = [];
+    const pageErrors = [];
+    let firstRound = null;
+    for (let round = 0; round < INK_ROUNDS; round += 1) {
+      {
+        const { page, context } = await openStudio(server.base, '/draw', size.options);
+        const set = await chooseWatercolor120(page, size);
+        const rect = await T(page, () => window.__T.rect());
+        const poly = polyline(rect, size.touch);
+        const cdp = await context.newCDPSession(page);
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+        await T(page, () => { window.__lt.length = 0; });
+        if (size.touch) {
+          const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y]) => ({ x, y, id: 1, radiusX: 3, radiusY: 3, force: 0.5 })) });
+          await touch('touchStart', [[poly[0].x, poly[0].y]]);
+          for (let i = 1; i < poly.length; i += 1) {
+            for (let k = 1; k <= 40; k += 1) {
+              await touch('touchMove', [[poly[i - 1].x + ((poly[i].x - poly[i - 1].x) * k) / 40, poly[i - 1].y + ((poly[i].y - poly[i - 1].y) * k) / 40]]);
+            }
           }
+          await touch('touchEnd', []);
+        } else {
+          await page.mouse.move(poly[0].x, poly[0].y);
+          await page.mouse.down();
+          for (let i = 1; i < poly.length; i += 1) await page.mouse.move(poly[i].x, poly[i].y, { steps: 40 });
+          await page.mouse.up();
         }
-        await touch('touchEnd', []);
-      } else {
-        await page.mouse.move(poly[0].x, poly[0].y);
-        await page.mouse.down();
-        for (let i = 1; i < poly.length; i += 1) await page.mouse.move(poly[i].x, poly[i].y, { steps: 40 });
-        await page.mouse.up();
+        await sleep(1500);
+        freehandMax.push(await T(page, () => Math.max(0, ...window.__lt)));
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+        if (round === 0) {
+          check(30, `${size.name}: brush is Watercolor at size 120`, set.brush === 'watercolor' && set.size === 120, `${set.brush} ${set.size}`);
+        }
+        await context.close();
       }
-      await sleep(1500);
-      freehandMax = await T(page, () => Math.max(0, ...window.__lt));
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-      check(30, `${size.name}: brush is Watercolor at size 120`, set.brush === 'watercolor' && set.size === 120, `${set.brush} ${set.size}`);
-      await context.close();
+      // The pen path: same polyline, Enter, 4x CPU while inking.
+      {
+        const { page, context, errors } = await openStudio(server.base, '/draw', size.options);
+        await chooseWatercolor120(page, size);
+        await penOn(page);
+        const rect = await T(page, () => window.__T.rect());
+        const poly = polyline(rect, size.touch);
+        await placePoints(page, poly, size.touch);
+        const nodes = (await T(page, () => window.__T.state())).nodes.length;
+        await T(page, timeInkSlices);
+        const cdp = await context.newCDPSession(page);
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+        await T(page, () => { window.__lt.length = 0; window.__rnd = Math.random; Math.random = () => 0.4242; });
+        await T(page, () => window.__T.enter());
+        const inkingNow = await T(page, () => ({ inking: Boolean(window.__T.penRef().inking), samples: window.__T.penRef().inking?.points.length || 0, chip: window.__T.chip() }));
+        await T(page, () => { Math.random = window.__rnd; });
+        await inked(page);
+        await sleep(1500);
+        penMax.push(await T(page, () => Math.max(0, ...window.__lt)));
+        sliceMax.push(await T(page, () => Math.max(0, ...window.__inkSlices)));
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+        hashes.push(await T(page, () => window.__T.layerHash()));
+        pageErrors.push(...errors);
+        if (round === 0) firstRound = { nodes, inkingNow };
+        await context.close();
+      }
     }
-    // The pen path: same polyline, Enter, 4x CPU while inking.
-    let penHash = null;
-    {
-      const { page, context, errors } = await openStudio(server.base, '/draw', size.options);
-      await chooseWatercolor120(page, size);
-      await penOn(page);
-      const rect = await T(page, () => window.__T.rect());
-      const poly = polyline(rect, size.touch);
-      await placePoints(page, poly, size.touch);
-      const nodes = (await T(page, () => window.__T.state())).nodes.length;
-      const cdp = await context.newCDPSession(page);
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
-      await T(page, () => { window.__lt.length = 0; window.__rnd = Math.random; Math.random = () => 0.4242; });
-      await T(page, () => window.__T.enter());
-      const inkingNow = await T(page, () => ({ inking: Boolean(window.__T.penRef().inking), samples: window.__T.penRef().inking?.points.length || 0, chip: window.__T.chip() }));
-      await T(page, () => { Math.random = window.__rnd; });
-      await inked(page);
-      await sleep(1500);
-      const penMax = await T(page, () => Math.max(0, ...window.__lt));
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-      penHash = (await T(page, () => window.__T.layerHash()));
-      check(30, `${size.name}: Done starts inking in slices; the chip shows one disabled "Inking…" with aria-busy`,
-        nodes === 6 && inkingNow.inking && inkingNow.chip?.busy === 'true' && inkingNow.chip.buttons.length === 1
-          && inkingNow.chip.buttons[0].text === 'Inking…' && inkingNow.chip.buttons[0].disabled,
-        `${nodes} points, ${inkingNow.samples} samples, chip [${inkingNow.chip ? inkingNow.chip.buttons.map((b) => b.text).join('|') : 'none'}]`);
-      check(30, `${size.name}: no long task while inking is longer than the freehand line's longest + 50 ms (4x CPU)`,
-        freehandMax != null && penMax <= freehandMax + 50, `pen longest ${Math.round(penMax)} ms, freehand longest ${Math.round(freehandMax)} ms`);
-      check(30, `${size.name}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
-      await context.close();
-    }
+    const { nodes, inkingNow } = firstRound;
+    check(30, `${size.name}: all 6 points placed (no tap pressed the chip); Done starts inking in slices; the chip shows one disabled "Inking…" with aria-busy`,
+      nodes === 6 && inkingNow.inking && inkingNow.chip?.busy === 'true' && inkingNow.chip.buttons.length === 1
+        && inkingNow.chip.buttons[0].text === 'Inking…' && inkingNow.chip.buttons[0].disabled,
+      `${nodes} points, ${inkingNow.samples} samples, chip [${inkingNow.chip ? inkingNow.chip.buttons.map((b) => b.text).join('|') : 'none'}]`);
+    const r = (list) => list.map((v) => Math.round(v)).join(' / ');
+    check(30, `${size.name}: the median of ${INK_ROUNDS} runs' longest task while inking is no longer than the freehand line's median longest + 50 ms (4x CPU)`,
+      freehandMax.length === INK_ROUNDS && median(penMax) <= median(freehandMax) + 50,
+      `pen longest ${r(penMax)} ms (longest inking slice ${r(sliceMax)} ms), freehand longest ${r(freehandMax)} ms`);
+    check(30, `${size.name}: every run inks the same pixels`, hashes.every((h) => h.hash === hashes[0].hash && h.inked > 0), hashes.map((h) => h.hash).join(' '));
+    check(30, `${size.name}: no page errors`, pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
+    const penHash = hashes[0];
     // The branch point's synchronous replay of the same path: same pixels.
     if (baseServer) {
       const { page, context } = await openStudio(baseServer.base, '/draw', size.options);

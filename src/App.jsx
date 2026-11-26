@@ -413,8 +413,10 @@ const PEN_PRIORITY_MS = 1500;
 const PEN_PATH_POINTER_ID = -4711;
 // Inking a pen path feeds the stroke at most this many points at a time, in
 // slices of about this long (at least one batch a slice), each slice a task
-// of its own, so a long path never freezes the page.
+// of its own, so a long path never freezes the page. Batches start small and
+// at most double from one to the next.
 const PEN_INK_BATCH = 128;
+const PEN_INK_FIRST_BATCH = 4;
 const PEN_INK_SLICE_MS = 8;
 const PEN_KEY_ROLES = new Set(["slider", "button", "tab", "menuitem"]);
 // A control that owns the keyboard: the pen path keys (Enter, Esc, Delete,
@@ -5748,8 +5750,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   };
 
   // One slice of inking: continueStroke batches until about PEN_INK_SLICE_MS
-  // is used (at least one batch), each batch sized from the last one's cost
-  // (1 to PEN_INK_BATCH points), so a slow brush never makes one long task.
+  // is used (at least one batch), each batch sized from the average cost of
+  // every point fed so far (1 to PEN_INK_BATCH points, at most twice the last
+  // batch), so a slow brush never makes one long task. The cost is per dab,
+  // not per point: a spaced brush paints on some points only, so a few cheap
+  // points say little about the next hundred.
   // finishStroke gets a slice of its own once every point is in (the commit
   // is the heaviest step). Each point carries its own document position and
   // pressure, so where the batches split never changes a pixel.
@@ -5786,9 +5791,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           const to = Math.min(points.length, from + inking.batch);
           const batchStart = performance.now();
           continueStroke(penReplayEvent(points.slice(from, to)));
-          const perPoint = Math.max(0.001, (performance.now() - batchStart) / (to - from));
+          inking.spent += performance.now() - batchStart;
+          inking.fed += to - from;
+          const perPoint = Math.max(0.001, inking.spent / inking.fed);
           inking.next = to;
-          inking.batch = Math.max(1, Math.min(PEN_INK_BATCH, Math.floor(PEN_INK_SLICE_MS / perPoint)));
+          inking.batch = Math.max(1, Math.min(PEN_INK_BATCH, inking.batch * 2, Math.floor(PEN_INK_SLICE_MS / perPoint)));
         } while (
           inking.next < points.length &&
           activePointerRef.current === PEN_PATH_POINTER_ID &&
@@ -5841,7 +5848,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     pen.inking = {
       points,
       next: 1,
-      batch: 16,
+      batch: PEN_INK_FIRST_BATCH,
+      spent: 0, // ms spent in continueStroke so far
+      fed: 0, // points fed so far
       settings: settingsRef.current,
       afterInk: null,
       path: penPathCopy(pen),
