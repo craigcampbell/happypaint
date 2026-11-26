@@ -32,7 +32,13 @@ import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { scan, normalize } from './moderation/textFilter.js';
 
 export const MESSAGE_MAX = 300;
-const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g; // removed
+// Removed: every format character and every character Unicode says renders as nothing (soft hyphen, zero-width and
+// direction marks, word joiner, BOM, the Mongolian vowel separator, the Arabic letter mark, the combining grapheme
+// joiner, tag characters, variation selectors), so no rule reads a word or an address split by something the reader
+// never sees ("send nu\u180Edes", "sam\u{E0020}@hotmail"). Kept: the emoji presentation selectors (FE0E, FE0F), the
+// blank letters (BLANK_LETTER below turns those into spaces), and the tags of a flag emoji (a black flag, tag letters and
+// the cancel tag: England, Scotland, Wales), which show as the flag.
+const INVISIBLE = /(\u{1F3F4}[\u{E0020}-\u{E007E}]{1,30}\u{E007F})|(?![\uFE0E\uFE0F\u115F\u1160\u3164\uFFA0])[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001F\u007F-\u009F]/g; // each becomes a space
 // Letters that print as a blank (the Hangul fillers, and the blank braille cell): each becomes a space, so
@@ -905,26 +911,40 @@ const NOT_CONCERN = new RegExp([
   '\\bsend (?:me )?(?:a )?(?:pic|photo)s? of (?:it|that|this|them|(?:the|a|an|ur|your|my|his|her|that|this) (?!(?:face|body|feet|legs|chest|belly|tummy|butt|bum|underwear|bedroom|room|outfit|self|house|school|uniform|hair)\\b)\\w+)',
 ].join('|'), 'gu');
 
-// NFKC, invisible characters removed, control characters to spaces, whitespace collapsed, trimmed.
+// NFKC, invisible characters removed, control characters to spaces, whitespace collapsed, trimmed. NFKC runs again
+// after the removals (a mark that sat behind a removed character joins its letter), so cleaning a clean text changes
+// nothing: room chat delivers cleanMessage(line) and the gate cleans what it reads again (chat focus round 3, F2-1).
 export function cleanMessage(input) {
-  return typeof input === 'string' ? input.normalize('NFKC').replace(INVISIBLE, '').replace(CONTROL, ' ').replace(BLANK_LETTER, ' ').replace(/\s+/g, ' ').trim() : '';
+  if (typeof input !== 'string') return '';
+  return input.normalize('NFKC').replace(INVISIBLE, (_, flag) => flag || '').replace(CONTROL, ' ').replace(BLANK_LETTER, ' ').normalize('NFKC').replace(/\s+/g, ' ').trim();
 }
 // Emoji presentation selectors and the keycap mark, so "5️⃣" is tested as "5". Only for the hard
 // shapes: the stored text keeps them.
 const KEYCAP = /[\uFE0E\uFE0F\u20E3]/g;
+// The `at` rule with `atHandles: false` (room chat, server/chatGateWorker.js, after the line's @mentions were read on its
+// own copy): an @ glued to the character on its left, which is an email ("sam@hotmail", "kid\u0301@proton") and never a
+// mention (a letter, digit, mark, format character, "_", ".", "%", "+" or "-" glues it), and an @word shaped like a
+// domain ("lily @nova.ninja", "@proton.me"), which no mention is (chatGateInput never reads one as a mention).
+const AT_GLUED = new RegExp(`(?<=[\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-])${HARD[0][1].source}|@[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)+`, 'u');
+// The text without its accents and other marks: a mark on the @, a dot or a letter of an address does not hide it from
+// the contact shapes ("bob@\u0301yahoo", "www\u0301.me"). The deep readings drop marks too, but read a glued @ as "a".
+const skeletonOf = (text) => text.normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC');
 // The name of the first rule that calls this cleaned text a contact detail, or null. `deep` is deepReadings(text) when the
-// caller has it already.
-export function contactDetail(text, deep = deepReadings(text)) {
+// caller has it already. `atHandles: false` reads an @ that starts a word as no contact detail by itself (the caller has
+// checked it is a mention); every other rule, the email shapes and the provider after an @ included, reads the text as is.
+export function contactDetail(text, deep = deepReadings(text), { atHandles = true } = {}) {
   const bare = text.replace(KEYCAP, '');
-  const variants = [...new Set([text, bare])];
-  for (const [name, pattern] of HARD) {
+  const skeleton = skeletonOf(bare);
+  const variants = [...new Set([text, bare, skeleton])];
+  for (const [name, rule] of HARD) {
+    const pattern = name === 'at' && !atHandles ? AT_GLUED : rule;
     if (variants.some((variant) => (name === 'digits' ? [numberTokens(variant), numberTokens(spokenDigits(variant))] : [variant]).some((v) => pattern.test(v)))) return name;
   }
-  const spaced = despace(bare);
-  if (SPACED_EMAIL.test(spaced)) return 'at';
-  if (SPACED_DOMAIN.test(spaced)) return 'domain';
+  const spaced = [...new Set([despace(bare), despace(skeleton)])];
+  if (spaced.some((shape) => SPACED_EMAIL.test(shape))) return 'at';
+  if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
-  if (shapes.some((shape) => PROVIDER.test(shape))) return 'spelled';
+  if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape))) return 'spelled';
   const plain = new Set([text.toLowerCase(), ...deep]);
   for (const shape of shapes) {
     if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
@@ -961,7 +981,8 @@ const maskWords = (clean, maskMessage) => clean.split(/(\s+)/).map((tok) => (/^\
 // a report the moderators must get even when ordinary talk has used up the usual budget: a blocked word or phrase that is
 // not one of the game-like death phrases, an alert from a rule that is not one of the known-ambiguous ones, and a refused
 // contact detail with an alert class in it (server/messages.js keeps a reserve for these).
-export function gateMessage(input, { maskMessage }) {
+// `atHandles: false` is room chat's second reading of a line that has @mentions (contactDetail above).
+export function gateMessage(input, { maskMessage, atHandles = true }) {
   const clean = cleanMessage(input);
   if (!clean) return { ok: false, error: 'empty_message' };
   if ([...clean].length > MESSAGE_MAX) return { ok: false, error: 'too_long' };
@@ -976,7 +997,7 @@ export function gateMessage(input, { maskMessage }) {
   const { alerts, soft, strong } = alertsIn(readings);
   const alert = alerts.length > 0;
   const concern = alerts.map(({ label, text }) => ({ label, text: text.slice(0, 60) }));
-  const rule = contactDetail(clean, deep);
+  const rule = contactDetail(clean, deep, { atHandles });
   if (rule) return { ok: false, error: 'contact_details', rule, alert, strong: alert, concern };
   let text = clean;
   if (verdict.hit) {

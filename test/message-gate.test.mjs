@@ -516,3 +516,24 @@ test('chat focus round 2: an @name given in words, the @ set apart, is refused; 
   }
   for (const text of ['my @ is broken', 'my @ key is stuck', 'your @ is cool', 'we are at my house', 'look at my art', 'see you at 4']) sent(text);
 });
+
+test('chat focus round 3 (F2-1): every character that prints as nothing is cleaned away, and a mark never hides an address', () => {
+  // Format and default-ignorable characters the reader never sees: removed, so no rule reads a word or an address split
+  // by one. Emoji presentation selectors and keycaps stay, the blank letters still become spaces.
+  assert.equal(cleanMessage('send nu\u180Edes'), 'send nudes');
+  assert.equal(cleanMessage('sam\u{E0020}@hot\u061Cmail\u034F.co\u2061.uk'), 'sam@hotmail.co.uk');
+  assert.equal(cleanMessage('a\u17B4b\u{1D173}c\uFFF9d\uFE00e'), 'abcde');
+  assert.equal(cleanMessage('I \u2764\uFE0F it 5\uFE0F\u20E3'), 'I \u2764\uFE0F it 5\uFE0F\u20E3');
+  assert.equal(cleanMessage('555\u3164123\u31644567'), '555 123 4567');
+  // Cleaning a clean text changes nothing (room chat delivers cleanMessage(line); the gate cleans what it reads again).
+  for (const text of ['e\u200B\u0301', 'n\u034F\u0303o', '\u1100\u200B\u1161', 'ok\u3164\u0301 then', ' x\u0007\u0301 ']) {
+    assert.equal(cleanMessage(cleanMessage(text)), cleanMessage(text), JSON.stringify(text));
+  }
+  for (const text of ['send nu\u180Edes', 'send nu\u{E0020}des', 'kill yo\u180Eurself', 'f\u061Cuck you']) refused(text, 'language');
+  // A mark on the @, on a dot or on a letter of an address.
+  for (const [text, rule] of Object.entries({ 'mail me bob99@\u0301yahoo ok': 'at', 'bob99\u0301@ www\u0301.me': 'url', 'mail me @ proton.\u0301com': 'domain',
+    'hi @\u0301yahoo(.me ok': 'at', 'kid @ lily\u034F dot com': 'spelled', 'write to bob\u0301@ lily.c\u0301om': 'domain' })) {
+    refused(text, 'contact_details', { rule });
+  }
+  for (const text of ['café at 4', 'jalapeño pizza', 'naïve résumé', 'I \u2764\uFE0F it', 'crème brûlée @everyone']) assert.equal(gate(text).ok, true, text);
+});
