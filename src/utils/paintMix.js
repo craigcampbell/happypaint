@@ -48,6 +48,18 @@ const HL = new Float64Array(3); // labOf / tintLab's held color in OKLab
 let heldR = 0;
 let heldG = 0;
 let heldB = 0;
+// linearToByte's start index, derived from MID once at load (not a frozen
+// table, it changes no result): BYTE_GUESS[j] = how many thresholds are
+// <= j / 4096, i.e. the byte of the bucket's left edge. The narrowest MID
+// step (0.000303, the dark end) is wider than a bucket (1 / 4096), so the
+// scan from it takes at most one step. The search used to be a binary one
+// (8 dependent compares, ~0.09 us); the byte is the same by construction.
+const BYTE_GUESS_N = 4096;
+const BYTE_GUESS = new Uint8Array(BYTE_GUESS_N);
+for (let j = 0, k = 0; j < BYTE_GUESS_N; j++) {
+  while (k < 255 && MID[k] <= j / BYTE_GUESS_N) k++;
+  BYTE_GUESS[j] = k;
+}
 
 // DAB-PATH-BEGIN (scanned by scripts/brush-lab.mjs --guard: no allocation, no readback)
 
@@ -95,18 +107,17 @@ export function cbrtD(x) {
   return neg ? -y * s : y * s;
 }
 
-/** Linear light -> sRGB byte: binary search of the k + 0.5 thresholds (exact, pow-free). */
+/**
+ * Linear light -> sRGB byte: how many of the k + 0.5 thresholds are <= x
+ * (exact, pow-free). x * 4096 is exact (a power of two), so the bucket's left
+ * edge is <= x and the scan only moves up; MID[254] > x stops it.
+ */
 export function linearToByte(x) {
   if (!(x > MID[0])) return 0; // also NaN
   if (x >= MID[254]) return 255;
-  let lo = 0;
-  let hi = 254; // MID[lo] <= x < MID[hi]
-  while (hi - lo > 1) {
-    const m = (lo + hi) >> 1;
-    if (MID[m] <= x) lo = m;
-    else hi = m;
-  }
-  return lo + 1;
+  let n = BYTE_GUESS[(x * BYTE_GUESS_N) | 0];
+  while (MID[n] <= x) n++;
+  return n;
 }
 
 /** Linear RGB -> OKLab, written into out[0..2]. */

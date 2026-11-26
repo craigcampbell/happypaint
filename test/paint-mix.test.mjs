@@ -133,6 +133,56 @@ test("LINEAR_MIDPOINTS sit strictly between neighbors and linearToByte inverts t
   assert.equal(pm.linearToByte(NaN), 0);
 });
 
+// The reviewed binary search linearToByte shipped as at first (e18653c). The
+// bucketed start index must give the same byte for every input, or every
+// vivid stroke would repaint.
+function linearToByteBinary(x) {
+  const MID = LINEAR_MIDPOINTS;
+  if (!(x > MID[0])) return 0;
+  if (x >= MID[254]) return 255;
+  let lo = 0;
+  let hi = 254;
+  while (hi - lo > 1) {
+    const m = (lo + hi) >> 1;
+    if (MID[m] <= x) lo = m;
+    else hi = m;
+  }
+  return lo + 1;
+}
+function nextFloat(x, dir) {
+  // the adjacent double toward +Infinity (dir 1) or -Infinity (dir -1); x finite, > 0
+  const dv = new DataView(new ArrayBuffer(8));
+  dv.setFloat64(0, x);
+  dv.setBigUint64(0, dv.getBigUint64(0) + BigInt(dir));
+  return dv.getFloat64(0);
+}
+
+test("linearToByte equals the reviewed binary search everywhere (thresholds, bucket edges, their neighbors, 2M randoms)", () => {
+  const xs = [0, -0, 5e-324, -5e-324, 1, -1, Infinity, -Infinity, NaN, 0.5, 1 - 2 ** -53];
+  for (const m of LINEAR_MIDPOINTS) xs.push(m, nextFloat(m, 1), nextFloat(m, -1));
+  for (const v of SRGB_TO_LINEAR) if (v > 0) xs.push(v, nextFloat(v, 1), nextFloat(v, -1));
+  for (let j = 1; j <= 4096; j++) {
+    const e = j / 4096;
+    xs.push(e, nextFloat(e, 1), nextFloat(e, -1));
+  }
+  let s = 0x9e3779b9;
+  for (let i = 0; i < 2000000; i++) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    xs.push((s / 4294967296) * 1.02 - 0.01);
+  }
+  let bad = 0;
+  let first = null;
+  for (const x of xs) {
+    const got = pm.linearToByte(x);
+    const want = linearToByteBinary(x);
+    if (got !== want) {
+      bad += 1;
+      if (first === null) first = `${x}: ${got} vs ${want}`;
+    }
+  }
+  assert.equal(bad, 0, `first mismatch ${first}`);
+});
+
 // --- 2. cbrtD -------------------------------------------------------------------------
 
 test("cbrtD matches Math.cbrt within 4.5e-16 and is exact where it must be", () => {
