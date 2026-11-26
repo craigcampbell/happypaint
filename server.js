@@ -9138,7 +9138,9 @@ async function submitPhoneGuess(room, roomId, user, key, text, state) {
   if (p.checking.has(key)) return;
   if (!text) text = '(no guess)';
   const msg = typedTextMsg(room, roomId, user, text, state, 'phone_guess');
-  if (roomChat.coolOffs?.coolingOff(msg.keys)) { phoneGuessRejected(room, user, 'text'); return; }
+  // A paused player hears it is the pause ('paused': the studio shows the cool-off copy; an old bundle its general
+  // drawing message), never that an innocent guess was unkind.
+  if (roomChat.coolOffs?.coolingOff(msg.keys)) { phoneGuessRejected(room, user, 'paused'); return; }
   // A guess spends a gate run (and, checked, a model call): a few a minute is plenty.
   if (!rateOk(`phone-guess:${user.id}`, 6, 60_000)) { phoneGuessRejected(room, user, 'retry'); return; }
   p.checking.add(key);
@@ -9176,7 +9178,7 @@ function storybookCaptionRejected(room, user, reason) {
 async function submitStorybookCaption(room, roomId, user, sceneId, caption, state) {
   if (user.captionChecking) { storybookCaptionRejected(room, user, 'retry'); return; }
   const msg = typedTextMsg(room, roomId, user, caption, state, 'storybook_caption');
-  if (roomChat.coolOffs?.coolingOff(msg.keys)) { storybookCaptionRejected(room, user, 'text'); return; }
+  if (roomChat.coolOffs?.coolingOff(msg.keys)) { storybookCaptionRejected(room, user, 'paused'); return; }
   if (!rateOk(`storybook-caption:${user.id}`, 6, 60_000)) { storybookCaptionRejected(room, user, 'retry'); return; }
   user.captionChecking = true;
   let verdicts;

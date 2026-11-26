@@ -611,9 +611,10 @@ test('13b. Draw Phone: a typed guess is checked like a chat line before another 
   // ...and, as in chat, a hate refusal pauses its sender: the next chat line and guess never reach the model.
   const paused = say(players[1], 'sorry everyone');
   assert.equal((await settled(players[1], paused)).reason, 'cooling_off');
+  // The paused player is told the guess waits for the pause (the studio shows the cool-off copy), not that it was unkind.
   const again = rejected(players[1]);
   players[1].send({ type: 'phone_submit', round: 1, text: 'a red kite' });
-  assert.equal((await again).reason, 'text');
+  assert.equal((await again).reason, 'paused');
   assert.equal(callsFor('a red kite').length + callsFor('sorry everyone').length, 0);
   const reportsNow = (await reportsOf(server)).filter((r) => r.kind === 'chat' && r.room === 'PHONE');
   const hateReport = reportsNow.find((r) => /AI check: hate/.test(r.reason));
@@ -691,6 +692,11 @@ test('13c. storybook captions: checked like a chat line before members read them
   assert.equal(captionsSeen().includes('all those people are trash') || captionsSeen().includes('add me on snap bob22'), false);
   const paused = say(writer, 'hello');
   assert.equal((await settled(writer, paused)).reason, 'cooling_off');
+  // An innocent caption while paused: told it is the pause, not an unkind caption; never stored, never checked.
+  rejected = rejectedNext();
+  caption('the end');
+  assert.equal((await rejected).reason, 'paused');
+  assert.equal(callsFor('the end').length, 0);
   const reports = (await reportsOf(server)).filter((r) => r.kind === 'chat' && r.room === made.code);
   for (const re of [/AI check: self_harm/, /AI check: hate/]) {
     const r = reports.find((x) => re.test(x.reason));

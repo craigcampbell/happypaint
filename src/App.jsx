@@ -10048,8 +10048,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           }
           break;
         case "storybook_rejected":
-          showToast(data.reason === "retry" ? "Couldn't check that caption, try again in a moment."
-            : "That caption needs a kinder rewrite.");
+          // 'paused': the writer's chat is paused (a cool-off), which says nothing about this caption.
+          showToast(data.reason === "paused" ? CHAT_REFUSED_COPY.cooling_off
+            : data.reason === "retry" ? "Couldn't check that caption, try again in a moment."
+              : "That caption needs a kinder rewrite.");
           break;
         case "clear": {
           // A room clear wipes the shared frame it names. Without a frameId it
@@ -10558,9 +10560,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
         }
         case "phone_rejected": {
-          showToast(data.reason === "text" ? "Let's keep it kind, try another word."
-            : data.reason === "retry" ? "Couldn't check that guess, try again in a moment."
-              : "Couldn't use that drawing, try again.");
+          // 'paused': the player's chat is paused (a cool-off), which says nothing about this guess.
+          showToast(data.reason === "paused" ? CHAT_REFUSED_COPY.cooling_off
+            : data.reason === "text" ? "Let's keep it kind, try another word."
+              : data.reason === "retry" ? "Couldn't check that guess, try again in a moment."
+                : "Couldn't use that drawing, try again.");
           setPhoneSubmitted(false);
           break;
         }
