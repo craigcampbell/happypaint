@@ -322,11 +322,20 @@ export function createCreditPacks({ env = process.env, credits, spendEnabled = f
     if (!CHARGE_EVENT_TYPES.has(event.type)) return;
     const paymentIntentId = idOf(object.payment_intent);
     if (!paymentIntentId) return;
-    const paymentIntent = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
-    if (paymentIntent?.metadata?.kind !== CREDIT_KIND) return;
-    const profileId = ctx.cleanProfileId(paymentIntent.metadata.profile_id);
+    // This first read only finds the account. Refunds and disputes change
+    // the charge cumulatively, and two events can be answered out of order,
+    // so the charge is read again inside the account's lock: each holder
+    // then sees a state at least as new as the one before it.
+    const found = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
+    if (found?.metadata?.kind !== CREDIT_KIND) return;
+    const profileId = ctx.cleanProfileId(found.metadata.profile_id);
     if (!profileId || ctx.profileGate(profileId).erased) return;
-    await ctx.withProfileLock(profileId, () => reconcile(profileId, paymentIntent));
+    await ctx.withProfileLock(profileId, async () => {
+      const paymentIntent = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
+      if (paymentIntent?.metadata?.kind !== CREDIT_KIND || ctx.cleanProfileId(paymentIntent.metadata.profile_id) !== profileId) return;
+      if (ctx.profileGate(profileId).erased) return;
+      await reconcile(profileId, paymentIntent);
+    });
   }
 
   // ---- routes (registered by billing after the JSON parser)

@@ -148,7 +148,10 @@ function makeStripe(world) {
         const pi = world.paymentIntents.get(id);
         if (!pi) throw stripeError('No such payment intent', 'resource_missing');
         assert.deepEqual(options.expand, ['latest_charge']);
-        return structuredClone(pi);
+        // What Stripe knew when it read; a slow reply can arrive after newer ones.
+        const snapshot = structuredClone(pi);
+        if (world.piReadGate) await world.piReadGate(world.calls.piReads);
+        return snapshot;
       },
     },
     charges: {
@@ -185,7 +188,7 @@ function makeWorld(now) {
   const world = {
     now, seq: 0, sessions: new Map(), paymentIntents: new Map(), disputes: new Map(), customers: new Map(),
     subscriptions: new Map(), priceEdits: {}, lastCreate: null, refuseExpire: false, failPaymentIntentRead: false,
-    failSessionRead: false,
+    failSessionRead: false, piReadGate: null,
     calls: { prices: 0, creates: 0, expires: 0, sessionReads: 0, piReads: 0 },
     view(id, withLines = true) {
       const { _pi, line_items: lines, ...session } = structuredClone(world.sessions.get(id));
@@ -719,6 +722,70 @@ test('refunds and disputes: re-read from Stripe, converge on replays, and a refu
   const retry = await s.send('charge.refunded', { id: charge.id, payment_intent: pi }, 'evt_retry');
   assert.equal(retry.status, 500);
   assert.equal((await s.state()).processedEvents.evt_retry, undefined);
+});
+
+test('refunds: a slow, older PaymentIntent read never wins over a newer one (the charge is read inside the lock)', async (t) => {
+  const s = await start(t);
+  const { body } = await s.buy('racer', 'pages_10');
+  const id = /cs_credits_\d+/.exec(body.url)[0];
+  const pi = s.world.pay(id);
+  await s.send('checkout.session.completed', s.world.view(id, false));
+  assert.equal(s.credits.view('racer').balance, 10);
+  const charge = s.world.paymentIntents.get(pi).latest_charge;
+
+  // E1: a $1.00 partial refund, whose Stripe read answers slowly.
+  charge.amount_refunded = 100;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let slowRead = 0;
+  let readTaken;
+  const taken = new Promise((resolve) => { readTaken = resolve; });
+  s.world.piReadGate = async (n) => {
+    if (slowRead) return;
+    slowRead = n;
+    readTaken();
+    await held;
+  };
+  const first = s.send('charge.refunded', { id: charge.id, payment_intent: pi }, 'evt_slow');
+  await taken;
+  // E2: the rest is refunded and answered at once.
+  charge.amount_refunded = 299;
+  const second = await s.send('charge.refunded', { id: charge.id, payment_intent: pi }, 'evt_fast');
+  assert.equal(second.status, 200);
+  assert.equal(s.credits.view('racer').balance, 0);
+  release();
+  assert.equal((await first).status, 200);
+  const view = s.credits.view('racer');
+  assert.equal(view.balance, 0, 'a fully refunded pack stays reversed: ' + JSON.stringify(view.history.map((row) => row.kind + row.delta)));
+  assert.ok(!view.history.some((row) => row.kind === 'refund_reversed'), 'no stale reversal row');
+
+  // The same for a dispute: a stale "not disputed" read cannot add "Dispute resolved".
+  s.world.piReadGate = null;
+  charge.amount_refunded = 0;
+  await s.send('charge.refund.updated', { id: 're_r', payment_intent: pi });
+  assert.equal(s.credits.view('racer').balance, 10);
+  let release2;
+  const held2 = new Promise((resolve) => { release2 = resolve; });
+  let taken2;
+  const takenP2 = new Promise((resolve) => { taken2 = resolve; });
+  let slow2 = 0;
+  s.world.piReadGate = async (n) => {
+    if (slow2) return;
+    slow2 = n;
+    taken2();
+    await held2;
+  };
+  const staleDispute = s.send('charge.dispute.updated', { id: 'dp_r', payment_intent: pi }, 'evt_slow_dispute');
+  await takenP2;
+  charge.disputed = true;
+  s.world.disputes.set(pi, 'needs_response');
+  await s.send('charge.dispute.created', { id: 'dp_r', payment_intent: pi }, 'evt_dispute');
+  assert.equal(s.credits.view('racer').balance, 0);
+  release2();
+  assert.equal((await staleDispute).status, 200);
+  const after = s.credits.view('racer');
+  assert.equal(after.balance, 0);
+  assert.ok(!after.history.some((row) => row.kind === 'dispute_won'), 'no stale Dispute resolved row');
 });
 
 // ---- 7. account deletion
