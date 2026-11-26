@@ -256,6 +256,12 @@ test('the label names the source in reasons and logs; fileArgs builds the report
   assert.equal(f.reports[0].room, 'ROOMAA');
   assert.equal(f.auto.report(room, 'blocked', ['other'], true), 'updated');
   assert.equal(f.reports[0].reason, 'auto: room chat, blocked words: slur, other');
+  // A refusal by the AI check is named as such, not as blocked words, alone or next to the filter's words.
+  const other = { ...room, pid: 'dev:xyz', parties: [{ key: 'dev:xyz', name: 'Ola' }], names: ['Ola'], order: ['dev:xyz'] };
+  assert.equal(f.auto.report(other, 'blocked', ['AI check: hate'], true), 'filed');
+  assert.equal(calls.at(-1).reason, 'auto: room chat, AI check: hate');
+  assert.equal(f.auto.report(other, 'blocked', ['slur'], true), 'updated');
+  assert.equal(f.reports.find((r) => r.chat.sender.key === 'dev:xyz').reason, 'auto: room chat, blocked words: slur; AI check: hate');
   // A fileReport that throws: 'failed', and the log names the caller, never the text.
   const errors = t.mock.method(console, 'error', () => {});
   const broken = createAutoReports({ now: Date.now, fileReport: () => { throw new Error('disk full'); }, updateReport: null, warn: () => {}, label: 'room chat', fileArgs });

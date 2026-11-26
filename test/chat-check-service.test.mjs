@@ -954,3 +954,22 @@ test('through the real provider: the dedicated key, zero retention, the order, t
   assert.equal(status.month.spent, 0.000117);
   assert.deepEqual(status.recentProviders, { Google: 1 });
 });
+
+test('the card: no checks left once a reservation no longer fits, and the projection never passes the cap', async (t) => {
+  // 600 micro-dollars a check against a 10,000 cap and a 1,000 reservation: paused at 9,600 spent, when the old
+  // figure (what is left over the planning cost) still read "about 2 checks left".
+  const s = setup(t, { auto: { verdict: 'ok', category: 'none', cost: 600 }, env: { CHAT_CHECK_GLOBAL_MONTHLY_USD: '0.01', CHAT_CHECK_DAY_FLOOR: '0' } });
+  const room = makeRoom('SPENDR');
+  for (let i = 0; i < 5; i += 1) await s.service.check(room, guest(`s${i}`, { ip: `10.11.0.${i}` }), 'hi');
+  let b = s.service.adminStatus();
+  assert.ok(b.month.checksLeft > 0, 'checks are still left at a third of the cap');
+  let answer = null;
+  for (let i = 5; i < 19 && !answer?.fallback; i += 1) answer = await s.service.check(room, guest(`s${i}`, { ip: `10.11.0.${i}` }), 'hi');
+  assert.equal(answer.fallback, 'budget');
+  b = s.service.adminStatus();
+  assert.equal(b.month.spent, 0.0096);
+  assert.equal(b.month.checksLeft, 0);
+  assert.equal(b.projected.usd, 0.01, 'this rate would pass the cap: the figure stops at it');
+  assert.ok(b.projected.runsOutOn, 'and the day it runs out is still given');
+  assert.ok(b.alerts[100], 'the 100% alert fired');
+});

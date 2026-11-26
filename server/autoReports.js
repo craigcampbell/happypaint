@@ -36,7 +36,15 @@ const FIRST_LINES = 20; // lines in an automatic report's first snapshot
 const MAX_LINES = 100; // lines an open automatic report can grow to
 const REFUSED_KEPT = 3; // a sender's last refused messages in a thread, shown in the signals report
 
-const reasonOf = (kind, parts) => (kind === 'blocked' ? `blocked words: ${parts.join(', ')}`
+// A refusal by the AI check (server/chatCheck.js) shares the blocked kind with the word filter, but is no word list:
+// its parts ("AI check: hate", "declined by the checking service") are named as they are.
+const CHECK_PART = /^(AI check: |declined by the checking service)/;
+const blockedReason = (parts) => {
+  const words = parts.filter((p) => !CHECK_PART.test(p));
+  const checks = parts.filter((p) => CHECK_PART.test(p));
+  return [...(words.length ? [`blocked words: ${words.join(', ')}`] : []), ...(checks.length ? [checks.join(', ')] : [])].join('; ');
+};
+const reasonOf = (kind, parts) => (kind === 'blocked' ? blockedReason(parts)
   : kind === 'alert' ? `safety concern: ${parts.join('; ')}`
     : `repeated contact or concern signals (latest: ${parts.at(-1)})`);
 const union = (a, b) => [...new Set([...a, ...b])];

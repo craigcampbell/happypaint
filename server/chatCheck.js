@@ -466,10 +466,13 @@ export function createChatCheck({
     const projected = Math.round(u.spent + rate * Math.max(0, end - at));
     let runsOutOn = null;
     if (u.cap > 0 && projected > u.cap && rate > 0) runsOutOn = dayOf(Math.min(end - 1, at + Math.max(0, u.cap - u.spent) / rate));
-    return { micro: projected, runsOutOn };
+    // Spend never passes the cap (checks pause first), so neither does the figure shown.
+    return { micro: u.cap > 0 ? Math.min(projected, u.cap) : projected, runsOutOn };
   }
 
   function checksLeft(u) {
+    // Once a reservation no longer fits, checks are paused for the month: none are left.
+    if (u.cap > 0 && u.spent + (u.reserve || 0) > u.cap) return 0;
     const average = u.totals.checks >= 20 && u.spent > 0 ? u.spent / u.totals.checks : PLANNING_COST_MICRO_USD;
     return roughly(Math.max(0, u.cap - u.spent) / Math.max(1, average));
   }

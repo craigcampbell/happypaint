@@ -489,7 +489,7 @@ function seedAdmin(level) {
     const now = Date.now();
     writeFileSync(join(dataDir, '.reports.json'), JSON.stringify([{
       id: 'rep_chatui1', ts: now - 120_000, room: REPORT_ROOM, kind: 'chat', source: 'auto', urgent: true, status: 'open',
-      reporterName: 'auto-mod', reason: 'auto: room chat, blocked words: AI check: hate',
+      reporterName: 'auto-mod', reason: 'auto: room chat, AI check: hate',
       chat: { mode: 'checked', verdict: 'refuse', category: 'hate', model: 'anthropic/claude-haiku-5.5', sender: { key: 'dev:uitestdevice01', name: 'Testy Otter' } },
       chatContext: [
         { name: 'Sunny Fox', message: 'look at my dragon', ts: now - 180_000 },

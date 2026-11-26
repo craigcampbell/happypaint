@@ -140,7 +140,8 @@ function ChatCheckCard({ adminKey, onUnauthorized }) {
   const spentShare = cap > 0 ? Math.min(1, (Number(month.spent) || 0) / cap) : 0;
   const alert = budgetAlert(status);
   // "Runs out around" warns ahead of time; once the 100% alert fired the banner says it all.
-  const overCap = cap > 0 && Number(projected.usd) > cap && projected.runsOutOn && !status.alerts?.[100];
+  // (The projection shown is capped at the budget; the server sets runsOutOn only when the rate would pass it.)
+  const overCap = cap > 0 && Boolean(projected.runsOutOn) && !status.alerts?.[100];
   const providers = Object.entries(latency.byProvider || {});
   const recent = Object.entries(status.recentProviders || {});
   const rooms = Array.isArray(status.rooms) ? status.rooms : [];
