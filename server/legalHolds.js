@@ -204,11 +204,15 @@ export function createLegalHolds(dataDir, { now = Date.now, evidenceDir = null, 
     return out.sort((a, b) => (b.heldAt || 0) - (a.heldAt || 0));
   }
 
-  // The whole hold, for the moderator who files the report (adminGuard only).
+  // The whole hold, for the moderator who files the report (adminGuard only). The context lines' author key `k`
+  // stays in the file (countFor reads it) but is never sent to a client, as /api/admin/reports strips it.
   function get(id) {
     const hold = read(validId(id));
     if (!hold) throw new LegalHoldError(404, 'no_hold');
-    return { ...hold, summary: summaryOf(hold, now()) };
+    const report = hold.report && Array.isArray(hold.report.chatContext)
+      ? { ...hold.report, chatContext: hold.report.chatContext.map((line) => { if (!line || typeof line !== 'object' || !('k' in line)) return line; const copy = { ...line }; delete copy.k; return copy; }) }
+      : hold.report;
+    return { ...hold, report, summary: summaryOf(hold, now()) };
   }
 
   const has = (id) => REPORT_ID.test(String(id || '')) && existsSync(fileOf(id));

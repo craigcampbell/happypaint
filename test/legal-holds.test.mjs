@@ -81,6 +81,10 @@ test('preserve copies the report, its evidence image and its doodle images; the 
     const full = holds.get('rep_abc123');
     assert.equal(full.report.chat.sender.key, 'pb:sender1');
     assert.equal(full.report.chatContext.length, 3);
+    // The author keys stay in the file (erasure counts by them) but never reach a client.
+    assert.equal(full.report.chatContext.some((line) => 'k' in line), false);
+    assert.equal(full.report.chatContext[1].message, 'is anyone home with you');
+    assert.equal(readFileSync(join(holds.dir, 'rep_abc123.json'), 'utf8').includes(chatAuthorKey('sender1')), true);
     // A second preserve while it holds is refused; bad input is refused.
     assert.throws(() => holds.preserve(chatReport(), 'legal_claim'), { status: 409, code: 'already_held' });
     assert.throws(() => holds.preserve(chatReport('rep_other1'), 'because'), { status: 400, code: 'bad_reason' });
