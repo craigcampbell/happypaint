@@ -29,6 +29,10 @@ const LOOK_AHEAD_MIN_PX = 30;
 // whichever way the drawing turns.
 const NEXT_PRESS_PX = Object.freeze({ mouse: 150, pen: 110, touch: 110 });
 const NEXT_PRESS_STEPS = 1.4;
+// ... but never wider than this: a long step is aimed, and a ring over the
+// whole canvas would only push the chip to the far side, which is where a
+// zigzag goes next.
+const NEXT_PRESS_MAX_PX = 260;
 const CHIP_STAY_BONUS = 0.15; // a kept spot wins a near-tie in the fallbacks
 // A kept spot stays while it is at least this share of the next-press ring's
 // radius from its centre (a new spot must clear the whole ring), so the chip
@@ -483,9 +487,12 @@ export function screenBounds(path, toScreen) {
 // (the newest point plus the last step), radius max(30, 0.75 x the step).
 // The focus and the look-ahead are `strong`. Last, the next-press ring
 // (`ring: true`): the focus point again, radius max(NEXT_PRESS_PX for that
-// pointer, NEXT_PRESS_STEPS x the last step), where the next press most
-// likely lands whichever way the drawing turns. placeChip keeps clear of it
-// when it can and otherwise gets as far from its centre as it can.
+// pointer, NEXT_PRESS_STEPS x the last step, at most NEXT_PRESS_MAX_PX),
+// where the next press most likely lands whichever way the drawing turns,
+// and on an open path with nothing chosen a second one (`back: true`) around
+// the point before the newest, radius the last step (same floor and cap),
+// where a zigzag or hatching comes back to. placeChip keeps clear of the
+// rings when it can and otherwise gets as far out of them as it can.
 export function keepClearZones(path, toScreen, { pointerType = "mouse", selected = null } = {}) {
   const reach = reachFor(pointerType);
   const nodes = path.nodes;
@@ -506,8 +513,15 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
       zones.push({ x: b.x + (b.x - a.x), y: b.y + (b.y - a.y), r: Math.max(LOOK_AHEAD_MIN_PX, step * 0.75), strong: true });
     }
   }
-  const ring = NEXT_PRESS_PX[pointerType] || NEXT_PRESS_PX.mouse;
-  zones.push({ x: screen[focus].x, y: screen[focus].y, r: Math.max(ring, step * NEXT_PRESS_STEPS), ring: true });
+  const floor = NEXT_PRESS_PX[pointerType] || NEXT_PRESS_PX.mouse;
+  const ringR = (r) => Math.min(NEXT_PRESS_MAX_PX, Math.max(floor, r));
+  zones.push({ x: screen[focus].x, y: screen[focus].y, r: ringR(step * NEXT_PRESS_STEPS), ring: true });
+  // The way back: a zigzag or hatching returns towards the point before the
+  // newest, so on an open path with nothing chosen that gets a ring too.
+  if (chosen == null && !path.closed && nodes.length >= 2) {
+    const a = screen[nodes.length - 2];
+    zones.push({ x: a.x, y: a.y, r: ringR(step), ring: true, back: true });
+  }
   return zones;
 }
 
@@ -580,7 +594,7 @@ export function placeChip({
     }
   }
   // The side of the box away from the focus point (the next-press ring).
-  const ring = keep.find((k) => k.ring);
+  const ring = keep.find((k) => k.ring && !k.back);
   const awayX = ring ? (ring.x > box.w / 2 ? M : box.w - chip.w - M) : null;
   const add = (x, y, where) => {
     spots.push({ x, y, where, base: where });
