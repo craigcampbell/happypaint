@@ -565,3 +565,26 @@ test("12. Dormant rooms an account owns that are not boards (an unlisted studio,
     await accounts.close();
   }
 });
+
+test("14. A dormant room's key pairs are read when a device asks (not kept from boot), and a changed file is read again", async () => {
+  let server = await startServer({});
+  try {
+    const code = freshCode("LZ");
+    writeRoomFiles(server.dataDir, code, { meta: { audience: "kid_safe", mentionKeys: [["kid", "lazy-key-0001"]] } });
+    const codes = async (cap) => (await recent(server, [cap])).body.rooms.map((room) => room.code);
+    assert.deepEqual(await codes({ code, name: "kid", key: "lazy-key-0001" }), [code], "a file not read yet");
+    assert.deepEqual(await codes({ code, name: "kid", key: "lazy-key-0001" }), [code], "the remembered pairs");
+    assert.deepEqual(await codes({ code, name: "kid", key: "wrong-key" }), []);
+    // The room file changes (a new key for the name): the old pair stops working.
+    await sleep(20);
+    writeRoomFiles(server.dataDir, code, { meta: { audience: "kid_safe", mentionKeys: [["kid", "lazy-key-0002"]] } });
+    assert.deepEqual(await codes({ code, name: "kid", key: "lazy-key-0001" }), []);
+    assert.deepEqual(await codes({ code, name: "kid", key: "lazy-key-0002" }), [code]);
+    // After a restart the boot has read every room file's meta, but not its pairs.
+    server = await restart(server, {});
+    assert.deepEqual(await codes({ code, name: "kid", key: "lazy-key-0002" }), [code], "read on first ask after boot");
+    assert.deepEqual(await codes({ code, name: "kid", key: "lazy-key-0001" }), []);
+  } finally {
+    await server.stop();
+  }
+});

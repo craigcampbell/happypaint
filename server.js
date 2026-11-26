@@ -8927,29 +8927,40 @@ function dormantMetaOf(id, data) {
     savedAt: Number(data.savedAt) || 0,
   };
 }
+const DORMANT_CAPABILITY_MAX_BYTES = 1024 * 1024;
+const CAPABILITY_KEYS_MAX = 500;
+const capabilityKeysCache = new Map(); // id -> { mtimeMs, keys }
 // One room file's meta, cached by mtime: { id, ...meta }, or null when the file
 // is missing or unreadable. Reads the file whether or not the room is live.
-function dormantRoomMeta(id, path = roomFile(id)) {
-  let mtimeMs;
+// The capability check (below) passes wantKeys to get the room's mention-key
+// pairs from the same parse.
+function dormantRoomMeta(id, path = roomFile(id), { wantKeys = false } = {}) {
+  let stat;
   try {
-    mtimeMs = statSync(path).mtimeMs;
+    stat = statSync(path);
   } catch {
     dormantMetaCache.delete(id);
     return null;
   }
+  const { mtimeMs } = stat;
   let hit = dormantMetaCache.get(id);
   if (!hit || hit.mtimeMs !== mtimeMs) {
     try {
       const data = JSON.parse(readFileSync(path, 'utf8'));
+      const keys = Array.isArray(data.mentionKeys) && data.mentionKeys.length ? new Map(data.mentionKeys) : null;
       hit = {
         mtimeMs,
         meta: dormantMetaOf(id, data),
         // Kept beside the meta, never in it, so no admin view sees them: the
-        // room's mention-key pairs (name -> key, the capability a device holds
-        // for "Rooms you've been in") and its coloring sheet (the picture gate).
-        keys: Array.isArray(data.mentionKeys) && data.mentionKeys.length ? new Map(data.mentionKeys) : null,
+        // room's coloring sheet (the picture gate) and, only for a file the
+        // capability check will not parse (over 1 MB, rare legacy files), its
+        // mention-key pairs. Every other file's pairs are read when a device
+        // asks (capabilityKeysOf), so the cache every admin and board scan
+        // fills does not hold every room's pairs.
+        keys: stat.size > DORMANT_CAPABILITY_MAX_BYTES ? keys : undefined,
         sheetId: typeof data.sheetId === 'string' ? data.sheetId : null,
       };
+      if (wantKeys && hit.keys === undefined) rememberCapabilityKeys(id, mtimeMs, keys);
     } catch {
       return null; // unreadable / mid-write, it shows up on the next poll
     }
@@ -8957,13 +8968,39 @@ function dormantRoomMeta(id, path = roomFile(id)) {
   }
   return { id, ...hit.meta };
 }
+// The mention-key pairs of the dormant rooms devices have asked about lately,
+// by mtime, in a small LRU (Map order: oldest first).
+function rememberCapabilityKeys(id, mtimeMs, keys) {
+  capabilityKeysCache.delete(id);
+  capabilityKeysCache.set(id, { mtimeMs, keys });
+  while (capabilityKeysCache.size > CAPABILITY_KEYS_MAX) capabilityKeysCache.delete(capabilityKeysCache.keys().next().value);
+}
+// One dormant room's pairs (a Map, or null for none), or undefined when they
+// cannot be read: an over-1 MB file whose pairs are not already cached is never
+// parsed for this.
+function capabilityKeysOf(id, path, stat, hit) {
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.keys !== undefined) return hit.keys;
+  const known = capabilityKeysCache.get(id);
+  if (known && known.mtimeMs === stat.mtimeMs) {
+    rememberCapabilityKeys(id, known.mtimeMs, known.keys); // most recently used
+    return known.keys;
+  }
+  if (stat.size > DORMANT_CAPABILITY_MAX_BYTES) return undefined;
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8'));
+    const keys = Array.isArray(data.mentionKeys) && data.mentionKeys.length ? new Map(data.mentionKeys) : null;
+    rememberCapabilityKeys(id, stat.mtimeMs, keys);
+    return keys;
+  } catch {
+    return undefined;
+  }
+}
 // The capability check of a dormant room for an anonymous caller: its meta
 // when (name, key) is a pair the room issued, else null. The key can only be
-// compared after a parse, so a file that is not already in the cache and is
-// over 1 MB (an old room file with its history inline) is never parsed for
-// this: anyone could otherwise make the server parse big files by naming
+// compared after a parse, so a file over 1 MB (an old room file with its
+// history inline) is never parsed for this unless its pairs are already
+// cached: anyone could otherwise make the server parse big files by naming
 // known public room codes with junk keys.
-const DORMANT_CAPABILITY_MAX_BYTES = 1024 * 1024;
 function dormantRoomCapability(id, name, key) {
   const n = String(name || '').trim().toLowerCase();
   if (!n || !key) return null;
@@ -8972,12 +9009,13 @@ function dormantRoomCapability(id, name, key) {
   try { stat = statSync(path); } catch { return null; }
   let hit = dormantMetaCache.get(id);
   if (!hit || hit.mtimeMs !== stat.mtimeMs) {
-    if (stat.size > DORMANT_CAPABILITY_MAX_BYTES) return null;
-    if (!dormantRoomMeta(id, path)) return null;
+    if (stat.size > DORMANT_CAPABILITY_MAX_BYTES) return null; // never parsed for this
+    if (!dormantRoomMeta(id, path, { wantKeys: true })) return null;
     hit = dormantMetaCache.get(id);
     if (!hit) return null;
   }
-  if (!hit.keys || hit.keys.get(n) !== key) return null;
+  const keys = capabilityKeysOf(id, path, { mtimeMs: hit.mtimeMs, size: stat.size }, hit);
+  if (!keys || keys.get(n) !== key) return null;
   return { meta: { id, ...hit.meta }, sheetId: hit.sheetId };
 }
 function dormantRoomMetas() {
