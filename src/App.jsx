@@ -35,7 +35,8 @@ import {
 } from "./utils/layers";
 import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, applyFillOp, createFillBudget, fillMaskCovers, fillReplayPlan, floodFill, normalizeFillOp } from "./utils/fill";
 import { drawShapeSymmetric, drawText, isZeroLengthShape } from "./utils/shapes";
-import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
+import { constrainAngle, samplePenPath } from "./utils/penPath";
+import { drawPenGuide } from "./utils/penGuide";
 import { drawSymmetryGuide } from "./utils/viewGuides";
 import { placeImport } from "./utils/importPlacement";
 import {
