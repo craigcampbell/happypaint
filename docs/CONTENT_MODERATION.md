@@ -449,10 +449,14 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
 - reads `@name` of someone the room has seen (present, in the recent chat, or on
   the inbox's away roster) or of a visible paint bot ("Pip the bot", "Pip"), and the
   first word of a multi-word name present ("@Crispy" for "Crispy Lynx"), without the
-  `@`, so mentions work; any other `@word` is refused as a possible handle. A bare
-  `@word` with nothing else contact-like in the line (no account-shaped name, no
-  "add me" or app name, no other contact detail, alert or flag) is refused but does
-  not count toward a cool-off or the signals report; its audit line says `atOnly`;
+  `@`, so mentions work; a bot that left in the last 10 minutes still counts as
+  present. Only an `@` that starts a word is read this way, never the `@` inside an
+  email address, so "sam@hotmail.co.uk" is refused even with a "Hotmail Kid" in the
+  room. Any other `@word` is refused as a possible handle. A bare `@word` with
+  nothing else contact-like in the line (no account-shaped name, no "add me", "dms
+  open", "follow", "my tag" or app name, no other contact detail, alert or flag) is
+  refused but does not count toward a cool-off or the signals report; its audit line
+  says `atOnly`; "my @ is ..." is refused as a contact detail;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
   before);

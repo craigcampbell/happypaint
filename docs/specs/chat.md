@@ -898,11 +898,24 @@ today's code. Otherwise, in order:
      Messy Bots players, both "Pip the bot" and "Pip"), and, for everyone present now (people and bots), the first
      word of a multi-word name ("@Crispy" for "Crispy Lynx") (`chatMentionNames` in `server/chatPipeline.js`). Bots
      never get mention notifications; the names only keep a mention from reading as an @handle.
+     **Focus round 2:** (N1) only an `@` that starts a word is dropped (the left edge of `AT_WORD` in
+     `server/chatGateWorker.js`: not after a letter, digit, `_`, `.`, `+` or `-`), and only before a name that ends
+     there (not one that runs on into a domain: `@proton.me`). So the `@` inside an email always reaches the gate:
+     with a guest renamed "Hotmail Kid" (first word "Hotmail") or "proton" in the room, "write to sam@hotmail.co.uk" and
+     "kid@proton.me" are refused as before. (N3) Bots never chat, so a bot that left (a Messy Bots round over, doodle
+     bots switched off) would stop being a name at once; `server.js` keeps the names of the room's bots for 10 minutes
+     after they were last seen (`room.recentBots`, in memory only, fed by the engine's `bots_state` and `cursor_leave`
+     frames) and reads them as present, so "@Pip that was fun" after the round is delivered.
    - **(a2) A bare @word (focus round 1, owner).** An `at`-rule refusal whose only contact-like part is an @word that
      names nobody here (every @ starts a word, no @word is shaped like an account name, no "add/follow/dm me", no app
      name, no other contact detail, alert or flag in the line) is marked `atOnly` by the worker. It is still refused
      with the contact copy, and its audit line says `atOnly: true`, but it counts toward neither the cool-off (D18) nor
-     the signals report, and so pauses nobody and alerts no host.
+     the signals report, and so pauses nobody and alerts no host. **Focus round 2 (N2):** handle talk without "me"
+     after the verb is contact talk too, so these lines stay counted: dm/dms, follow, ping, gram ("on the gram"),
+     "my tag" / "tag me", "look it up", "chat me", "that's me", "my @" / "my at", and an @word with an inner hyphen
+     ("@lily-draws") is account-shaped. "@zorblax look at this", "@Fernando hi" and "@kittyqueen draw with me" stay
+     uncounted. Next to it, the shared gate (`server/messageGate.js`, both chat and friend messages) refuses an @name
+     given in words with the @ set apart ("my @ is lilyxdraws", "my at is lilyxdraws", "whats ur @?") as `swap`.
    - **(b) Mild words in private rooms.** The worker always calls `gateMessage` with the real room mask. For a
      non-public room (`audience` not `kid_safe` or artist) **while `state` is `checked`**, an `ok` verdict delivers
      `cleanMessage(message)` instead of the masked `text`. A `language` refusal with `report: false` (a spaced-out
@@ -1190,7 +1203,8 @@ matching the room-code alphabet is masked when either rule matches:
 
 The private-code set (review) is an in-memory `Set` of codes whose room has `audience === 'friends'`:
 - It is filled at boot by an async scan of room files, off the hot path, in batches. Until the scan finishes, only
-  rule (b) (codes with a digit) and live rooms apply.
+  rule (b) (codes with a digit) and live rooms apply. A room file the scan cannot read counts as a private room's
+  (fail closed; focus round 2, N7), since rule (b) no longer covers a letters-only code.
 - It is kept current by `getRoom` and `persistRoom` (add, or remove when the audience changes) and by room deletion.
 
 With accounts unconfigured private rooms are open anyway, so the mask still applies: it keeps strangers out of a
@@ -1340,7 +1354,7 @@ must merge first (11 step 0).
 | A guest with no device key | counted against `ip:` at the guest rate (400) and the network rate; cool-offs keyed by `ip:`. |
 | A school network of 30 guests in one public room | each guest has 400 a day; the network has 5,000; in flight 24 per IP. The measured busiest minute site-wide was 20 lines. |
 | One account sends its 601st message today | refused `daily_limit`; the sender's chat resumes at 00:00 UTC. It is not sent through the strict filters (D26). |
-| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me` → refused `contact_details` and counted. |
+| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me`, `@lilyxdraws dms open`, `my tag is @lilyxdraws` → refused `contact_details` and counted. `@Pip that was fun` up to 10 minutes after the bots left → delivered. `write to sam@hotmail.co.uk` with a "Hotmail Kid" here → refused `contact_details` (the `@` of an email is never dropped). |
 | Mild word in a private room | While the AI checks: delivered unmasked, as today. In the strict fallback: masked [owner]. |
 | "meet me in GUJDJ6" in a public room, GUJDJ6 not yet a room | masked (ALL-CAPS rule, the code has a digit); the model also reports the invitation. In lower case, or letters-only and not yet a room ("FAXHUN"), the code gets through the mask (7.4). "PLEASE help me" is delivered as typed. |
 | An in-flight cap is full | handed back `busy`; the text stays in the box (D14). |
@@ -2001,6 +2015,10 @@ They never use ports 8787, 8090 or 8931. There is no seeded billing: nothing dep
    is refused `cooling_off` without reaching the gate (assert on the gate's call count).
 9. (critic) A gate self-harm alert phrase is delivered, files the urgent report, and sends the sender the support
    note.
+10. Draw Phone guesses (fix rounds). 11. Paint bots and first names are mentionable; a bare @word is refused but never
+   pauses or reports (focus round 1). 11b. Bots that just left are still mentionable (focus round 2, N3). 12. An email
+   address is refused with a "Hotmail Kid" or "proton" in MAIN and in a private room (focus round 2, N1). Item 2 also
+   boots with an unreadable room file and checks its letters-only code is masked (focus round 2, N7).
 
 `test/chat-check.integration.mjs` (key set; a mock OpenRouter with scripted verdicts, latencies and statuses):
 
