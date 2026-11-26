@@ -44,6 +44,7 @@ const CONFIRM_ENDINGS = {
   account_deletion_pending: "This account is being deleted, so no page credits were added. Contact us about a refund.",
   sign_in_required: "Sign in again to see your page credits.",
 };
+const CONFIRM_SIGNED_OUT = "Sign in to see your page credits. If you paid, they’ll be added to your account.";
 
 const pageCredits = (n) => `${n} page ${Math.abs(n) === 1 ? "credit" : "credits"}`;
 const dollars = (cents) => (Number.isSafeInteger(cents) && cents >= 0 ? `$${(cents / 100).toFixed(2)}` : "");
@@ -153,7 +154,8 @@ export default function CreditsPage({ onNavigate }) {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const sessionId = params.get("session_id");
-    if (!token || params.get("checkout") !== "success" || !sessionId) return undefined;
+    if (!token || params.get("checkout") !== "success") return undefined;
+    if (!sessionId) { setMessage(CONFIRM_STILL); return undefined; }
     let active = true;
     let timer = 0;
     let tries = 0;
@@ -198,6 +200,15 @@ export default function CreditsPage({ onNavigate }) {
     attempt();
     return () => { active = false; window.clearTimeout(timer); };
   }, [token, loadMe, profileId]);
+
+  // A success return nobody here can confirm (signed out, or the session
+  // lapsed) still ends with a line that stays true: the webhook grants a paid
+  // pack to the account that bought it.
+  useEffect(() => {
+    if (!sessionChecked || token) return;
+    if (new URLSearchParams(window.location.search).get("checkout") !== "success") return;
+    setMessage(isCloudConfigured ? CONFIRM_SIGNED_OUT : "");
+  }, [sessionChecked, token]);
 
   const credits = config?.coloringCredits;
   const available = Boolean(isCloudConfigured && credits?.enabled === true);
