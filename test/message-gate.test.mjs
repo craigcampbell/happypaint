@@ -4,6 +4,7 @@
 // deliberate change to this file.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { domainToUnicode } from 'node:url';
 import { foldedOf, mixesScripts } from '../server/lookalikes.js';
 import { addressShapedName, cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX, providerShapedName } from '../server/messageGate.js';
 import { IANA_TLDS, IANA_TLDS_VERSION } from '../server/tlds.js';
@@ -711,5 +712,32 @@ test('chat focus round 6 (FV5-4, FV5-5, FV5-9): gg, tv, app, cc and fm count bar
   }
   for (const text of ['write to sam at aol', 'sam (at) AOL', 'sam @aoI', `write to sam @ao${cp6(0x196)}`, 'kid at gmx', 'sam at msn', 'write to sam at gma1l']) {
     assert.equal(contactDetail(cleanMessage(text)), text.includes('@') ? 'at' : 'spelled', text);
+  }
+});
+
+test('chat focus round 6 (FV5-6, FV5-7): spelled dots and at signs, phone groups of look-alike letters, Indic endings', () => {
+  const cases = {
+    'write to sam at lilyart d-o-t com': 'spelled', 'sam at lilyart d_o_t com': 'spelled', 'sam at lilyart d*o*t com': 'spelled',
+    'sam at lilyart dot c o m': 'spelled', 'lilyart dot c0m': 'spelled', 'lilyart dot com2': 'spelled', 'sam at lilyart period com': 'spelled',
+    'visit lilyart[.]com': 'domain', 'visit lilyart(.)com': 'domain', 'lilyart (.) com': 'domain', 'lilyart [.] com': 'domain',
+    'sam at-sign gmail': 'spelled', 'sam atsign gmail': 'spelled', 'sam @ symbol gmail': 'spelled', 'sam ~@~ lilyart.art': 'at',
+    'call me 555 OOO 1234': 'digits', 'call me 555 ooo 1234': 'digits', 'call me 555 lll 4567': 'digits', 'call me 739 lol 5935': 'digits',
+    'call me 980 8|O 7380': 'digits', 'call me 88| lol 3654': 'digits', 'call me 982 OOO 51|8': 'digits',
+  };
+  for (const [text, rule] of Object.entries(cases)) {
+    assert.equal(gate(text).error, 'contact_details', text);
+    assert.equal(contactDetail(cleanMessage(text)), rule, text);
+  }
+  for (const text of ['we got 10 lol 20', 'score 10|10 5|5', 'my class period is art', 'connect the dots', 'the dot is red', 'i ate 3 ooo so good', 'version dot 10',
+    'lol 555 123', 'option (a) is best', 'see you at school.es']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // Every internationalised ending whose printed form has a mark (the Indic vowel signs), after a spaced @, after "at" and bare.
+  const marked = IANA_TLDS.filter((t) => t.startsWith('xn--')).map((t) => domainToUnicode(`x.${t}`).split('.').pop()).filter((u) => /\p{M}/u.test(u));
+  assert.ok(marked.length >= 19, `${marked.length} endings with marks`);
+  for (const ending of marked) {
+    for (const text of [`write to sam @ lilyart.${ending}`, `write to sam at lilyart.${ending}`, `visit lilyart.${ending}`]) {
+      assert.equal(gate(text).error, 'contact_details', text);
+    }
   }
 });

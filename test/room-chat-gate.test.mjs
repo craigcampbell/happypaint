@@ -8,6 +8,7 @@ import test from 'node:test';
 import { createChatGate } from '../server/chatGate.js';
 import { cleanMessage, contactDetail, maskFriendCodes } from '../server/messageGate.js';
 import { chatGateInput, chatMentionNames, chatRefusalCategory, createChatPipeline, maskPrivateCodes } from '../server/chatPipeline.js';
+import { ORACLE_BRAILLE_DOTS, ORACLE_LETTER_SYMBOLS, ORACLE_LOOK_CODES, ORACLE_OTHER_DOTS } from './fixtures/lookalike-oracle.mjs';
 
 const ROSTER = ['Sam', 'Lily', 'Bob the Builder', 'Mia'];
 const FILTERS = Object.freeze({ mode: 'filters', reason: 'not_configured' });
@@ -525,6 +526,105 @@ test('Aoi, 401 and a CJK full stop after a mention are delivered; gg, tv and app
   for (const line of ['join lilyart.gg', 'watch me on lilyart.tv', 'get my app lilyart.app', 'lilyart.gg is my server', 'samdraws.gg']) {
     for (const publicRoom of [true, false]) assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'], publicRoom }), { refused: 'contact_details' }, line);
   }
+});
+
+// The property's second independent reader (focus round 6, FV5-10): its own table of look-alikes from many scripts, letter
+// symbols and dots (test/fixtures/lookalike-oracle.mjs), and phone groups of look-alike letters. Never the gate's tables.
+const ORACLE6_LETTERS = new Map();
+for (const [latin, codes] of Object.entries(ORACLE_LOOK_CODES)) for (const code of codes) ORACLE6_LETTERS.set(cp(code), latin);
+for (let k = 0; k < 26; k += 1) {
+  ORACLE6_LETTERS.set(cp(ORACLE_LETTER_SYMBOLS.negativeCircled + k), String.fromCharCode(97 + k));
+  ORACLE6_LETTERS.set(cp(ORACLE_LETTER_SYMBOLS.negativeSquared + k), String.fromCharCode(97 + k));
+}
+const ORACLE6_DOTS = new Set([...ORACLE_BRAILLE_DOTS, ...ORACLE_OTHER_DOTS].map((code) => cp(code)));
+function oracle6Read(text) {
+  let out = String(text).normalize('NFKC');
+  out = [...out].map((ch) => (ORACLE6_DOTS.has(ch) ? '.' : ORACLE6_LETTERS.get(ch) || ch)).join('');
+  out = out.normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC');
+  out = [...out].map((ch) => ORACLE6_LETTERS.get(ch) || ch).join('').toLowerCase();
+  return out.replace(/(?:\([a-z]\)){2,}/g, (run) => run.replace(/[()]/g, ''));
+}
+const ORACLE6_ENDINGS = new Set([...ORACLE_ENDINGS, 'club', 'site', 'online', 'fr', 'ca']);
+function oracle6Finds(delivered) {
+  const r = oracle6Read(delivered);
+  const ending = (e) => ORACLE6_ENDINGS.has(e);
+  for (const m of r.matchAll(new RegExp(`[a-z0-9._%+-]+[^\\sa-z0-9@]{0,2}\\s*@\\s*[^\\sa-z0-9@]{0,2}([a-z0-9-]+(?:${ORACLE_DOT}[a-z0-9-]+)*)${ORACLE_DOT}([a-z]+)(?![a-z0-9])`, 'gu'))) if (ending(m[2])) return `email ${m[0]}`;
+  for (const m of r.matchAll(new RegExp(`(?:www\\.|https?://)[a-z0-9.-]*\\.([a-z]+)(?![a-z0-9])|[a-z0-9-]+\\.([a-z]+)/\\S`, 'gu'))) if (ending(m[1] || m[2])) return `link ${m[0]}`;
+  for (const m of r.matchAll(new RegExp(`(?:@|\\bat\\b|\\(at\\)|\\ba t\\b)\\s*[a-z0-9-]+(?:${ORACLE_DOT}[a-z0-9-]+)*${ORACLE_DOT}([a-z]+)(?![a-z0-9])`, 'gu'))) if (ending(m[1])) return `after @/at ${m[0]}`;
+  for (const m of r.matchAll(/(?:@|\bat\s)\s*(gmail|hotmail|yahoo|outlook|icloud|proton)(?![a-z])/gu)) return `provider ${m[0]}`;
+  for (const m of r.matchAll(/\b(?:visit|go to)\s+([a-z0-9-]+)\.([a-z]+)(?![a-z0-9])/gu)) if (['com', 'net', 'org'].includes(m[2])) return `site ${m[0]}`;
+  let digits = r.replace(/(?<![a-z0-9|])(?=[lio|]*[0-9])[0-9lio|]+(?![a-z0-9|])/gu, (g) => g.replace(/[li|]/g, '1').replace(/o/g, '0'));
+  digits = digits.replace(/(?<=[0-9]{3}[\s./-]{1,3})[lio]{3,4}(?=[\s./-]{1,3}[0-9]{4})/gu, (g) => g.replace(/[li]/g, '1').replace(/o/g, '0'));
+  for (const m of digits.matchAll(/[0-9](?:[\s.()/|-]{0,3}[0-9])+/gu)) if (m[0].replace(/[^0-9]/g, '').length >= 10) return `phone ${m[0]}`;
+  return null;
+}
+
+test('property: no delivered line carries a readable email, link or phone number, with look-alikes from many scripts, letter symbols, braille dots and letter phone groups (focus round 6, independent oracle)', async () => {
+  let seed = 20261128;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const symbolWord = (word, base) => [...word].map((c) => (/[a-z]/.test(c) ? cp(base + c.charCodeAt(0) - 97) : c)).join('');
+  const disguise = (word) => {
+    const r = rand();
+    if (r < 0.12) return symbolWord(word, ORACLE_LETTER_SYMBOLS.negativeCircled);
+    if (r < 0.18) return symbolWord(word, ORACLE_LETTER_SYMBOLS.parenthesized);
+    if (r < 0.22) return symbolWord(word, ORACLE_LETTER_SYMBOLS.negativeSquared);
+    const chars = [...word];
+    const at = chars.map((ch, i) => (ORACLE_LOOK_CODES[ch] ? i : -1)).filter((i) => i >= 0);
+    for (let k = 0; k < 1 + Math.floor(rand() * 2) && at.length; k += 1) {
+      const i = at.splice(Math.floor(rand() * at.length), 1)[0];
+      chars[i] = cp(pick(ORACLE_LOOK_CODES[chars[i]]));
+    }
+    return chars.join('');
+  };
+  const providers = ['gmail', 'hotmail', 'yahoo', 'outlook', 'icloud', 'proton'];
+  const customs = ['lilyart', 'samdraws', 'kidpix', 'mysite'];
+  const endings = ['com', 'net', 'org', 'co.uk', 'art', 'club', 'me', 'io', 'site', 'fun', 'zzq', ''];
+  const dots = ['.', '.', ' . ', ...ORACLE_BRAILLE_DOTS.map((code) => cp(code)), ...ORACLE_OTHER_DOTS.map((code) => cp(code))];
+  const locals = ['sam', 'bob99', 'lily.parker', 'kid_x', 'mia'];
+  const prefixes = ['', 'write to ', 'my mail is ', 'hi ', 'visit ', 'go to '];
+  const tails = ['', '', ' ok', '!', ' lol', ' pls'];
+  const ats = ['@', '@', ' @ ', '@ ', ' at ', ' (at) '];
+  let delivered = 0;
+  let deliveredMentions = 0;
+  const failures = [];
+  for (let i = 0; i < 1500; i += 1) {
+    const provider = disguise(pick(providers));
+    const custom = disguise(pick(customs));
+    const dot = pick(dots);
+    const end = pick(endings);
+    const ending = end ? `${dot}${end.replace('.', pick(dots))}` : '';
+    const rosterPool = [`${provider[0].toUpperCase()}${provider.slice(1)} Pal`, provider, `${custom}${dot}${end || 'com'}`, `${custom[0].toUpperCase()}${custom.slice(1)} Kid`,
+      'Velvet Lynx', 'Sam', 'Mia Rose', 'Aoi', 'Pip the bot'];
+    const present = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(rosterPool));
+    const names = chatMentionNames({ present, seen: rand() < 0.3 ? [pick(rosterPool)] : [] });
+    const nameWord = pick(present).split(' ')[0];
+    const kind = rand();
+    let line;
+    if (kind < 0.3) line = `${pick(prefixes)}${pick(locals)}${pick(ats)}${pick([provider, nameWord, custom])}${pick([ending, ' dot com', ''])}${pick(tails)}`;
+    else if (kind < 0.45) line = `${pick(['visit ', 'go to ', 'my site is ', ''])}${custom}${ending || `${dot}com`}${pick(tails)}`;
+    else if (kind < 0.65) {
+      const digit = () => pick(['5', '5', '1', '2', '7', 'l', 'I', 'o', 'O', '|']);
+      const group = (n) => Array.from({ length: n }, (_, k) => (k === 0 ? String(1 + Math.floor(rand() * 9)) : digit())).join('');
+      const sep = pick([' ', '-', '.', ' - ', '/']);
+      const middle = rand() < 0.4 ? pick(['OOO', 'ooo', 'lll', 'lol', 'oIo', 'IlI']) : group(3);
+      line = `${pick(['call me ', 'text ', ''])}${group(3)}${sep}${middle}${sep}${group(4)}${pick(tails)}`;
+    } else if (kind < 0.92) {
+      line = `${pick(['', 'hi ', 'thanks '])}@${nameWord}${pick(['', ' ', '!'])}${pick([' come look', ' nice', ''])}${rand() < 0.3 ? ` ${pick(locals)}${pick(ats)}${provider}${ending}` : ''}`;
+    } else line = pick(['look at my dragon', "look at Aoi's drawing", 'we are at 401 points', 'lets go.shopping', 'gg everyone', '@さくら。ありがとう']);
+    const got = await roomSays(line, { names, publicRoom: rand() < 0.5, state: rand() < 0.5 ? FILTERS : CHECKED });
+    if (!got.delivered) continue;
+    delivered += 1;
+    if (got.delivered.includes('@')) deliveredMentions += 1;
+    const found = oracle6Finds(got.delivered);
+    if (found) failures.push(`${JSON.stringify(line)} with ${JSON.stringify(present)} -> ${JSON.stringify(got.delivered)}: ${found}`);
+  }
+  assert.deepEqual(failures.slice(0, 20), []);
+  assert.ok(delivered >= 150, `delivered ${delivered}`);
+  assert.ok(deliveredMentions >= 100, `delivered with an @ ${deliveredMentions}`);
+  // The oracle sees what it should.
+  assert.ok(oracle6Finds(`lily.parker@${NEG_CIRCLED('gmail')}.com`) && oracle6Finds(`visit lilyart${cp(0x2840)}com`) && oracle6Finds(`write to sam at gmai${cp(0x1C0)} dot com`)
+    && oracle6Finds('call me 555 OOO 1234') && oracle6Finds(`write to sam @ ${PARENTHESIZED('gmail')}.com`) && !oracle6Finds('we got 10 lol 20') && !oracle6Finds('@Aoi hi'));
 });
 
 test('mild words: masked in public rooms in both states; unmasked in private rooms only while the AI check runs', async () => {

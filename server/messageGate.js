@@ -331,7 +331,7 @@ function anyMatch(pattern, text, keep) {
 const restOf = (match, text) => text.slice(match.index + match[0].length);
 // Every label of a domain's tail that a reader may take for its ending, with the text after it: in "sam@live).me. later"
 // (a full stop glued to the next word) the ending is "me", not "later". `tail` is what follows the first label.
-const TAIL_LABEL = /[^\s\p{L}\p{N}@]{0,3}\.([\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)(?![\p{L}\p{N}-])/gu;
+const TAIL_LABEL = /[^\s\p{L}\p{N}\p{M}@]{0,3}\.([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?)(?![\p{L}\p{N}\p{M}-])/gu;
 function endingsOf(tail, after) {
   const out = [];
   for (const m of tail.matchAll(TAIL_LABEL)) out.push({ e: m[1], more: tail.slice(0, m.index), rest: tail.slice(m.index + m[0].length) + after });
@@ -339,9 +339,10 @@ function endingsOf(tail, after) {
 }
 // A rule written as a test: what HARD and the readings below call `.test()` on.
 const rule = (test) => ({ test });
-// A domain label, and an ending: letters and digits, hyphens only inside ("xn--p1ai"), so "mac.fr-" ends in "fr".
-const NAME = '[\\p{L}\\p{N}-]';
-const END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?)';
+// A domain label, and an ending: letters and digits, hyphens only inside ("xn--p1ai"), so "mac.fr-" ends in "fr"; the marks
+// of a label after its first letter (the vowel signs of an Indic ending: ".\u0915\u0949\u092E", the Hindi .com: chat focus round 6, FV5-7).
+const NAME = '[\\p{L}\\p{N}\\p{M}-]';
+const END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]*[\\p{L}\\p{N}\\p{M}])?)';
 
 // AT_SYMBOL: what may sit right after an @ in an address, up to two characters that are neither a space, a letter, a
 // digit nor another @ (a symbol, a dot, an emoji, a flag letter), so "sam@^yahoo.fr", "kid@*proton.me" and
@@ -377,7 +378,7 @@ export function providerShapedName(name) {
   return providerReadings(`@${String(name ?? '').trim()}`).some((reading) => PROVIDER_FOLDED.test(reading));
 }
 // An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention.
-const AT_DOTTED_RE = new RegExp(`@${AT_SYMBOL}{0,2}[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}(?![\\p{L}\\p{N}_])`, 'gu');
+const AT_DOTTED_RE = new RegExp(`@${AT_SYMBOL}{0,2}[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}(?![\\p{L}\\p{N}\\p{M}_])`, 'gu');
 const atDotted = (text) => anyMatch(AT_DOTTED_RE, text, (m, t) => realEnding(m[1]) && !meNot(m[1], restOf(m, t)));
 const DOTTED_NAME = new RegExp(`^([\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}\\.?$`, 'u');
 // A display name an @ in front of would turn into an address: a word of its folded form is dotted and ends in a real
@@ -391,7 +392,7 @@ export function addressShapedName(name) {
   });
 }
 // A bare "name.ending" (no @): see the endings above.
-const BARE_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}_-])(?<![\\p{L}\\p{N}]\\.)(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:\\.${NAME}+)*)\\.${END}(?![\\p{L}\\p{N}_-])`, 'gu');
+const BARE_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_-])(?<![\\p{L}\\p{N}]\\.)(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:\\.${NAME}+)*)\\.${END}(?![\\p{L}\\p{N}\\p{M}_-])`, 'gu');
 function bareDomain(m, text) {
   const [, name, more, e] = m;
   if (!realEnding(e, name)) return false;
@@ -406,7 +407,7 @@ function bareDomain(m, text) {
 // A site word before a name with any real ending ("go to lilyart.me", "my site is lily.ninja", "check out lilyart.art"),
 // or "is my site" after it ("lilyart.art is my site"). An everyday-word ending followed by another word of the sentence
 // is a typo ("go to school.it was fun").
-const SITE_CUE = new RegExp(`\\b(?:site|website|web\\s?site|page|blog|link|url|portfolio|shop|store|go\\s+to|goto|visit|check\\s+out|look\\s+up|search|google|type\\s+in|find\\s+(?:me|us)\\s+(?:at|on))\\b[^.!?\\n]{0,30}?(?<![\\p{L}\\p{N}])(${NAME}{2,})((?:\\.${NAME}+)*)\\.${END}(?![\\p{L}\\p{N}_-])`, 'giu');
+const SITE_CUE = new RegExp(`\\b(?:site|website|web\\s?site|page|blog|link|url|portfolio|shop|store|go\\s+to|goto|visit|check\\s+out|look\\s+up|search|google|type\\s+in|find\\s+(?:me|us)\\s+(?:at|on))\\b[^.!?\\n]{0,30}?(?<![\\p{L}\\p{N}])(${NAME}{2,})((?:\\.${NAME}+)*)\\.${END}(?![\\p{L}\\p{N}\\p{M}_-])`, 'giu');
 // An everyday-word ending after "the", "a" or "this" is a thing in a sentence, not a site ("go to the art.page lol").
 const ARTICLE_BEFORE = /(?:^|\s)(?:the|a|an|this|that|these|those)\s+$/i;
 const siteCue = (m, text) => {
@@ -416,19 +417,26 @@ const siteCue = (m, text) => {
   return !sentenceGoesOn(restOf(m, text)) && !ARTICLE_BEFORE.test(text.slice(0, m.index + m[0].length - m[1].length - (m[2] || '').length - e.length - 1));
 };
 const SITE_AFTER = new RegExp(`(?<![\\p{L}\\p{N}._-])(${NAME}{2,})((?:\\.${NAME}+)*)\\.${END}\\s+(?:is|=|'?s)\\s+(?:my|our|the|his|her)\\s+(?:new\\s+)?(?:site|website|web\\s?site|page|blog|link|portfolio|shop|store|url)\\b`, 'giu');
-// A name, "at" (or "(at)", "(a)", "a t", "at sign", "at symbol") and a domain with any real ending: "write to sam at
-// lilyart.club", "kid (at) pm.me".
-const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}])([\\p{L}\\p{N}._%+'-]+)${AT_SYMBOL}{0,2}(\\s+a\\s?t(?:\\s+(?:sign|symbol))?\\s+|\\s*[([{<]\\s*a(?:t)?\\s*[)\\]}>]\\s*)${AT_SYMBOL}{0,2}(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*${AT_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}])`, 'giu');
+// A name, "at" (or "(at)", "(a)", "a t", "at sign", "at-sign", "atsign", "at symbol", "@ sign", "@ symbol") and a domain
+// with any real ending: "write to sam at lilyart.club", "kid (at) pm.me".
+const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}])([\\p{L}\\p{N}._%+'-]+)${AT_SYMBOL}{0,2}(\\s+a\\s?t(?:[\\s-]*(?:sign|symbol))?\\s+|\\s*[([{<]\\s*a(?:t)?\\s*[)\\]}>]\\s*|\\s*@${AT_SYMBOL}{0,2}\\s*(?:sign|symbol)\\s+)${AT_SYMBOL}{0,2}(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*${AT_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const spelledAt = (m, text) => {
   const [, local, at, first, tail] = m;
   const plainAt = /^\s+at\s+$/i.test(at);
   return endingsOf(tail, restOf(m, text)).some(({ e, more, rest }) => realEnding(e, first) && !(plainAt && sentenceAfterAt(local, first, e, rest, more)));
 };
 // A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
-// reads "d o t" as "dot"). Any real ending that is no everyday word, and the short list it always had.
+// reads "d o t", "d-o-t", "period" as "dot" and "c o m" after it as "com"). Any real ending that is no everyday word, and
+// the short list it always had, also with a digit for a letter ("lilyart dot c0m": chat focus round 6, FV5-6).
 const DOT_WORD_ENDINGS = new Set('com net org gg io ly co me tv xyz uk de fr ca ru nl au nz ie ch fm eu ninja email info biz'.split(' '));
-const SPELLED_DOT_RE = new RegExp(`[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*([a-z]{2,})(?![a-z])`, 'giu');
-const spelledDot = (m) => DOT_WORD_ENDINGS.has(m[1].toLowerCase()) || (TLDS.has(m[1].toLowerCase()) && !WORDY.has(m[1].toLowerCase()));
+const SPELLED_DOT_RE = new RegExp(`[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
+const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
+const spelledDot = (m) => {
+  const e = m[1].toLowerCase();
+  const letters = /^[a-z]*/.exec(e)[0];
+  if (letters.length >= 2 && (DOT_WORD_ENDINGS.has(letters) || (TLDS.has(letters) && !WORDY.has(letters)))) return true;
+  return /\d/.test(e) && DOT_WORD_ENDINGS.has(e.replace(/\d/g, (d) => LETTER_FOR_DIGIT[d] || d));
+};
 const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
   ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
@@ -454,9 +462,10 @@ const HARD = [
 // An email or a link with spaces around its @ and dots: "bob @ gmail . com", "bit . ly / abc". The part after the
 // last dot must be a real ending, so "see u @ 4. ok?" and "lol @ him. hes so funny" are two sentences. The name part
 // may end in any symbol an email's name part may hold ("sam+ @ proton.me", "sam%@ live.co.uk"), and up to two other
-// symbols may stand on either side of the @ ("sam@^yahoo.fr", "mia)@live .de"). Any real ending (focus round 5), except
+// symbols may stand on either side of the @ ("sam@^yahoo.fr", "mia)@live .de"), with a space after those after it ("sam ~@~
+// lilyart.art": focus round 6, FV5-6). Any real ending (focus round 5), except
 // an everyday-word ending that starts the next sentence ("lol @ him. so funny", "im @ home.so bored").
-const SPACED_EMAIL_RE = new RegExp(`([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)(?:\\s?${AT_SYMBOL}){0,2}@${AT_SYMBOL}{0,2}(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*${AT_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}])`, 'giu');
+const SPACED_EMAIL_RE = new RegExp(`([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)(?:\\s?${AT_SYMBOL}){0,2}@(?:${AT_SYMBOL}{1,2}\\s?)?(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*${AT_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const spacedEmail = rule((text) => anyMatch(SPACED_EMAIL_RE, text, (m, t) => endingsOf(m[3], restOf(m, t))
   .some(({ e, more, rest }) => realEnding(e, m[2]) && !sentenceAfterAt(m[1], m[2], e, rest, more))));
 const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})(?![\\p{L}\\p{N}])`, 'iu');
@@ -469,14 +478,21 @@ const despaceBefore = (text) => text.replace(/\s+\.\s*/g, '.')
   .replace(/\.\s+([\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)(?![\p{L}\p{N}])/gu, (all, word) => (realEnding(word) && !WORDY.has(word.toLowerCase()) ? `.${word}` : all));
 const spelledAtRule = HARD.find(([name, test]) => name === 'spelled' && test !== PROVIDER)[1];
 // Letters typed for digits between digit groups, for the phone shape: in a group with a digit in it, l and I are 1 and o
-// and O are 0 ("555 l23 4567", "555-I23-4567"); a "|" at the edge of a digit group is 1 ("555 |23 4567"; between two
-// groups, "555|123", it stays a separator); and a number word glued to digits is its digit ("555 one23 4567").
+// and O are 0 ("555 l23 4567", "555-I23-4567"), and so is a "|" inside such a group when one of those letters is in it
+// ("980 8|O 7380"); a "|" at the edge of a digit group is 1 ("555 |23 4567", "51l.1I|.9O|2"; between two groups,
+// "555|123", it stays a separator); a group of three or four of those letters alone between a group of three or more
+// digits and one of four or more is digits too ("555 OOO 1234", "555 lll 4567", "88| lol 3654": chat focus round 6,
+// FV5-6; "we got 10 lol 20" is no phone number); and a number word glued to digits is its digit ("555 one23 4567").
 const DIGIT_WORDS = { zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
 const GLUED_NUMBER_WORD = /(?<=\p{N})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?!\p{L})|(?<!\p{L})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?=\p{N})/giu;
+// Three or four of l, I, o, O between digit groups (a "|" inside a group, "51|8", is one of its separators).
+const DIGIT_GROUP = '(?=[\\p{N}|]*\\p{N}[\\p{N}|]*\\p{N})[\\p{N}|]';
+const PHONE_LETTER_GROUP = new RegExp(`(?<=(?<![\\p{L}\\p{N}|])${DIGIT_GROUP}{3,}[^\\p{L}\\p{N}]{1,4})[lIoO]{3,4}(?=[^\\p{L}\\p{N}]{1,4}${DIGIT_GROUP}{4,}(?![\\p{L}\\p{N}|]))`, 'gu');
 const letterDigits = (text) => text
   .replace(GLUED_NUMBER_WORD, (word) => DIGIT_WORDS[word.toLowerCase()])
-  .replace(/(?<![\p{L}\p{N}])(?=[lIoO]*\p{N})[\p{N}lIoO]+(?![\p{L}\p{N}])/gu, (group) => group.replace(/[lI]/g, '1').replace(/[oO]/g, '0'))
-  .replace(/(?<!\S)\|(?=\p{N})|(?<=\p{N})\|(?!\S)/gu, '1');
+  .replace(/(?<![\p{L}\p{N}|])(?=[lIoO|]*\p{N})[\p{N}lIoO|]+(?![\p{L}\p{N}|])/gu, (group) => (/[lIoO]/.test(group) ? group.replace(/\|/g, '1') : group.replace(/^\|+|\|+$/g, (pipes) => '1'.repeat(pipes.length)))
+    .replace(/[lI]/g, '1').replace(/[oO]/g, '0'))
+  .replace(PHONE_LETTER_GROUP, (group) => group.replace(/[lI]/g, '1').replace(/[oO]/g, '0'));
 
 // Numbers that are not a phone number. Each becomes a letter before the phone shape is tested, so it ends a run
 // of digits: a correct sum ("2+2=4", "1000 + 2000 = 3000") or a sum question ("whats 1234 + 5678"), a date
