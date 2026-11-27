@@ -89,9 +89,17 @@ runbook are in [docs/CONTENT_MODERATION.md](docs/CONTENT_MODERATION.md) section 
 - `CHAT_CHECK_OPENROUTER_API_KEY` turns the AI check on in every room, and with it
   the gate, whatever `CHAT_GATE_ENABLED` says. Use a **dedicated** OpenRouter key,
   never the shared `OPENROUTER_API_KEY` (the check never borrows it). In OpenRouter,
-  give that key a guardrail set to **ZDR only** (the request's zero-retention flag
-  alone still allows "Safety Retention" endpoints) and a monthly limit of about
-  $21, a little above the app's own cap, so the app's ledger stops first.
+  give that key a guardrail that enforces **Zero Data Retention**: Workspaces >
+  Default > Guardrails (openrouter.ai/workspaces/default/guardrails), New Guardrail,
+  turn on Zero Data Retention for the Anthropic and OpenAI model groups (or all
+  groups), save, then assign it to the chat key under the guardrail's API Keys. The
+  request's own zero-retention flag alone still allows "Safety Retention" endpoints
+  on a self-serve account; the account-wide switch (Settings > Privacy) would also
+  cover the coloring key. Give the key a monthly credit limit too: OpenRouter's
+  smallest is $50 a month (2026-11-27), above the app's own $20 cap, so the app's
+  ledger stops first and the key's limit is only the backstop. On 2026-11-27 both
+  chat models had strict zero-retention endpoints on Google Vertex and Amazon Bedrock
+  (the public list at openrouter.ai/api/v1/endpoints/zdr, `safety_retention: false`).
 - `CHAT_CHECK_ENABLED=false` is the one way to stop the model calls on purpose,
   for a provider outage or a cost emergency. Chat then runs on the strict filters
   (never unchecked) and no room is told anything. Set it back to `true` (or remove
