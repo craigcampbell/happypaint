@@ -110,7 +110,8 @@ runbook are in [docs/CONTENT_MODERATION.md](docs/CONTENT_MODERATION.md) section 
   the app; the new cap applies from the restart, and checks resume (within
   today's share, worked out again from the new cap) if the old one was used up. `0` means no AI check (strict filters). `CHAT_CHECK_DAY_FLOOR` (0.5) sets how
   much of an even day's budget each later day keeps.
-- `CHAT_CHECK_MODEL`, `CHAT_CHECK_FALLBACK_MODEL` (empty = no fallback) and
+- `CHAT_CHECK_MODEL`, `CHAT_CHECK_FALLBACK_MODEL` (empty = no fallback, the default since
+  the 2026-11-27 eval failed gpt-oss-safeguard) and
   `CHAT_CHECK_PROVIDER_ORDER` (fastest first) come from the owner's eval
   (`node scripts/chat-check-eval.mjs --dry-run` shows what it would send and cost;
   the paid run needs `--i-understand-this-costs-money` and the dedicated key).
