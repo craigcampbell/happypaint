@@ -12718,11 +12718,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // left end, clear of Chat and Undo).
       const el = penChipRef.current;
       const tray = penTrayRef.current;
-      if (el !== chipEl || tray !== trayEl) {
+      if (el !== chipEl) {
         chipEl = el;
-        trayEl = tray;
         chipKey = "";
         doneSpot = "";
+      }
+      // The point tray comes and goes with a chosen point: write the
+      // placement again (a new tray starts hidden), but Done has not moved
+      // for that, so it keeps its spot and its quick taps (N4).
+      if (tray !== trayEl) {
+        trayEl = tray;
+        chipKey = "";
       }
       const measured = penObstaclesRef.current;
       if (!el || !pen.nodes.length || !measured.chip) {
