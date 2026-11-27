@@ -62,6 +62,26 @@ function vividJob(oilColor, mixModel = 'vivid') {
   });
 }
 
+// wetfix: a black marker line, then a red/blue Watercolor scrub across it
+// (the frozen vivid watercolor literal, so it never follows a preset), wet or
+// dry, with or without wetBlend "over". The worker renders through the same
+// makeStrokeEntryCore + prepareStrokeCommit + buf.commit as the app.
+function wetOverJob(wetBlend, wet = true) {
+  const dab = wetBlend ? { ...VIVID_DABS.watercolor, wetBlend } : VIVID_DABS.watercolor;
+  const wash = (id, seed, color, y0) => stroke(id, seed, color, wavePts(y0), { settings: { v: 3, brush: 'watercolor', size: 40, dab, ...(wet ? { wet: true } : {}) } });
+  return makeJob({
+    throughOpId: 5,
+    layers: [{ id: 'L0', visible: true, opacity: 1 }],
+    ops: [
+      stroke('line', 7, '#111111', [[600, 450], [600, 800]], { settings: { size: 6 } }),
+      wash('w1', 301, '#e53935', 600),
+      wash('w2', 302, '#1e88e5', 606),
+      wash('w3', 303, '#e53935', 612),
+      wash('w4', 304, '#1e88e5', 618),
+    ],
+  });
+}
+
 function makeJob(overrides = {}) {
   return {
     rendererVersion: VERSION,
@@ -143,6 +163,29 @@ test('trusted checkpoint worker (real chromium)', { skip: !CHROME && 'no chrome 
     assert.notEqual(plain.layers[0].rgbaSha256, vivid.layers[0].rgbaSha256, 'the vivid op was not dropped to the legacy path');
     assert.notEqual(plain.layers[0].rgbaSha256, km.layers[0].rgbaSha256, 'the under-stroke is really sampled');
     assert.equal(stats.completed, 4);
+    assert.equal(stats.failed, 0);
+  });
+
+  await t.test('renders a wet Watercolor op with wetBlend "over" (wetfix: source-over commit, thin grain, floor)', async () => {
+    const worker = createCheckpointWorker({ chromePath: CHROME, timeoutMs: 60000 });
+    const over = await worker.submit(wetOverJob('over'));
+    const again = await worker.submit(wetOverJob('over'));
+    const plain = await worker.submit(wetOverJob(null));
+    // What a renderer that does not know the value paints: the key is dropped.
+    const unknown = await worker.submit(wetOverJob('OVER'));
+    const dryOver = await worker.submit(wetOverJob('over', false));
+    const dryPlain = await worker.submit(wetOverJob(null, false));
+    const stats = worker.stats();
+    await worker.close();
+    assert.equal(over.throughOpId, 5);
+    assert.equal(over.layers.length, 1);
+    assert.match(over.layers[0].rgbaSha256, /^[a-f0-9]{64}$/);
+    assert.equal(again.layers[0].rgbaSha256, over.layers[0].rgbaSha256, 'the floor is deterministic in the worker');
+    assert.notEqual(over.layers[0].rgbaSha256, plain.layers[0].rgbaSha256, 'the wet wash with the field took the wet-over path');
+    assert.equal(unknown.layers[0].rgbaSha256, plain.layers[0].rgbaSha256, 'an unknown wetBlend value paints exactly today\'s wash');
+    assert.equal(dryOver.layers[0].rgbaSha256, dryPlain.layers[0].rgbaSha256, 'a dry stroke with the field is untouched (multiply glaze)');
+    assert.notEqual(dryPlain.layers[0].rgbaSha256, plain.layers[0].rgbaSha256, 'the wet strokes really are wet');
+    assert.equal(stats.completed, 6);
     assert.equal(stats.failed, 0);
   });
 

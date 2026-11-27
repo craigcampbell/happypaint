@@ -39,6 +39,9 @@ export { prebuildBrushSprites, releaseBrushSprites } from "./brushSprites";
 //   blend     : "multiply" commits (and previews) the stroke with multiply,
 //                so overlapping strokes glaze darker (luma guard: see
 //                getStrokeComposite); anything else is source-over
+//   wetBlend  : "over": when the stroke is wet and would multiply, commit
+//                source-over, thin-only granulation, and the lightness floor
+//                at commit (wet Watercolor and Wet Wash; isWetOverStroke)
 //   aspect, sprite stretch along the tangent (x:y); aspectJitter adds a
 //                per-dab roll on top
 //   sizeJitter / flowJitter, per-dab size / alpha rolls (wash: stop cells tiling)
@@ -562,6 +565,11 @@ export function normalizeInlineDab(dab) {
   if (dab.pickup != null && Number.isFinite(Number(dab.pickup))) {
     out.pickup = clampNumber(dab.pickup, 0, 0, 0.9);
   }
+  // wetBlend "over" (wetfix): see isWetOverStroke. Copied only when the op carries exactly
+  // that value, so no other dab and no stored op changes shape.
+  if (dab.wetBlend === "over") {
+    out.wetBlend = "over";
+  }
   if (shape === "stamp") {
     const stampId = typeof dab.stampId === "string" && dab.stampId.length <= 48
       ? dab.stampId
@@ -605,8 +613,24 @@ export function getStrokeDab(settings) {
 // every persisted op today (no dab carries `blend` yet), is source-over.
 // `dab` may be passed by callers that already normalized it (one
 // normalizeInlineDab per pen-down, not two).
+// wetBlend "over" (wetfix, wet Watercolor / Wet Wash): a WET stroke that would commit with
+// multiply commits source-over instead (its dab color already is the pigment mix with the
+// paint under it), its granulation only thins, and strokeBuffer.commit() runs the lightness
+// floor so no pixel of the layer ends lighter than it was. Dry strokes, near-white colors
+// (already source-over) and every dab without the field are untouched. FROZEN once B2 ships.
+export function isWetOverStroke(settings, dab) {
+  if (!settings || !settings.wet || !dab || dab.blend !== "multiply" || dab.wetBlend !== "over") {
+    return false;
+  }
+  const [r, g, b] = parseColorRgb(settings.color);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 < 0.92;
+}
+
 export function getStrokeComposite(settings, dab = getStrokeDab(settings)) {
   if (!dab || dab.blend !== "multiply") {
+    return "source-over";
+  }
+  if (isWetOverStroke(settings, dab)) {
     return "source-over";
   }
   const [r, g, b] = parseColorRgb(settings.color);
@@ -2602,6 +2626,7 @@ export function makeStrokeEntryCore(settings, getMix, { buffered = true, smudgeS
   const composite = getStrokeComposite(settings, dab);
   if (buf) {
     buf.composite = composite; // every buf.commit() inherits it by default
+    buf.floor = isWetOverStroke(settings, dab); // wetfix lightness floor at commit
   }
   return {
     buf,
@@ -2610,7 +2635,7 @@ export function makeStrokeEntryCore(settings, getMix, { buffered = true, smudgeS
     renderer: dab && buf ? makeStrokeRenderer(settings, getMix) : null,
     // Commit passes (bleed / wet edge / impasto / granulation / grain): the
     // dab plus the stroke size, which the bleed offset scales with.
-    fx: dab && buf ? { ...dab, size: clamp(settings.size || 24, 1, 160) } : null,
+    fx: dab && buf ? { ...dab, size: clamp(settings.size || 24, 1, 160), wetOver: isWetOverStroke(settings, dab) } : null,
     composite,
     opacity: Math.min(1, Math.max(0.05, settings.opacity == null ? 1 : settings.opacity)),
     drawSettings: { ...settings, opacity: 1 }, // legacy segments paint at full alpha into the buffer
@@ -3576,7 +3601,7 @@ function applyBleed(ctx, canvas, bounds, rect, strength, b) {
 // where the paper is deep, then destination-out thins it there, so the
 // valleys read denser AND the film breaks up. The tile loop is bounded to
 // `rect` like applyGrain's (neither composite touches a transparent pixel).
-function applyGranulation(ctx, rect, strength) {
+function applyGranulation(ctx, rect, strength, thinOnly = false) {
   const tile = getPaperTile();
   if (!tile) {
     return;
@@ -3585,11 +3610,15 @@ function applyGranulation(ctx, rect, strength) {
   const startX = Math.floor(rect.x0 / tileSize) * tileSize;
   const startY = Math.floor(rect.y0 / tileSize) * tileSize;
   ctx.save();
-  ctx.globalCompositeOperation = "source-atop";
-  ctx.globalAlpha = strength * 0.55;
-  for (let y = startY; y < rect.y0 + rect.h; y += tileSize) {
-    for (let x = startX; x < rect.x0 + rect.w; x += tileSize) {
-      ctx.drawImage(tile, x, y);
+  // wetBlend "over": the stroke commits source-over, so a black-darkened film would
+  // REPLACE the paint under it and the next wet stroke would pick the dark up. Only thin.
+  if (!thinOnly) {
+    ctx.globalCompositeOperation = "source-atop";
+    ctx.globalAlpha = strength * 0.55;
+    for (let y = startY; y < rect.y0 + rect.h; y += tileSize) {
+      for (let x = startX; x < rect.x0 + rect.w; x += tileSize) {
+        ctx.drawImage(tile, x, y);
+      }
     }
   }
   ctx.globalCompositeOperation = "destination-out";
@@ -3671,6 +3700,7 @@ export function prepareStrokeCommit(buf, renderer, fx, final = true) {
 }
 
 function runCommitPasses(buf, ink, fx, renderer) {
+  buf.floorRect = null;
   if (ink && !(ink.w > 0 && ink.h > 0)) {
     return; // nothing stamped into this buffer: every pass is a no-op on transparent pixels
   }
@@ -3700,9 +3730,13 @@ function runCommitPasses(buf, ink, fx, renderer) {
     applyImpasto(ctx, buf.canvas, bounds, PASS_RECT, fx.impasto);
   }
   if (fx.granulation > 0 && passRect(bounds, ink, grow)) {
-    applyGranulation(ctx, PASS_RECT, fx.granulation);
+    applyGranulation(ctx, PASS_RECT, fx.granulation, fx.wetOver === true);
   }
   if (fx.grain > 0 && passRect(bounds, ink, grow)) {
     applyGrain(ctx, PASS_RECT, fx.grain);
+  }
+  // wetfix: the rect the lightness floor works on (the ink plus what the passes added).
+  if (buf.floor && passRect(bounds, ink, grow + 2)) {
+    buf.floorRect = { x0: PASS_RECT.x0, y0: PASS_RECT.y0, w: PASS_RECT.w, h: PASS_RECT.h };
   }
 }
