@@ -363,7 +363,7 @@ test('any real ending after an @, "at", "(at)" or "a t"; bare everyday-word endi
   // Everyday typos with a glued full stop stay delivered (the tester's three, and lines like them).
   for (const line of ['look at that.co op mode is fun', 'at the end.dev mode is on', 'yay!! so fun.uk is where i live', 'meet at school.it was fun',
     'i was at camp.us kids had fun', 'stuck at work.mom said', 'lol @ him. so funny', 'im @ home.so bored', 'go to school.it was fun',
-    'go to the art.page lol', 'nice art.art is fun', 'same.fr', 'that was epic.fr', 'good game.gg', 'see you at school.es', 'Mr.Bean is funny',
+    'go to the art.page lol', 'nice art.art is fun', 'same.fr', 'that was epic.fr', 'see you at school.es', 'Mr.Bean is funny',
     'u.s.a is big', 'v1.2 update is out', 'i scored 9.5 at school', 'lilyart.art', 'i love cats・dogs']) {
     assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'] }), { delivered: line }, line);
   }
@@ -505,6 +505,25 @@ test('no look-alike letter, letter symbol or braille dot gets an address past th
   // Names in one script, or read whole by the fold, are still mentions.
   for (const [name, line] of [['Даша', '@Даша привет'], [`${CYR.a}nna`, `@${CYR.a}nna look`], ['שרה', '@שרה תראי'], ['ნინო', '@ნინო ნახე'], ['Mikuちゃん', '@Mikuちゃん hi']]) {
     assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', name] }) }), { delivered: line }, line);
+  }
+});
+
+test('Aoi, 401 and a CJK full stop after a mention are delivered; gg, tv and app count bare again (focus round 6, FV5-4, FV5-5, FV5-8)', async () => {
+  for (const line of ["look at Aoi's drawing", 'wow look at aoi', 'we are at 401 points', 'meet at a01', 'hello everyone', 'i got 3 power.ups', 'lets go.shopping']) {
+    assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'] }), { delivered: line }, line);
+  }
+  assert.deepEqual(await roomSays('@Aoi come look at my dragon', { names: chatMentionNames({ present: ['Velvet Lynx', 'Aoi'] }) }), { delivered: '@Aoi come look at my dragon' });
+  for (const [names, line] of [[['さくら'], '@さくら。ありがとう'], [['Sakura'], '@Sakura。thanks'], [['小明'], '@小明。你好'], [['Sakura'], '@Sakura・hi'],
+    [['Sakura'], '@Sakura·hi'], [['Sakura'], '@Sakura•hi']]) {
+    for (const publicRoom of [true, false]) {
+      assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', ...names] }), publicRoom }), { delivered: line }, line);
+    }
+  }
+  // A full-stop look-alike that makes the name an address still keeps the @.
+  assert.equal(chatGateInput(`@lilyart${cp(0x16EB)}com`, ['lilyart']), `@lilyart${cp(0x16EB)}com`);
+  assert.equal(chatGateInput('@Sakura・hi', ['Sakura']), 'Sakura・hi');
+  for (const line of ['join lilyart.gg', 'watch me on lilyart.tv', 'get my app lilyart.app', 'lilyart.gg is my server', 'samdraws.gg']) {
+    for (const publicRoom of [true, false]) assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'], publicRoom }), { refused: 'contact_details' }, line);
   }
 });
 

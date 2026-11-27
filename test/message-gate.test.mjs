@@ -118,7 +118,8 @@ test('known misses stay documented (delivered)', () => {
   // Gate round 2: "bob at gmail" and "b o b @ g m a i l" are refused now (SAFE-12), "discord bob#1234" too (SAFE-11), and "go die, the
   // game is better without you" is an alert (SAFE-4).
   // Chat focus round 5 (FV4-3): "o77oo 9oo123", "555 l23 4567" and "five5five1two3four" are refused now (letters and
-  // number words read as digits between digit groups), and "gg that was fun.gg" is delivered.
+  // number words read as digits between digit groups). Chat focus round 6 (FV5-4): "gg that was fun.gg" is refused again,
+  // as before round 5 (a bare .gg counts whatever follows).
   for (const text of ['i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
     // Fix round 2: letters between the digits, digits glued to number words, and a bare name without an ask.
     '555 x 123 x 4567', 'add bobdraws22', 'im bobdraws22 everywhere',
@@ -127,7 +128,6 @@ test('known misses stay documented (delivered)', () => {
     // Gate round 3: questions a friend asks every day that a groomer could ask too, left quiet on purpose: when someone gets
     // home is usually about drawing together after school, and "what area" is usually the canvas or an Among Us room.
     'what time do u get home from school', 'what area are you in']) sent(text);
-  sent('gg that was fun.gg');
 });
 
 test('sexual words and telling someone to hurt themselves are refused and reported', () => {
@@ -599,10 +599,11 @@ test('chat focus round 5 (FV4-1): the folded reading keeps the @, reads look-ali
 test('chat focus round 5 (FV4-1, FV4-2): provider- and address-shaped names, on the folded reading', () => {
   const cp = (...codes) => String.fromCodePoint(...codes);
   for (const name of ['Gmail Pal', `Gma${cp(0x456)}l Pal`, `gma${cp(0x456)}l`, 'Gma1l', 'gm4il', 'H0tmail Kid', `H${cp(0x43E)}tmail Kid`, 'yah00', '0utlook', '1cloud',
-    '4ol', 'pr0ton', `${cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)}`, 'proton']) {
+    `Ao${cp(0x196)}`, 'aoI', 'AOL', 'pr0ton', `${cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)}`, 'proton']) {
     assert.equal(providerShapedName(name), true, name);
   }
-  for (const name of ['Velvet Lynx', 'Mac', 'Live Wire', 'Pip the bot', 'Gemma', 'Sam', 'Mr.Bean', 'Nova']) assert.equal(providerShapedName(name), false, name);
+  // Chat focus round 6 (FV5-5): the three-letter providers are read without look-alike digits, so "Aoi" and "401" are no "aol".
+  for (const name of ['Velvet Lynx', 'Mac', 'Live Wire', 'Pip the bot', 'Gemma', 'Sam', 'Mr.Bean', 'Nova', 'Aoi', 'AOI', '401', 'a01', '4ol']) assert.equal(providerShapedName(name), false, name);
   for (const name of ['lily.art', 'Lily.Art Kid', 'sam.live', 'lily.page', 'proton.me', 'hotmail.co.uk', `lilyart${cp(0x660)}com`, `lilyart${cp(0x16EB)}com`,
     `lily.c${cp(0x43E)}m`, 'Lily.Me']) {
     assert.equal(addressShapedName(name), true, name);
@@ -643,7 +644,7 @@ test('chat focus round 5 (FV4-1, FV4-3, FV4-5): any real ending after an @ or "a
   // a site word before a thing in a sentence, a score list with "|", Cyrillic and Greek talk.
   for (const text of ['look at that.co op mode is fun', 'at the end.dev mode is on', 'yay!! so fun.uk is where i live', 'meet at school.it was fun',
     'i was at camp.us kids had fun', 'stuck at work.mom said', 'lol @ him. so funny', 'lol @ him!.so funny', 'im @ home.so bored', 'go to school.it was fun',
-    'go to the art.page lol', 'nice art.art is fun', 'that was epic.fr', 'good game.gg', 'lol.gg ez', 'see you at school.es', 'lilyart.art', 'same.fr',
+    'go to the art.page lol', 'nice art.art is fun', 'that was epic.fr', 'see you at school.es', 'lilyart.art', 'same.fr',
     'score 10|20|30', 'i was born in 2015 and my sister in 2018', 'Привет всем', 'Γεια σου', 'i love cats・dogs', 'u.s.a is big', 'v1.2 update is out',
     'it was fun.london is big', 'phone23 is my robot', 'i got a t rex']) {
     assert.equal(gate(text).ok, true, text);
@@ -696,5 +697,19 @@ test('chat focus round 6 (FV5-1, FV5-2, FV5-3): negative circled and bracketed l
   // Numbers in Arabic-Indic digits, Cyrillic and Greek talk are untouched.
   for (const text of ['Привет всем. Как дела?', 'Γεια σας.Τι κάνετε', 'שלום לכולם. מה נשמע?', 'مرحبا بالجميع. كيف حالكم؟', 'تمام.اها', '大家好。我喜欢画画。', 'ᐊᐃᓐᖓᐃ. ᖃᓄᐃᐱᑦ?', `i drew ${cp6(0x662, 0x660, 0x662, 0x666)} stars`]) {
     assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 6 (FV5-4, FV5-5, FV5-9): gg, tv, app, cc and fm count bare again; Aoi and 401 are no "aol"; more everyday words after a glued full stop', () => {
+  for (const text of ['join lilyart.gg', 'watch me on lilyart.tv', 'get my app lilyart.app', 'samdraws.gg', 'lilyart.tv pls', 'lilyart.gg is my server',
+    'my server lilyart.gg', 'lilyart.cc', 'lilyart.fm', 'good game.gg']) {
+    assert.equal(contactDetail(cleanMessage(text)), 'domain', text);
+  }
+  for (const text of ["look at Aoi's drawing", 'wow look at aoi', 'we are at 401 points', 'the bus is at 401', 'meet at a01', 'see u at ao1', 'we live at 4o1',
+    'i got 3 power.ups', 'lets go.shopping', 'mom went.shopping', 'i love.rugby', 'see you on.wed', 'press the.tab', 'hit the.target', 'the best.company']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  for (const text of ['write to sam at aol', 'sam (at) AOL', 'sam @aoI', `write to sam @ao${cp6(0x196)}`, 'kid at gmx', 'sam at msn', 'write to sam at gma1l']) {
+    assert.equal(contactDetail(cleanMessage(text)), text.includes('@') ? 'at' : 'spelled', text);
   }
 });

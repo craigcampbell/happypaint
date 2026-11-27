@@ -235,11 +235,14 @@ const IDN_TLDS = new Set(IANA_TLDS.filter((t) => t.startsWith('xn--'))
 // and text-speak ("so", "my", "fr" for real, "gg" good game, "ly" love you, "jp" just playing), the English words of the
 // list a child types in chat (checked against a dictionary; trade words such as "attorney", "mortgage" or "plumbing" are
 // left out, so "lilyart.mortgage" still counts bare), games, brands and places kids name in a sentence, and a few
-// Spanish and German everyday words. A glued full stop before one of these is a typo far more often than a site.
+// Spanish and German everyday words, units ("cm", "kg"), and the everyday words among the dictionary-word endings that were
+// left out ("power.ups", "lets go.shopping", "see you on.wed", "the best.company": chat focus round 6, FV5-9). A glued full
+// stop before one of these is a typo far more often than a site. Not here (they count bare): gg, tv, app, cc and fm (ALWAYS
+// below), adult-site words ("porn", "webcam", "dating", "sex" aside), "contact" and the trade words.
 const WORDY = new Set(`
-  am as at be by do id in is it me my no so to us ad ai aw bb bf bs ca cc co cu de er es et eu fi fm fr gf gg gl gm gn hm hr jp
-  la ly ma mm mo ms na om pa pm pr ps pt re ru sc se sh sm st th tm tt tv ug ye
-  able actor ads adult app army art audio auto baby band bank bar baseball basketball beats beauty beer best bet bible bid bike
+  am as at be by do id in is it me my no so to us ad ai aw bb bf bs ca co cu de er es et eu fi fr gf gl gm gn hm hr jp
+  la ly ma mm mo ms na om pa pm pr ps pt re ru sc se sh sm st th tm tt ug ye cm kg km lb mg ml
+  able actor ads adult army art audio auto baby band bank bar baseball basketball beats beauty beer best bet bible bid bike
   bingo black blog blue boats boo book bot box brother build business buy buzz cab cafe call cam camera camp car cards care cars
   case cash cat center channel chat cheap church circle city click cloud club coach codes coffee college computer cool cooking
   country credit cricket crown cruise dad dance data date day deal deals design diet digital dish doctor dog dot download drive
@@ -259,9 +262,18 @@ const WORDY = new Set(`
   mlb nba netflix nfl nike nokia playstation samsung skype sony toyota windows xbox yahoo youtube
   africa amsterdam asia barcelona berlin boston dubai istanbul kyoto london madrid miami moscow osaka paris quebec sydney tokyo
   vegas wales casa futbol juegos haus schule jetzt
+  academy ally apartments author barefoot bond booking builders capital career careers charity cleaning clinic clothing
+  community company compare courses cruises delivery delta dental dentist diamonds direct discount discover docs education
+  engineer equipment exchange faith farmers feedback flights foundation furniture gap gives giving grocery hangout hotels
+  jewelry legal lighting limited locker luxury markets memorial mint network organic origins parts partners photography pin
+  ping pioneer post productions property protection recipes restaurant reviews rodeo rugby salon secure seek services sew
+  sharp shell shopping silk sling solar solutions storage stream supplies supply systems tab target technology tires trading
+  university ups vacations ventures villas voting voyage watches wed winners yachts
 `.split(/\s+/).filter(Boolean));
-// Endings that make a bare name an address whatever follows ("lilyart.com is my site").
-const ALWAYS = new Set(['com', 'net', 'org', 'edu', 'gov', 'io', 'xyz', 'info', 'biz']);
+// Endings that make a bare name an address whatever follows ("lilyart.com is my site"). gg, tv, app, cc and fm count as they
+// did before focus round 5 ("join lilyart.gg", "watch me on lilyart.tv": chat focus round 6, FV5-4), so "good game.gg"
+// is refused as it was then.
+const ALWAYS = new Set(['com', 'net', 'org', 'edu', 'gov', 'io', 'xyz', 'info', 'biz', 'gg', 'tv', 'app', 'cc', 'fm']);
 // Hosts that put a person's page under their own name ("lilyart.carrd.co", "lily.bsky.social", "lily.github.io").
 const FREE_HOSTS = new Set(`carrd crd bsky github gitlab neocities tumblr wixsite wix weebly blogspot blogger wordpress itch
   substack straw linktr beacons bio kofi ko-fi deviantart artstation newgrounds pages vercel netlify glitch replit repl square
@@ -341,15 +353,19 @@ const END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?)';
 // starts a word.
 export const AT_SYMBOL = "[^\\s\\p{L}\\p{N}@]";
 export const AT_GLUE = "(?:[\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-]|[\\p{L}\\p{N}][#$'^`{}~]{1,2})";
-// An email provider named after "at", "(at)", "(a)", "a t", "at sign", "at symbol" or "@". On the folded reading
-// (server/lookalikes.js) a provider spelled with a digit for a letter ("gma1l", "h0tmail", "yah00") is that provider too:
-// each letter of the provider list may be its look-alike digit.
+// An email provider named after "at", "(at)", "(a)", "a t", "at sign", "at-sign", "atsign", "at symbol", "@", "@ sign" or
+// "@ symbol" (FV5-6). On the folded reading (server/lookalikes.js) a provider spelled with a digit for a letter ("gma1l",
+// "h0tmail", "yah00") is that provider too: each letter of the longer providers' names may be its look-alike digit. The
+// three-letter ones (aol, gmx, msn) are read only as spelled: "aol" with digits is "401", "a01" or "Aoi", a number or a
+// name ("we are at 401 points", "look at Aoi's drawing": chat focus round 6, FV5-5).
 const DIGIT_FOR = { a: '[a4]', e: '[e3]', i: '[i1l|!]', l: '[l1i|]', o: '[o0]', s: '[s5]', t: '[t7]', g: '[g9]', b: '[b8]', z: '[z2]' };
 const fuzzy = (source) => source.replace(/(\\.|\[[^\]]*\]|\(\?:|[()|?*+]|\\s)|([a-z])/g, (all, keep, letter) => (letter ? DIGIT_FOR[letter] || letter : all));
-const PROVIDER_WORDS = '(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|aol|proton(?:\\s?mail)?|gmx|ymail|rocketmail|msn|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))';
-const AT_WORDS = `(?:\\ba\\s?t(?:\\s+(?:sign|symbol))?\\b|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|@${AT_SYMBOL}{0,2})`;
+const PROVIDER_LONG = '(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|proton(?:\\s?mail)?|ymail|rocketmail|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))';
+const PROVIDER_SHORT = '(?:aol|gmx|msn)';
+const PROVIDER_WORDS = `(?:${PROVIDER_LONG}|${PROVIDER_SHORT})`;
+const AT_WORDS = `(?:\\ba\\s?t(?:[\\s-]*(?:sign|symbol))?\\b|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|@${AT_SYMBOL}{0,2}(?:\\s*(?:sign|symbol)\\b)?)`;
 const PROVIDER = new RegExp(`${AT_WORDS}\\s*${PROVIDER_WORDS}\\b`, 'iu');
-const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*${fuzzy(PROVIDER_WORDS)}(?![\\p{L}\\p{N}])`, 'u');
+const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*(?:${fuzzy(PROVIDER_LONG)}|${PROVIDER_SHORT})(?![\\p{L}\\p{N}])`, 'u');
 // The folded readings the provider rule reads: the folded reading, and when the text has a capital that prints as an l (L_LIKE
 // in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l.
 const providerReadings = (text, folded = foldedOf(text)) => {
