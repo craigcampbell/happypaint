@@ -456,26 +456,36 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   present. Only an `@` that starts a word is read this way, never the `@` inside an
   email address (glued to a letter, digit or mark on its left, or to a letter and a
   symbol such as "lily~@mac", also when an invisible character sat between them),
-  and never a name an `@` turns into an address (a dotted word with a real ending:
-  "proton.me"), so "sam@hotmail.co.uk" is refused even with a "Hotmail Kid" in the
-  room. Other dotted names are mentions ("@A.J", "@Mr.Bean"). A line with mentions
-  is also gated as delivered, with only the handle rule set aside, so an email
-  provider after an `@` is refused even when it is someone's name ("@Gmail Pal
-  look"). Such a refusal does not count toward a cool-off or the signals report
-  unless the rest of the line is contact talk ("@Gmail Pal email me" counts). Any
-  other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
+  and never a name an `@` turns into an address (a dotted word with any real ending:
+  "proton.me", "lily.art") or an email provider ("Gmail Pal"), read with look-alike
+  letters and dots folded ("Gma\u0456l" with a Cyrillic i, "H0tmail", "lilyart\u0660com"),
+  so "sam@hotmail.co.uk" is refused even with a "Hotmail Kid" in the room. A name
+  excuses only the handle rule: emails, links, phone numbers and contact words are
+  always read on the delivered text with the `@` kept. Other dotted names, and names
+  in any script, are mentions ("@A.J", "@Mr.Bean", "@\u041C\u0430\u0440\u0438\u044F"). A line refused
+  only because a friend's name is provider- or address-shaped ("@Gmail Pal look",
+  "write to sam @lily.art" with a "lily.art" here) does not count toward a cool-off
+  or the signals report unless the rest of the line is contact talk ("@Gmail Pal
+  email me" counts). Any other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
   account-shaped name, no "add me", no app name, no contact words in a contact
   sense such as "@x follow me", "@x dms open", "@x ping me", "my tag is @x", no
   other contact detail, alert or flag) is refused but does not count toward a
   cool-off or the signals report; its audit line says `atOnly` ("@Sam follow the
   arrow" and "@Ava ping pong?" are such lines, "@x follow pls" and "@x dm 4 collab"
   are not); "my @ is ..." is refused as a contact detail;
-- refuses plain addresses with no name involved: an `@` or the word "at" between a
-  name and a domain with a real ending ("kid at pm.me", "sam+ @ proton.me",
-  "sam@^yahoo.fr"), an email provider after either ("lily @ proton"), and a site
-  with a two-part or country ending ("lilyart.co.uk"), or with an ending that is
-  also a word after a site word ("go to lilyart.me"). Friend messages share these
-  rules;
+- refuses plain addresses with no name involved: an `@` (with any symbols or spaces
+  around it) or "at", "(at)", "(a)", "a t", "at symbol" between a name and a domain
+  with any real ending of the IANA list ("kid at pm.me", "sam @ lilyart.art",
+  "write to sam at lilyart.club"), an email provider after either ("lily @ proton",
+  also "gma1l"), a bare site whose ending is no everyday word ("lilyart.co.uk",
+  "lilyart.uk"), a site with an everyday-word ending after a site word, before
+  "is my site" or on a free host ("go to lilyart.live", "lilyart.carrd.co"), a
+  spelled dot ("lilyart d o t com") and a phone number with letters for digits
+  ("555 l23 4567"). Look-alike letters and full-stop look-alikes count as the
+  letters and dots they look like ("lilyart\u16EBcom"). A glued full stop before an
+  everyday word in a sentence stays delivered ("meet at school.it was fun", "yay so
+  fun.uk is where i live"), and so does a bare "lilyart.art" with no site word.
+  Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
   before);
@@ -503,7 +513,9 @@ failed starts switch the gate to inline mode for the rest of the process.
 A self-harm report (or the gate's self-harm alert) also sends the sender alone a
 note pointing to `/safety#help`. A check that fails, times out or comes back
 unclear hands the line back to the sender ("Couldn't check that message"); it is
-never delivered unchecked and never sent through the filters instead. A refusal
+never delivered unchecked and never sent through the filters instead. The model
+reads the clean line, the text the room receives, for chat lines, Draw Phone
+guesses and storybook captions alike. A refusal
 for personal information is never stored: the audit line has `message: null`, and
 a report shows `[personal information removed]`. Other refused text is kept in the
 report snapshot, which is emptied 90 days after the report (a legal hold keeps a
@@ -628,6 +640,10 @@ The checks can miss things. The strict filters do not stop a child typing their 
 school or address in words (27 of 40 hand-written risky lines pass the gate with no
 signal), so periods on the filters only are real. The canvas, doodle pictures and
 display names are not checked. Mentions match display names, which are not unique.
+The strict filters deliver a bare site whose ending is an everyday word when no
+site word goes with it ("lilyart.art" alone), and an address whose ending is an
+everyday word when the line reads as a sentence around it ("meet at
+lilyart.club so fun"); the AI check reads those lines when it runs.
 Guest limits rely on a device key that can be reset and on addresses schools share;
 the monthly cap and the daily share are the hard stops. Report review depends on
 people: nothing promises a response time.

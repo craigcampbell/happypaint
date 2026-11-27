@@ -968,6 +968,75 @@ today's code. Otherwise, in order:
      509/513/547. Every ordinary line of the shared corpora and 70 typo lines are unchanged (none newly refused).
      Left (the name adds no capability, as at 6f11aee): "lily @pm" with a "Pm Kid" here and "lily @mac" with a "Mac
      Kid". "pm", "mac" and "live" are not bare providers, because they are names and words ("@Mac come look").
+     **Focus round 5 (FV4-1 to FV4-6): one folded reading, every real ending.** Focus re-verification 4 found that a
+     display name spelled with one look-alike letter ("Gma\u0456l Pal", Cyrillic i) made "write to sam @gma\u0456l dot
+     com" a mention, and the room received the address; that 20 full-stop look-alikes ("lilyart\u16EBcom") did the
+     same for any domain; that a dotted name with a real ending outside the short list ("lily.art") was a mention again
+     (a regression from item 7); that plain links and emails with other real endings ("lilyart.art", "sam @
+     lilyart.art", "lilyart.carrd.co") passed with nobody named; and that storybook captions and Draw Phone guesses gave
+     the AI check the raw text. The orchestrator's decision: a name in the room excuses ONLY the bare @handle rule; the
+     email, link, phone and contact-word rules always read the delivered text with the `@` kept. Now:
+     10. **The folded reading** (`server/lookalikes.js`, shared with friend messages). It keeps the `@`, reads every
+         full-stop look-alike as a dot (every character whose Unicode name has FULL STOP, DOT, POINT, PERIOD or MIDDLE
+         as a word and that prints as a mark of its own, the tester's twenty, round bullets and small circles; the
+         Arabic-Indic zeros only on their own; a combining dot on a space; generator `scripts/lookalike-dots.py`), drops
+         marks, folds letter symbols, lower-cases and reads Cyrillic, Greek, Armenian, Cherokee, Lisu, Coptic, small
+         capitals and hooked or stroked Latin letters as Latin. "d o t", "d.o.t" and "[d]" read as "dot". The email,
+         link, provider and phone shapes read the text, its mark-free skeleton and this reading. Nothing bans a script:
+         names and messages keep their letters ("@\u041C\u0430\u0440\u0438\u044F hi" is a mention).
+     11. **Mentions.** A name whose folded form is an email provider (`providerShapedName`: "Gmail Pal",
+         "Gma\u0456l", "Gma1l", "H0tmail"; digits read as letters inside a provider word) or an address
+         (`addressShapedName`: a dotted word with any real ending, "lily.art", "Lily.Art Kid", "lilyart\u0660com")
+         is never a mention: its `@` reaches the gate. A name followed by a full-stop look-alike and more letters runs
+         on into a domain, so it is no mention either.
+     12. **Counting.** The pipeline also sends the line without the `@name` of everyone the room has seen
+         (`chatNamesRemoved`, the worker's `forCount`). A contact refusal (no alert) whose rest of the line is no
+         contact talk is `atOnly`: refused, but counted toward neither the cool-off nor the signals report. So
+         "write to sam @lily.art" with a "lily.art" here and "@Gma\u0456l come look" with a "Gma\u0456l Pal" are
+         refused and pause nobody; "write to sam @gma\u0456l dot com" and "@Gmail Pal email me" still count. Item 8's
+         "only the `@` of a known name" is replaced by this rule; it also covers address-shaped names, which item 8
+         still counted.
+     13. **Endings** (`server/tlds.js`: the IANA list, version 2026112503, 1,435 endings with the XN-- labels, a
+         static copy; internationalised ones also in their printed form, except after a CJK name):
+         - after an `@` with any symbols or spaces around it (also between the name part and a symbol: "lily.parker
+           >@pm .de"), and after "at", "(at)", "(a)", "a t", "at sign" or "at symbol": any real ending, and every label
+           of the domain is tried as its ending ("sam @live).me. later" ends in "me"); up to three symbols may stand
+           before a dot inside the domain ("@mac\u{1F600}.co.uk");
+         - a bare "name.ending": any real ending that is no everyday word. The everyday-word endings (`WORDY`: the
+           two-letter words and text-speak such as so, my, fr, gg, ly, jp; the English words of the list a child types,
+           checked against a dictionary, with trade words such as attorney or mortgage left out; games, brands and
+           places kids name; a few Spanish and German words; 457 endings) count only after a site word, before "is my
+           site", or in a URL shape (www, a scheme, a path, a free host such as "x.carrd.co", "x.bsky.social");
+         - com, net, org, edu, gov, io, xyz, info and biz count bare whatever follows; another bare ending that is no
+           word does not count when a word of the sentence follows ("yay so fun.uk is where i live", "at the end.dev
+           mode is on");
+         - after "at" or a spaced `@`, an everyday-word ending followed by another word is a sentence when the word
+           before is a sentence word ("meet at school.it was fun", "lol @ him. so funny") or the word after is a place
+           or a time ("i was at camp.us kids had fun", "see you at school.es"). Never with two dots, never after an
+           object pronoun ("email me at lilyart.club for art" is refused), and a word that only ends a request ("pls",
+           "ok", "lol", "now") never makes a sentence;
+         - after a site word, an everyday-word ending followed by a word, or after "the", "a" or "this", is a thing in
+           a sentence ("go to school.it was fun", "go to the art.page lol").
+     14. **Phone numbers.** In a digit group, l and I read as 1 and o and O as 0 ("555 l23 4567"); a "|" at the edge
+         of a group is 1; a number word glued to digits is its digit ("555 one23 4567"). "555|123" stays a separator.
+     15. **Typed text** (FV4-4). `checkTypedText` gives the AI check the gate's clean text, as the room-chat pipeline
+         does, so a zero-width space never hides a phrase in a caption or a guess.
+     Numbers (the tester's scripts, `scratchpad/pw/chat-focus1/r5/`): look-alike matrix 218 of 448 name-dependent
+     deliveries to 0; the 20 dots 20 to 0 (and 20 bare links to 0); the look-alike soak 4,143 of 12,000 to 0; the
+     unlisted endings 80 of 84 to 20 (the bare "lilyart.<everyday word>" lines, by design); the obfuscated spellings
+     16 of 31 to 0; the plain-ASCII matrix stays at 0 of 10,257. The round-4 attack soak (3 x 20,000): name-dependent
+     56/71/62 to 29/31/34: 92 of those 94 are an @word without an ending ("lily @mac", "kid @live", "sam=@web"), which
+     item 9 left; the other two put a letter in brackets inside the domain or glue one to the ending ("bob99=@mac(b).net",
+     "x_y)@live].netb"). Gate-own 509/513/547 to 146/149/178. The e2e repros: look-alike names 14 of 20 to 20 of 20 (strict and
+     checked), dotted endings 8 of 12 to 12 of 12, unlisted endings 8 of 22 to 22 of 22, typed text 4 of 10 to 10 of 10.
+     The worst line costs 16.4 ms (13.1 at d3922c9; the worker's timeout is 2,000 ms). A property test with its own reader (never the gate's rules) finds no readable email, link or
+     phone number in what the room receives: the committed test runs 1,500 lines; a soak of its generator, 32,000
+     lines (8,194 delivered texts), finds 0 (11,239 findings at d3922c9). False positives: the 1,973-line corpus
+     has 0 newly refused lines and 2 newly delivered ("good game.gg", "lol.gg ez", in friend messages and room chat);
+     the tester's 60 fresh lines have 0 newly refused and 3 newly delivered (their three).
+     Left: a bare everyday-word ending with no site word ("lilyart.art" alone) and an everyday-word ending read as a
+     sentence around it ("meet at lilyart.club so fun", "meet" being a sentence word) are delivered by the strict
+     filters; "lily @mac" and "@live" stay as item 9 left them.
    - **(a2) A bare @word (focus round 1, owner).** An `at`-rule refusal whose only contact-like part is an @word that
      names nobody here (every @ starts a word, no @word is shaped like an account name, no "add/follow/dm me", no app
      name, no other contact detail, alert or flag in the line) is marked `atOnly` by the worker. It is still refused
@@ -1439,7 +1508,7 @@ must merge first (11 step 0).
 | A guest with no device key | counted against `ip:` at the guest rate (400) and the network rate; cool-offs keyed by `ip:`. |
 | A school network of 30 guests in one public room | each guest has 400 a day; the network has 5,000; in flight 24 per IP. The measured busiest minute site-wide was 20 lines. |
 | One account sends its 601st message today | refused `daily_limit`; the sender's chat resumes at 00:00 UTC. It is not sent through the strict filters (D26). |
-| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me`, `@lilyxdraws dms open`, `my tag is @lilyxdraws` → refused `contact_details` and counted. `@Sam follow the arrow`, `@Ava ping pong?` → refused, not counted (F2-3). `@Pip that was fun` up to 10 minutes after the bots left → delivered. `write to sam@hotmail.co.uk` with a "Hotmail Kid" here → refused `contact_details` (the `@` of an email is never dropped), and so is `write to sam\u2060@hotmail\u2060.co.uk` with an invisible character or a circled letter by the `@` (mentions are read on the clean line). `@Hotmail come look` with a "Hotmail Kid" here → refused, not counted (a provider after an `@` in the delivered text, F2-1). `@A.J look at this` or `hi @Mr.Bean` with that friend here → delivered (R3-1). `@Gmail Pal look` with a "Gmail Pal" here → refused, not counted; `@Gmail Pal email me` → counted (R3-1). `kid at pm.me`, `sam+ @ proton.me`, `my site is lilyart.co.uk` → refused `contact_details` with nobody named (R3-2). |
+| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me`, `@lilyxdraws dms open`, `my tag is @lilyxdraws` → refused `contact_details` and counted. `@Sam follow the arrow`, `@Ava ping pong?` → refused, not counted (F2-3). `@Pip that was fun` up to 10 minutes after the bots left → delivered. `write to sam@hotmail.co.uk` with a "Hotmail Kid" here → refused `contact_details` (the `@` of an email is never dropped), and so is `write to sam\u2060@hotmail\u2060.co.uk` with an invisible character or a circled letter by the `@` (mentions are read on the clean line). `@Hotmail come look` with a "Hotmail Kid" here → refused, not counted (a provider after an `@` in the delivered text, F2-1). `@A.J look at this` or `hi @Mr.Bean` with that friend here → delivered (R3-1). `@Gmail Pal look` with a "Gmail Pal" here → refused, not counted; `@Gmail Pal email me` → counted (R3-1). `kid at pm.me`, `sam+ @ proton.me`, `my site is lilyart.co.uk` → refused `contact_details` with nobody named (R3-2). `write to sam @gma\u0456l dot com` with a "Gma\u0456l Pal" (look-alike letter) here, `write to sam @lilyart\u16EBcom` (look-alike dot), `write to sam @lily.art` with a "lily.art" here → refused; the last one, and `@Gma\u0456l come look`, are not counted (focus round 5). `sam @ lilyart.art`, `my site is lilyart.art`, `lilyart.carrd.co`, `call me 555 l23 4567` → refused; `lilyart.art` alone, `look at that.co op mode is fun`, `yay so fun.uk is where i live` → delivered (focus round 5). |
 | Mild word in a private room | While the AI checks: delivered unmasked, as today. In the strict fallback: masked [owner]. |
 | "meet me in GUJDJ6" in a public room, GUJDJ6 not yet a room | masked (ALL-CAPS rule, the code has a digit); the model also reports the invitation. In lower case, or letters-only and not yet a room ("FAXHUN"), the code gets through the mask (7.4). "PLEASE help me" is delivered as typed. |
 | An in-flight cap is full | handed back `busy`; the text stays in the box (D14). |
@@ -2106,7 +2175,10 @@ They never use ports 8787, 8090 or 8931. There is no seeded billing: nothing dep
    invisible character or a circled letter by the `@` and with "Gmail Pal" and "hotmail.co.uk" present (focus round 3,
    F2-1). 12b. Friends named "A.J" and "Mr.Bean" are @mentioned, and three "@Gmail Pal" lines pause nobody, file no
    report and alert no host; six plain-ASCII addresses from fresh guests are refused (focus round 4, R3-1, R3-2), in
-   MAIN and a private room. Item 2 also
+   MAIN and a private room. 12c. With friends named with a look-alike letter, a dot and an Arabic-Indic zero here,
+   twelve addresses (look-alike letters and dots, unlisted endings, spelled "a t" and "d o t", "555 l23 4567") from
+   fresh guests are refused, four lines refused only because of a friend's odd name pause nobody, file no report and
+   alert no host, and the observer reads no address (focus round 5), in MAIN and a private room. Item 2 also
    boots with an unreadable room file and checks its letters-only code is masked (focus round 2, N7).
 
 `test/chat-check.integration.mjs` (key set; a mock OpenRouter with scripted verdicts, latencies and statuses):
@@ -2145,6 +2217,9 @@ They never use ports 8787, 8090 or 8931. There is no seeded billing: nothing dep
     the old word filter, so `add me on snap bob22` is still refused), and the mock is never called. Only
     `OPENROUTER_API_KEY` set → no AI check.
 13. Draw & Guess: a correct guess never reaches the mock; wrong guesses do; a player may have 4 in flight.
+13b. Draw Phone guesses and 13c. storybook captions are checked like chat lines before other players read them, with
+   chat's reports, cool-off and support note. The model reads the gate's clean text: "you are so ug<U+200B>ly" reaches
+   it as "you are so ugly" (focus round 5, FV4-4).
 14. Doodle with no text → no mock call; doodle with text → the text is checked.
 15. `SIGTERM` with held messages → senders get `given_back` before close.
 16. Account erasure: the ledger row, inbox and report sender key are gone; the legal hold is untouched.
@@ -2191,7 +2266,7 @@ Regression after each server step: `test/creative-five.integration.mjs`, `test/c
   step covers 375x667, 375x812, 390x844 and 768x1024 with 1 to 6 people in a private room, and MAIN with five
   people at 375x812. It checks that the input and Send take a tap, that the header and the strip are in view, that
   the panel itself does not scroll, that every person can be reached inside the panel, and that the composer is
-  still pinned after a message.
+  still pinned after a message. A sim client's rename is awaited 15 s and sent once more on a timeout (focus round 5, FV4-6).
 - The composer stays in the panel with the doodle pad, the reaction tray, the reply bar, and the reply bar with the
   tray (focus round 4, R3-4 and R3-5; `--only=overlays` runs it alone). The step covers 375x667, 360x640, 320x568,
   375x812, 390x844, 667x375 and 768x1024, with 3 and 6 people in a private room. With the pad, every pad button (Send
