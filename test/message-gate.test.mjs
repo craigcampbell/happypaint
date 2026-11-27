@@ -722,7 +722,7 @@ test('chat focus round 6 (FV5-6, FV5-7): spelled dots and at signs, phone groups
     'visit lilyart[.]com': 'domain', 'visit lilyart(.)com': 'domain', 'lilyart (.) com': 'domain', 'lilyart [.] com': 'domain',
     'sam at-sign gmail': 'spelled', 'sam atsign gmail': 'spelled', 'sam @ symbol gmail': 'spelled', 'sam ~@~ lilyart.art': 'at',
     'call me 555 OOO 1234': 'digits', 'call me 555 ooo 1234': 'digits', 'call me 555 lll 4567': 'digits', 'call me 739 lol 5935': 'digits',
-    'call me 980 8|O 7380': 'digits', 'call me 88| lol 3654': 'digits', 'call me 982 OOO 51|8': 'digits',
+    'call me 980 8|O 7380': 'digits', 'call me 88| lol 3654': 'digits', 'call me 982 OOO 51|8': 'digits', 'call me 429 |lo 37O9': 'digits',
   };
   for (const [text, rule] of Object.entries(cases)) {
     assert.equal(gate(text).error, 'contact_details', text);

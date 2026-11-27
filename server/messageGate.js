@@ -485,14 +485,14 @@ const spelledAtRule = HARD.find(([name, test]) => name === 'spelled' && test !==
 // FV5-6; "we got 10 lol 20" is no phone number); and a number word glued to digits is its digit ("555 one23 4567").
 const DIGIT_WORDS = { zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
 const GLUED_NUMBER_WORD = /(?<=\p{N})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?!\p{L})|(?<!\p{L})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?=\p{N})/giu;
-// Three or four of l, I, o, O between digit groups (a "|" inside a group, "51|8", is one of its separators).
+// Three or four of l, I, o, O (and "|") between digit groups (a "|" inside a digit group, "51|8", is one of its separators).
 const DIGIT_GROUP = '(?=[\\p{N}|]*\\p{N}[\\p{N}|]*\\p{N})[\\p{N}|]';
-const PHONE_LETTER_GROUP = new RegExp(`(?<=(?<![\\p{L}\\p{N}|])${DIGIT_GROUP}{3,}[^\\p{L}\\p{N}]{1,4})[lIoO]{3,4}(?=[^\\p{L}\\p{N}]{1,4}${DIGIT_GROUP}{4,}(?![\\p{L}\\p{N}|]))`, 'gu');
+const PHONE_LETTER_GROUP = new RegExp(`(?<=(?<![\\p{L}\\p{N}|])${DIGIT_GROUP}{3,}[^\\p{L}\\p{N}]{1,4})(?=[lIoO|]*[lIoO][lIoO|]*[lIoO])[lIoO|]{3,4}(?=[^\\p{L}\\p{N}]{1,4}${DIGIT_GROUP}{4,}(?![\\p{L}\\p{N}|]))`, 'gu');
 const letterDigits = (text) => text
   .replace(GLUED_NUMBER_WORD, (word) => DIGIT_WORDS[word.toLowerCase()])
   .replace(/(?<![\p{L}\p{N}|])(?=[lIoO|]*\p{N})[\p{N}lIoO|]+(?![\p{L}\p{N}|])/gu, (group) => (/[lIoO]/.test(group) ? group.replace(/\|/g, '1') : group.replace(/^\|+|\|+$/g, (pipes) => '1'.repeat(pipes.length)))
     .replace(/[lI]/g, '1').replace(/[oO]/g, '0'))
-  .replace(PHONE_LETTER_GROUP, (group) => group.replace(/[lI]/g, '1').replace(/[oO]/g, '0'));
+  .replace(PHONE_LETTER_GROUP, (group) => group.replace(/[lI|]/g, '1').replace(/[oO]/g, '0'));
 
 // Numbers that are not a phone number. Each becomes a letter before the phone shape is tested, so it ends a run
 // of digits: a correct sum ("2+2=4", "1000 + 2000 = 3000") or a sum question ("whats 1234 + 5678"), a date
