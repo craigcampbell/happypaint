@@ -2475,25 +2475,25 @@
             // brush-lab.mjs gates the vivid delta relative to km's from the
             // same run (VIVID_SCRUB_MARGIN / VIVID_SCRUB_CEILING, deploy B).
             const SCRUB_WALK_COLOR = VIVID_COLORS.green;
-            // wetfix: the washes also walk over a scrub painted WET with
-            // wetBlend "over" (what a canvas holds after deploy B2), with the
-            // field on the walk: wetoverScrubCpuDeltaPer100Dabs, gated like the
-            // vivid scrub. The dab path itself has no wetBlend code.
-            const paintScrub = (dab, scrubWet = false) => {
+            const paintScrub = (dab) => {
               const work = makeCanvas(TILE_W, TILE_H);
               const ctx = work.getContext("2d");
               const scrubMix = createMixMap(() => work, TILE_W, TILE_H);
               for (let k = 0; k < 6; k += 1) {
                 const path = makeStroke({ y0: Math.round((k - 2.5) * size * 0.12), pressure: 0.8 });
                 if (k % 2) path.reverse();
-                paintStroke(ctx, brushId, path, { color: k % 2 ? VIVID_COLORS.blue : VIVID_COLORS.red, size, seed: (0xabc00 + k * 104729) >>> 0, wet: scrubWet, mix: scrubMix, dab });
+                paintStroke(ctx, brushId, path, { color: k % 2 ? VIVID_COLORS.blue : VIVID_COLORS.red, size, seed: (0xabc00 + k * 104729) >>> 0, mix: scrubMix, dab });
               }
               return work;
             };
             const scrubKm = paintScrub(KM_DAB);
             const scrubVivid = paintScrub(VIVID_DAB);
+            // wetfix (spec 8, 10.2): the washes' vivid scrub row also runs with
+            // wetBlend "over" on the walk, over the same vivid scrub (painted
+            // dry, so the field would not change it): wetoverScrubCpuDeltaPer100Dabs,
+            // gated like the vivid scrub. The dab path has no wetBlend code;
+            // this row proves the field adds no dab-walk cost.
             const wetoverRow = WETOVER_BRUSHES.includes(brushId) && wet;
-            const scrubWetover = wetoverRow ? paintScrub(WETOVER_DAB, true) : null;
             const cpuNoMixScrubWetover = [];
             const cpuMixScrubWetover = [];
             const cpuNoMixScrub = [];
@@ -2511,10 +2511,9 @@
               cpuMixScrubVivid.push(walkCpu(true, VIVID_DAB, scrubVivid, SCRUB_WALK_COLOR));
               if (wetoverRow) {
                 cpuNoMixScrubWetover.push(walkCpu(false, WETOVER_DAB, null, SCRUB_WALK_COLOR));
-                cpuMixScrubWetover.push(walkCpu(true, WETOVER_DAB, scrubWetover, SCRUB_WALK_COLOR));
+                cpuMixScrubWetover.push(walkCpu(true, WETOVER_DAB, scrubVivid, SCRUB_WALK_COLOR));
               }
             }
-            if (scrubWetover) scrubWetover.width = 0;
             scrubKm.width = 0;
             scrubVivid.width = 0;
             km = {

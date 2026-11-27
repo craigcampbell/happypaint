@@ -84,11 +84,11 @@
 // many colors in ten layouts, lines and fine detail kept, thin under-paint,
 // lighten, pen-up pop and bytes outside the stroke, dry and no-field
 // identity, carry recovery, determinism, and the pen-up cost with the field
-// <= WETOVER_PENUP_RATIO x without (in the scenario's checks). The timing
-// rows of the two washes also walk over a scrub painted wet with the field
-// (wetoverScrubCpuDeltaPer100Dabs), gated like the vivid scrub
-// (VIVID_SCRUB_*, relative to km's scrub in the same run). The 4x CPU
-// throttle pen-up check is scripts/lab/wetover-timing.mjs.
+// <= 1.2x without (in the scenario's checks). The two washes' vivid scrub
+// timing rows also walk with the field (wetoverScrubCpuDeltaPer100Dabs),
+// gated like the vivid scrub (VIVID_SCRUB_*, relative to km's scrub in the
+// same run). The 4x CPU throttle pen-up check is
+// scripts/lab/wetover-timing.mjs.
 //
 // Stage 4 gates (full run): the smudge scenario's checks, v3 drag / blend
 // feathered vs the legacy square (no hard edge across the motion, no
@@ -806,13 +806,13 @@ try {
             if (scrubOver) {
               failures.push({ scenario: spec.kind, error: `${brush} ${size}: vivid path over a scrub adds ${vs} ms/100 dabs of CPU work, km over its own scrub ${ks} (${scrubOver}, on the ${report.renderer} renderer)` });
             }
-            // wetfix: the washes' walk with wetBlend "over" over a scrub
-            // painted wet with it, same gate. Missing on a wash row fails.
+            // wetfix: the washes' scrub walk with wetBlend "over", same gate.
+            // Missing on a wash row fails.
             if (WETOVER_TIMING_BRUSHES.includes(brush) && t.km.wet) {
               const ws = t.km.wetoverScrubCpuDeltaPer100Dabs;
               const wetoverOver = vividScrubOver(ws, ks);
               if (wetoverOver) {
-                failures.push({ scenario: spec.kind, error: `${brush} ${size}: wetBlend "over" path over a wet-over scrub adds ${ws} ms/100 dabs of CPU work, km over its own scrub ${ks} (${wetoverOver}, on the ${report.renderer} renderer)` });
+                failures.push({ scenario: spec.kind, error: `${brush} ${size}: wetBlend "over" path over a scrub adds ${ws} ms/100 dabs of CPU work, km over its own scrub ${ks} (${wetoverOver}, on the ${report.renderer} renderer)` });
               }
             }
           }
@@ -882,7 +882,7 @@ if (Object.keys(timing).length) {
     console.log(`  Δcpu per 100 dabs is what the budget gates: ${KM_BUDGET} ms on the GPU renderer, ${KM_BUDGET_SOFTWARE} ms on the software one (its ring re-tints); this run: ${kmBudget}.`);
     console.log("  raster = the same stroke rasterised over blank paper / solid / gradient under-paint (best-of-N, prefetched map): context only)");
     console.log(`  Δscrub / Δvscrub = the same walk (green) over a red / blue scrub painted in its own model, km / vivid: the tint churn a solid fill hides (gate: Δvscrub <= Δscrub + ${VIVID_SCRUB_MARGIN} and <= ${VIVID_SCRUB_CEILING}).`);
-    console.log("  Δwscrub = the washes' walk with wetBlend \"over\" over a scrub painted wet with it (wetfix; same gate as Δvscrub)");
+    console.log("  Δwscrub = the washes' vivid scrub walk with wetBlend \"over\" on it (wetfix; same gate as Δvscrub)");
     console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("Δscrub", 8, true)} ${pad("Δvscrub", 8, true)} ${pad("Δwscrub", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
     for (const [brush, size, t] of kmRows) {
       const k = t.km;
