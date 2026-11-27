@@ -600,11 +600,12 @@ test('chat focus round 5 (FV4-1): the folded reading keeps the @, reads look-ali
 test('chat focus round 5 (FV4-1, FV4-2): provider- and address-shaped names, on the folded reading', () => {
   const cp = (...codes) => String.fromCodePoint(...codes);
   for (const name of ['Gmail Pal', `Gma${cp(0x456)}l Pal`, `gma${cp(0x456)}l`, 'Gma1l', 'gm4il', 'H0tmail Kid', `H${cp(0x43E)}tmail Kid`, 'yah00', '0utlook', '1cloud',
-    `Ao${cp(0x196)}`, 'aoI', 'AOL', 'pr0ton', `${cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)}`, 'proton']) {
+    `Ao${cp(0x196)}`, 'aoI', 'AOL', 'Ao1 Pal', 'a0l', '4ol', 'pr0ton', `${cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)}`, 'proton']) {
     assert.equal(providerShapedName(name), true, name);
   }
-  // Chat focus round 6 (FV5-5): the three-letter providers are read without look-alike digits, so "Aoi" and "401" are no "aol".
-  for (const name of ['Velvet Lynx', 'Mac', 'Live Wire', 'Pip the bot', 'Gemma', 'Sam', 'Mr.Bean', 'Nova', 'Aoi', 'AOI', '401', 'a01', '4ol']) assert.equal(providerShapedName(name), false, name);
+  // Chat focus round 6 (FV5-5): the three-letter providers take a digit only after an @ and never read "i" as "l", so "Aoi"
+  // is no "aol" (a name after an @ is read with the @: "Ao1" is aol, "Aoi" is not).
+  for (const name of ['Velvet Lynx', 'Mac', 'Live Wire', 'Pip the bot', 'Gemma', 'Sam', 'Mr.Bean', 'Nova', 'Aoi', 'AOI', 'Aoi Tanaka']) assert.equal(providerShapedName(name), false, name);
   for (const name of ['lily.art', 'Lily.Art Kid', 'sam.live', 'lily.page', 'proton.me', 'hotmail.co.uk', `lilyart${cp(0x660)}com`, `lilyart${cp(0x16EB)}com`,
     `lily.c${cp(0x43E)}m`, 'Lily.Me']) {
     assert.equal(addressShapedName(name), true, name);
@@ -710,7 +711,8 @@ test('chat focus round 6 (FV5-4, FV5-5, FV5-9): gg, tv, app, cc and fm count bar
     'i got 3 power.ups', 'lets go.shopping', 'mom went.shopping', 'i love.rugby', 'see you on.wed', 'press the.tab', 'hit the.target', 'the best.company']) {
     assert.equal(gate(text).ok, true, text);
   }
-  for (const text of ['write to sam at aol', 'sam (at) AOL', 'sam @aoI', `write to sam @ao${cp6(0x196)}`, 'kid at gmx', 'sam at msn', 'write to sam at gma1l']) {
+  for (const text of ['write to sam at aol', 'sam (at) AOL', 'sam @aoI', `write to sam @ao${cp6(0x196)}`, 'kid at gmx', 'sam at msn', 'write to sam at gma1l',
+    'sam @a0l', 'write to bob99 @ao1 com ok']) {
     assert.equal(contactDetail(cleanMessage(text)), text.includes('@') ? 'at' : 'spelled', text);
   }
 });

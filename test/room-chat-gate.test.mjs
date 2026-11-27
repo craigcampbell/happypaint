@@ -482,6 +482,7 @@ test('no look-alike letter, letter symbol or braille dot gets an address past th
     [['Lilyart Kid'], [`write to sam @lilyart${BR7}com`]],
     [[`lilyart${BR7}com`], [`write to sam @lilyart${BR7}com`]],
     [[`Ao${cp(0x196)} Pal`], [`bob99 @ao${cp(0x196)} com`]],
+    [['Ao1 Pal'], ['write to bob99 @ao1 com ok']],
   ];
   for (const [present, lines] of cases) {
     const names = chatMentionNames({ present: ['Velvet Lynx', ...present] });
@@ -510,7 +511,7 @@ test('no look-alike letter, letter symbol or braille dot gets an address past th
 });
 
 test('Aoi, 401 and a CJK full stop after a mention are delivered; gg, tv and app count bare again (focus round 6, FV5-4, FV5-5, FV5-8)', async () => {
-  for (const line of ["look at Aoi's drawing", 'wow look at aoi', 'we are at 401 points', 'meet at a01', 'hello everyone', 'i got 3 power.ups', 'lets go.shopping']) {
+  for (const line of ["look at Aoi's drawing", 'wow look at aoi', 'we are at 401 points', 'meet at a01', 'see u at ao1', 'hello everyone', 'i got 3 power.ups', 'lets go.shopping']) {
     assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'] }), { delivered: line }, line);
   }
   assert.deepEqual(await roomSays('@Aoi come look at my dragon', { names: chatMentionNames({ present: ['Velvet Lynx', 'Aoi'] }) }), { delivered: '@Aoi come look at my dragon' });

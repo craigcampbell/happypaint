@@ -357,16 +357,20 @@ export const AT_GLUE = "(?:[\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-]|[\\p{L}\\p{N}][#$'
 // An email provider named after "at", "(at)", "(a)", "a t", "at sign", "at-sign", "atsign", "at symbol", "@", "@ sign" or
 // "@ symbol" (FV5-6). On the folded reading (server/lookalikes.js) a provider spelled with a digit for a letter ("gma1l",
 // "h0tmail", "yah00") is that provider too: each letter of the longer providers' names may be its look-alike digit. The
-// three-letter ones (aol, gmx, msn) are read only as spelled: "aol" with digits is "401", "a01" or "Aoi", a number or a
-// name ("we are at 401 points", "look at Aoi's drawing": chat focus round 6, FV5-5).
+// three-letter ones (aol, gmx, msn) take a digit only right after an "@" sign and never read "i" as "l" ("@ao1", "@a0l"):
+// after "at", "aol" with digits is "401", "a01" or "ao1", a number or a seat ("we are at 401 points", "see u at ao1"),
+// and "Aoi" is a name ("look at Aoi's drawing", "@Aoi come look": chat focus round 6, FV5-5).
 const DIGIT_FOR = { a: '[a4]', e: '[e3]', i: '[i1l|!]', l: '[l1i|]', o: '[o0]', s: '[s5]', t: '[t7]', g: '[g9]', b: '[b8]', z: '[z2]' };
 const fuzzy = (source) => source.replace(/(\\.|\[[^\]]*\]|\(\?:|[()|?*+]|\\s)|([a-z])/g, (all, keep, letter) => (letter ? DIGIT_FOR[letter] || letter : all));
 const PROVIDER_LONG = '(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|proton(?:\\s?mail)?|ymail|rocketmail|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))';
 const PROVIDER_SHORT = '(?:aol|gmx|msn)';
 const PROVIDER_WORDS = `(?:${PROVIDER_LONG}|${PROVIDER_SHORT})`;
-const AT_WORDS = `(?:\\ba\\s?t(?:[\\s-]*(?:sign|symbol))?\\b|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|@${AT_SYMBOL}{0,2}(?:\\s*(?:sign|symbol)\\b)?)`;
+const AT_SIGN = `@${AT_SYMBOL}{0,2}(?:\\s*(?:sign|symbol)\\b)?`;
+const AT_WORDS = `(?:\\ba\\s?t(?:[\\s-]*(?:sign|symbol))?\\b|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|${AT_SIGN})`;
+const SHORT_DIGIT_FOR = { a: '[a4]', o: '[o0]', l: '[l1|]', g: '[g9]', s: '[s5]' };
+const fuzzyShort = (source) => source.replace(/[a-z]/g, (letter) => SHORT_DIGIT_FOR[letter] || letter);
 const PROVIDER = new RegExp(`${AT_WORDS}\\s*${PROVIDER_WORDS}\\b`, 'iu');
-const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*(?:${fuzzy(PROVIDER_LONG)}|${PROVIDER_SHORT})(?![\\p{L}\\p{N}])`, 'u');
+const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*(?:${fuzzy(PROVIDER_LONG)}|${PROVIDER_SHORT})(?![\\p{L}\\p{N}])|${AT_SIGN}\\s*${fuzzyShort(PROVIDER_SHORT)}(?![\\p{L}\\p{N}])`, 'u');
 // The folded readings the provider rule reads: the folded reading, and when the text has a capital that prints as an l (L_LIKE
 // in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l.
 const providerReadings = (text, folded = foldedOf(text)) => {
