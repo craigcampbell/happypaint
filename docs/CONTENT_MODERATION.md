@@ -419,3 +419,215 @@ all-letter account name, other languages beyond common Spanish asks and number
 words, anything split across several messages, and phrasings no rule names yet.
 Accepted false positives (a seven-digit number, a story address, `fun.gg`) are
 pinned in `test/message-gate.test.mjs`.
+
+
+## 12. Room chat checks (`server/chatPipeline.js`, `server/chatCheck.js`)
+
+Every typed chat line in every room that has chat (public kid_safe rooms, artist
+studios, private rooms, solo Messy Bots rooms, Draw & Guess rounds) can go
+through two checks before anyone else sees it. There is no switch for hosts,
+owners, members, visitors or moderators; the only controls are the operator's
+server settings (RUNNING.md, "Chat checks"). Sketchbook pages and finger-paint
+rooms have no chat. The full design is `docs/specs/chat.md`.
+
+**The states.** One state for the whole site, shown on the `/admin` "Chat checks"
+card:
+
+- `legacy` ("Old word filter (gate off)"): `CHAT_GATE_ENABLED` is not `true` and
+  no `CHAT_CHECK_OPENROUTER_API_KEY` is set. Room chat runs the section 4 path
+  unchanged.
+- `filters` ("Strict filters: {reason}"): the gate runs, the AI check does not.
+- `checked` ("Checking every message"): the gate, then the AI check.
+
+**The gate** (the friend-message gate of section 11, run in a worker thread,
+`server/chatGate.js`) runs in `filters` and `checked`, and whenever the key is set,
+even with `CHAT_CHECK_ENABLED=false`. In room chat it:
+
+- refuses contact details and account swaps (`contact_details`; the text is not
+  kept) and blocked words (`language`), and delivers its alert phrases with an
+  urgent report, as section 11 describes;
+- judges exactly the text the room receives: the line is cleaned first (every
+  character that prints as nothing is removed, letter symbols such as circled letters
+  become letters), and every rule reads that clean line;
+- reads `@name` of someone the room has seen (present, in the recent chat, or on
+  the inbox's away roster) or of a visible paint bot ("Pip the bot", "Pip"), and the
+  first word of a multi-word name present ("@Crispy" for "Crispy Lynx"), without the
+  `@`, so mentions work; a bot that left in the last 10 minutes still counts as
+  present. Only an `@` that starts a word is read this way, never the `@` inside an
+  email address (glued to a letter, digit or mark on its left, or to a letter and a
+  symbol such as "lily~@mac", also when an invisible character sat between them),
+  and never a name an `@` turns into an address (a dotted word with a real ending:
+  "proton.me"), so "sam@hotmail.co.uk" is refused even with a "Hotmail Kid" in the
+  room. Other dotted names are mentions ("@A.J", "@Mr.Bean"). A line with mentions
+  is also gated as delivered, with only the handle rule set aside, so an email
+  provider after an `@` is refused even when it is someone's name ("@Gmail Pal
+  look"). Such a refusal does not count toward a cool-off or the signals report
+  unless the rest of the line is contact talk ("@Gmail Pal email me" counts). Any
+  other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
+  account-shaped name, no "add me", no app name, no contact words in a contact
+  sense such as "@x follow me", "@x dms open", "@x ping me", "my tag is @x", no
+  other contact detail, alert or flag) is refused but does not count toward a
+  cool-off or the signals report; its audit line says `atOnly` ("@Sam follow the
+  arrow" and "@Ava ping pong?" are such lines, "@x follow pls" and "@x dm 4 collab"
+  are not); "my @ is ..." is refused as a contact detail;
+- refuses plain addresses with no name involved: an `@` or the word "at" between a
+  name and a domain with a real ending ("kid at pm.me", "sam+ @ proton.me",
+  "sam@^yahoo.fr"), an email provider after either ("lily @ proton"), and a site
+  with a two-part or country ending ("lilyart.co.uk"), or with an ending that is
+  also a word after a site word ("go to lilyart.me"). Friend messages share these
+  rules;
+- masks mild words in public rooms always, and in private rooms whenever the AI
+  check is not running (in `checked`, private rooms get the unmasked text, as
+  before);
+- in public rooms, masks the code of an existing private room in any case, and any
+  ALL-CAPS 6- or 8-character word made of room-code letters (A-H, J-N, P-Z, 2-9)
+  that has a digit. Shouted words ("PLEASE", "HAHAHA") are left alone. This is a
+  speed bump, not a wall: a lower-case or letters-only code that does not exist yet,
+  a spaced or drawn code, a code in a display name, and codes typed with I, O, 0 or
+  1 (any `[A-Z0-9_-]` code can be minted by URL) get through.
+
+A gate worker that hangs on one line is restarted at once; the line is refused
+("Chat is taking a short break") and its sender is paused for 10 minutes. Three
+failed starts switch the gate to inline mode for the rest of the process.
+
+**The AI check** (`checked` only) holds the line, sends it to the model with up to
+12 earlier lines from the last 30 minutes (letters for people, a host flag,
+`public` or `private`; no names, ids or room code) and acts on the verdict:
+
+| Verdict | What happens |
+|---|---|
+| `ok` | delivered |
+| `report` | delivered, and a report (urgent for `self_harm` and `grooming`) |
+| `refuse` | not delivered; the sender reads why and gets the text back |
+
+A self-harm report (or the gate's self-harm alert) also sends the sender alone a
+note pointing to `/safety#help`. A check that fails, times out or comes back
+unclear hands the line back to the sender ("Couldn't check that message"); it is
+never delivered unchecked and never sent through the filters instead. A refusal
+for personal information is never stored: the audit line has `message: null`, and
+a report shows `[personal information removed]`. Other refused text is kept in the
+report snapshot, which is emptied 90 days after the report (a legal hold keeps a
+copy longer). Chat log lines older than 90 days are trimmed in every room.
+
+**Reports** are `kind: 'chat'`, titled `Room {code} · chat` in `/admin`, with up to
+20 lines of context (the held line marked) and the sender's block key (`pb:` for an
+account, `dev:` for a guest's device; never an address). Kinds and urgency:
+
+- refused by the model: urgent for `sexual`, `grooming`, `threat`,
+  `contact_request`, `hate` and `self_harm`; not urgent for `bullying` and `other`.
+  The reason reads `auto: room chat, blocked words: AI check: {category}`;
+- reported by the model: `auto: room chat, safety concern: AI check: {category}`;
+- gate refusals and alerts as in section 11 (a `contact_details` refusal keeps its
+  words only when it was also an alert phrase);
+- signals: gate flags, and `personal_info` refusals after the third in a day from
+  one sender in one room, file one non-urgent report.
+
+New reports share the hourly budgets of `server/autoReports.js` (per kind, per
+sender, site-wide, with the strong reserve), separately from friend messages.
+Private-room hosts get a `mod_alert` with the sender's name and a child-safe label
+(`personal information`, `contact details`, `unkind`, `not OK here`), never the text
+or the category, because co-hosts can be children. Moderators watching a room in
+the glass room get a live `chat_check_event` for every held, refused or reported
+line (text omitted for personal information).
+
+**Cool-offs** are site-wide and live in memory (`server/chatCoolOffs.js`): three
+refusals within 10 minutes (gate or model; a bare `@word` does not count) pause the
+sender's chat for 10 minutes in every room (a Draw Phone guess or storybook caption
+sent meanwhile is answered with the pause, not as unkind); one model refusal for `sexual`, `grooming`, `threat` or `hate`
+pauses it for 30 minutes. A cool-off is checked before the gate in every state. A
+sender over their daily allowance (600 checked lines an account, 400 a guest
+device) or a guest network over 5,000 is paused until 00:00 UTC, never moved to
+the filters. A restart lifts every cool-off; a moderator block is the durable tool.
+
+### Reviewing a chat report
+
+1. Open urgent reports first. Read the context; the held line is marked
+   `(held, not shown to the room)` or `(refused)`.
+2. `Watch (invisible)` opens the room in the glass room.
+3. `Block {sender}` blocks the account, or the guest's device key, on the whole
+   site. `Lift chat pause` ends an automatic cool-off that was a mistake (also
+   `POST /api/admin/chat-check/cooloff/lift { key }` with the report's sender key).
+4. `Resolve` when nothing more is needed.
+5. If the report shows apparent child sexual exploitation (abuse material,
+   enticement of a minor, trafficking), preserve it first, then file with NCMEC
+   (below).
+
+### Legal holds and CyberTipline reports
+
+`Preserve` on a chat report (`POST /api/admin/reports/:id/preserve { reason }`; the
+route accepts any report id, the button is on chat reports) copies the report, its
+evidence image and doodles to `DATA_DIR/.legal-holds/<reportId>.json` (0600).
+Holds are listed under the Chat checks card and are read only through
+`adminGuard` routes. Reasons:
+
+- `cybertipline`: kept 365 days from the day the CyberTipline report number is
+  recorded (18 U.S.C. 2258A(h)). Until a number is recorded the hold expires 30 days
+  after it was made, and the list says `Record the CyberTipline number by {date}`.
+- `law_enforcement` (a preservation request) and `legal_claim`: 90 days, with
+  `Renew` for another 90.
+
+A daily sweep deletes expired holds. Account erasure never touches a hold; it logs
+only how many holds mention the account. Backups of `DATA_DIR` include the holds,
+so they need the same care (MOVING.md).
+
+Filing (a person decides; the app never reports to NCMEC or the police on its
+own):
+
+1. Before switch-on, the owner registers Drawesome with NCMEC for electronic
+   service provider reporting and names who files.
+2. `Preserve` with reason `cybertipline`.
+3. `Download copy` on the hold gives the preserved report for the filing. Do not
+   copy the material anywhere else.
+4. File the CyberTipline report as soon as reasonably possible (2258A applies once
+   there is actual knowledge of apparent abuse material, enticement or
+   trafficking).
+5. Type the report number (digits) into the hold's CyberTipline field within 30
+   days, which keeps the copy for a year.
+6. Block the sender.
+
+### The budget and its alerts
+
+The AI check's provider cost is capped per UTC month by
+`CHAT_CHECK_GLOBAL_MONTHLY_USD` (default $20) in the ledger
+`DATA_DIR/.chat-check.json`, with a daily share that keeps half an even day's budget
+for every later day (`CHAT_CHECK_DAY_FLOOR`). The card shows the spend, the checks
+left, the projection and the date the budget runs out at this rate. Alerts fire once
+each per month, on the card, as one server log line, and through
+`MOD_ALERT_WEBHOOK_URL` when set (one fixed sentence, no names or text):
+
+| Alert | What to do |
+|---|---|
+| 50% (amber banner) | Look at the projection and the busiest rooms. If the budget runs out before the month ends, decide now: raise `CHAT_CHECK_GLOBAL_MONTHLY_USD` (and the key's own OpenRouter limit, kept about 5% above it), or accept the strict filters for the end of the month. One room or network burning checks: block the devices. |
+| 80% (orange banner) | The same, sooner. Check the limit hits (`daily_limit`, `network_limit`, `busy`) for abuse. |
+| 100% (red banner) | The month can no longer fit one check: chat uses the strict filters for everyone until 00:00 UTC on the 1st, then the checks resume by themselves. To resume now, raise both the setting and the key's limit and recreate the app. Otherwise nothing to do. |
+
+`day_share` (today's share used up) is planned pacing, not an alert: chat uses the
+strict filters until 00:00 UTC. If it trips every day, the month is busier than the
+budget; raise it, or lower `CHAT_CHECK_DAY_FLOOR` (0.25 favours busy days).
+
+### The fallback alert
+
+When chat has run on the strict filters for 10 minutes for one of these reasons,
+after the check had been running, the card shows a red banner, the log gets one
+line and the webhook (when set) one sentence, at most once an hour:
+
+| Reason (card text) | What to do |
+|---|---|
+| `provider` (the checking service isn't answering) | Check OpenRouter's status. The breaker retries by itself after 5, 15, then 60 minutes (1 minute after a 429). If one provider is down, put the other first in `CHAT_CHECK_PROVIDER_ORDER`. |
+| `key_limit` (the OpenRouter key's limit was reached) | The key's limit or credit ran out before the ledger's cap. Add credit or raise the key's limit in OpenRouter; then find out what else spent on the key (the eval does). |
+| `bad_key` (the OpenRouter key was refused) | The key was revoked or mistyped. Create a new dedicated key with the ZDR-only guardrail and a monthly limit, set it, recreate the app. |
+| `cost_guard` (a check cost more than expected) | A reported cost was above the reservation. Check the model's price; raise `CHAT_CHECK_MAX_CHECK_USD` or change the model; then restart (the latch clears only on restart). |
+| `ledger` (the spend ledger can't be written) | Check disk space and `DATA_DIR` permissions; writes recover by themselves once they succeed. An unreadable file stays broken: restore it from the backup. Never delete it mid-month: that forgets the month's spend. |
+| `not_configured` (no dedicated OpenRouter key) | Set `CHAT_CHECK_OPENROUTER_API_KEY`. |
+
+`switched_off` (the operator's `CHAT_CHECK_ENABLED=false`) raises no alert.
+
+### Known limits
+
+The checks can miss things. The strict filters do not stop a child typing their own
+school or address in words (27 of 40 hand-written risky lines pass the gate with no
+signal), so periods on the filters only are real. The canvas, doodle pictures and
+display names are not checked. Mentions match display names, which are not unique.
+Guest limits rely on a device key that can be reset and on addresses schools share;
+the monthly cap and the daily share are the hard stops. Report review depends on
+people: nothing promises a response time.

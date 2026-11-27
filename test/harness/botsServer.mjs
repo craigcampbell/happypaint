@@ -44,11 +44,12 @@ export function scratchDataDir() {
 // Start server.js for one test. `extraEnv` is laid over the safe defaults.
 // `options.dataDir` reuses a scratch folder (a restart, or room files a test
 // wrote by hand); stop({ keep: true }) leaves it in place for the next start.
+// `options.nodeArgs` go before server.js (the OpenRouter fixture's --import).
 export async function startServer(extraEnv = {}, options = {}) {
   const dataDir = options.dataDir || scratchDataDir();
   assert.equal(resolve(dataDir).startsWith(resolve(tmpdir())), true);
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
+  const child = spawn(process.execPath, [...(options.nodeArgs || []), "server.js"], {
     cwd: ROOT,
     env: {
       ...process.env,

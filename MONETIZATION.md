@@ -172,6 +172,38 @@ least ten minutes: a save, PNG export, or completed Draw & Guess round. The app
 also caps them at three per hour; Google applies its own fill and frequency
 rules. No ad interrupts an active stroke or pauses the shared WebSocket room.
 
+## Chat checks (a capped site cost)
+
+The AI check of room chat is a running cost the owner pays, capped each month. It
+is not sold, it is not a Jam Pass benefit, and free and paying people are checked
+the same way. Settings and the operator switch are in RUNNING.md ("Chat checks");
+the moderator runbook is in docs/CONTENT_MODERATION.md section 12.
+
+- `CHAT_CHECK_OPENROUTER_API_KEY`: a dedicated OpenRouter key with a ZDR-only
+  guardrail. Set the key's own monthly limit to about $21 so the app's ledger
+  (`CHAT_CHECK_GLOBAL_MONTHLY_USD=20`) stops first and the key limit only catches
+  a bug. Set `18.95` instead for $20 of card spend: OpenRouter adds a 5.5% fee when
+  credits are bought, so $20 of checks costs about $21.10.
+- Planning cost with `anthropic/claude-haiku-5.5` at the 2026-11-26 list price:
+  about $0.000138 a message with twelve lines of context, hedged second requests
+  and stalled calls included, so **$20 checks about 145,000 messages a month**
+  (about 4,800 a day; about 88,000 if the model's reasoning cannot be turned off).
+  The last 30 days of measured chat would have cost about $0.32; the two busiest
+  days on record, every day, about $4.65 a month.
+- When the month's budget or the day's share is used up, chat keeps working on the
+  strict word filters until the 1st (or 00:00 UTC). The `/admin` Chat checks card
+  shows the spend, the checks left and a projection, and alerts at 50%, 80% and
+  100%.
+- The owner's eval (`scripts/chat-check-eval.mjs`, about $0.21 a model) is charged
+  to the same key but not to the app's ledger, so in that month the key's limit
+  has that much less headroom.
+
+Smoke test: with no key, chat works (strict filters when `CHAT_GATE_ENABLED=true`,
+the old word filter otherwise) and `GET /api/admin/chat-check` reports
+`config.key: false`. With the key, `Try one check` on the card returns a verdict, a
+cost of a fraction of a cent and a zero-retention provider, and the spend line
+moves.
+
 ## Smoke test
 
 - With all billing/ad variables blank: open a fresh private room anonymously,

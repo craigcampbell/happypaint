@@ -14,6 +14,7 @@ import test from "node:test";
 import { WebSocketServer } from "ws";
 
 import { CELL, createGrid, freeWindows, markOp, paintRadius } from "../server/botCanvas.js";
+import { CHAT_OLD_BUNDLE_JOIN_LINE } from "../src/data/chatCheck.js";
 import { brushSettings } from "../server/botDoodles.js";
 import {
   adminFetch, freshCode, joinRoom, readRoomHistory, readRoomMeta, rename, roster, scratchDataDir, sleep,
@@ -326,7 +327,10 @@ test("1, 2. Toggle and not people: a guest host turns doodle bots on; they draw,
     }
     assert.equal(host.all("userJoined").length, 0, "a bot arriving is not a person joining");
     assert.equal(host.all("system").length, 0, "and nothing is said in chat");
-    assert.equal(host.all("chat").length, 0);
+    // With the chat gate on (the shipped default), a client that sends no chat caps is told once, personally, that
+    // chat is checked (CHAT_OLD_BUNDLE_JOIN_LINE): that line is about chat, not the bots.
+    const said = host.all("chat").filter((message) => !(message.personal && message.system && message.message === CHAT_OLD_BUNDLE_JOIN_LINE));
+    assert.equal(said.length, 0, JSON.stringify(said));
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.stop();

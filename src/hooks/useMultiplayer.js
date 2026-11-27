@@ -2,6 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getDeviceKey as localDeviceKey } from "../utils/deviceIdentity";
 import { orderedFrameDecoder, supportsGzipFrames } from "../utils/wsInflate";
 import { checkpointClientSupport } from "../utils/checkpointClient";
+import { CHAT_CAPS, CHAT_GIVEN_BACK_COPY, CHAT_NOTE_MS, CHAT_NOTICE_ON, CHAT_PENDING_GRACE_MS, chatSettledCopy } from "../data/chatCheck.js";
+
+// A fresh id for one chat message (16 hex), echoed back in its chat_settled.
+function newChatClientId() {
+  const bytes = new Uint8Array(8);
+  try {
+    window.crypto.getRandomValues(bytes);
+  } catch {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 // Realtime multiplayer client. Connects to the server's /ws relay, scoped to a
 // room. The consumer supplies an `onMessage(data)` handler for canvas-affecting
@@ -98,6 +110,66 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
   // Requester-side: the server's answer to our paint_request (pending /
   // approved / revoked / already). Null until we ask in this connection.
   const [paintStatus, setPaintStatus] = useState(null);
+  // Chat checks (chat spec 5.12). `chatNotice` is 'checked' while the server's
+  // gate or AI check runs (the chat strip). When the server settles messages,
+  // our own line shows at once as a placeholder in `chatPending` (kept apart
+  // from `chat`, which a reconnect replaces wholesale), until its chat_settled
+  // arrives; a refused or handed-back one becomes a note in `chatNotes` for
+  // CHAT_NOTE_MS, carrying its text so the composer can take it back. Memory
+  // only: nothing here is stored in the browser.
+  const [chatNotice, setChatNotice] = useState(null);
+  const [chatPending, setChatPending] = useState([]);
+  const [chatNotes, setChatNotes] = useState([]);
+  const chatSettlesRef = useRef(false);
+  const selfIdRef = useRef(null); // our id in this connection, to recognise our own delivered lines
+  // Chat line ids this room has shown us, the placeholders the last socket left,
+  // and that socket's user id: a line it delivered while we were reconnecting
+  // arrives only in the new socket's chat_history, under the old id (its
+  // chat_settled went to the old socket; a guest's name can change on reconnect).
+  const chatSeenIdsRef = useRef(new Set());
+  const chatLeftoverRef = useRef(new Set());
+  const chatLeftoverAuthorsRef = useRef(new Set());
+  // The placeholders' source of truth, updated synchronously: a chat_settled can
+  // arrive before React renders the placeholder it settles.
+  const chatPendingRef = useRef([]);
+  const setPending = useCallback((next) => {
+    chatPendingRef.current = next;
+    setChatPending(next);
+  }, []);
+  const chatTimersRef = useRef(new Set());
+
+  // Take settled placeholders out of chatPending; a refused or handed-back one
+  // leaves a note (with its text, for the composer) that fades after
+  // CHAT_NOTE_MS. Stable: it only touches state setters and refs.
+  const settleChatLocally = useCallback((ids, outcome, reason) => {
+    const settled = chatPendingRef.current.filter((p) => ids.has(p.clientId));
+    if (!settled.length) return;
+    setPending(chatPendingRef.current.filter((p) => !ids.has(p.clientId)));
+    const note = outcome === "refused" || outcome === "given_back"
+      ? chatSettledCopy(outcome, reason) || CHAT_GIVEN_BACK_COPY.unchecked
+      : null;
+    if (!note) return;
+    const at = Date.now();
+    const notes = settled.map((p) => ({ clientId: p.clientId, note, text: p.message, outcome, reason: reason || null, ts: at }));
+    setChatNotes((list) => [...list.filter((n) => !ids.has(n.clientId)), ...notes].slice(-4));
+    const timer = window.setTimeout(() => {
+      chatTimersRef.current.delete(timer);
+      setChatNotes((list) => list.filter((n) => !ids.has(n.clientId) || n.ts !== at));
+    }, CHAT_NOTE_MS);
+    chatTimersRef.current.add(timer);
+  }, [setPending]);
+  // A new room starts with no placeholders or notes from the last one.
+  useEffect(() => {
+    setPending([]);
+    setChatNotes([]);
+    chatSeenIdsRef.current = new Set();
+    chatLeftoverRef.current = new Set();
+    chatLeftoverAuthorsRef.current = new Set();
+  }, [roomId, setPending]);
+  useEffect(() => () => {
+    for (const timer of chatTimersRef.current) window.clearTimeout(timer);
+    chatTimersRef.current.clear();
+  }, []);
 
   const connect = useCallback(() => {
     const existing = wsRef.current;
@@ -140,6 +212,9 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           setColoringCredits(data.coloringCredits === true);
           setAiPages(data.aiPages === true);
           setSelf({ id: data.userId, name: data.userName, color: data.userColor });
+          // The last socket's id, while it left placeholders (see chat_history).
+          if (chatPendingRef.current.length && selfIdRef.current) chatLeftoverAuthorsRef.current.add(selfIdRef.current);
+          selfIdRef.current = data.userId;
           // Artist-studio handshake: paint permission + the room's public
           // profile. Other audiences send canPaint:true / roomProfile:null,
           // which is exactly the default a fresh socket starts from.
@@ -149,6 +224,21 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           // "pending" from the previous socket must not linger.
           setPaintStatus(null);
           setPaintRequests([]);
+          // Chat checks: the strip, and whether our messages get chat_settled.
+          setChatNotice(data.chatNotice === CHAT_NOTICE_ON ? CHAT_NOTICE_ON : null);
+          chatSettlesRef.current = data.chatSettles === true;
+          // Placeholders from the previous socket: the server may still deliver
+          // them under this one (a signed-in sender), so wait, then hand back
+          // whatever is still unsettled.
+          if (chatPendingRef.current.length) {
+            const leftover = new Set(chatPendingRef.current.map((p) => p.clientId));
+            chatLeftoverRef.current = new Set(leftover);
+            const timer = window.setTimeout(() => {
+              chatTimersRef.current.delete(timer);
+              settleChatLocally(leftover, "given_back", "unchecked");
+            }, CHAT_PENDING_GRACE_MS);
+            chatTimersRef.current.add(timer);
+          }
           break;
         case "billing_entitlement":
           setAdSupported(data.adFree === false);
@@ -196,11 +286,42 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           // Keep the whole line (msgId keys tapbacks/replies). Arrival time
           // drives the ambient overlay's fade, the server ts can lag it.
           setChat((current) => [...current.slice(-79), { ...data, arrivedAt: Date.now() }]);
+          if (data.msgId != null) chatSeenIdsRef.current.add(data.msgId);
+          // Our own line, delivered as typed: it replaces its placeholder now
+          // (its chat_settled follows in the same tick and finds nothing left).
+          if (data.user && data.user.id === selfIdRef.current && chatPendingRef.current.length) {
+            const mine = chatPendingRef.current.find((p) => p.message === data.message && p.doodle === Boolean(data.doodle));
+            if (mine) setPending(chatPendingRef.current.filter((p) => p !== mine));
+          }
           break;
         case "chat_history":
           // Server catch-up on join: seed the log with recent messages (no
           // arrivedAt, history shouldn't flash through the ambient overlay).
           setChat(Array.isArray(data.messages) ? data.messages.slice(-50) : []);
+          {
+            // A placeholder the last socket left, delivered meanwhile: a line we had
+            // not seen, from that socket, as typed. It is sent, not handed back.
+            // The server also replays that socket's chat_settled frames to this one
+            // when it joins (by clientId, whatever the gate cleaned or masked); this
+            // text match is only the fallback for a line typed exactly as delivered.
+            const lines = Array.isArray(data.messages) ? data.messages : [];
+            const seen = chatSeenIdsRef.current;
+            const leftover = chatLeftoverRef.current;
+            const authors = chatLeftoverAuthorsRef.current;
+            if (leftover.size && authors.size && chatPendingRef.current.length) {
+              const fresh = lines.filter((m) => m && !m.system && m.msgId != null && !seen.has(m.msgId)
+                && m.user && authors.has(m.user.id));
+              let pending = chatPendingRef.current;
+              for (const line of fresh) {
+                const mine = pending.find((p) => leftover.has(p.clientId) && p.message === line.message && p.doodle === Boolean(line.doodle));
+                if (!mine) continue;
+                leftover.delete(mine.clientId);
+                pending = pending.filter((p) => p !== mine);
+              }
+              if (pending !== chatPendingRef.current) setPending(pending);
+            }
+            chatSeenIdsRef.current = new Set(lines.filter((m) => m && m.msgId != null).map((m) => m.msgId));
+          }
           break;
         case "chat_react": {
           // A tapback count changed on one bubble. Bail with the SAME array
@@ -241,6 +362,11 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
           });
           break;
         }
+        case "chat_settled":
+          // One of our messages settled: sent (its line arrives as `chat`, or
+          // never, for a Draw & Guess guess), refused or handed back.
+          if (typeof data.clientId === "string") settleChatLocally(new Set([data.clientId]), data.outcome, data.reason);
+          break;
         default:
           break;
       }
@@ -256,7 +382,9 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
       // uses) and is what lets a moderation block stick for a guest with no
       // account. It is never a name, an email, or anything a person typed, and
       // its absence is fine, an older server simply ignores the extra field.
-      ws.send(JSON.stringify({ type: "auth", token: token || null, userKey: localDeviceKey() }));
+      // caps: this bundle shows the chat strip and the sender's own notes
+      // (chat spec 4.2); without it the server sends old-style personal lines.
+      ws.send(JSON.stringify({ type: "auth", token: token || null, userKey: localDeviceKey(), caps: [CHAT_CAPS] }));
       ws.send(JSON.stringify(clientInfoPayload()));
       pingTimerRef.current = window.setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
@@ -277,7 +405,7 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
     };
 
     ws.onerror = () => { /* onclose drives the retry */ };
-  }, [roomId, token]);
+  }, [roomId, token, settleChatLocally, setPending]);
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -338,13 +466,24 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
   // then loads it through the normal sheet path.
   const sendTracePhoto = useCallback((image) => send({ type: "set_trace_photo", image }), [send]);
   const sendChat = useCallback(
-    (message, replyToId, doodle) => send({
-      type: "chat",
-      message,
-      ...(replyToId != null ? { replyToId } : {}),
-      ...(doodle ? { doodle } : {}), // a "doodle reply" dataURL (validated server-side)
-    }),
-    [send],
+    (message, replyToId, doodle) => {
+      // While the server settles messages, our own line shows at once (a
+      // placeholder) and everyone else sees it after the check.
+      const ws = wsRef.current;
+      const clientId = chatSettlesRef.current && ws && ws.readyState === WebSocket.OPEN ? newChatClientId() : null;
+      if (clientId) {
+        const placeholder = { clientId, message: typeof message === "string" ? message : "", doodle: Boolean(doodle), ts: Date.now() };
+        setPending([...chatPendingRef.current.slice(-9), placeholder]);
+      }
+      send({
+        type: "chat",
+        message,
+        ...(replyToId != null ? { replyToId } : {}),
+        ...(doodle ? { doodle } : {}), // a "doodle reply" dataURL (validated server-side)
+        ...(clientId ? { clientId } : {}),
+      });
+    },
+    [send, setPending],
   );
   // iMessage-style tapback toggle on one bubble (server allowlists the emoji).
   const sendChatReact = useCallback((msgId, emoji) => send({ type: "chat_react", msgId, emoji }), [send]);
@@ -507,5 +646,6 @@ export function useMultiplayer(roomId, onMessage, token, enabled = true) {
     sendFramePresence, sendBeacon, sendCheer,
     sendWatcherAck, sendFlag, sendModHide, sendModRestore, sendModRemove,
     sendBots,
+    chatNotice, chatPending, chatNotes,
   };
 }

@@ -19,6 +19,7 @@ export class SimClient {
     // opts.userKey: the per-browser device key the web client sends in its auth
     // frame. Left out of the frame when not given, as older clients do.
     this.userKey = opts.userKey || null;
+    this.caps = Array.isArray(opts.caps) ? opts.caps : null;
     this.label = opts.name || 'client';
     // opts.gz: advertise gzip-frame support like the web client (`?gz=1`) and
     // inflate binary history frames. Off by default so legacy scenarios keep
@@ -90,6 +91,7 @@ export class SimClient {
         // First frame is always auth (token or null), mirrors the web client.
         const auth = { type: 'auth', token: this.token || null };
         if (this.userKey) auth.userKey = this.userKey;
+        if (this.caps) auth.caps = this.caps; // opts.caps: what a newer bundle says it can show (['chat2'])
         try { this.ws.send(JSON.stringify(auth)); } catch { /* close handler reports */ }
         // Resolve on the 'connected' frame, or immediately if it already landed.
         if (this.connected) {

@@ -57,17 +57,27 @@ room checked by the word gate and an AI model, no switch, a hard $20/month
 budget, strict filters as the fallback and the default until the dedicated key
 is set; plus an inbox), `wip/brushmix-b` (paint mixing part B: the seven mixing
 brushes and the paint bots switch to the vivid model, approved by the owner on
-2026-11-26; deploy no earlier than 2026-11-28 12:13 UTC). Design under way: a
-follow-up so wet Watercolor, Wet Wash and Smudge stop turning gray too (part B
-leaves them mostly gray when many colors pile up). Research under way for the
-Google ads evaluation, finished after chat ships.
+2026-11-26; deploy no earlier than 2026-11-28 12:13 UTC). Designed and reviewed
+([docs/specs/wetfix.md](docs/specs/wetfix.md)): wet Watercolor and Wet Wash stop
+turning gray (16 strokes of 8 colors: median 6.5 % and 1 % gray instead of about 58 %
+and 83 %; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
+dab field, engine first after part B, presets 48 hours later, earliest
+2026-11-30, waiting for the owner's yes. Smudge is held for one more design round
+(its best prototype fixes orange into blue but still grays 8-color drags). Research under way for the
+Google ads evaluation: done, see
+[docs/ads-readiness-2026-11-26.md](docs/ads-readiness-2026-11-26.md) (not yet: chat check, a
+COPPA privacy rewrite, the third-party coloring sheets, ad placement off the drawing screens
+and a Europe/UK/Swiss gate come first).
 
 **Waiting on the owner:** a Drawesome Stripe account (receipts and card
 statements still name the other business); a dedicated OpenRouter
 key for chat checks (zero-data-retention only, $20 monthly limit) and the paid
 eval; the buddy's real-key trial; whether to switch on social handles and
 people's own event planning;
-registering a DMCA designated agent (film fan weeks wait for it); approving the
+registering a DMCA designated agent (film fan weeks wait for it); deciding the
+about 930 third-party character and celebrity coloring sheets (the library is Drawesome's own
+content, so the DMCA safe harbor does not cover it); the operator details and a lawyer for the
+COPPA privacy notice (also needed for Google Analytics today); approving the
 AGENTS.md wording for credit purchases; a legal review of chat checking
 (COPPA, UK Children's Code and Online Safety Act).
 

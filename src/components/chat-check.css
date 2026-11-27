@@ -1,0 +1,253 @@
+/* Chat checks in the canvas chat panel (CanvasChat.jsx, chat spec 2.4): the
+   one-line notice strip, the sender's own line while it is being checked, and
+   the notes that say why a message was not sent. Dark-panel colours, like the
+   rest of .cc-panel (App.css). */
+
+/* The strip: one line at 375 and 390 px and in the 340 px desktop panel (it
+   wraps rather than hides words on anything narrower). The whole line links to
+   the Safety page's chat section. */
+.cc-notice {
+  display: block;
+  flex: none;
+  margin: -2px 12px 6px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: #a5b4c8;
+  text-decoration: none;
+}
+.cc-notice:hover,
+.cc-notice:focus-visible { color: #e2e8f0; text-decoration: underline; }
+.cc-notice:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; border-radius: 4px; }
+
+/* The sender's own line before it settles: full strength, a small grey dot
+   after the text, no "checking…" word. */
+.cc-pending .cc-bubble { cursor: default; }
+.cc-pending-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  opacity: 0.75;
+  vertical-align: middle;
+}
+
+/* A note about one of the sender's messages: system-styled, on the sender's
+   side. The note itself is the tap target that puts the text back. */
+.cc-note {
+  align-self: flex-end;
+  max-width: 86%;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-left-width: 3px;
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.cc-note.is-given-back {
+  border-color: rgba(148, 163, 184, 0.5);
+  background: rgba(148, 163, 184, 0.12);
+  color: #e2e8f0;
+}
+.cc-note:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+
+/* The link under a system line (the support note's "Get help"): a page of
+   this site, in a new tab. Big enough to tap. */
+.cc-sys-link {
+  display: inline-block;
+  margin: 4px 0 0 2px;
+  padding: 6px 10px;
+  min-height: 32px;
+  border-radius: 999px;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #bae6fd;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-decoration: none;
+}
+.cc-sys-link:hover,
+.cc-sys-link:focus-visible { color: #fff; text-decoration: underline; }
+.cc-sys-link:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+
+/* The composer stays pinned at every size (focus re-verification 2, F2-2): the
+   header, the strip and the composer never shrink; when the panel is short the
+   conversation gives up height first (down to a few lines), then the room rows
+   (room line, vote card, people, paint bots) shrink and scroll inside
+   .cc-extras. A two-row people roster at 375 px (3 or 4 people) or five people
+   in MAIN no longer push the message box under the quickbar. Doubled class:
+   this file comes in its own chunk, which the studio loads after App.css, so
+   these rules beat App.css's .cc-log rule (flex: 1, min-height: 120px) by
+   specificity, whatever the order. The doodle pad's focus mode and the
+   short-screen rule below carry more classes or come later, so they win. */
+.cc-panel.cc-panel .cc-extras {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.cc-panel.cc-panel .cc-log {
+  flex-shrink: 1000;
+  min-height: min(120px, 14vh);
+  min-height: min(120px, 14dvh);
+}
+
+/* The doodle pad's focus mode (App.css .cc-panel.has-pad): the conversation
+   gives way first, down to nothing, so the pad and the composer fit inside
+   the panel. Three classes, so it wins over the pinned rule above (focus
+   re-verification 3, R3-4: with equal classes this later chunk won and kept
+   the conversation's minimum, pushing the composer 25 px past the panel). */
+.cc-panel.cc-panel.has-pad .cc-log {
+  flex: 0 1 auto;
+  flex-shrink: 1000;
+  min-height: 0;
+}
+/* The pad's tools fit a phone's panel: the pens and buttons draw closer on a
+   narrow screen and wrap before Send runs past the edge. */
+.cc-panel.cc-panel .doodle-pad-tools { flex-wrap: wrap; row-gap: 6px; }
+@media (max-width: 400px) {
+  .cc-panel.cc-panel .doodle-pad-tools { gap: 4px; }
+  .cc-panel.cc-panel .doodle-pen { width: 22px; height: 22px; }
+  .cc-panel.cc-panel .doodle-send { padding: 7px 12px; }
+}
+
+/* The big-reaction tray (R3-5): while it is open the room rows give way
+   first, then the conversation, the tray shrinks and scrolls (a row stays in
+   view), and the reply bar steps aside until it closes (CanvasChat), so the
+   composer never sits under the quickbar. The reply bar is one line: its
+   quote already stops at 44 characters. */
+.cc-panel.cc-panel.has-tray .cc-extras { flex-shrink: 2000; }
+.cc-panel.cc-panel.has-tray .cc-log {
+  flex-shrink: 1000;
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.cc-panel.cc-panel .cc-hype-tray {
+  flex: 0 1 auto;
+  min-height: 44px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.cc-panel.cc-panel .cc-replying > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A short phone or tablet screen (the on-screen keyboard is open): the panel
+   keeps the strip, the conversation and the composer, and drops the room rows,
+   as it does while the doodle pad is open (App.css), so the input and Send
+   never sit below the panel's clipped edge. Doubled class: it beats App.css's
+   room-row rule, also !important, in either load order. */
+@media (max-height: 600px) and (max-width: 1024px), (max-height: 600px) and (pointer: coarse) {
+  .cc-panel.cc-panel .cc-log { min-height: 0; flex: 1 1 auto; padding-top: 2px; padding-bottom: 2px; }
+  /* A landscape phone (667x375) has a panel under 200 px: the header and the
+     reply bar get slimmer, so the reply bar and the composer both fit. */
+  .cc-panel.cc-panel .cc-head { padding-top: 2px; padding-bottom: 2px; }
+  .cc-panel.cc-panel .cc-replying { padding-top: 2px; padding-bottom: 2px; }
+  .cc-panel.cc-panel .cc-replying button { min-height: 36px; min-width: 36px; padding: 0; }
+  .cc-panel.cc-panel .mp-chat-room,
+  .cc-panel.cc-panel .mp-participants,
+  .cc-panel.cc-panel .vote-card { display: none !important; }
+}
+
+/* In the 340 px desktop panel the room row wraps instead of running past the
+   edge, so focusing the composer no longer scrolls the panel sideways and
+   shifts the strip and the notes out of view. Phones lay that row out on
+   their own (a taller row there would push the composer down). Doubled
+   class: it beats App.css's rule in either load order. */
+@media (min-width: 1025px) {
+  .cc-panel.cc-panel .mp-chat-room { flex-wrap: wrap; row-gap: 6px; }
+}
+
+/* ---- /admin: the Chat checks card and room chat reports (AdminChatCheck.jsx,
+   AdminChatReport.jsx). Light console colours, like the rest of /admin. ---- */
+.admin-chat-check h2 { flex-wrap: wrap; }
+.admin-chat-state { white-space: normal; text-align: left; }
+.admin-chat-state.is-checked { background: #16a34a; }
+.admin-chat-state.is-filters { background: #d97706; }
+.admin-chat-state.is-legacy { background: #64748b; }
+.admin-chat-banner {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border-left: 4px solid;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.admin-chat-banner.is-50 { background: #fef3c7; border-color: #f59e0b; color: #78350f; }
+.admin-chat-banner.is-80 { background: #ffedd5; border-color: #ea580c; color: #7c2d12; }
+.admin-chat-banner.is-100,
+.admin-chat-banner.is-fallback { background: #fee2e2; border-color: #dc2626; color: #7f1d1d; }
+.admin-chat-spend p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.admin-chat-warn { color: #b91c1c; font-weight: 700; }
+.admin-chat-bar {
+  position: relative;
+  height: 10px;
+  margin: 4px 0 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.admin-chat-bar-fill { position: absolute; inset: 0 auto 0 0; background: #0ea5e9; }
+.admin-chat-bar-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: #334155; }
+.admin-chat-table-wrap { max-width: 100%; overflow-x: auto; margin: 6px 0 10px; }
+.admin-chat-table { border-collapse: collapse; font-size: 0.85rem; min-width: 260px; }
+.admin-chat-table caption { text-align: left; font-weight: 800; padding: 0 0 4px; }
+.admin-chat-table th,
+.admin-chat-table td { padding: 3px 10px 3px 0; text-align: left; }
+.admin-chat-table td { font-variant-numeric: tabular-nums; }
+.admin-chat-table tbody th { font-weight: 600; color: #334155; }
+.admin-chat-try { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.admin-chat-try button { min-height: 40px; }
+.admin-chat-urgent { margin-left: 6px; }
+.admin-chat-chip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  background: #e2e8f0;
+  color: #334155;
+}
+.admin-chat-chip.is-refused { background: #fee2e2; color: #991b1b; }
+
+/* Legal holds (chat spec D19): the Preserve form in a chat report row and the list under the Chat checks card. */
+.admin-hold-form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.admin-hold-form label,
+.admin-hold-actions label { display: inline-flex; flex-direction: column; gap: 2px; font-size: 12px; max-width: 100%; }
+.admin-hold-form select { max-width: min(100%, 300px); min-height: 40px; }
+.admin-hold-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.admin-hold { border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px 10px; overflow-wrap: anywhere; }
+.admin-hold p { margin: 0 0 4px; }
+.admin-hold-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+.admin-hold-actions input { width: 12em; max-width: 100%; min-height: 40px; }
+.admin-hold-actions button { min-height: 40px; }
+
+/* "Invite a friend" (chat spec 2.6), the account inbox's room invitation sheet. The modal shell is App.css's
+   .modal-backdrop / .studio-modal (z-index 200, above the chat and the quick bar). */
+.invite-friend-sheet { width: min(420px, 100%); }
+.invite-friend-sheet h2 { margin: 0; font-size: 1.25rem; }
+.invite-friend-close { width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.4rem; line-height: 1; flex: 0 0 auto; }
+.invite-friend-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: min(50vh, 360px); overflow-y: auto; }
+.invite-friend-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.invite-friend-name { min-width: 0; overflow-wrap: anywhere; font-weight: 700; }
+.invite-friend-send,
+.invite-friend-copy { min-height: 44px; padding: 8px 14px; flex: 0 0 auto; }
+.invite-friend-copy { justify-self: start; }
+.invite-friend-note { margin: 0; }
+.invite-friend-note a { font-weight: 700; }
+/* The studio's 🔔 panel: "See your Inbox" in its empty text and its footer (chat spec 2.6). */
+.avatar-notifs-inbox { display: inline-block; padding: 6px 0; font-weight: 700; color: #1d4ed8; text-decoration: underline; text-underline-offset: 2px; }
+.avatar-notifs-foot { margin: 6px 0 0; font-size: 0.8rem; }

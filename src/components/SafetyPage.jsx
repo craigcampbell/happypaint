@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import SiteNav from './SiteNav';
 import SiteFooter from './SiteFooter';
 import GuideLinks from './GuideLinks';
@@ -6,6 +7,8 @@ import GuideLinks from './GuideLinks';
 // here reflects shipped behavior (anonymous-first, public-room moderation,
 // play-money only, no public people search, local-first storage, account
 // deletion). Keep it honest, do not claim features that aren't live.
+// An item's optional `id` is its anchor: the room chat line links to /safety#chat
+// and the chat's support note to /safety#help (src/data/chatCheck.js).
 
 const SAFETY = [
   {
@@ -14,9 +17,10 @@ const SAFETY = [
     body: "Start drawing, coloring, and painting together without signing up or entering an email address. Optional accounts, when available, add gallery sync and persistent room ownership. Younger artists should draw with an adult present.",
   },
   {
+    id: "chat",
     icon: "🛡️",
     title: "Understand the limits of moderation",
-    body: "Public chat is filtered. Image scanning depends on a capable participant's device being available, and filters can miss harmful content. Hosts can review and hide flagged art. Use a private room with people you know for an adult-led group session.",
+    body: "Public chat is filtered. Drawesome's moderators can read room chat, including in private rooms. Image scanning depends on a capable participant's device being available, and filters can miss harmful content. Hosts can review and hide flagged art. Use a private room with people you know for an adult-led group session.",
   },
   {
     icon: "⭐",
@@ -39,6 +43,12 @@ const SAFETY = [
     body: "Use the report control in any room to send a concern to the moderation console for review. A report does not guarantee an immediate response. Leave the room and tell a trusted adult if something feels wrong.",
   },
   {
+    id: "help",
+    icon: "💛",
+    title: "Get help",
+    body: "If you're feeling unsafe or very sad, please tell a grown-up you trust right now, like a parent, a teacher or another adult you know. If you or someone else is in danger, call your local emergency number. You can also use Report in the room to tell Drawesome's moderators.",
+  },
+  {
     icon: "🚫",
     title: "How free rooms are funded",
     body: "Free spaces may show contextual, non-personalized ads marked child-directed. The in-app \"drops\" remain play-money earned by drawing; an adult can buy and manage an optional Jam Pass outside the canvas.",
@@ -46,6 +56,14 @@ const SAFETY = [
 ];
 
 export default function SafetyPage({ onNavigate }) {
+  // The page renders after load, so the browser's own jump to #chat or #help
+  // finds nothing: scroll to the item once it exists (clear of the sticky nav).
+  useEffect(() => {
+    const id = decodeURIComponent(window.location.hash.slice(1));
+    if (!id) return;
+    document.getElementById(id)?.scrollIntoView({ block: "start" });
+  }, []);
+
   return (
     <div className="site-page field-guide">
       <SiteNav onNavigate={onNavigate} current="/safety" />
@@ -62,7 +80,7 @@ export default function SafetyPage({ onNavigate }) {
 
       <section className="safety-grid">
         {SAFETY.map((item) => (
-          <article key={item.title} className="safety-card">
+          <article key={item.title} id={item.id} className="safety-card" style={item.id ? { scrollMarginTop: 80 } : undefined}>
             <span className="safety-icon" aria-hidden="true">
               {item.icon}
             </span>
