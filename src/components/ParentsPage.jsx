@@ -13,7 +13,7 @@ const PILLARS = [
   {
     icon: "🛡️",
     title: "Moderation and adult supervision",
-    body: "Public chat is filtered. Image scanning runs when a capable participant's device is available, so it is not guaranteed in every session. Filters can miss things. Hosts have moderation tools, and anyone can report a concern. Severe language is filtered in private rooms too.",
+    body: "Every chat message, in every room, is checked by automated tools, including an AI service, before other people see it, and moderators can read chat. If the AI service is unavailable, word filters keep checking. Contact details are blocked in chat, in every room. Image scanning runs when a capable participant's device is available, so it is not guaranteed in every session. Filters can miss things. Hosts have moderation tools, and anyone can report a concern.",
   },
   {
     icon: "🔒",
