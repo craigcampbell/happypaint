@@ -29,7 +29,7 @@
 // dotted phrase re-read the same way: "donttellurparents", "send.me.a.pic", and one-letter text-speak read as the
 // word: "me n u", "no1 needs 2 know", "u should b dead").
 import { domainToUnicode } from 'node:url';
-import { foldedOf, foldLetters, skeletonOf } from './lookalikes.js';
+import { L_LIKE, foldedOf, foldLetters, skeletonOf } from './lookalikes.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { scan, normalize } from './moderation/textFilter.js';
 import { IANA_TLDS } from './tlds.js';
@@ -350,9 +350,15 @@ const PROVIDER_WORDS = '(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|ic
 const AT_WORDS = `(?:\\ba\\s?t(?:\\s+(?:sign|symbol))?\\b|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|@${AT_SYMBOL}{0,2})`;
 const PROVIDER = new RegExp(`${AT_WORDS}\\s*${PROVIDER_WORDS}\\b`, 'iu');
 const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*${fuzzy(PROVIDER_WORDS)}(?![\\p{L}\\p{N}])`, 'u');
+// The folded readings the provider rule reads: the folded reading, and when the text has a capital that prints as an l (L_LIKE
+// in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l.
+const providerReadings = (text, folded = foldedOf(text)) => {
+  L_LIKE.lastIndex = 0;
+  return L_LIKE.test(text) ? [folded, foldedOf(text.replace(L_LIKE, 'l'))] : [folded];
+};
 // A display name whose folded form, after an @, names an email provider ("Gmail Pal", "Gma\u0456l", "H0tmail Kid").
 export function providerShapedName(name) {
-  return PROVIDER_FOLDED.test(`@${foldedOf(String(name ?? '').trim())}`);
+  return providerReadings(`@${String(name ?? '').trim()}`).some((reading) => PROVIDER_FOLDED.test(reading));
 }
 // An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention.
 const AT_DOTTED_RE = new RegExp(`@${AT_SYMBOL}{0,2}[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}(?![\\p{L}\\p{N}_])`, 'gu');
@@ -1173,7 +1179,7 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   if ([...new Set([despaceBefore(bare), despaceBefore(folded)])].some((shape) => spelledAtRule.test(shape))) return 'spelled';
   if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
-  if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || PROVIDER_FOLDED.test(folded)) return 'spelled';
+  if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providerReadings(bare, folded).some((reading) => PROVIDER_FOLDED.test(reading))) return 'spelled';
   const plain = new Set([text.toLowerCase(), ...deep]);
   for (const shape of shapes) {
     if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';

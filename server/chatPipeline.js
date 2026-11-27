@@ -25,7 +25,7 @@
 import { createHash } from 'node:crypto';
 import { CHAT_IN_FLIGHT, CHAT_IN_FLIGHT_ROUND, CHAT_MAX } from '../src/data/chatCheck.js';
 import { CHAT_GATE_REFUSALS } from './chatCoolOffs.js';
-import { DOT_CLASS } from './lookalikes.js';
+import { DOT_CLASS, mixesScripts } from './lookalikes.js';
 import { AT_GLUE, addressShapedName, cleanMessage, providerShapedName } from './messageGate.js';
 
 // The pre-gate limiter (5.2 step 4): it bounds the gate's work before anything async. Generous on purpose, so the
@@ -109,25 +109,35 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
 // A name only excuses the bare @handle rule (focus round 5, orchestrator decision): a name that an @ turns into an
 // address or an email provider, read on the gate's folded reading (server/lookalikes.js), is never a mention, so "kid
 // @proton.me", "lily @nova.ninja", "@lily.art", "@Gmail Pal", "@Gma\u0456l" and "@H0tmail" always reach the gate with
-// their @ (addressShapedName, providerShapedName). Other names, dotted or not, are mentions ("@A.J", "@Mr.Bean",
-// "@Dr.Who": focus round 4, R3-1). The gate then also reads the delivered text itself with every rule but the @handle one
-// (gateChatLine in server/chatGateWorker.js).
+// their @ (addressShapedName, providerShapedName). Neither is a name whose word mixes letters of two scripts ("Gmai\u15E9
+// Pal", "Gm\u0430il": mixesScripts in server/lookalikes.js), so a look-alike letter the fold does not know cannot excuse an
+// address either (focus round 6, FV5-2). Other names, dotted or not, are mentions ("@A.J", "@Mr.Bean", "@Dr.Who": focus
+// round 4, R3-1). The gate then also reads the delivered text itself with every rule but the @handle one (gateChatLine in
+// server/chatGateWorker.js).
+// A name runs on into a domain when a ".", "%", "+", "-" or an Arabic-Indic zero and a letter follow it ("@proton.me").
+// After any other full-stop look-alike it runs on only when the name, the dot and what follows make an address
+// ("@lilyart\u16EBcom"): Chinese and Japanese put no space after their full stop, so "@\u5C0F\u660E\u3002\u4F60\u597D" and "@Sakura\u30FBhi" are
+// mentions (focus round 6, FV5-8).
 const MENTION_BEFORE = `(?<!${AT_GLUE})`;
-const MENTION_AFTER = `(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[%+\\-${DOT_CLASS}\\u0660\\u06F0][\\p{L}\\p{N}\\p{M}\\p{Cf}])`;
-const mentionable = (name) => !addressShapedName(name) && !providerShapedName(name);
+const MENTION_AFTER = `(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[%+\\-.\\u0660\\u06F0][\\p{L}\\p{N}\\p{M}\\p{Cf}])`;
+const OTHER_DOT_AFTER = new RegExp(`^[${DOT_CLASS}][\\p{L}\\p{N}\\p{M}\\p{Cf}]`, 'u');
+const runsOn = (name, rest) => OTHER_DOT_AFTER.test(rest)
+  && addressShapedName(`${name}${/^\S*/u.exec(rest)[0].replace(/[^\p{L}\p{N}\p{M}]+$/u, '')}`);
+const mentionable = (name) => !addressShapedName(name) && !providerShapedName(name) && !mixesScripts(name);
 const namesIn = (line, names, keep = () => true) => {
   const lower = line.toLowerCase();
   return [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
     .filter((name) => lower.includes(`@${name}`) && keep(name))
     .sort((a, b) => b.length - a.length);
 };
+// Each @name of `name` in `line` that is a mention, replaced by `by(match)`.
+const replaceMentions = (line, name, by) => line.replace(new RegExp(`${MENTION_BEFORE}@(${escapeRe(name)})${MENTION_AFTER}`, 'giu'),
+  (match, kept, offset, whole) => (runsOn(kept, whole.slice(offset + match.length)) ? match : by(kept)));
 export function chatGateInput(text, names) {
   const line = String(text ?? '');
   if (!line.includes('@')) return line;
   let out = line;
-  for (const name of namesIn(line, names, mentionable)) {
-    out = out.replace(new RegExp(`${MENTION_BEFORE}@(${escapeRe(name)})${MENTION_AFTER}`, 'giu'), (_, kept) => kept);
-  }
+  for (const name of namesIn(line, names, mentionable)) out = replaceMentions(out, name, (kept) => kept);
   return out;
 }
 // What the gate counts a contact refusal on (focus round 5, orchestrator decision): the line without each @name of
@@ -140,9 +150,7 @@ export function chatNamesRemoved(text, names) {
   const line = String(text ?? '');
   if (!line.includes('@')) return line;
   let out = line;
-  for (const name of namesIn(line, names)) {
-    out = out.replace(new RegExp(`${MENTION_BEFORE}@${escapeRe(name)}${MENTION_AFTER}`, 'giu'), ' ');
-  }
+  for (const name of namesIn(line, names)) out = replaceMentions(out, name, () => ' ');
   return out;
 }
 

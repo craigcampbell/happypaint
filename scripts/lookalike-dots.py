@@ -3,7 +3,8 @@
 #   python3.12 scripts/lookalike-dots.py          (the class)
 #   python3.12 scripts/lookalike-dots.py names    (one character a line, with its name)
 # server/lookalikes.js keeps the spacing marks (U+302E, U+302F, U+1D16D) out of the class, as alternatives of their own.
-# Rule: a character whose name has FULL STOP, DOT, POINT, PERIOD or MIDDLE as a word, plus the tester's list.
+# Rule: a character whose name has FULL STOP, DOT, POINT, PERIOD or MIDDLE as a word, or names a single dot ("BRAILLE
+# PATTERN DOTS-7": the eight single-dot braille cells; chat focus round 6, FV5-3), plus the tester's list.
 # Kept: punctuation, symbols and spacing marks (Mc) - each prints as a mark of its own.
 # Left out, with the reason:
 #   - letters, digits and modifier letters (alphabets and syllables named DOT: HANGUL SYLLABLE DOT, YI SYLLABLE
@@ -14,9 +15,10 @@
 #   - characters NFKC already turns into something else (ONE DOT LEADER is '.', DIGIT ONE FULL STOP is '1.');
 #   - accents named MIDDLE (MODIFIER LETTER MIDDLE GRAVE ACCENT): an accent, not a dot.
 import unicodedata as u, re, sys
-WORD = re.compile(r'\b(FULL STOP|DOT|POINT|PERIOD|MIDDLE)\b')
+WORD = re.compile(r'\b(FULL STOP|DOT|POINT|PERIOD|MIDDLE)\b|\bDOTS-\d\b')
 TESTER = [0x660, 0x6f0, 0xa4f8, 0x10a50, 0xa60e, 0x16eb, 0x2e30, 0x970, 0x6d4, 0x589, 0xf0b, 0x1427, 0x2981, 0x25cf,
-          0x2218, 0x25e6, 0x10101, 0x1f784, 0x2d9, 0x1d16d]
+          0x2218, 0x25e6, 0x10101, 0x1f784, 0x2d9, 0x1d16d,
+          0x2801, 0x2802, 0x2804, 0x2808, 0x2810, 0x2820, 0x2840, 0x2880]
 # Letters that are only a dot.
 LETTERS = [0x0887, 0x1427, 0x18df, 0xa78f, 0x1bc84, 0x1bc94, 0x0971, 0xa4f8]
 # Round bullets and small circles a reader takes for a full stop (names without the words above).

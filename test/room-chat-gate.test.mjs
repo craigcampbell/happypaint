@@ -462,6 +462,52 @@ test('property: no delivered line carries a readable email, link or phone number
     && oracleFinds('kid at lilyart.club') && !oracleFinds('meet at school') && !oracleFinds('@Mr.Bean hi'));
 });
 
+// Chat focus round 6 (focus re-verification 5).
+const NEG_CIRCLED = (word) => [...word.toUpperCase()].map((c) => (/[A-Z]/.test(c) ? cp(0x1F150 + c.charCodeAt(0) - 65) : c)).join('');
+const PARENTHESIZED = (word) => [...word].map((c) => (/[a-z]/.test(c) ? cp(0x249C + c.charCodeAt(0) - 97) : c)).join('');
+const SYLLABICS_GMAIL = `${cp(0x161C, 0x15F0, 0x15E9)}I${cp(0x14AA)}`;
+
+test('no look-alike letter, letter symbol or braille dot gets an address past the gate, with or without the name in the room (focus round 6, FV5-1 to FV5-3)', async () => {
+  const BR7 = cp(0x2840);
+  const cases = [
+    // Nobody of that name here.
+    [[], [`lily.parker@${NEG_CIRCLED('gmail')}.com`, `write to sam @${NEG_CIRCLED('gmail')} dot com`, `visit ${NEG_CIRCLED('lilyart')}.com`,
+      `sam@${NEG_CIRCLED('lilyart')}.club`, `write to sam at ${PARENTHESIZED('gmail')} dot com`, `sam @ ${PARENTHESIZED('gmail')} . com`,
+      `write to sam at gmai${cp(0x1C0)} dot com`, `visit lilyart${BR7}com`, `write to sam at lilyart${BR7}com`, `mia @ kidpix ${cp(0x2802)} club`]],
+    // The name in the room: a name only excuses the bare @handle rule.
+    [[`Gmai${cp(0x1C0)} Pal`], [`write to sam @gmai${cp(0x1C0)} dot com`, `my mail is lily.parker @gmai${cp(0x1C0)}`]],
+    [[SYLLABICS_GMAIL], [`my mail is lily.parker @${SYLLABICS_GMAIL}`, `write to sam @${SYLLABICS_GMAIL} dot com`]],
+    [[`${NEG_CIRCLED('gmail')} Pal`], [`write to sam @${NEG_CIRCLED('gmail')} dot com`]],
+    [['Lilyart Kid'], [`write to sam @lilyart${BR7}com`]],
+    [[`lilyart${BR7}com`], [`write to sam @lilyart${BR7}com`]],
+    [[`Ao${cp(0x196)} Pal`], [`bob99 @ao${cp(0x196)} com`]],
+  ];
+  for (const [present, lines] of cases) {
+    const names = chatMentionNames({ present: ['Velvet Lynx', ...present] });
+    for (const line of lines) {
+      for (const state of [FILTERS, CHECKED]) {
+        for (const publicRoom of [true, false]) {
+          assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${JSON.stringify(line)} with ${present} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        }
+      }
+    }
+  }
+  // Counting: an address is counted; mentioning a friend whose name is provider-shaped or mixes in a letter the fold does not
+  // know is refused but never counted.
+  assert.deepEqual(await roomSays(`write to sam @gmai${cp(0x1C0)} dot com`, { names: chatMentionNames({ present: ['Velvet Lynx', `Gmai${cp(0x1C0)} Pal`] }) }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), 'contact_details');
+  for (const name of [`Gmai${cp(0x1C0)} Pal`, `Gmai${cp(0x1C5B)} Pal`]) {
+    const line = `@${name.split(' ')[0]} come look`;
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', name] }) }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), null, `${JSON.stringify(line)}: not counted`);
+  }
+  assert.equal(chatGateInput(`@Gmai${cp(0x1C5B)} come look`, [`Gmai${cp(0x1C5B)}`]), `@Gmai${cp(0x1C5B)} come look`, 'a mixed-script word is never a mention');
+  // Names in one script, or read whole by the fold, are still mentions.
+  for (const [name, line] of [['Даша', '@Даша привет'], [`${CYR.a}nna`, `@${CYR.a}nna look`], ['שרה', '@שרה תראי'], ['ნინო', '@ნინო ნახე'], ['Mikuちゃん', '@Mikuちゃん hi']]) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', name] }) }), { delivered: line }, line);
+  }
+});
+
 test('mild words: masked in public rooms in both states; unmasked in private rooms only while the AI check runs', async () => {
   const lines = [
     ['damn this is hard', '**** this is hard'],

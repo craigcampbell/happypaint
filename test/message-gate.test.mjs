@@ -4,7 +4,7 @@
 // deliberate change to this file.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { foldedOf } from '../server/lookalikes.js';
+import { foldedOf, mixesScripts } from '../server/lookalikes.js';
 import { addressShapedName, cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX, providerShapedName } from '../server/messageGate.js';
 import { IANA_TLDS, IANA_TLDS_VERSION } from '../server/tlds.js';
 import { scan, _lists } from '../server/moderation/textFilter.js';
@@ -646,6 +646,55 @@ test('chat focus round 5 (FV4-1, FV4-3, FV4-5): any real ending after an @ or "a
     'go to the art.page lol', 'nice art.art is fun', 'that was epic.fr', 'good game.gg', 'lol.gg ez', 'see you at school.es', 'lilyart.art', 'same.fr',
     'score 10|20|30', 'i was born in 2015 and my sister in 2018', 'Привет всем', 'Γεια σου', 'i love cats・dogs', 'u.s.a is big', 'v1.2 update is out',
     'it was fun.london is big', 'phone23 is my robot', 'i got a t rex']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+// Chat focus round 6 (focus re-verification 5, FV5-1 to FV5-9). Characters are written as code points.
+const cp6 = (...codes) => String.fromCodePoint(...codes);
+const negCircled = (word) => [...word.toUpperCase()].map((c) => (/[A-Z]/.test(c) ? cp6(0x1F150 + c.charCodeAt(0) - 65) : c)).join('');
+const parenthesized = (word) => [...word].map((c) => (/[a-z]/.test(c) ? cp6(0x249C + c.charCodeAt(0) - 97) : c)).join('');
+// The tester's thirty look-alike letters the round-5 fold left alone, by the Latin letter each prints as.
+const UNMAPPED_R5 = { a: [0x15E9], g: [0x161C, 0x1D83], m: [0x15F0, 0x3FB, 0x16D6], l: [0x1C0, 0x16C1, 0x2D4F, 0x5DF, 0x627, 0x14AA, 0x7CA],
+  o: [0x2D54, 0xD20, 0x12D0, 0x5E1], h: [0x157C], y: [0x10E7], c: [0x1455], e: [0x454], k: [0x138], p: [0x146D], r: [0x1587], u: [0x144C],
+  n: [0x144E], x: [0x1541], d: [0x15EA], w: [0x15EF], s: [0x1515] };
+const BRAILLE_DOTS = [0x2801, 0x2802, 0x2804, 0x2808, 0x2810, 0x2820, 0x2840, 0x2880];
+
+test('chat focus round 6 (FV5-1, FV5-2, FV5-3): negative circled and bracketed letters, every confusable letter and the braille dots are read', () => {
+  // The folded reading.
+  assert.equal(foldedOf(`lily.parker@${negCircled('gmail')}.com`), 'lily.parker@gmail.com');
+  assert.equal(foldedOf(cleanMessage(`write to sam at ${parenthesized('gmail')} dot com`)), 'write to sam at gmail dot com');
+  assert.equal(foldedOf(cleanMessage(`g${parenthesized('m')}ail sam(a)gmail`)), 'gmail sam(a)gmail', 'a bracketed letter glued to a word is the letter; "(a)" stays the at sign');
+  for (const [latin, codes] of Object.entries(UNMAPPED_R5)) for (const code of codes) assert.equal(foldedOf(cp6(code)), latin, `U+${code.toString(16)}`);
+  assert.equal(foldedOf(cp6(0x161C, 0x15F0, 0x15E9) + 'I' + cp6(0x14AA)), 'gmail', 'GMAIL in Canadian-syllabics fancy text');
+  assert.equal(foldedOf(cp6(0xA045, 0xA0B5, 0xA34F, 0xA024, 0xA492)), 'gmail', 'GMAIL in Yi fancy text');
+  for (const code of BRAILLE_DOTS) assert.equal(foldedOf(`lilyart${cp6(code)}com`), 'lilyart.com', `U+${code.toString(16)}`);
+  // Refused with nobody named, in friend messages (room chat, captions and guesses share the gate).
+  const lines = [`lily.parker@${negCircled('gmail')}.com`, `write to sam @${negCircled('gmail')} dot com`, `visit ${negCircled('lilyart')}.com`,
+    `sam@${negCircled('lilyart')}.club`, `write to sam at ${negCircled('yahoo')} dot com`, `email sam99 @ ${negCircled('hotmail')} . com`,
+    `write to sam at ${parenthesized('gmail')} dot com`, `sam @ ${parenthesized('gmail')} . com`, `visit ${parenthesized('lilyart')}.com`,
+    `write to sam at gmai${cp6(0x1C0)} dot com`, `write to sam at ${cp6(0x10E7)}ahoo dot com`, `my mail is lily.parker @${cp6(0x161C, 0x15F0, 0x15E9)}I${cp6(0x14AA)}.com`,
+    `write to sam at ${cp6(0xA045, 0xA0B5, 0xA34F, 0xA024, 0xA492)} dot com`,
+    ...BRAILLE_DOTS.flatMap((code) => [`visit lilyart${cp6(code)}com`, `write to sam at lilyart${cp6(code)}com`]), `mia @ kidpix ${cp6(0x2802)} club`];
+  for (const line of lines) assert.equal(gate(line).error, 'contact_details', line);
+  // Every one of the thirty in a provider word after "at": a provider, whoever is in the room.
+  for (const [latin, codes] of Object.entries(UNMAPPED_R5)) {
+    for (const code of codes) {
+      const provider = ['gmail', 'hotmail', 'yahoo', 'outlook', 'icloud', 'proton', 'yandex', 'zoho'].find((p) => p.includes(latin));
+      if (!provider) continue;
+      const spelled = provider.replace(latin, cp6(code));
+      assert.equal(contactDetail(cleanMessage(`write to sam at ${spelled}`)), 'spelled', spelled);
+      assert.equal(providerShapedName(`${spelled} Pal`), true, `${spelled} Pal`);
+    }
+  }
+  for (const name of [`${negCircled('gmail')} Pal`, `${cp6(0x161C, 0x15F0, 0x15E9)}I${cp6(0x14AA)}`, `Gmai${cp6(0x1C0)} Pal`, `Ao${cp6(0x196)} Pal`]) assert.equal(providerShapedName(name), true, name);
+  assert.equal(addressShapedName(`lilyart${cp6(0x2840)}com`), true);
+  assert.equal(addressShapedName(`${negCircled('lilyart')}.club`), true);
+  // The backstop: a Latin word mixed with a letter the fold does not know; a name the fold reads whole, or in one script, is not.
+  assert.equal(mixesScripts(`Gmai${cp6(0x1C5B)} Pal`), true, 'Ol Chiki letter in a Latin word');
+  for (const name of [`${cp6(0x410)}nna`, 'Мария', 'Даша', 'Νίκος', 'Mikuちゃん', 'Zoë', 'Ana María', 'さくら', 'A.J', 'Lily🌸']) assert.equal(mixesScripts(name), false, name);
+  // Numbers in Arabic-Indic digits, Cyrillic and Greek talk are untouched.
+  for (const text of ['Привет всем. Как дела?', 'Γεια σας.Τι κάνετε', 'שלום לכולם. מה נשמע?', 'مرحبا بالجميع. كيف حالكم؟', 'تمام.اها', '大家好。我喜欢画画。', 'ᐊᐃᓐᖓᐃ. ᖃᓄᐃᐱᑦ?', `i drew ${cp6(0x662, 0x660, 0x662, 0x666)} stars`]) {
     assert.equal(gate(text).ok, true, text);
   }
 });

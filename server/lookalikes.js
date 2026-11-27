@@ -5,10 +5,22 @@
 // of them is folded.
 //
 // foldedOf(text) is that reading. It keeps "@" and turns every full-stop look-alike into ".", then drops accents and
-// other marks, folds letter symbols NFKC leaves alone (regional-indicator and negative-squared letters), lower-cases,
-// and maps look-alike letters to Latin (Cyrillic, Greek, Armenian, Cherokee, Lisu, Coptic, Latin small capitals and
-// Latin letters with a hook or a stroke). A spelled-out "d o t", "d.o.t" or "[d]" reads as " dot ". Digits inside an
-// email provider's name ("gma1l", "h0tmail") are read by the provider rule itself (server/messageGate.js).
+// other marks, folds letter symbols NFKC leaves alone (regional-indicator, negative-squared and negative-circled letters,
+// and a run of bracketed letters such as "(g)(m)(a)(i)(l)", what NFKC makes of the parenthesized letters), lower-cases,
+// and maps look-alike letters to Latin: a hand-made map (Cyrillic, Greek, Armenian, Cherokee, Lisu, Coptic, Latin small
+// capitals, Latin letters with a hook or a stroke, and the fancy-text letters Unicode's confusables lack), then every
+// other letter Unicode's confusables data reads as one Latin letter (server/confusables.js: Canadian syllabics, Runic,
+// Tifinagh, Hebrew, Arabic, NKo, Georgian, Ethiopic, Malayalam and more; chat focus round 6, FV5-2). A spelled-out
+// "d o t", "d-o-t", "d_o_t", "period" or "[d]" reads as " dot ", "[.]" and "(.)" as ".", and a TLD spelled out letter by
+// letter after " dot " as one word ("dot c o m"). Digits inside an email provider's name ("gma1l", "h0tmail") are read by
+// the provider rule itself (server/messageGate.js).
+//
+// mixesScripts(name) is the mention reading's backstop (server/chatPipeline.js): a word of a display name that mixes
+// letters of two scripts and still does after the fold (a look-alike letter the fold does not know, mixed into a Latin
+// word: "Gmai" with a letter from a script no table covers) is never read as a mention, so such a name cannot excuse an
+// address. A name the fold reads whole ("\u0410nna" is anna) and a name in one script ("\u041C\u0430\u0440\u0438\u044F") stay mentions; Latin
+// with Chinese, Japanese or Korean is ordinary ("Miku\u3061\u3083\u3093").
+import { CONFUSABLE_LETTERS } from './confusables.js';
 
 // Upper-case letters whose lower-case form looks like another letter: folded before lower-casing ("Η" prints as H,
 // "η" as n).
@@ -57,13 +69,46 @@ for (const [code, latin] of Object.entries(CHEROKEE)) {
   const lower = upper >= 0x13F0 ? upper + 8 : upper - 0x13A0 + 0xAB70;
   LOWER[String.fromCodePoint(lower)] = latin;
 }
-const UPPER_RE = new RegExp(`[${Object.keys(UPPER).join('')}]`, 'gu');
-const LOWER_RE = new RegExp(`[${Object.keys(LOWER).join('')}]`, 'gu');
+// Fancy-text letters that print as a Latin letter and that Unicode's confusables data lacks (chat focus round 6, FV5-2):
+// the Canadian syllabics and the Yi alphabet of "fancy text" generators ("\u161C\u15F0\u15E9I\u14AA" and
+// "\uA045\uA0B5\uA34F\uA024\uA492" for GMAIL), Ukrainian ie, kra and the Greek small san.
+const FANCY = {
+  '\u15E9': 'a', '\u1455': 'c', '\u156E': 'e', '\u161C': 'g', '\u144E': 'n', '\u146B': 'q', '\u1515': 's', '\u15EF': 'w', '\u1614': 'z',
+  '\u0454': 'e', '\u0404': 'e', '\u0138': 'k', '\u03FB': 'm',
+};
+[...'\uA34F\uA303\uA253\uA038\uA35F\uA387\uA045\uA0C5\uA024\uA02D\uA018\uA492\uA0B5\uA224\uA0A6\uA263\uA1B0\uA2EA\uA317\uA4C4\uA00E\uA0F4\uA14F\uA2BC\uA329\uA074']
+  .forEach((ch, i) => { FANCY[ch] = String.fromCharCode(0x61 + i); });
+for (const [ch, latin] of Object.entries(FANCY)) {
+  if (ch.toLowerCase() !== ch) UPPER[ch] = latin;
+  else LOWER[ch] = latin;
+}
+// Every other letter Unicode's confusables read as one Latin letter (server/confusables.js). The hand-made map wins: a
+// capital whose small letter it maps is left to the small letter ("\u0406" is "\u0456", i), and a capital's small letter
+// that is not mapped yet reads as the capital does ("\u03FA" and "\u03FB" are both m).
+const mapped = (ch) => ch in UPPER || ch in LOWER || ch.toLowerCase() in LOWER;
+for (const [latin, chars] of Object.entries(CONFUSABLE_LETTERS)) {
+  for (const ch of chars) {
+    if (mapped(ch)) continue;
+    const lower = ch.toLowerCase();
+    if (lower === ch) { LOWER[ch] = latin; continue; }
+    UPPER[ch] = latin;
+    if ([...lower].length === 1 && lower.toUpperCase() === ch && !mapped(lower)) LOWER[lower] = latin;
+  }
+}
+const charClass = (chars) => chars.map((ch) => (/[\\\]^-]/.test(ch) ? `\\${ch}` : ch)).join('');
+const UPPER_RE = new RegExp(`[${charClass(Object.keys(UPPER))}]`, 'gu');
+const LOWER_RE = new RegExp(`[${charClass(Object.keys(LOWER))}]`, 'gu');
 // Lower-cased, with every look-alike letter read as its Latin letter. Marks are left as they are.
 export const foldLetters = (text) => String(text).replace(UPPER_RE, (ch) => UPPER[ch]).toLowerCase().replace(LOWER_RE, (ch) => LOWER[ch]);
+// The capitals that print as an l but fold to i ("\u0196", "\u0399", "\u0406": Unicode's confusables read them as l, their
+// small letters print as i), and a capital I after a small letter ("aoI"). The provider rule also reads them as l
+// (server/messageGate.js: "@ao\u0196" is aol), since its three-letter providers are read without look-alike digits.
+const L_CAPITALS = [...CONFUSABLE_LETTERS.l].filter((ch) => foldLetters(ch) !== 'l');
+export const L_LIKE = new RegExp(`[${charClass(L_CAPITALS)}]|(?<=\\p{Ll})I`, 'gu');
 
 // Full-stop look-alikes. Built from the Unicode 15.0 character names: every character whose name has FULL STOP, DOT,
-// POINT, PERIOD or MIDDLE as a word, that is punctuation, a symbol or a spacing mark and that NFKC leaves alone; the
+// POINT, PERIOD or MIDDLE as a word or names one single dot (the eight single-dot braille cells, "BRAILLE PATTERN DOTS-7":
+// chat focus round 6, FV5-3), that is punctuation, a symbol or a spacing mark and that NFKC leaves alone; the
 // letters that are only a dot (ARABIC BASELINE ROUND DOT, CANADIAN SYLLABICS FINAL MIDDLE DOT and RAISED DOT, LATIN
 // LETTER SINOLOGICAL DOT, the Duployan dots, DEVANAGARI SIGN HIGH SPACING DOT, LISU LETTER TONE MYA TI); and round
 // bullets and small circles whose names lack those words (BULLET, BLACK CIRCLE, WHITE BULLET, RING OPERATOR, Z NOTATION
@@ -75,7 +120,8 @@ export const DOT_CLASS = (
   "\\u002E\\u00B7\\u0589\\u061E\\u06D4\\u0701-\\u0702\\u0887-\\u0888\\u0970-\\u0971\\u0F0B-\\u0F0C\\u1362\\u1427\\u166E\\u16EB"
   + "\\u1803\\u1809\\u18DF\\u2022\\u2027\\u2041\\u2056\\u2058-\\u205B\\u2214\\u2218-\\u2219\\u2238\\u2299\\u22A1\\u22C5"
   + "\\u22D6-\\u22D7\\u22F5\\u237F\\u23A8\\u23AC\\u25CB\\u25CF\\u25E6\\u25EC\\u2686\\u2688\\u26AA-\\u26AC\\u26FF\\u279B\\u27C7"
-  + "\\u27D0-\\u27D1\\u27D3-\\u27D4\\u2981\\u2991-\\u2992\\u299D\\u29CA\\u2A00\\u2A03\\u2A15\\u2A25\\u2A2A\\u2A30\\u2A40"
+  + "\\u27D0-\\u27D1\\u27D3-\\u27D4\\u2801-\\u2802\\u2804\\u2808\\u2810\\u2820\\u2840\\u2880\\u2981\\u2991-\\u2992"
+  + "\\u299D\\u29CA\\u2A00\\u2A03\\u2A15\\u2A25\\u2A2A\\u2A30\\u2A40"
   + "\\u2A51-\\u2A52\\u2A5A-\\u2A5B\\u2A66-\\u2A67\\u2A6A\\u2A6D\\u2A7F-\\u2A84\\u2A97-\\u2A98\\u2ABD-\\u2ABE\\u2AC3-\\u2AC4"
   + "\\u2B24\\u2CF9\\u2CFE\\u2E1E-\\u2E1F\\u2E2A-\\u2E2D\\u2E30-\\u2E31\\u2E33\\u2E3C\\u2E48\\u2FF2-\\u2FF3\\u3002"
   + "\\u30FB\\uA4F8\\uA4FF\\uA60E\\uA6F3\\uA78F\\uFBB2-\\uFBB3\\uFE45-\\uFE46\\u{10101}\\u{10A50}\\u{10AF2}-\\u{10AF4}"
@@ -96,24 +142,68 @@ const ARABIC_ZERO = /(?<![\u0660-\u0669\u06F0-\u06F9])[\u0660\u06F0](?![\u0660-\
 // A combining dot that sits on a space prints as a dot of its own (NFKC turns DOT ABOVE, U+02D9, into a space and
 // COMBINING DOT ABOVE). On a letter it is an accent, dropped with the other marks.
 const SPACING_DOT_MARK = /(?:^|\s)(?:\u0307|\u0323|\u0358|\u1DF8)+/gu;
-// Regional-indicator and negative-squared letters print as letters, and NFKC leaves them alone.
-const LETTER_LIKE = /[\u{1F1E6}-\u{1F1FF}\u{1F170}-\u{1F189}]/gu;
-const letterOf = (ch) => String.fromCharCode(0x61 + ch.codePointAt(0) - (ch.codePointAt(0) >= 0x1F1E6 ? 0x1F1E6 : 0x1F170));
-// "d o t", "d.o.t", "D O T" and "[d]", "(d)" spelled for "dot".
-const SPELLED_DOT = /(?<![\p{L}\p{N}])d[\s.]{1,3}o[\s.]{1,3}t(?![\p{L}\p{N}])|[([{<]\s*d\s*[)\]}>]/gu;
+// Regional-indicator, negative-squared and negative-circled letters ("bubble" fancy text: chat focus round 6, FV5-1) print as
+// letters, and NFKC leaves them alone.
+const LETTER_LIKE = /[\u{1F1E6}-\u{1F1FF}\u{1F170}-\u{1F189}\u{1F150}-\u{1F169}]/gu;
+const letterBase = (code) => (code >= 0x1F1E6 ? 0x1F1E6 : code >= 0x1F170 ? 0x1F170 : 0x1F150);
+const letterOf = (ch) => String.fromCharCode(0x61 + ch.codePointAt(0) - letterBase(ch.codePointAt(0)));
+// The parenthesized letters (U+249C.., U+1F110..), which NFKC turns into "(g)(m)(a)(i)(l)": a run of two or more bracketed
+// letters reads as the word (FV5-1), and so does one bracketed letter glued to a letter ("g(m)ail"), except "(a)", which
+// is the at sign spelled ("sam(a)gmail"), and "(d)", which is "dot" spelled.
+const BRACKETED_RUN = /(?:\(\p{L}\)){2,}/gu;
+const BRACKETED_GLUED = /(?<=\p{L})\(((?![aAdD])\p{L})\)|\(((?![aAdD])\p{L})\)(?=\p{L})/gu;
+const unbracket = (text) => text.replace(BRACKETED_RUN, (run) => run.replace(/[()]/g, '')).replace(BRACKETED_GLUED, (_, a, b) => a || b);
+// A full stop in brackets: "lilyart[.]com", "lilyart (.) com" (FV5-6).
+const BRACKETED_DOT = / ?[([{<] ?\. ?[)\]}>] ?/gu;
+// "d o t", "d.o.t", "d-o-t", "d_o_t", "d*o*t", "D O T", "period" and "[d]", "(d)" spelled for "dot" (FV5-6).
+const SPELLED_DOT = /(?<![\p{L}\p{N}])(?:d[\s._*-]{1,3}o[\s._*-]{1,3}t|period)(?![\p{L}\p{N}])|[([{<]\s*d\s*[)\]}>]/gu;
+// An ending spelled letter by letter after " dot ": "dot c o m", "dot n e t" (FV5-6).
+const SPELLED_ENDING = /(?<= dot )[a-z](?: [a-z]){1,3}(?![\p{L}\p{N}])/gu;
 
 // Every full-stop look-alike read as ".".
-export const foldDots = (text) => String(text).replace(SPACING_DOT_MARK, '.').replace(ARABIC_ZERO, '.').replace(DOT_LIKE, '.');
+export const foldDots = (text) => String(text).replace(SPACING_DOT_MARK, '.').replace(ARABIC_ZERO, '.').replace(DOT_LIKE, '.').replace(BRACKETED_DOT, '.');
 
 // An emoji's extra parts: the tag letters of a subdivision flag (England, Scotland, Wales), the presentation selectors
 // and the skin-tone modifiers. The skeleton keeps only the emoji itself, one symbol, so an emoji between an @ and a
 // domain counts as the one symbol a reader sees ("sam@\u{1F3F4}<tags>mail.ca").
 const EMOJI_PARTS = /[\uFE0E\uFE0F]|[\u{E0020}-\u{E007F}]|[\u{1F3FB}-\u{1F3FF}]/gu;
-// The skeleton of a cleaned text: full-stop look-alikes as ".", accents and other marks dropped, regional-indicator and
-// negative-squared letters as letters, an emoji as one symbol. Case and letters are kept.
-export const skeletonOf = (text) => foldDots(text).normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC').replace(LETTER_LIKE, letterOf).replace(EMOJI_PARTS, '');
+// The skeleton of a cleaned text: full-stop look-alikes as ".", accents and other marks dropped, regional-indicator,
+// negative-squared and negative-circled letters as letters, bracketed letters unbracketed, an emoji as one symbol. Case
+// and letters are kept.
+export const skeletonOf = (text) => unbracket(foldDots(text).normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC').replace(LETTER_LIKE, letterOf).replace(EMOJI_PARTS, ''));
 // The folded reading of a cleaned text (cleanMessage), for the contact rules: the skeleton, lower-cased, with look-alike
-// letters as Latin and a spelled "dot" as " dot ". "@" is kept.
+// letters as Latin, a spelled "dot" as " dot " and an ending spelled after it as one word. "@" is kept.
 export function foldedOf(text) {
-  return foldLetters(skeletonOf(text)).replace(SPELLED_DOT, ' dot ').replace(/ {2,}/g, ' ');
+  return foldLetters(skeletonOf(text)).replace(SPELLED_DOT, ' dot ').replace(/ {2,}/g, ' ').replace(SPELLED_ENDING, (letters) => letters.replace(/ /g, ''));
+}
+
+// Scripts a reader takes for Latin when they are mixed into a Latin word, each tested on its own; Chinese, Japanese and
+// Korean writing (Han, Hiragana, Katakana, Hangul, Bopomofo) is one group, which may stand with Latin in a name ("Miku\u3061\u3083\u3093").
+// Any other letter is "other". Letters of the Common and Inherited scripts belong to no script.
+const SCRIPT_TESTS = ['Latin', 'Greek', 'Cyrillic', 'Armenian', 'Hebrew', 'Arabic', 'Cherokee', 'Canadian_Aboriginal', 'Georgian', 'Ethiopic',
+  'Runic', 'Tifinagh', 'Nko', 'Lisu', 'Coptic', 'Thai', 'Devanagari', 'Malayalam', 'Oriya', 'Myanmar']
+  .map((name) => [name, new RegExp(`\\p{Script=${name}}`, 'u')]);
+const CJK_LETTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
+const NO_SCRIPT = /[\p{Script=Common}\p{Script=Inherited}]/u;
+function scriptOf(letter) {
+  if (CJK_LETTER.test(letter)) return 'CJK';
+  if (NO_SCRIPT.test(letter)) return null;
+  for (const [name, re] of SCRIPT_TESTS) if (re.test(letter)) return name;
+  return 'other';
+}
+// A word holds letters of two scripts, Latin with CJK aside (the restriction level "highly restrictive" of Unicode's
+// security mechanisms, UTS #39).
+function mixed(word) {
+  const scripts = new Set();
+  for (const letter of word.match(/\p{L}/gu) || []) {
+    const script = scriptOf(letter);
+    if (script) scripts.add(script);
+  }
+  if (scripts.size === 2 && scripts.has('Latin') && scripts.has('CJK')) return false;
+  return scripts.size > 1;
+}
+// A word of the name mixes scripts as typed and still after the fold. Read on the skeleton: letter symbols count as the
+// letters they print as.
+export function mixesScripts(name) {
+  return skeletonOf(String(name ?? '')).split(/\s+/).some((word) => mixed(word) && mixed(foldLetters(word)));
 }
