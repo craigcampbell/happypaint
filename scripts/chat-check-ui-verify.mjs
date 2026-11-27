@@ -386,6 +386,19 @@ const pinnedGeometry = (page) => page.evaluate(() => {
   };
 });
 
+// Renames a sim client and waits for the roster that shows the name: 15 s, and the rename is sent once more if that
+// roster has not come (chat focus round 5, FV4-6: a 5 s wait timed out on a loaded machine). Only test robustness.
+async function renameTo(other, name) {
+  const renamed = (m) => m.type === 'userList' && m.users?.some((u) => u.id === other.connected.userId && u.name === name);
+  other.send({ type: 'rename', name });
+  try {
+    await other.waitFor(renamed, { timeoutMs: 15_000, label: `renamed ${name}` });
+  } catch {
+    other.send({ type: 'rename', name });
+    await other.waitFor(renamed, { timeoutMs: 15_000, label: `renamed ${name} (sent again)` });
+  }
+}
+
 async function composerPinned(gated) {
   for (const size of PINNED_SIZES) {
     for (const room of [freshCode('CP'), ...(size.name === '375x812' ? ['MAIN'] : [])]) {
@@ -402,8 +415,7 @@ async function composerPinned(gated) {
             const other = new SimClient(gated.ws, { room, caps: ['chat2'], userKey: `pinned${size.name}${room}${others.length}` });
             await other.connect();
             others.push(other);
-            other.send({ type: 'rename', name });
-            await other.waitFor((m) => m.type === 'userList' && m.users?.some((u) => u.id === other.connected.userId && u.name === name), { timeoutMs: 5000, label: `renamed ${name}` });
+            await renameTo(other, name);
           }
           await until(() => page.evaluate((n) => document.querySelectorAll('.cc-panel .mp-participant:not(.rb-roster-bot)').length === n, want), `${want} people in the roster`, 8000);
           await sleep(300);
@@ -482,8 +494,7 @@ async function composerOverlays(gated) {
         const other = new SimClient(gated.ws, { room, caps: ['chat2'], userKey: `overlay${size.name}${room}${others.length}` });
         await other.connect();
         others.push(other);
-        other.send({ type: 'rename', name });
-        await other.waitFor((m) => m.type === 'userList' && m.users?.some((u) => u.id === other.connected.userId && u.name === name), { timeoutMs: 5000, label: `renamed ${name}` });
+        await renameTo(other, name);
       }
       others[0].send({ type: 'chat', message: 'look at my castle', clientId: `ov${String(Date.now()).slice(-14).padStart(14, '0')}` });
       const handle = await newPage(size);
