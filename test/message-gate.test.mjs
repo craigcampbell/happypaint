@@ -620,8 +620,10 @@ test('chat focus round 5 (FV4-1, FV4-3, FV4-5): any real ending after an @ or "a
     'write to sam @ lilyart.art': 'at', 'kid@lilyart.fun': 'at', 'write to sam at lilyart.club': 'spelled', 'kid (at) lilyart.page': 'spelled',
     'sam a t lilyart.kids': 'spelled', 'sam at symbol gmail': 'spelled', 'sam (a) gmail': 'spelled', 'sam @ lilyart.club pls': 'at',
     'leo.k` {at} mac.de': 'spelled', 'its leo.k AT mac .fr ok': 'spelled', 'x_y at live. io': 'spelled',
-    // A symbol before a dot inside the domain.
-    'mia @mac\u{1F600}.co.uk': 'at', 'add me sam!@live%.net': 'at',
+    // A symbol before a dot inside the domain; a full stop glued to the next word after the ending; a space between the name
+    // part and a symbol before the @; three emoji before a spelled dot.
+    'mia @mac\u{1F600}.co.uk': 'at', 'add me sam!@live%.net': 'at', 'write to sam @live).me. later': 'at', 'write to lily.parker >@pm .de later': 'at',
+    'bob99 @mac\u{1F468}\u{1F469}\u{1F467} dot com': 'at',
     // Bare: a site word, "is my site", a free host, an ending that is no word.
     'my site is lilyart.art': 'domain', 'go to lilyart.live': 'domain', 'lilyart.art is my site': 'domain', 'my art is on lilyart.carrd.co': 'domain',
     'find me lilyart.bsky.social': 'domain', 'visit lilyart.tokyo': 'domain', 'lilyart.uk': 'domain', 'lilyart.dev pls': 'domain', 'x.com/bob': 'domain',

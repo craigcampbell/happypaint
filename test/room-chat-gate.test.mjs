@@ -296,6 +296,10 @@ test('a look-alike name never makes an email a mention, and a dotted name with a
     [['lily.page'], ['write to me @lily.page']],
     [[`lilyart${cp(0x660)}com`], [`write to sam @lilyart${cp(0x660)}com`]],
     [['Lilyart Kid'], [`write to sam @lilyart${cp(0x16EB)}com`, `write to sam @lilyart${cp(0x2D9)}com`, `write to sam @lilyart${cp(0x1D16D)}com`]],
+    // A mention followed by symbols inside the domain or a glued sentence word (the round-4 attack generator's leftovers).
+    [['Mac Kid'], ['mia @mac\u{1F600}.co.uk', 'bob99 @mac\u{1F468}\u{1F469}\u{1F467} dot com']],
+    [['Live Kid'], ['write to sam @live).me. later']],
+    [['Pm Kid'], ['write to lily.parker >@pm .de later']],
   ];
   for (const [present, lines] of cases) {
     const names = chatMentionNames({ present: ['Velvet Lynx', ...present] });

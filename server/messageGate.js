@@ -317,6 +317,14 @@ function anyMatch(pattern, text, keep) {
   return false;
 }
 const restOf = (match, text) => text.slice(match.index + match[0].length);
+// Every label of a domain's tail that a reader may take for its ending, with the text after it: in "sam@live).me. later"
+// (a full stop glued to the next word) the ending is "me", not "later". `tail` is what follows the first label.
+const TAIL_LABEL = /[^\s\p{L}\p{N}@]{0,3}\.([\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)(?![\p{L}\p{N}-])/gu;
+function endingsOf(tail, after) {
+  const out = [];
+  for (const m of tail.matchAll(TAIL_LABEL)) out.push({ e: m[1], more: tail.slice(0, m.index), rest: tail.slice(m.index + m[0].length) + after });
+  return out;
+}
 // A rule written as a test: what HARD and the readings below call `.test()` on.
 const rule = (test) => ({ test });
 // A domain label, and an ending: letters and digits, hyphens only inside ("xn--p1ai"), so "mac.fr-" ends in "fr".
@@ -388,16 +396,16 @@ const siteCue = (m, text) => {
 const SITE_AFTER = new RegExp(`(?<![\\p{L}\\p{N}._-])(${NAME}{2,})((?:\\.${NAME}+)*)\\.${END}\\s+(?:is|=|'?s)\\s+(?:my|our|the|his|her)\\s+(?:new\\s+)?(?:site|website|web\\s?site|page|blog|link|portfolio|shop|store|url)\\b`, 'giu');
 // A name, "at" (or "(at)", "(a)", "a t", "at sign", "at symbol") and a domain with any real ending: "write to sam at
 // lilyart.club", "kid (at) pm.me".
-const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}])([\\p{L}\\p{N}._%+'-]+)${AT_SYMBOL}{0,2}(\\s+a\\s?t(?:\\s+(?:sign|symbol))?\\s+|\\s*[([{<]\\s*a(?:t)?\\s*[)\\]}>]\\s*)${AT_SYMBOL}{0,2}(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*)${AT_SYMBOL}{0,3}\\.${END}(?![\\p{L}\\p{N}])`, 'giu');
+const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}])([\\p{L}\\p{N}._%+'-]+)${AT_SYMBOL}{0,2}(\\s+a\\s?t(?:\\s+(?:sign|symbol))?\\s+|\\s*[([{<]\\s*a(?:t)?\\s*[)\\]}>]\\s*)${AT_SYMBOL}{0,2}(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*${AT_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}])`, 'giu');
 const spelledAt = (m, text) => {
-  const [, local, at, first, , e] = m;
-  if (!realEnding(e, first)) return false;
-  return !(/^\s+at\s+$/i.test(at) && sentenceAfterAt(local, first, e, restOf(m, text), m[4]));
+  const [, local, at, first, tail] = m;
+  const plainAt = /^\s+at\s+$/i.test(at);
+  return endingsOf(tail, restOf(m, text)).some(({ e, more, rest }) => realEnding(e, first) && !(plainAt && sentenceAfterAt(local, first, e, rest, more)));
 };
 // A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
 // reads "d o t" as "dot"). Any real ending that is no everyday word, and the short list it always had.
 const DOT_WORD_ENDINGS = new Set('com net org gg io ly co me tv xyz uk de fr ca ru nl au nz ie ch fm eu ninja email info biz'.split(' '));
-const SPELLED_DOT_RE = new RegExp(`[a-z0-9-]{2,}${AT_SYMBOL}{0,2}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*([a-z]{2,})(?![a-z])`, 'giu');
+const SPELLED_DOT_RE = new RegExp(`[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*([a-z]{2,})(?![a-z])`, 'giu');
 const spelledDot = (m) => DOT_WORD_ENDINGS.has(m[1].toLowerCase()) || (TLDS.has(m[1].toLowerCase()) && !WORDY.has(m[1].toLowerCase()));
 const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
@@ -426,8 +434,9 @@ const HARD = [
 // may end in any symbol an email's name part may hold ("sam+ @ proton.me", "sam%@ live.co.uk"), and up to two other
 // symbols may stand on either side of the @ ("sam@^yahoo.fr", "mia)@live .de"). Any real ending (focus round 5), except
 // an everyday-word ending that starts the next sentence ("lol @ him. so funny", "im @ home.so bored").
-const SPACED_EMAIL_RE = new RegExp(`([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)${AT_SYMBOL}{0,2}@${AT_SYMBOL}{0,2}(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*)${AT_SYMBOL}{0,3}\\.${END}(?![\\p{L}\\p{N}])`, 'giu');
-const spacedEmail = rule((text) => anyMatch(SPACED_EMAIL_RE, text, (m, t) => realEnding(m[4], m[2]) && !sentenceAfterAt(m[1], m[2], m[4], restOf(m, t), m[3])));
+const SPACED_EMAIL_RE = new RegExp(`([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)(?:\\s?${AT_SYMBOL}){0,2}@${AT_SYMBOL}{0,2}(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${AT_SYMBOL}{0,3}\\.${NAME}+)*${AT_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}])`, 'giu');
+const spacedEmail = rule((text) => anyMatch(SPACED_EMAIL_RE, text, (m, t) => endingsOf(m[3], restOf(m, t))
+  .some(({ e, more, rest }) => realEnding(e, m[2]) && !sentenceAfterAt(m[1], m[2], e, rest, more))));
 const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})(?![\\p{L}\\p{N}])`, 'iu');
 const despace = (text) => text.replace(/\s*@\s*/g, '@').replace(/\s+\.\s*|\s*\.\s+/g, '.');
 // A space before a dot ("leo.k at mac .fr", "kid (at) lily . art"): a full stop that ends a sentence has its space
