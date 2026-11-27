@@ -37,7 +37,8 @@
 //         the band), 45 (the narrow chosen-point chip; with no room in the
 //         row it splits, its point tray over the quick bar's left end,
 //         Undo and Chat uncovered, a tap on Undo's spot never inks), 46
-//         (a tablet's chip clear of a room's vote card), 22
+//         (a tablet's chip clear of a room's vote card), 47 (the dock
+//         stays put with the reactions menu left open), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2536,6 +2537,40 @@ async function touchItems(server) {
     check(46, `${where}: a tap on Done inks the path and casts no vote`, after.h === h0 + 1 && !after.picked, `history ${h0} -> ${after.h}, picked ${after.picked}`);
     check(46, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
+  }
+
+  // 47 (pen focus fix round 1, FV2-3). The phone dock's row was measured
+  // from the whole reactions picker, so a reactions menu left open (it opens
+  // above the 😀 button) moved the dock 50 px up, into the canvas, for every
+  // path while it stayed open. The row is measured from the 😀 button now.
+  for (const [w, h, path] of [[375, 667, '/draw'], [360, 640, `/join/${roomCode('PR')}`]]) {
+    const where = `${w}x${h} ${path.startsWith('/join') ? 'room' : '/draw'}`;
+    const docks = {};
+    for (const menu of [false, true]) {
+      const { page, context, errors } = await openStudio(server.base, path, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+      await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+      await page.reload({ waitUntil: 'networkidle' });
+      await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+      await sleep(1000);
+      await page.evaluate(IN_PAGE);
+      if (menu) { await page.locator('.reaction-toggle').tap(); await sleep(400); }
+      const menuOpen = await T(page, () => !!document.querySelector('.reaction-menu'));
+      await openBrushMenu(page);
+      await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+      const rect = await T(page, () => window.__T.rect());
+      const top = Math.max(rect.y, 0) + (path.startsWith('/join') ? 190 : 60);
+      for (const [fx, dy] of [[0.25, 0], [0.5, 40], [0.75, 0]]) { await page.touchscreen.tap(Math.round(rect.x + rect.w * fx), Math.round(top + dy)); await sleep(480); }
+      const plain = await T(page, () => window.__T.chip().box);
+      const p1 = await T(page, () => window.__T.nodeAt(1));
+      await page.touchscreen.tap(Math.round(p1.x), Math.round(p1.y)); await sleep(500);
+      const chosen = await T(page, () => window.__T.chip().box);
+      docks[menu ? 'open' : 'closed'] = { menuOpen, plain, chosen, errors: errors.length };
+      await context.close();
+    }
+    const { open, closed } = docks;
+    check(47, `${where}: with the reactions menu left open the docked chip (plain and chosen) sits exactly where it does with the menu closed`,
+      open.menuOpen && !closed.menuOpen && open.plain.y0 === closed.plain.y0 && open.plain.x1 === closed.plain.x1 && open.chosen.y0 === closed.chosen.y0 && open.errors === 0 && closed.errors === 0,
+      JSON.stringify(docks));
   }
 
   // 22. Finger-paint room: no Draw with row, P does nothing.

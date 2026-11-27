@@ -12868,10 +12868,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         delete chip.dataset.measure;
       }
       // The phone tier: the chip's one fixed place, in the bottom chrome
-      // row (penEdit phoneDock), from the row's own chrome only (the
-      // reactions button and the zoom pill, which the CSS hides while the
-      // chip is docked: .canvas-paper[data-pen-dock]), never from the tips,
-      // so it does not move as they come and go. While points in the row
+      // row (penEdit phoneDock), from the row's own chrome only (the 😀
+      // button and the zoom pill, which the CSS hides while the chip is
+      // docked: .canvas-paper[data-pen-dock]), never from the tips, so it
+      // does not move as they come and go, and never from the reactions
+      // menu that opens above the 😀 button (left open, it moved the dock
+      // 50 px up into the canvas for every path: FV2-3). While points in the row
       // leave the chosen-point chip no room there, its point buttons go to
       // the tray over the quick bar's left end (pen focus fix round 1),
       // clear of the bar buttons marked data-pen-keep (Chat, Undo).
@@ -12883,7 +12885,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           return { l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top };
         };
         const row = [];
-        for (const el of canvas.parentElement?.querySelectorAll(".reaction-picker, .zoom-controls") || []) {
+        for (const el of canvas.parentElement?.querySelectorAll(".reaction-toggle, .zoom-controls") || []) {
           if (el.getClientRects().length) {
             row.push(rel(el));
           }
