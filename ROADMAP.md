@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-27) 📍
-Production runs `main` at `ee31f77` (deployed 2026-11-27 03:47 UTC). Design specs for shipped and upcoming work
+Production runs `main` at `ad6403e` (deployed 2026-11-27 08:44 UTC). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -45,8 +45,11 @@ coloring sheets are hidden from the library; the Privacy page discloses Google A
 (Google signals and ad personalization off, `?ga=off` opts out). Chat in every room, public
 and private, runs the strict filters (2026-11-27): emails, links, phone numbers, social
 handles and contact requests are refused before anyone else sees them, and three refusals in
-ten minutes pause the sender. The AI check of every message switches on when the owner's
-dedicated, capped OpenRouter key is set; until then nothing calls the provider.
+ten minutes pause the sender. Since 2026-11-27 08:44 UTC every message is also checked by
+an AI model before others see it (Claude Haiku 5.5 through OpenRouter, zero-retention
+endpoints only, the owner's dedicated key, a $20 monthly cap; the strict filters take over
+whenever it cannot run). Its prompt passed a paid evaluation on hate (98 % refused) and on two
+fresh held-out sets (ordinary chat 0 to 0.7 % refused).
 
 **Built but switched off (env flags):** the AI paint buddy (`AI_BUDDY_ENABLED`,
 needs the owner's real-key trial first), social handles
@@ -76,11 +79,9 @@ COPPA privacy rewrite, the third-party coloring sheets, ad placement off the dra
 and a Europe/UK/Swiss gate come first).
 
 **Waiting on the owner:** a Drawesome Stripe account (receipts and card
-statements still name the other business); a dedicated OpenRouter
-key for chat checks (a new key just for chat with OpenRouter's "ZDR only" guardrail and
-a monthly limit of about $21, added as `CHAT_CHECK_OPENROUTER_API_KEY` in the production
-`.env`; the coloring key and other projects' keys are not used, because neither has that
-guardrail or a separate limit), then the eval run (about $0.39); the buddy's real-key trial; whether to switch on social handles and
+statements still name the other business); the zero-retention guardrail on the chat key (Workspaces > Default > Guardrails in
+OpenRouter, assigned to that key only) and a press of "Try one check" on the `/admin` Chat
+checks card; the buddy's real-key trial; whether to switch on social handles and
 people's own event planning;
 registering a DMCA designated agent (film fan weeks wait for it); deciding the
 about 930 third-party character and celebrity coloring sheets (the library is Drawesome's own
