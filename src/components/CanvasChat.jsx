@@ -340,7 +340,7 @@ export default function CanvasChat({
 
       {/* Open panel: iMessage over the canvas. */}
       {open ? (
-        <section className={`cc-panel${padOpen ? " has-pad" : ""}`} aria-label="Room chat">
+        <section className={`cc-panel${padOpen ? " has-pad" : ""}${hypeOpen ? " has-tray" : ""}`} aria-label="Room chat">
           <header className="cc-head">
             <span className="cc-head-title">💬 Chat</span>
             <button type="button" className="cc-close" onClick={() => { onOpenChange?.(false); setPickerFor(null); setHypeOpen(false); }} aria-label="Close chat">
@@ -404,7 +404,9 @@ export default function CanvasChat({
 
           {padOpen ? <DoodlePad onSend={sendDoodle} onClose={() => setPadOpen(false)} /> : null}
 
-          {replyTo ? (
+          {/* The reply bar steps aside while the big-reaction tray is open (a reaction is not a reply) and comes back when
+              it closes, so the composer stays in the panel on short phones (chat-check.css). */}
+          {replyTo && !hypeOpen ? (
             <div className="cc-replying">
               <span>↩ Replying to <strong>{replyTo.name}</strong>: “{String(replyTo.message).slice(0, 44)}{String(replyTo.message).length > 44 ? "…" : ""}”</span>
               <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancel reply">✕</button>

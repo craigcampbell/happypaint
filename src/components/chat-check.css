@@ -84,9 +84,10 @@
    (room line, vote card, people, paint bots) shrink and scroll inside
    .cc-extras. A two-row people roster at 375 px (3 or 4 people) or five people
    in MAIN no longer push the message box under the quickbar. Doubled class:
-   this file loads before App.css, whose .cc-log rule sets flex: 1 and
-   min-height: 120px. The doodle pad's focus mode (App.css .has-pad, loaded
-   later) and the short-screen rule below still win. */
+   this file comes in its own chunk, which the studio loads after App.css, so
+   these rules beat App.css's .cc-log rule (flex: 1, min-height: 120px) by
+   specificity, whatever the order. The doodle pad's focus mode and the
+   short-screen rule below carry more classes or come later, so they win. */
 .cc-panel.cc-panel .cc-extras {
   flex: 0 1 auto;
   min-height: 0;
@@ -99,13 +100,62 @@
   min-height: min(120px, 14dvh);
 }
 
+/* The doodle pad's focus mode (App.css .cc-panel.has-pad): the conversation
+   gives way first, down to nothing, so the pad and the composer fit inside
+   the panel. Three classes, so it wins over the pinned rule above (focus
+   re-verification 3, R3-4: with equal classes this later chunk won and kept
+   the conversation's minimum, pushing the composer 25 px past the panel). */
+.cc-panel.cc-panel.has-pad .cc-log {
+  flex: 0 1 auto;
+  flex-shrink: 1000;
+  min-height: 0;
+}
+/* The pad's tools fit a phone's panel: the pens and buttons draw closer on a
+   narrow screen and wrap before Send runs past the edge. */
+.cc-panel.cc-panel .doodle-pad-tools { flex-wrap: wrap; row-gap: 6px; }
+@media (max-width: 400px) {
+  .cc-panel.cc-panel .doodle-pad-tools { gap: 4px; }
+  .cc-panel.cc-panel .doodle-pen { width: 22px; height: 22px; }
+  .cc-panel.cc-panel .doodle-send { padding: 7px 12px; }
+}
+
+/* The big-reaction tray (R3-5): while it is open the room rows give way
+   first, then the conversation, the tray shrinks and scrolls (a row stays in
+   view), and the reply bar steps aside until it closes (CanvasChat), so the
+   composer never sits under the quickbar. The reply bar is one line: its
+   quote already stops at 44 characters. */
+.cc-panel.cc-panel.has-tray .cc-extras { flex-shrink: 2000; }
+.cc-panel.cc-panel.has-tray .cc-log {
+  flex-shrink: 1000;
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.cc-panel.cc-panel .cc-hype-tray {
+  flex: 0 1 auto;
+  min-height: 44px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.cc-panel.cc-panel .cc-replying > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A short phone or tablet screen (the on-screen keyboard is open): the panel
    keeps the strip, the conversation and the composer, and drops the room rows,
    as it does while the doodle pad is open (App.css), so the input and Send
-   never sit below the panel's clipped edge. Doubled class: this file loads
-   before App.css, whose room-row rule is also !important. */
+   never sit below the panel's clipped edge. Doubled class: it beats App.css's
+   room-row rule, also !important, in either load order. */
 @media (max-height: 600px) and (max-width: 1024px), (max-height: 600px) and (pointer: coarse) {
-  .cc-panel.cc-panel .cc-log { min-height: 0; flex: 1 1 auto; }
+  .cc-panel.cc-panel .cc-log { min-height: 0; flex: 1 1 auto; padding-top: 2px; padding-bottom: 2px; }
+  /* A landscape phone (667x375) has a panel under 200 px: the header and the
+     reply bar get slimmer, so the reply bar and the composer both fit. */
+  .cc-panel.cc-panel .cc-head { padding-top: 2px; padding-bottom: 2px; }
+  .cc-panel.cc-panel .cc-replying { padding-top: 2px; padding-bottom: 2px; }
+  .cc-panel.cc-panel .cc-replying button { min-height: 36px; min-width: 36px; padding: 0; }
   .cc-panel.cc-panel .mp-chat-room,
   .cc-panel.cc-panel .mp-participants,
   .cc-panel.cc-panel .vote-card { display: none !important; }
@@ -115,7 +165,7 @@
    edge, so focusing the composer no longer scrolls the panel sideways and
    shifts the strip and the notes out of view. Phones lay that row out on
    their own (a taller row there would push the composer down). Doubled
-   class: this file loads before App.css. */
+   class: it beats App.css's rule in either load order. */
 @media (min-width: 1025px) {
   .cc-panel.cc-panel .mp-chat-room { flex-wrap: wrap; row-gap: 6px; }
 }

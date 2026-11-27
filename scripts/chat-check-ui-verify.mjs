@@ -9,9 +9,11 @@
 // report (no Clear room) and the chat log's refusal chips. Step 12 (in --only=admin): Preserve on that report, the
 // legal holds list under the card, and recording a CyberTipline number. Focus round 3 (F2-2, in strict and
 // --only=pinned): the composer stays pinned and tappable with 1 to 6 people at 375x667, 375x812, 390x844 and 768x1024,
-// and in MAIN with five people at 375x812 (N8).
+// and in MAIN with five people at 375x812 (N8). Focus round 4 (R3-4, R3-5, in strict, --only=pinned and
+// --only=overlays): with the doodle pad, the reaction tray, the reply bar, and the reply bar with the tray, the composer
+// stays in the panel and takes a tap, from 320x568 to 768x1024 and in landscape.
 //
-//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai|admin|pinned]
+//   TMPDIR=/tmp/<short> node scripts/chat-check-ui-verify.mjs [--sizes=375,390,1280] [--shots=<dir>] [--only=strict|ai|admin|pinned|overlays]
 //
 // It builds the studio into a scratch folder under the OS temp folder, starts server.js twice on ports the OS hands
 // out (the gate on; everything off), with accounts and every paid or outside service switched off, and drives
@@ -430,6 +432,115 @@ async function composerPinned(gated) {
   }
 }
 
+// ---- The composer with the doodle pad, the reaction tray and the reply bar (focus round 4, R3-4, R3-5) ----------
+
+// With the doodle pad open the conversation gives way first (its focus mode), so the pad's buttons and the composer
+// fit inside the panel; with the big-reaction tray open, alone or while replying, the composer is still in the panel
+// and clear of the quickbar (the reply bar steps aside until the tray closes, and comes back). Private room, 3 and 6
+// people, at the phone sizes where they once overflowed and at a tablet. The pad is not checked at 320x568 and in
+// landscape (667x375): its canvas does not fit there, at 6f11aee either (a known limit, handoff notes).
+const OVERLAY_SIZES = [
+  { name: '375x667', viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true, pad: true },
+  { name: '360x640', viewport: { width: 360, height: 640 }, isMobile: true, hasTouch: true, pad: true },
+  { name: '320x568', viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true, pad: false },
+  { name: '375x812', viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, pad: true },
+  { name: '390x844', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, pad: true },
+  { name: '667x375', viewport: { width: 667, height: 375 }, isMobile: true, hasTouch: true, pad: false },
+  { name: '768x1024', viewport: { width: 768, height: 1024 }, isMobile: true, hasTouch: true, pad: true },
+];
+const overlayGeometry = (page) => page.evaluate(() => {
+  const rect = (node) => { if (!node) return null; const r = node.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }; };
+  const hits = (node) => {
+    if (!node) return false;
+    const r = node.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return Boolean(at && (at === node || node.contains(at)));
+  };
+  const panel = document.querySelector('.cc-panel');
+  const pad = panel.querySelector('.doodle-pad');
+  const padButtons = pad ? [...pad.querySelectorAll('button')] : [];
+  const quickbar = document.querySelector('.mobile-quickbar');
+  return {
+    panel: rect(panel), form: rect(panel.querySelector('.cc-form')), quickbar: rect(quickbar), pad: rect(pad),
+    padButtons: padButtons.length, padButtonsHit: padButtons.filter(hits).length,
+    tray: rect(panel.querySelector('.cc-hype-tray')), trayButtonHit: hits(panel.querySelector('.cc-hype-tray button')),
+    replying: Boolean(panel.querySelector('.cc-replying')),
+    inputHit: hits(panel.querySelector('.cc-form input')), sendHit: hits(panel.querySelector('.cc-send')),
+    panelScrolls: panel.scrollHeight - panel.clientHeight,
+  };
+});
+const composerFits = (g) => g.form.top >= g.panel.top && g.form.bottom <= g.panel.bottom + 1 && g.inputHit && g.sendHit
+  && (!g.quickbar || g.quickbar.bottom <= g.quickbar.top || g.form.bottom <= g.quickbar.top + 1);
+
+async function composerOverlays(gated) {
+  for (const size of OVERLAY_SIZES) {
+    for (const want of [3, 6]) {
+      const room = freshCode('CO');
+      const where = `[${size.name}] private room, ${want} people`;
+      const others = [];
+      for (const name of PINNED_PEOPLE.slice(0, want - 1)) {
+        const other = new SimClient(gated.ws, { room, caps: ['chat2'], userKey: `overlay${size.name}${room}${others.length}` });
+        await other.connect();
+        others.push(other);
+        other.send({ type: 'rename', name });
+        await other.waitFor((m) => m.type === 'userList' && m.users?.some((u) => u.id === other.connected.userId && u.name === name), { timeoutMs: 5000, label: `renamed ${name}` });
+      }
+      others[0].send({ type: 'chat', message: 'look at my castle', clientId: `ov${String(Date.now()).slice(-14).padStart(14, '0')}` });
+      const handle = await newPage(size);
+      const { page } = handle;
+      try {
+        await openStudio(handle, gated.base, room);
+        await until(() => page.evaluate((n) => document.querySelectorAll('.cc-panel .mp-participant:not(.rb-roster-bot)').length === n, want), `${want} people in the roster`, 8000);
+        await page.waitForSelector('.cc-row:not(.is-mine) .cc-bubble', { timeout: 8000 });
+        let g;
+        if (size.pad) {
+          // The doodle pad.
+          await page.locator('.cc-form .cc-hype-btn').nth(1).click();
+          await page.waitForSelector('.cc-panel .doodle-pad', { timeout: 4000 });
+          await sleep(300);
+          g = await overlayGeometry(page);
+          check(`${where}: with the doodle pad open the composer is in the panel and takes a tap`, composerFits(g), JSON.stringify(g));
+          check(`${where}: with the doodle pad open every pad button takes a tap (Send too)`, g.padButtons > 0 && g.padButtonsHit === g.padButtons, JSON.stringify(g));
+          if (want === 6) await page.screenshot({ path: join(SHOTS, `chat-overlay-${size.name}-pad.png`) });
+          await page.locator('.cc-form .cc-hype-btn').nth(1).click();
+          await page.waitForSelector('.cc-panel .doodle-pad', { state: 'detached', timeout: 4000 });
+        }
+        // The reaction tray alone.
+        await page.locator('.cc-form .cc-hype-btn').first().click();
+        await page.waitForSelector('.cc-hype-tray', { timeout: 4000 });
+        await sleep(250);
+        g = await overlayGeometry(page);
+        check(`${where}: with the reaction tray open the composer is in the panel and takes a tap`, composerFits(g) && g.trayButtonHit, JSON.stringify(g));
+        await page.locator('.cc-form .cc-hype-btn').first().click();
+        await page.waitForSelector('.cc-hype-tray', { state: 'detached', timeout: 4000 });
+        // The reply bar, then the tray on top of it.
+        await page.locator('.cc-row:not(.is-mine) .cc-bubble').first().click();
+        await page.locator('.cc-picker-reply').click({ timeout: 4000 });
+        await page.waitForSelector('.cc-replying', { timeout: 4000 });
+        await sleep(250);
+        g = await overlayGeometry(page);
+        check(`${where}: with the reply bar the composer is in the panel and takes a tap`, composerFits(g), JSON.stringify(g));
+        await page.locator('.cc-form .cc-hype-btn').first().click();
+        await page.waitForSelector('.cc-hype-tray', { timeout: 4000 });
+        await sleep(250);
+        g = await overlayGeometry(page);
+        check(`${where}: replying, with the reaction tray open, the composer and a reaction take a tap`, composerFits(g) && g.trayButtonHit, JSON.stringify(g));
+        if (want === 6) await page.screenshot({ path: join(SHOTS, `chat-overlay-${size.name}-reply-tray.png`) });
+        await page.locator('.cc-form .cc-hype-btn').first().click();
+        await page.waitForSelector('.cc-hype-tray', { state: 'detached', timeout: 4000 });
+        g = await overlayGeometry(page);
+        check(`${where}: the reply bar comes back when the tray closes`, g.replying && composerFits(g), JSON.stringify(g));
+        check(`${where}: no page errors`, handle.errors.length === 0, handle.errors.join(' | '));
+      } catch (error) {
+        check(`${where}: the overlay steps ran`, false, error.message);
+      } finally {
+        for (const other of others) await other.close().catch(() => {});
+        await handle.context.close();
+      }
+    }
+  }
+}
+
 // ---- The AI check on (step 10) ------------------------------------------------------------------------------
 
 // A mock model: the verdict per message text (the NEW line of the request), `ok` otherwise. Every request must use
@@ -788,6 +899,7 @@ try {
     for (const size of SIZES.filter((s) => s.name !== '390')) await legacy(plain, size);
   }
   if (!args.only || args.only === 'strict' || args.only === 'pinned') await composerPinned(gated);
+  if (!args.only || args.only === 'strict' || args.only === 'pinned' || args.only === 'overlays') await composerOverlays(gated);
   if (!args.only || args.only === 'ai') {
     await startModel();
     for (const size of SIZES) await aiNotes(runtime, size);
