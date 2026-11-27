@@ -458,7 +458,9 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   symbol such as "lily~@mac", also when an invisible character sat between them),
   and never a name an `@` turns into an address (a dotted word with any real ending:
   "proton.me", "lily.art") or an email provider ("Gmail Pal"), read with look-alike
-  letters and dots folded ("Gma\u0456l" with a Cyrillic i, "H0tmail", "lilyart\u0660com"),
+  letters and dots folded ("Gma\u0456l" with a Cyrillic i, "H0tmail", "lilyart\u0660com",
+  GMAIL in circled letters), and never a name whose word mixes a Latin letter with a
+  letter of another script that the fold cannot read,
   so "sam@hotmail.co.uk" is refused even with a "Hotmail Kid" in the room. A name
   excuses only the handle rule: emails, links, phone numbers and contact words are
   always read on the delivered text with the `@` kept. Other dotted names, and names
@@ -474,17 +476,21 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   arrow" and "@Ava ping pong?" are such lines, "@x follow pls" and "@x dm 4 collab"
   are not); "my @ is ..." is refused as a contact detail;
 - refuses plain addresses with no name involved: an `@` (with any symbols or spaces
-  around it) or "at", "(at)", "(a)", "a t", "at symbol" between a name and a domain
+  around it) or "at", "(at)", "(a)", "a t", "at symbol", "at-sign", "@ symbol" between a name and a domain
   with any real ending of the IANA list ("kid at pm.me", "sam @ lilyart.art",
   "write to sam at lilyart.club"), an email provider after either ("lily @ proton",
   also "gma1l"), a bare site whose ending is no everyday word ("lilyart.co.uk",
   "lilyart.uk"), a site with an everyday-word ending after a site word, before
-  "is my site" or on a free host ("go to lilyart.live", "lilyart.carrd.co"), a
-  spelled dot ("lilyart d o t com") and a phone number with letters for digits
-  ("555 l23 4567"). Look-alike letters and full-stop look-alikes count as the
+  "is my site" or on a free host ("go to lilyart.live", "lilyart.carrd.co"), bare
+  .gg, .tv, .app, .cc and .fm links ("join lilyart.gg"), a spelled dot ("lilyart d o
+  t com", "d-o-t", "period", "dot c o m", "lilyart[.]com") and a phone number with
+  letters for digits ("555 l23 4567", "555 OOO 1234"). Look-alike letters (every letter
+  Unicode's confusables data reads as a Latin letter, fancy-text alphabets, circled and
+  bracketed letters) and full-stop look-alikes (the braille dots too) count as the
   letters and dots they look like ("lilyart\u16EBcom"). A glued full stop before an
   everyday word in a sentence stays delivered ("meet at school.it was fun", "yay so
-  fun.uk is where i live"), and so does a bare "lilyart.art" with no site word.
+  fun.uk is where i live", "lets go.shopping"), and so does a bare "lilyart.art" with
+  no site word; "look at Aoi's drawing" and "we are at 401 points" are no "aol".
   Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
@@ -643,7 +649,10 @@ display names are not checked. Mentions match display names, which are not uniqu
 The strict filters deliver a bare site whose ending is an everyday word when no
 site word goes with it ("lilyart.art" alone), and an address whose ending is an
 everyday word when the line reads as a sentence around it ("meet at
-lilyart.club so fun"); the AI check reads those lines when it runs.
+lilyart.club so fun"); the AI check reads those lines when it runs. They also miss a
+phone number typed with two letter-only groups ("lo| lol 9973") and a look-alike
+letter that no table knows inside a word of its own script, and they refuse "100 lol
+2000" as a phone number and "good game.gg" as a link.
 Guest limits rely on a device key that can be reset and on addresses schools share;
 the monthly cap and the daily share are the hard stops. Report review depends on
 people: nothing promises a response time.
