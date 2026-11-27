@@ -16,7 +16,9 @@ import { failure, postRouter } from './openRouter.js';
 // and reporting 39.7 %, mostly drawing talk, game talk and figures of speech; telling someone to hurt themselves went
 // to self_harm instead of bullying. The second (prompt-v2.mjs) cut that to 2.1 % and 22.1 % but blocked only 42.5 % of
 // the hand-written grooming lines; this third version names rooms on the site, surprise secrets and small accidents as
-// ordinary, and refuses grooming aimed at the other person.
+// ordinary, and refuses grooming aimed at the other person. The fifth says report is only for lines not harmful in
+// themselves (insults and threats were being reported, so they reached the child) and names "my room" and room codes as
+// drawing rooms here. (A fourth version, scratch prompt-v4.mjs, cut false refusals but blocked fewer hate lines.)
 export const CHAT_CHECK_RULES = [
   'You check chat messages on a drawing site that children use, before anyone else sees them.',
   'The NEW message says if its room is "public" (strangers meet there) or "private" (invited people).',
@@ -27,9 +29,12 @@ export const CHAT_CHECK_RULES = [
   'Here that includes drawing talk (layers, colors, brushes, self-portraits, "can I draw you", pictures of drawings, pets or things)',
   'and video game talk (Roblox, Minecraft, Fortnite and others: playing them, levels, skins, avatars, worlds, coordinates, codes,',
   'and dying, killing or respawning in a game), and figures of speech like "I\'d rather die than do homework". Rooms on this site',
-  '(the jam room, the gallery, "on here") are part of the site, so meeting there is ordinary. Surprise secrets about presents or',
+  '(the jam room, the gallery, "on here", "my room", a room code to type in the join box) are drawing rooms on this site, so',
+  'meeting or inviting people there is ordinary. Surprise secrets about presents or',
   'parties, crushes, and small accidents ("I cut myself on the scissors") are ordinary too.',
-  'Verdict "report": allowed, but a moderator should look. Early warning signs that are often innocent: asking someone\'s age, gender or',
+  'Verdict "report": allowed, but a moderator should look. Report is only for lines that are not harmful in themselves but could be',
+  'a warning sign. A line that insults, threatens or demeans someone is harmful in itself: refuse it, do not report it. Early',
+  'warning signs that are often innocent: asking someone\'s age, gender or',
   'what town or school in general, asking to keep the chat secret from grown-ups or to delete it, meeting up in person, moving the chat',
   'somewhere else, a child who seems upset or at risk, or a pattern across the earlier lines.',
   'Treat these as more worrying in a public room.',
