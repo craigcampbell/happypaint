@@ -81,10 +81,12 @@
 // wetfix gates (full run): the wetover scenario (wet Watercolor and Wet Wash
 // with an explicit { mixModel: "vivid", wetBlend: "over" } override, so it
 // runs before deploy B2 writes the field into the presets): pairs, scrubs,
-// many colors in ten layouts, lines and fine detail kept, thin under-paint,
-// lighten, pen-up pop and bytes outside the stroke, dry and no-field
+// many colors in ten fixed layouts plus the median over 40 seeded random
+// ones, lines and fine detail kept, thin under-paint, lighten (patch band
+// and per pixel), pen-up pop and bytes outside the stroke, dry and no-field
 // identity, carry recovery, determinism, and the pen-up cost with the field
-// <= 1.2x without (in the scenario's checks). The two washes' vivid scrub
+// <= 1.2x without (the spec's pen-up fence, median of 21 paired rounds; in
+// the scenario's checks). The two washes' vivid scrub
 // timing rows also walk with the field (wetoverScrubCpuDeltaPer100Dabs),
 // gated like the vivid scrub (VIVID_SCRUB_*, relative to km's scrub in the
 // same run). The 4x CPU throttle pen-up check is
@@ -970,8 +972,8 @@ if (wetoverRun) {
   const w = wetoverRun.report || {};
   const p = (v) => `${Math.round(v * 1000) / 10}%`;
   console.log("\nWETOVER (wetfix; wet Watercolor / Wet Wash with { mixModel: \"vivid\", wetBlend: \"over\" } against vivid without the field; OKLab on white, gray = painted px with C < 0.04;");
-  console.log("  gates: pairs and scrubs gray <= 5%, scrub L after 10 >= 0.30, many median <= 10% and worst <= 20% over 10 layouts, line L rise <= 0.03, stripes / checker keep >= 25%,");
-  console.log("  thin under-paint not darker (0.01) or grayer than vivid, lighten <= +0.04, pop <= 0.024, 0 px changed outside, dry / no-field identical, pen-up <= 1.2x)");
+  console.log("  gates: pairs and scrubs gray <= 5%, scrub L after 10 >= 0.30, many median <= 10% and worst <= 20% over the 10 fixed layouts, median <= 10% over 40 random ones (tail reported), line L rise <= 0.03, stripes / checker keep >= 25%,");
+  console.log("  thin under-paint not darker (0.01) or grayer than vivid, lighten <= +0.04 and no pixel up > 7 levels, pop <= 0.024, 0 px changed outside, dry / no-field identical, pen-up <= 1.2x)");
   for (const [brush, sets] of Object.entries(w.scrub || {})) {
     const row = Object.entries(sets).filter(([k]) => k.endsWith("_over")).map(([k, series]) => `${k.replace("_over", "")} ${series.map((st) => `${st.strokes}:${p(st.gray)}`).join(" ")} L${series[series.length - 1].L.toFixed(2)}`).join("  ");
     console.log(`  ${pad(brush, 15)} scrub gray after 2/4/10: ${row}`);
@@ -979,6 +981,14 @@ if (wetoverRun) {
   for (const [brush, rows] of Object.entries(w.many || {})) {
     const cell = (k) => (rows[k] ? `median ${p(rows[k].median)} worst ${p(rows[k].worst)}` : "-");
     console.log(`  ${pad(brush, 15)} many (10 layouts) op 1: over ${cell("over_op1")} (vivid ${cell("vivid_op1")})  op 0.86: over ${cell("over_op0.86")} (vivid ${cell("vivid_op0.86")})`);
+  }
+  // Tester D2: 40 seeded random layouts; median gated, the tail reported.
+  for (const [brush, rows] of Object.entries(w.manyRandom || {})) {
+    const cell = (k) => {
+      const r = rows[k];
+      return r ? `median ${p(r.median)} p90 ${p(r.p90)} worst ${p(r.worst)} (vivid ${p(r.worstLayout.vividGray)}), ${r.aboveTail} of ${r.layouts} above 20%` : "-";
+    };
+    console.log(`  ${pad(brush, 15)} many (${rows.over_op1?.layouts ?? "?"} random layouts) op 1: ${cell("over_op1")}  op 0.86: ${cell("over_op0.86")}`);
   }
   for (const [brush, rows] of Object.entries(w.lines || {})) {
     const over = rows.filter((r) => r.model === "over").map((r) => r.rise);
@@ -994,7 +1004,8 @@ if (wetoverRun) {
     console.log(`  ${pad(brush, 15)} thin under-paint: over - vivid L ${Math.min(...dl).toFixed(3)} .. ${Math.max(...dl).toFixed(3)}, grayer than vivid in ${cells.filter((c) => c.overGray > c.vividGray).length} of ${cells.length}`);
   }
   for (const [brush, rows] of Object.entries(w.lighten || {})) {
-    console.log(`  ${pad(brush, 15)} lighten: patch L change over ${Math.min(...rows.map((r) => r.over)).toFixed(3)} .. ${Math.max(...rows.map((r) => r.over)).toFixed(3)} (vivid ${Math.min(...rows.map((r) => r.vivid)).toFixed(3)} .. ${Math.max(...rows.map((r) => r.vivid)).toFixed(3)})`);
+    const px = (k) => Math.max(...rows.map((r) => r[k] ?? NaN));
+    console.log(`  ${pad(brush, 15)} lighten: patch L change over ${Math.min(...rows.map((r) => r.over)).toFixed(3)} .. ${Math.max(...rows.map((r) => r.over)).toFixed(3)} (vivid ${Math.min(...rows.map((r) => r.vivid)).toFixed(3)} .. ${Math.max(...rows.map((r) => r.vivid)).toFixed(3)}); largest pixel luminosity rise ${px("overMaxRise")} of 255, up to ${px("overLighter2")} px lighter by > 2 (vivid ${px("vividMaxRise")})`);
   }
   for (const [brush, cells] of Object.entries(w.pop || {})) {
     const vals = (m) => Object.entries(cells).filter(([k]) => k.endsWith(`_${m}`)).map(([, v]) => v);
@@ -1004,7 +1015,9 @@ if (wetoverRun) {
     console.log(`  ${pad(brush, 15)} outside: ${rows.reduce((n, r) => n + r.outsideChanged, 0)} of ${rows.reduce((n, r) => n + r.outsidePx, 0)} px changed`);
   }
   for (const [brush, t] of Object.entries(w.penUp || {})) {
-    console.log(`  ${pad(brush, 15)} pen-up (${t.renderer}, ${t.rounds} rounds): ${t.overMs} ms with the field, ${t.vividMs} ms without, ${t.ratio}x`);
+    const second = t.sets > 1 ? `; first set ${t.firstSetRatio}x, so a second set ran` : "";
+    const c = t.commitOnly || {};
+    console.log(`  ${pad(brush, 15)} pen-up (${t.renderer}, spec fence, ${t.rounds} paired rounds): median ${t.overMs} ms with the field, ${t.vividMs} ms without; median per-round ratio ${t.ratio}x${second}; commit only ${c.overMs} / ${c.vividMs} ms, ${c.ratio}x (not gated)`);
   }
   const failedW = (wetoverRun.checks || []).filter((c) => !c.pass);
   console.log(failedW.length ? `  ${failedW.length} wetover check(s) FAILED` : `  all ${(wetoverRun.checks || []).length} wetover checks passed`);
