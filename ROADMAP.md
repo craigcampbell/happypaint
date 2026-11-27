@@ -68,7 +68,7 @@ brushes and the paint bots switch to the vivid model, approved by the owner on
 turning gray (16 strokes of 8 colors: median 6.5 % and 1 % gray instead of about 58 %
 and 83 %; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
 dab field, engine first after part B, presets 48 hours later, earliest
-2026-11-30, waiting for the owner's yes. Smudge is held for one more design round
+2026-11-30; approved by the owner on 2026-11-27 and being built on `wip/wetfix`. Smudge is held for one more design round
 (its best prototype fixes orange into blue but still grays 8-color drags). The Google ads
 evaluation is done, see
 [docs/ads-readiness-2026-11-26.md](docs/ads-readiness-2026-11-26.md) (not yet: the AI chat check, a
@@ -77,8 +77,10 @@ and a Europe/UK/Swiss gate come first).
 
 **Waiting on the owner:** a Drawesome Stripe account (receipts and card
 statements still name the other business); a dedicated OpenRouter
-key for chat checks (zero-data-retention only, $20 monthly limit) and the paid
-eval; the buddy's real-key trial; whether to switch on social handles and
+key for chat checks (a new key just for chat with OpenRouter's "ZDR only" guardrail and
+a monthly limit of about $21, added as `CHAT_CHECK_OPENROUTER_API_KEY` in the production
+`.env`; the coloring key and other projects' keys are not used, because neither has that
+guardrail or a separate limit), then the eval run (about $0.39); the buddy's real-key trial; whether to switch on social handles and
 people's own event planning;
 registering a DMCA designated agent (film fan weeks wait for it); deciding the
 about 930 third-party character and celebrity coloring sheets (the library is Drawesome's own
