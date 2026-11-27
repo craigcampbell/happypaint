@@ -38,7 +38,9 @@
 //         row it splits, its point tray over the quick bar's left end,
 //         Undo and Chat uncovered, a tap on Undo's spot never inks), 46
 //         (a tablet's chip clear of a room's vote card), 47 (the dock
-//         stays put with the reactions menu left open), 22
+//         stays put with the reactions menu left open), 48 (a room's
+//         vote card lifted when pen mode turns on, not at the first
+//         point), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2571,6 +2573,37 @@ async function touchItems(server) {
     check(47, `${where}: with the reactions menu left open the docked chip (plain and chosen) sits exactly where it does with the menu closed`,
       open.menuOpen && !closed.menuOpen && open.plain.y0 === closed.plain.y0 && open.plain.x1 === closed.plain.x1 && open.chosen.y0 === closed.chosen.y0 && open.errors === 0 && closed.errors === 0,
       JSON.stringify(docks));
+  }
+
+  // 48 (pen focus fix round 1, FV2-4). On phones wider than 430 px and in
+  // landscape the vote card was lifted above the docked chip only once the
+  // first pen point landed, so it moved under the person's next tap. It is
+  // lifted as soon as pen mode is on, before the first point.
+  for (const [w, h] of [[440, 956], [667, 375]]) {
+    const where = `${w}x${h} room`;
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PJ')}`, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await T(page, () => window.__T.findRef((c) => c instanceof WebSocket).current.send(JSON.stringify({ type: 'vote_start' })));
+    await until(() => T(page, () => !!document.querySelector('.cc-vote-floating')), 'the vote card', 10_000);
+    await sleep(500);
+    const card = () => T(page, () => { const q = document.querySelector('.cc-vote-floating').getBoundingClientRect(); return `${Math.round(q.left)}..${Math.round(q.right)} x ${Math.round(q.top)}..${Math.round(q.bottom)}`; });
+    const before = await card();
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(500);
+    const penOnCard = await card();
+    const rect = await T(page, () => window.__T.rect());
+    // The first point, in the band's middle (below the room's top chrome).
+    await page.touchscreen.tap(Math.round(rect.x + rect.w * 0.3), Math.round(Math.max(rect.y, 0) + (h > 500 ? 300 : 190))); await sleep(500);
+    const firstPoint = await card();
+    const n = await T(page, () => window.__T.state().nodes.length);
+    check(48, `${where}: the vote card is lifted when pen mode turns on and does not move when the first point lands`,
+      n === 1 && penOnCard !== before && firstPoint === penOnCard, `before ${before}, pen mode on ${penOnCard}, first point ${firstPoint}, ${n} point(s)`);
+    check(48, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
   }
 
   // 22. Finger-paint room: no Draw with row, P does nothing.

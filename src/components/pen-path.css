@@ -141,9 +141,11 @@
 }
 /* A room's floating theme vote card sits in that corner too (right: 8px,
    84px up on the compact tiers; App.css lifts it above the zoom pill only up
-   to 430px wide): while the chip is docked it goes above the row at every
-   phone width, so it never covers Cancel or Done (a tap there cast a vote). */
-.studio-shell[data-layout="phone"][data-pen-dock] .cc-vote-floating {
+   to 430px wide): while pen mode is on it goes above the row at every phone
+   width, so it never covers Cancel or Done (a tap there cast a vote). It
+   moves when pen mode turns on, before the first point (data-pen-on): moved
+   when the first point landed, it could land under the next tap (FV2-4). */
+.studio-shell[data-layout="phone"][data-pen-on] .cc-vote-floating {
   bottom: calc(150px + env(safe-area-inset-bottom));
   max-height: calc(100vh - 166px - env(safe-area-inset-bottom));
   max-height: calc(100dvh - 166px - env(safe-area-inset-bottom));
