@@ -9131,7 +9131,9 @@ async function checkTypedText(msg) {
       const masked = typeof out.masked === 'string' ? out.masked : clean;
       shown = publicRoom ? roomChatHooks.maskPublic(masked, room) : masked;
       if (state.mode === 'checked') {
-        const result = await chatCheck.check(room, user, text, { publicRoom, liveRound: false });
+        // The model reads the gate's clean text, the text other members receive, as room chat's does (chat focus round 5,
+        // FV4-4): an invisible character the gate cleans away never hides a phrase from it.
+        const result = await chatCheck.check(room, user, clean || text, { publicRoom, liveRound: false });
         if (result?.verdict === 'refuse') {
           refused = { refused: result.category || 'other', by: 'check', check: result, gate: gateVerdict, clean: line + (clean || text) };
           shown = null;

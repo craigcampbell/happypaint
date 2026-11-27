@@ -585,6 +585,7 @@ test('13b. Draw Phone: a typed guess is checked like a chat line before another 
   router.rules.push(forText('all those people are trash', { v: 'refuse', c: 'hate' }));
   router.rules.push(forText('i want to hurt myself', { v: 'report', c: 'self_harm' }));
   router.rules.push(forText('what town do you live in', { v: 'report', c: 'grooming' }));
+  router.rules.push(forText('you are so ugly', { v: 'refuse', c: 'bullying' }));
   const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
   const players = [];
   for (let i = 0; i < 3; i += 1) players.push(await join(server, 'PHONE', { userKey: `phonecheck${i}dev` }));
@@ -603,6 +604,13 @@ test('13b. Draw Phone: a typed guess is checked like a chat line before another 
   players[0].send({ type: 'phone_submit', round: 1, text: 'add me on snap bob22' });
   assert.equal((await contact).reason, 'text');
   assert.equal(callsFor('add me on snap bob22').length, 0);
+  // Chat focus round 5 (FV4-4): the model reads the gate's clean text, as room chat's does, so a zero-width space never
+  // hides a phrase from it ("you are so ug<U+200B>ly" reaches the model as "you are so ugly", which it refuses).
+  const unkind = rejected(players[2]);
+  players[2].send({ type: 'phone_submit', round: 1, text: `you are so ug${String.fromCodePoint(0x200B)}ly` });
+  assert.equal((await unkind).reason, 'text');
+  assert.equal(callsFor('you are so ugly').length, 1);
+  assert.equal(router.calls.filter((call) => textOf(call).includes(String.fromCodePoint(0x200B))).length, 0, 'the model never reads the raw text');
   // Hate the word filter misses: the model refuses it.
   const hate = rejected(players[1]);
   players[1].send({ type: 'phone_submit', round: 1, text: 'all those people are trash' });
@@ -654,6 +662,7 @@ test('13c. storybook captions: checked like a chat line before members read them
   const server = await boot();
   router.rules.push(forText('i want to hurt myself', { v: 'report', c: 'self_harm' }));
   router.rules.push(forText('all those people are trash', { v: 'refuse', c: 'hate' }));
+  router.rules.push(forText('you are so ugly', { v: 'refuse', c: 'bullying' }));
   const made = await (await fetch(`${server.base}/api/rooms`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ audience: 'friends', mode: 'storybook' }) })).json();
   assert.ok(made.code, JSON.stringify(made));
   const writer = await join(server, made.code, { userKey: 'storycheckadev' });
@@ -677,6 +686,16 @@ test('13c. storybook captions: checked like a chat line before members read them
   caption('the dragon flew home');
   await storedNext('the dragon flew home');
   assert.equal(callsFor('the dragon flew home').length, 1);
+  // Chat focus round 5 (FV4-4): the model reads the gate's clean text, so a zero-width space never hides a phrase from it.
+  // A third member writes it, so its report stays apart from the writer's (an open report of one sender is extended).
+  const third = await join(server, made.code, { userKey: 'storycheckcdev' });
+  const thirdRejected = third.waitFor((m) => m.type === 'storybook_rejected', { timeoutMs: 6000, label: 'storybook_rejected (third)' });
+  third.send({ type: 'storybook_caption', sceneId, caption: `you are so ug${String.fromCodePoint(0x200B)}ly` });
+  assert.equal((await thirdRejected).reason, 'text');
+  assert.equal(callsFor('you are so ugly').length, 1);
+  assert.equal(router.calls.filter((call) => textOf(call).includes(String.fromCodePoint(0x200B))).length, 0, 'the model never reads the raw text');
+  await sleep(200);
+  assert.equal(captionsSeen().some((c) => /ugly|ug.ly/.test(c || '')), false, 'the caption never reached the reader');
   // A caption the model delivers with a report: stored, reported (urgent), and the writer gets the support note.
   caption('i want to hurt myself');
   await storedNext('i want to hurt myself');
