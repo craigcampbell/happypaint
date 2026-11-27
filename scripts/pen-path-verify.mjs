@@ -2712,6 +2712,43 @@ async function touchItems(server) {
     await context.close();
   }
 
+  // 53 (pen focus fix round 2, PFV1-4; older than the pen path). From 431
+  // to about 490 px wide the quick bar's buttons kept their 54 px, more than
+  // the bar's 96vw holds, and Undo ran off the right edge (an iPhone 16 Pro
+  // Max is 440 px wide). The compact bar applies up to 500 px now. Every
+  // bar button on screen and on top; at 440 a real tap on Undo takes back
+  // the pen path's last point.
+  for (const [w, h] of [[431, 932], [440, 956], [450, 900], [470, 900], [490, 900], [500, 900]]) {
+    const where = `${w}x${h} /draw`;
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    const bar = await T(page, () => {
+      const buttons = [...document.querySelectorAll('.mobile-quickbar button')].filter((b) => b.getClientRects().length);
+      return buttons.map((b) => {
+        const q = b.getBoundingClientRect();
+        const cx = (q.left + q.right) / 2; const cy = (q.top + q.bottom) / 2;
+        return { name: (b.getAttribute('aria-label') || b.innerText).replace(/\s+/g, ' ').trim(), l: Math.round(q.left), r: Math.round(q.right), on: q.left >= 0 && q.right <= innerWidth && b.contains(document.elementFromPoint(cx, cy)) };
+      });
+    });
+    const off = bar.filter((b) => !b.on);
+    check(53, `${where}: all ${bar.length} quick-bar buttons are on screen and on top at their centres`, bar.length >= 8 && off.length === 0, off.map((b) => `${b.name} ${b.l}..${b.r}`).join(' | ') || bar.map((b) => `${b.l}..${b.r}`).join(' '));
+    if (w === 440) {
+      await openBrushMenu(page);
+      await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(500);
+      const rect = await T(page, () => window.__T.rect());
+      await page.touchscreen.tap(Math.round(rect.x + rect.w * 0.3), Math.round(Math.max(rect.y, 0) + 200)); await sleep(500);
+      await page.touchscreen.tap(Math.round(rect.x + rect.w * 0.6), Math.round(Math.max(rect.y, 0) + 260)); await sleep(600);
+      const undo = await T(page, () => { const q = document.querySelector('.mobile-quickbar .qb-undo').getBoundingClientRect(); return { x: Math.round((q.left + q.right) / 2), y: Math.round((q.top + q.bottom) / 2) }; });
+      const n0 = await T(page, () => window.__T.penRef().nodes.length);
+      const h0 = (await T(page, () => window.__T.history())) || 0;
+      await page.touchscreen.tap(undo.x, undo.y); await sleep(600);
+      const n1 = await T(page, () => window.__T.penRef().nodes.length);
+      const h1 = (await T(page, () => window.__T.history())) || 0;
+      check(53, `${where}: with a pen path of 2 points, a real tap on the quick bar's Undo takes back the last point (nothing inked)`, n0 === 2 && n1 === 1 && h1 === h0, `points ${n0} -> ${n1}, history ${h0} -> ${h1}, Undo at ${undo.x},${undo.y}`);
+    }
+    check(53, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
   // 22. Finger-paint room: no Draw with row, P does nothing.
   {
     const { page, errors } = await openStudio(server.base, '/join/FINGERS', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
