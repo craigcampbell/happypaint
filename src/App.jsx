@@ -12809,12 +12809,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   }, [historyCount, redoCount]);
 
   // A11: measure the chip and the chrome it keeps clear of (the elements
-  // marked data-pen-avoid, the chat pill and the room notes at the top of
-  // the canvas) in pen canvas px, whenever the chip's content or the layout
-  // changes, a room note comes or goes, any of them changes size (a note
-  // opened to show all its words), or a pen press starts; then let the guide
-  // loop place it. The notes are also found by their class, which a note
-  // component that does not pass data-pen-avoid through still renders.
+  // marked data-pen-avoid, the chat pill, the room notes at the top of the
+  // canvas and a room's floating theme vote card) in pen canvas px, whenever
+  // the chip's content or the layout changes, a room note or a vote comes or
+  // goes, any of them changes size (a note opened to show all its words), or
+  // a pen press starts; then let the guide loop place it. The notes are also
+  // found by their class, which a note component that does not pass
+  // data-pen-avoid through still renders. The vote card (z-index 40) used to
+  // sit over a tablet's chip, and a press on Done cast a vote (pen focus fix
+  // round 1, FV2-2); on phones the dock keeps clear of it anyway (the card
+  // is lifted above the row).
   useLayoutEffect(() => {
     if (!penMode) {
       penMeasureRef.current = null;
@@ -12829,7 +12833,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       const box = canvas.getBoundingClientRect();
       const chip = penChipRef.current;
       const obstacles = [];
-      for (const el of document.querySelectorAll("[data-pen-avoid], .cc-pill, .room-prompt-chip")) {
+      for (const el of document.querySelectorAll("[data-pen-avoid], .cc-pill, .room-prompt-chip, .cc-vote-floating")) {
         resized?.observe(el);
         if (!el.getClientRects().length) {
           continue; // not rendered (display: none on this tier)
@@ -12922,7 +12926,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       window.removeEventListener("resize", measure);
       resized?.disconnect();
     };
-  }, [penMode, penUi, layoutTier, toolsOpen, showChat, inputPrefs.penTips, penHintFading, promptDismissed, privateNoticeDismissed]);
+  }, [penMode, penUi, layoutTier, toolsOpen, showChat, inputPrefs.penTips, penHintFading, promptDismissed, privateNoticeDismissed, roomVote?.options]);
 
   useEffect(() => {
     // The overlay only ever shows the shape / line being dragged, and sizes its

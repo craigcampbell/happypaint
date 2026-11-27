@@ -36,7 +36,8 @@
 //         lines), 44 (a landscape phone's tips in the bottom row, out of
 //         the band), 45 (the narrow chosen-point chip; with no room in the
 //         row it splits, its point tray over the quick bar's left end,
-//         Undo and Chat uncovered, a tap on Undo's spot never inks), 22
+//         Undo and Chat uncovered, a tap on Undo's spot never inks), 46
+//         (a tablet's chip clear of a room's vote card), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2486,6 +2487,56 @@ async function touchItems(server) {
     await context.close();
   }
 
+
+  // 46 (pen focus fix round 1, FV2-2). On the tablet tier the chip is placed
+  // beside the path, and a room's floating vote card (z-index 40) was not
+  // among the chrome it keeps clear of: it could sit over the chip, and every
+  // press on Done cast a vote. The card is an obstacle now. A path drawn just
+  // under the card: the chip's spot above the path would be on the card.
+  {
+    const where = '1024x768 tablet room';
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PW')}`, { viewport: { width: 1024, height: 768 }, isMobile: false, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    const tier = await T(page, () => document.querySelector('.studio-shell')?.dataset.layout);
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    await T(page, () => window.__T.findRef((c) => c instanceof WebSocket).current.send(JSON.stringify({ type: 'vote_start' })));
+    await until(() => T(page, () => !!document.querySelector('.cc-vote-floating')), 'the vote card', 10_000);
+    await sleep(600);
+    const card = await T(page, () => { const q = document.querySelector('.cc-vote-floating').getBoundingClientRect(); return { l: q.left, t: q.top, r: q.right, b: q.bottom }; });
+    // Three points under the card, right of the quick bar (free canvas
+    // there): the chip's first spot, above the path, is on the card.
+    const y = Math.round(Math.min(card.b + 36, 768 - 30));
+    const pts = [[card.r - 160, y], [card.r - 90, y + 6], [card.r - 20, y]].map(([x, yy]) => ({ x: Math.round(x), y: Math.round(yy) }));
+    for (const p of pts) { await page.touchscreen.tap(p.x, p.y); await sleep(480); }
+    const look = () => T(page, () => {
+      const chip = document.querySelector('.canvas-paper .pen-chip');
+      const c = chip.getBoundingClientRect();
+      const k = document.querySelector('.cc-vote-floating').getBoundingClientRect();
+      const presses = [...chip.querySelectorAll('button')].filter((b) => b.getClientRects().length).every((b) => { const q = b.getBoundingClientRect(); return chip.contains(document.elementFromPoint((q.left + q.right) / 2, (q.top + q.bottom) / 2)); });
+      return { where: chip.dataset.where, apart: c.bottom <= k.top || k.bottom <= c.top || c.right <= k.left || k.right <= c.left, presses, chip: `${Math.round(c.left)}..${Math.round(c.right)} x ${Math.round(c.top)}..${Math.round(c.bottom)}`, card: `${Math.round(k.left)}..${Math.round(k.right)} x ${Math.round(k.top)}..${Math.round(k.bottom)}` };
+    });
+    const plain = await look();
+    const p1 = await T(page, () => window.__T.nodeAt(1));
+    await page.touchscreen.tap(Math.round(p1.x), Math.round(p1.y)); await sleep(500);
+    const chosen = await look();
+    check(46, `${where} (${tier}): with a vote running, the chip (plain and with a point chosen) is clear of the vote card and every chip button takes its own press`,
+      tier === 'tablet' && plain.apart && plain.presses && chosen.apart && chosen.presses, `plain ${JSON.stringify(plain)} chosen ${JSON.stringify(chosen)}`);
+    await T(page, () => window.__T.acts().deselect()); await sleep(500);
+    const done = await T(page, () => { const q = document.querySelector('.canvas-paper .pen-chip .pen-chip-done').getBoundingClientRect(); return { x: Math.round((q.left + q.right) / 2), y: Math.round((q.top + q.bottom) / 2) }; });
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    await page.touchscreen.tap(done.x, done.y);
+    await until(() => T(page, () => !window.__T.penRef().inking && window.__T.penRef().nodes.length === 0), 'the ink', 8_000).catch(() => {});
+    await sleep(150);
+    const after = await T(page, () => ({ h: window.__T.history() || 0, picked: document.querySelector('.cc-vote-floating .vote-option.is-picked')?.textContent || null }));
+    check(46, `${where}: a tap on Done inks the path and casts no vote`, after.h === h0 + 1 && !after.picked, `history ${h0} -> ${after.h}, picked ${after.picked}`);
+    check(46, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
 
   // 22. Finger-paint room: no Draw with row, P does nothing.
   {
