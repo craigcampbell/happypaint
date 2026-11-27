@@ -2712,6 +2712,64 @@ async function touchItems(server) {
     await context.close();
   }
 
+  // 51 (pen focus fix round 2, PFV1-2). On a portrait phone a room's vote
+  // card (z-index 40) sat 150 px up, over the pen tips (148 px up), and a tap
+  // on the tips' close button cast a vote. While the device shows tips the
+  // card sits above their place from pen-on and does not move as they come
+  // (the three steps at pen-on; the editing line at the second point).
+  const tipsAndCard = (page) => T(page, () => {
+    const tips = document.querySelector('.canvas-paper .pen-hint');
+    const card = document.querySelector('.cc-vote-floating').getBoundingClientRect();
+    const box = (q) => `${Math.round(q.left)}..${Math.round(q.right)} x ${Math.round(q.top)}..${Math.round(q.bottom)}`;
+    if (!tips || tips.classList.contains('is-gone')) return { tips: null, card: box(card) };
+    const t = tips.getBoundingClientRect();
+    const overlap = Math.round(Math.max(0, Math.min(t.right, card.right) - Math.max(t.left, card.left)) * Math.max(0, Math.min(t.bottom, card.bottom) - Math.max(t.top, card.top)));
+    // The tips' words let taps through to the canvas (item 39): a grid point
+    // counts as covered when it hits anything but the tips or the canvas.
+    let other = 0;
+    for (let i = 0; i < 9; i += 1) for (let j = 0; j < 3; j += 1) {
+      const e = document.elementFromPoint(t.left + 4 + ((t.width - 8) * i) / 8, t.top + 4 + ((t.height - 8) * j) / 2);
+      if (!tips.contains(e) && !e?.classList.contains('overlay-canvas')) other += 1;
+    }
+    const c = tips.querySelector('button').getBoundingClientRect();
+    return { tips: box(t), card: box(card), cardTop: Math.round(card.top), overlap, other, close: { x: Math.round((c.left + c.right) / 2), y: Math.round((c.top + c.bottom) / 2) }, onScreen: card.top >= 0 && card.bottom <= innerHeight };
+  });
+  for (const [w, h, stage] of [[375, 667, 0], [320, 568, 0], [440, 956, 0], [390, 844, 1], [667, 375, 0]]) {
+    const where = `${w}x${h} room, tips stage ${stage}`;
+    const { page, context, errors, sent } = await openStudio(server.base, `/join/${roomCode('PT')}`, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate((s) => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: s })), stage);
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await T(page, () => window.__T.findRef((c) => c instanceof WebSocket).current.send(JSON.stringify({ type: 'vote_start' })));
+    await until(() => T(page, () => !!document.querySelector('.cc-vote-floating')), 'the vote card', 10_000);
+    await sleep(500);
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(500);
+    const penOn = await tipsAndCard(page);
+    const rect = await T(page, () => window.__T.rect());
+    // Two points in the band, left of the card (it is right-aligned, 92 px
+    // or more from the left edge at these sizes).
+    const top = Math.max(rect.y, 0) + (h > 500 ? 200 : 180);
+    await page.touchscreen.tap(Math.round(rect.x + 30), top); await sleep(500);
+    await page.touchscreen.tap(Math.round(rect.x + 75), top + 30); await sleep(600);
+    const twoPoints = await tipsAndCard(page);
+    const shown = twoPoints.tips ? twoPoints : null;
+    const sent0 = sent.length;
+    if (shown) { await page.touchscreen.tap(shown.close.x, shown.close.y); await sleep(600); }
+    // The close button moves the tips on a stage (the three steps give way to
+    // the editing line, which shows from the second point; that one goes).
+    const after = await T(page, () => ({ penTips: JSON.parse(localStorage.getItem('happypaint:input-prefs:v1') || '{}').penTips, n: window.__T.penRef().nodes.length }));
+    const votes = sent.slice(sent0).filter((f) => f && f.type === 'vote').length;
+    check(51, `${where}: the vote card is clear of the tips (no overlap, all 27 grid points on the tips) and on screen, and it does not move from pen-on to the second point`,
+      (stage === 1 || penOn.tips) && shown && shown.overlap === 0 && shown.other === 0 && (!penOn.tips || (penOn.overlap === 0 && penOn.other === 0)) && penOn.card === twoPoints.card && shown.onScreen,
+      `pen on ${JSON.stringify(penOn)}; two points ${JSON.stringify(twoPoints)}`);
+    check(51, `${where}: a tap on the tips' close button closes them and casts no vote`, shown && after.penTips === stage + 1 && votes === 0 && after.n === 2, `${JSON.stringify(after)}, vote frames ${votes}`);
+    check(51, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
   // 52 (pen focus fix round 2, PFV1-3). A reactions menu left open (it opens
   // above the 😀 button) was drawn over the tips' first steps until the first
   // point hid the picker. Pen mode on closes the menu; the 😀 button stays

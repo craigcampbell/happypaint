@@ -151,6 +151,29 @@
   max-height: calc(100dvh - 166px - env(safe-area-inset-bottom));
   overflow-y: auto;
 }
+/* The tips (pen focus fix round 2, PFV1-2): on a portrait phone they sit
+   148 px up, 40 to 52 px tall, so the card's 150 px put it over their steps
+   and close button (z-index 40 over 20), and a tap on the tips' close button
+   cast a vote. While this device still shows tips (data-pen-tips-place: the
+   three steps from pen-on, or the editing line that comes at the second
+   point) the card sits above their place from pen-on: 208 px up on a
+   portrait phone (148 + 52 + an 8 px gap), never lower than 8 px above the
+   tips' measured top (--pen-tips-top, set by App's A11 while they show) and
+   never lower than 150 px. So it neither covers the tips nor moves as they
+   come. (On a landscape phone the tips sit in the bottom row, under 150 px.) */
+.studio-shell[data-layout="phone"][data-pen-on][data-pen-tips-place] {
+  --pen-card-bottom: max(calc(150px + env(safe-area-inset-bottom)), calc(var(--pen-tips-top, 0px) + 8px));
+}
+@media (orientation: portrait) {
+  .studio-shell[data-layout="phone"][data-pen-on][data-pen-tips-place] {
+    --pen-card-bottom: max(calc(208px + env(safe-area-inset-bottom)), calc(var(--pen-tips-top, 0px) + 8px));
+  }
+}
+.studio-shell[data-layout="phone"][data-pen-on][data-pen-tips-place] .cc-vote-floating {
+  bottom: var(--pen-card-bottom);
+  max-height: calc(100vh - 16px - var(--pen-card-bottom));
+  max-height: calc(100dvh - 16px - var(--pen-card-bottom));
+}
 /* Points the person put in that row leave the chosen-point chip no room
    there: the studio splits it (data-split). ✕ and ✓ Done stay in the row
    (or, failing that, beside the path), and Sharp, Smooth and the bin move to
