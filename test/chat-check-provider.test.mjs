@@ -58,8 +58,8 @@ async function rejects(promise, expected) {
 const INPUT = { lines: [{ p: 'A', host: true, t: 'who wants to draw a dragon' }], next: { room: 'public', p: 'B', host: false, t: 'me! can i do the wings' } };
 
 test('the rules are the spec\'s revision/prompt.mjs byte for byte; the schema enums are the shared constants', async () => {
-  assert.equal(sha(CHAT_CHECK_RULES), '95320a018bc13e10865bc676780101dcba4be9a4613ad364fd1eb3b240775e07');
-  assert.equal(CHAT_CHECK_RULES.length, 2172);
+  assert.equal(sha(CHAT_CHECK_RULES), '3b790d6026ae1328fa46cc79f404e787c3ec9092becc664becc5bec5e6f17062');
+  assert.equal(CHAT_CHECK_RULES.length, 3768);
   assert.ok(!/\s{2}|\n/.test(CHAT_CHECK_RULES), 'sentences joined by single spaces');
   // When the design scratch folder is on this machine, compare with it directly too.
   const proto = process.env.CHAT_CHECK_PROMPT_PROTOTYPE
