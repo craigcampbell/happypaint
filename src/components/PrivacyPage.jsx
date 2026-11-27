@@ -25,7 +25,7 @@ export default function PrivacyPage({ onNavigate }) {
           <li><strong>Contacting us.</strong> You can write to the team without a Drawesome account. If you use the site inbox, we keep your topic, message, and optional reply address for up to 90 days. If you send from your email app, the team receives your message and sender address by email.</li>
           <li><strong>AI coloring pages.</strong> When a Jam Pass member requests a page, Drawesome sends the scene description through OpenRouter to check it and generate an image. A second check reviews the image before you see it. Leave names, contact details and other personal information out of descriptions. Drawesome stores the outline and any finished versions the owner saves in their private coloring book. The book stays with the account after the room closes. Drawesome tracks the owner’s monthly allowance and saves no copy of the original scene description. Site moderators can inspect private previews. Removing an outline also removes its saved versions and takes the outline off any shared canvases using it. See <a href="https://openrouter.ai/privacy/" target="_blank" rel="noreferrer">OpenRouter’s privacy policy</a> for how it handles requests.</li>
           <li><strong>Friends.</strong> If you set up Friends, we store the nickname you choose, your friend code, requests, accepted connections and shared room codes. People you exchange requests with can see your friend nickname and code. Account deletion removes your friend profile and connections.</li>
-          <li><strong>Chat and reports.</strong> Room chat history is stored with nicknames and messages; moderation logs also include an account identifier when signed in. Reports may keep the reported reason, reporter nickname and recent chat, including shared doodle images, for moderator review. Moderators can read chat in every room, including private rooms.</li>
+          <li><strong>Chat and reports.</strong> Room chat history is stored with nicknames and messages; moderation logs also include an account identifier when signed in. Reports may keep the reported reason, reporter nickname and recent chat, including shared doodle images, for moderator review. Moderators can read chat in every room, including private rooms. Chat is checked by automated tools, including an AI service: to check a message, we send it and up to twelve earlier messages from the last half hour, without saying who wrote them and without account details, through OpenRouter to an AI service that is set not to keep them or learn from them. If that service is unavailable, our word filters still check every message. Messages refused for personal information are not stored. Chat logs and reported messages are kept for up to 90 days, or longer when the law requires us to preserve them.</li>
           <li><strong>Usage statistics.</strong> We keep totals and records of drawing sessions: rooms visited, session times, drawing and chat counts, brushes and saves. These can include a guest nickname or account identifier, country when available, language, time zone, device type, input type and approximate screen size. Administrators use these records to understand use and performance. Network addresses are also used for connection security and abuse limits; raw network addresses are not saved in these usage statistics.</li>
           <li><strong>Website analytics.</strong> Drawesome uses Google Analytics to count page views and learn which pages people use. It sets cookies in your browser and sends Google the page address, a random browser identifier, and browser and device details. Google uses your network address to estimate your country and city; Google says Analytics does not store network addresses. Our site tells Google Analytics not to use Google signals or ad personalization, and we do not use it for advertising. Pages for planned events never load it. To stop it in a browser, open any Drawesome page once with <code>?ga=off</code> added to the address (<code>?ga=on</code> turns it back on). Our network provider, Cloudflare, also counts visits for us without cookies. See <a href="https://policies.google.com/technologies/partner-sites" target="_blank" rel="noreferrer">how Google uses information from sites that use its services</a>.</li>
           <li><strong>Jam Pass billing, when available.</strong> Stripe handles checkout and card details. Drawesome keeps billing identifiers, subscription status, payment period information and the time and version of the adult purchase confirmation. If cancellation needs to be retried, the necessary identifiers remain until it succeeds. A one-way account marker is retained temporarily to prevent old payment events from restoring a deleted account&apos;s billing link.</li>
@@ -45,9 +45,9 @@ export default function PrivacyPage({ onNavigate }) {
           own preview of a shared Wall link and may keep it after you unpublish.
         </p>
         <p>
-          Public rooms use automated moderation, and moderators can review reports and chat logs.
-          Filters can miss harmful content. Private rooms do not have the same automated drawing
-          moderation as public rooms.
+          Chat in every room is checked by automated tools, including an AI service, and moderators
+          can review reports and chat logs. Automated checks can miss harmful content. Private rooms
+          do not have the same automated drawing moderation as public rooms.
         </p>
         <p>
           Paint bots are part of Drawesome&apos;s own server. They use no AI service and send nothing to
@@ -63,8 +63,8 @@ export default function PrivacyPage({ onNavigate }) {
         <h2>How records are kept</h2>
         <p>
           Leaving a room does not erase its canvas or chat. Chat buffers, moderation logs and usage
-          records have storage limits. Some inactive chat logs are removed automatically, but this
-          is not a fixed deletion deadline for every message. Active-room history, report copies
+          records have storage limits. Moderation chat logs keep each message for up to 90 days; the
+          recent chat shown in a room stays with the room. Active-room history, report copies
           and usage statistics can remain after a session ends.
         </p>
 
