@@ -17,8 +17,8 @@ same backend later.
 - **Nothing precious is lost**: room murals persist; signed-in art syncs to a
   per-account gallery.
 
-## Current status (updated 2026-11-26) 📍
-Production runs `main` at `ed34dbb` (deployed 2026-11-26 18:00 UTC). Design specs for shipped and upcoming work
+## Current status (updated 2026-11-27) 📍
+Production runs `main` at `ee31f77` (deployed 2026-11-27 03:47 UTC). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -32,30 +32,36 @@ drawing-bug batch (two-finger pinches leave no paint, fills shared with the
 room, 8:5 replays and thumbnails, the `/live` crop following new art, symmetric
 shapes, account-deletion wipe of every browser store). Paint mixing part A is live
 (2026-11-26 12:13 UTC): the engine understands the new vivid model, no brush
-uses it yet. Part B, switching the presets, may ship from 2026-11-28 12:13 UTC
-once its last speed finding is settled. Coloring-page credits are deployed
+uses it yet. Part B, switching the presets, is approved and ships from
+2026-11-28 12:13 UTC. Coloring-page credits are deployed
 switched off (`COLORING_CREDITS_ENABLED`, `COLORING_CREDITS_PURCHASES_ENABLED`);
 their safety checks already protect Jam Pass AI pages (description check,
 franchise refusals, line-art check, a second image reviewer).
 The "What's new" page (`/news`); a free-plan limit of 10 saved boards (100 with
 Jam Pass; `FREE_BOARD_LIMIT=0` switches it off); Your rooms and Jump back in on
 My studio; the events calendar (`/events`: Drawesome's public drawing days, each
-with its own page and a calendar feed at `/api/calendar/feed.ics`).
+with its own page and a calendar feed at `/api/calendar/feed.ics`). Six horror and gore
+coloring sheets are hidden from the library; the Privacy page discloses Google Analytics
+(Google signals and ad personalization off, `?ga=off` opts out). Chat in every room, public
+and private, runs the strict filters (2026-11-27): emails, links, phone numbers, social
+handles and contact requests are refused before anyone else sees them, and three refusals in
+ten minutes pause the sender. The AI check of every message switches on when the owner's
+dedicated, capped OpenRouter key is set; until then nothing calls the provider.
 
 **Built but switched off (env flags):** the AI paint buddy (`AI_BUDDY_ENABLED`,
 needs the owner's real-key trial first), social handles
-(`SOCIAL_HANDLES_ENABLED`), friend messages (`FRIEND_MESSAGES_ENABLED`; staying
-off: word filters alone missed about half of realistic risky messages in
-testing; the stronger filter is merged for the chat check to build on);
+(`SOCIAL_HANDLES_ENABLED`), friend messages and the inbox (`FRIEND_MESSAGES_ENABLED`,
+`INBOX_ENABLED`; staying off until the AI check runs, although they already go
+through the same strict filters as room chat);
 people planning events for their own rooms (`EVENT_PLANNING_ENABLED`; event
 titles refuse body-word bird names without filing a report).
 
 **Being built (one branch each, deployed as each passes its checks):**
 `wip/pen` (an editable pen path with Done/Cancel and corner handles; on phones
-its buttons dock in the bottom row), `wip/chat` (every chat message in every
-room checked by the word gate and an AI model, no switch, a hard $20/month
-budget, strict filters as the fallback and the default until the dedicated key
-is set; plus an inbox), `wip/brushmix-b` (paint mixing part B: the seven mixing
+its buttons dock in the bottom row and never cover Undo), `wip/chat` (the next
+filter round: look-alike letters in names and addresses, every real web ending such
+as .art and .live, and the AI check reading the cleaned text of captions and Draw
+Phone guesses), `wip/brushmix-b` (paint mixing part B: the seven mixing
 brushes and the paint bots switch to the vivid model, approved by the owner on
 2026-11-26; deploy no earlier than 2026-11-28 12:13 UTC). Designed and reviewed
 ([docs/specs/wetfix.md](docs/specs/wetfix.md)): wet Watercolor and Wet Wash stop
@@ -63,9 +69,9 @@ turning gray (16 strokes of 8 colors: median 6.5 % and 1 % gray instead of about
 and 83 %; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
 dab field, engine first after part B, presets 48 hours later, earliest
 2026-11-30, waiting for the owner's yes. Smudge is held for one more design round
-(its best prototype fixes orange into blue but still grays 8-color drags). Research under way for the
-Google ads evaluation: done, see
-[docs/ads-readiness-2026-11-26.md](docs/ads-readiness-2026-11-26.md) (not yet: chat check, a
+(its best prototype fixes orange into blue but still grays 8-color drags). The Google ads
+evaluation is done, see
+[docs/ads-readiness-2026-11-26.md](docs/ads-readiness-2026-11-26.md) (not yet: the AI chat check, a
 COPPA privacy rewrite, the third-party coloring sheets, ad placement off the drawing screens
 and a Europe/UK/Swiss gate come first).
 
