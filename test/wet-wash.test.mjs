@@ -76,6 +76,22 @@ test("deploy A2: no preset's authoring dab carries wetBlend (step 6, B2, replace
   }
 });
 
+// The v4-wetover golden group's frozen literals are exactly what a B2 stroke
+// will carry: today's normalized Watercolor / Wet Wash authoring dabs with the
+// field added (normalizeInlineDab puts it after pickup). If a wash preset
+// changes before B2, this fails: the literal stays frozen (never refresh it),
+// so a new preset then needs its own appended golden group.
+test("golden-wetover-dabs.json = the normalized wash authoring dabs + wetBlend \"over\"", () => {
+  const frozen = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-wetover-dabs.json", import.meta.url), "utf8"));
+  assert.deepEqual(Object.keys(frozen), ["watercolor", "watercolor-wet"]);
+  for (const id of Object.keys(frozen)) {
+    const expected = normalizeInlineDab({ ...getAuthoringDab(id).dab, wetBlend: "over" });
+    assert.equal(JSON.stringify(frozen[id]), JSON.stringify(expected), id);
+    assert.equal(frozen[id].mixModel, "vivid", id);
+    assert.equal(frozen[id].blend, "multiply", id);
+  }
+});
+
 // --- 3. isWetOverStroke and the composite truth table ---------------------------
 
 test("only a wet, dark stroke of a multiply dab with the field is wet-over, and only it changes the composite", () => {
