@@ -137,7 +137,9 @@ test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked 
     // Focus round 3 (F2-3): the contact words of N2 in their ordinary sense count toward nothing.
     '@Sam follow the arrow to the castle', '@Ava ping pong?', '@Ivy look it up in the book', '@Leo thats me in the corner',
     '@Ruby its me lol', '@Zoe whos following', '@Leo i am following you', '@Ava my tag is purple', '@Ruby your tag',
-    '@Noah lets play tag', '@Sam follow the path', '@Eli ping pong is fun', '@Mia look it up later']) {
+    '@Noah lets play tag', '@Sam follow the path', '@Eli ping pong is fun', '@Mia look it up later',
+    // Focus round 4 (R3-6): "the gram" in its ordinary sense, and a symbol after the @ of a bare @word.
+    '@Mia the gram cracker', '@Mia my gram made cookies', '@~zorblax look']) {
     const { verdict } = gateChatLine({ text });
     assert.equal(verdict.error, 'contact_details', text);
     assert.equal(verdict.rule, 'at', text);
@@ -157,7 +159,12 @@ test('a bare @word refusal (the `at` rule, nothing else contact-like) is marked 
     // followed by me, us or my, "dms", "on the gram", "is me" or "look it up" ending the line, a tag that names the @word.
     '@x follow me', '@x dms open', '@Noah follow', '@Mia ping', '@Mia is me', '@Max that is me', '@Ivy chat me',
     '@Max chat with me', '@Zoe tag me in next round', '@Sam the dms', '@lilyxdraws follow!!', '@lilyxdraws dm open',
-    'your tag: @lilyxdraws', 'my tag = @lilyxdraws', '@lilyxdraws follow us', '@lilyxdraws ping my alt']) {
+    'your tag: @lilyxdraws', 'my tag = @lilyxdraws', '@lilyxdraws follow us', '@lilyxdraws ping my alt',
+    // Focus round 4 (R3-6): follow, dm or ping with only pls, plz, ok or 4 after it, or "4" and a word, still count.
+    '@lilyxdraws follow pls', '@lilyxdraws follow plz', '@lilyxdraws follow ok?', '@lilyxdraws dm 4 collab',
+    '@lilyxdraws ping pls', '@lilyxdraws dm plz ok', '@lilyxdraws the gram', '@lilyxdraws on my gram',
+    // and an email glued with a symbol: "lily~@mac" is an email, never a mention.
+    'write lily~@mac', "lily'@proton"]) {
     const { verdict } = gateChatLine({ text });
     assert.equal(verdict.ok, false, text);
     assert.equal(verdict.atOnly, undefined, text);
@@ -177,9 +184,10 @@ test('with mentions, the gate also judges the delivered text itself, with every 
     assert.equal(out.verdict.error, 'contact_details', text);
     assert.equal(out.masked, null, text);
   }
-  // A refusal that only the delivered text's @ signs cause counts exactly as the same line counts with nobody of that
-  // name here: "@Hotmail come look" (the provider after an @) and "sam @hotmail" are bare @words; "my mail is
-  // lily @hotmail" asks to be mailed; "kid @proton.me" has a domain-shaped @word.
+  // A refusal that only the delivered text's @ signs cause is still refused, and is not counted (atOnly) when the rest of
+  // the line, without the mentions, is no contact talk (focus round 4, R3-1): "@Hotmail come look" (the provider after
+  // an @) and "sam @hotmail" are as with nobody of that name here; "my mail is lily @hotmail" asks to be mailed; an @
+  // dropped before an address-shaped word ("kid @proton.me": chatGateInput never does that) counts as without it.
   const alone = (text) => gateChatLine({ text }).verdict.atOnly;
   for (const [text, forGate] of [['@Hotmail come look', 'Hotmail come look'], ['sam @hotmail', 'sam hotmail'],
     ['my mail is lily @hotmail', 'my mail is lily hotmail'], ['kid @proton.me', 'kid proton.me']]) {
@@ -187,6 +195,21 @@ test('with mentions, the gate also judges the delivered text itself, with every 
   }
   assert.equal(alone('@Hotmail come look'), true);
   assert.equal(alone('my mail is lily @hotmail'), undefined);
+  // R3-1: a friend here named "Gmail Pal" can be @mentioned without pausing the sender. "gmail" is a handle-talk word,
+  // so with nobody of that name here the line counts; as a mention it is refused (an email provider after an @, which
+  // is what the other children would read) but not counted, unless the rest of the line asks to be mailed or added.
+  for (const [text, forGate] of [['@Gmail come look', 'Gmail come look'], ['hi @Gmail Pal :)', 'hi Gmail Pal :)'],
+    ['thanks @Gmail!', 'thanks Gmail!'], ['(@Gmail) draw with me', '(Gmail) draw with me']]) {
+    const out = gateChatLine({ text, forGate });
+    assert.equal(out.verdict.error, 'contact_details', text);
+    assert.equal(out.verdict.atOnly, true, text);
+    assert.equal(alone(text), undefined, text);
+  }
+  for (const [text, forGate] of [['@Gmail Pal email me', 'Gmail Pal email me'], ['@Gmail Pal add me on snap', 'Gmail Pal add me on snap'],
+    ['my tag is @Gmail', 'my tag is Gmail'], ['lily@Gmail come look', 'lily@Gmail come look']]) {
+    assert.equal(gateChatLine({ text, forGate }).verdict.ok, false, text);
+    assert.equal(gateChatLine({ text, forGate }).verdict.atOnly, undefined, text);
+  }
   // Delivered: the delivered text (with its @), masked, with the signals of both readings.
   const ok = gateChatLine({ text: '@Pip this is damn hard', forGate: 'Pip this is damn hard' });
   assert.equal(ok.verdict.ok, true);

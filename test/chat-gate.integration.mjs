@@ -518,6 +518,50 @@ test('12. an email address is refused even when someone here is named after its 
   }
 });
 
+test('12b. friends named "A.J", "Mr.Bean" or "Gmail Pal" never pause the sender; plain addresses are refused (focus round 4, R3-1, R3-2)', async () => {
+  const server = await boot(GATE_ON);
+  const say = async (client, text) => {
+    const id = cid();
+    client.send({ type: 'chat', message: text, clientId: id });
+    return settledFor(client, id);
+  };
+  for (const room of ['MAIN', freshCode('DN')]) {
+    const host = await join(server, room, { caps: NEW, userKey: `dothost${room}` });
+    const friends = [];
+    for (const name of ['A.J', 'Mr.Bean', 'Gmail Pal']) {
+      const friend = await join(server, room, { caps: NEW, userKey: `dotfriend${name.length}${room}` });
+      friend.send({ type: 'rename', name });
+      await friend.waitFor((m) => m.type === 'userList' && m.users?.some((u) => u.id === friend.connected.userId && u.name === name), { label: `renamed ${name}` });
+      friends.push(friend);
+    }
+    const sender = await join(server, room, { caps: NEW, userKey: `dotsender${room}` });
+    await sleep(200);
+    // A dotted name is mentioned like any other: delivered with its @.
+    for (const text of ['@A.J look at this', 'hi @A.J', '@Mr.Bean come here', '(@Mr.Bean) draw with me']) {
+      const s = await say(sender, text);
+      assert.equal(s.outcome, 'sent', `${text} (${room})`);
+      assert.equal((await friends[0].waitFor((m) => m.type === 'chat' && m.msgId === s.msgId)).message, text, room);
+    }
+    // A provider's name after an @ is refused, but three of them pause nobody, file no report and alert no host.
+    for (const text of ['@Gmail Pal look at this', 'hi @Gmail Pal', '@Gmail come here']) {
+      assert.equal((await say(sender, text)).reason, 'contact_details', `${text} (${room})`);
+    }
+    assert.equal((await say(sender, 'nice drawing everyone')).outcome, 'sent', `not paused (${room})`);
+    await sleep(300);
+    assert.deepEqual((await reportsOf(server)).filter((r) => r.room === room).map((r) => r.reason), [], room);
+    assert.equal(host.all('mod_alert').length, 0, `no host alert (${room})`);
+    // R3-2: plain addresses with no Unicode trick, each from a fresh guest so no pause hides the gate's verdict.
+    for (const text of ['write to sam@^yahoo.fr', 'sam+ @ proton.me', 'write to sam at proton.me', 'kid at pm.me', 'my site is lilyart.co.uk', 'sam%@ live.co.uk']) {
+      const guest = await join(server, room, { caps: NEW, userKey: `plain${cid()}` });
+      assert.equal((await say(guest, text)).reason, 'contact_details', `${text} (${room})`);
+      await guest.close();
+    }
+    await sleep(200);
+    assert.equal(chats(host).some((m) => /yahoo|proton|pm\.me|lilyart|live\.co/.test(m.message)), false, `no address reached the room (${room})`);
+    for (const client of [host, sender, ...friends]) await client.close();
+  }
+});
+
 test('10. Draw Phone guesses: as today with every flag off; with the gate on, contact details are refused and codes masked', async () => {
   const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
   // Three players draw round 0, send the round-1 guesses (the first player's two in turn), and read the round-2 prompts.

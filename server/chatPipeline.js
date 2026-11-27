@@ -25,7 +25,7 @@
 import { createHash } from 'node:crypto';
 import { CHAT_IN_FLIGHT, CHAT_IN_FLIGHT_ROUND, CHAT_MAX } from '../src/data/chatCheck.js';
 import { CHAT_GATE_REFUSALS } from './chatCoolOffs.js';
-import { cleanMessage } from './messageGate.js';
+import { AT_GLUE, addressShapedName, cleanMessage } from './messageGate.js';
 
 // The pre-gate limiter (5.2 step 4): it bounds the gate's work before anything async. Generous on purpose, so the
 // flood guard (8 per 10 s per socket, 20 in a live round) still decides normal pacing, and a school class behind one
@@ -101,20 +101,21 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
 // that ends there: never the @ inside an email ("sam@hotmail.co.uk" while a "Hotmail Kid" is here) and never before a
 // name that runs on into a domain ("@proton.me"), so an address always reaches the gate with its @ (focus round 2, N1).
 // The pipeline passes the CLEAN line (cleanMessage), the text the room will receive, so an invisible character or a
-// letter symbol that cleaning removes or folds cannot make a glued @ look like a word start (focus round 3, F2-1). A
-// letter, digit, mark, format character, "_", ".", "%", "+" or "-" glues an @ to its left, and a name shaped like a
-// domain ("proton.me", "hotmail.co.uk": a dot between two letters or digits) is never a mention, so "kid @proton.me" and
-// "lily @nova.ninja" always reach the gate with their @. The gate then also reads the delivered text itself with every
-// rule but the @handle one (gateChatLine in server/chatGateWorker.js).
-const MENTION_BEFORE = '(?<![\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-])';
+// letter symbol that cleaning removes or folds cannot make a glued @ look like a word start (focus round 3, F2-1). What
+// glues an @ to its left is the gate's AT_GLUE (server/messageGate.js: a letter, digit, mark, format character, "_",
+// ".", "%", "+" or "-", or a letter or digit and one or two other symbols an email's name part holds: "lily~@mac"). A
+// name that an @ turns into an address (addressShapedName: a dotted word with a real ending, "proton.me",
+// "hotmail.co.uk") is never a mention, so "kid @proton.me" and "lily @nova.ninja" always reach the gate with their @.
+// Other dotted names are mentions like any other ("@A.J", "@Mr.Bean", "@Dr.Who": focus round 4, R3-1). The gate then also
+// reads the delivered text itself with every rule but the @handle one (gateChatLine in server/chatGateWorker.js).
+const MENTION_BEFORE = `(?<!${AT_GLUE})`;
 const MENTION_AFTER = '(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[.%+\\-][\\p{L}\\p{N}\\p{M}\\p{Cf}])';
-const DOMAIN_SHAPED = /[\p{L}\p{N}]\.[\p{L}\p{N}]/u;
 export function chatGateInput(text, names) {
   const line = String(text ?? '');
   if (!line.includes('@')) return line;
   const lower = line.toLowerCase();
   const wanted = [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
-    .filter((name) => lower.includes(`@${name}`) && !DOMAIN_SHAPED.test(name))
+    .filter((name) => lower.includes(`@${name}`) && !addressShapedName(name))
     .sort((a, b) => b.length - a.length);
   let out = line;
   for (const name of wanted) {

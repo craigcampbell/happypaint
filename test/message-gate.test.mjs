@@ -537,3 +537,25 @@ test('chat focus round 3 (F2-1): every character that prints as nothing is clean
   }
   for (const text of ['café at 4', 'jalapeño pizza', 'naïve résumé', 'I \u2764\uFE0F it', 'crème brûlée @everyone']) assert.equal(gate(text).ok, true, text);
 });
+
+test('chat focus round 4 (R3-2): plain addresses and links are refused with no Unicode trick; everyday typos are not', () => {
+  // The tester's lines: a symbol by the @, a symbol before a spaced @, "at" with an ending outside the short lists, a
+  // provider outside the list, and a site with a two-part ending. Friend messages share this gate.
+  for (const text of ['write to sam@^yahoo.fr', 'sam+ @ proton.me', 'write to sam at proton.me', 'kid at pm.me', 'my site is lilyart.co.uk',
+    'sam%@ live.co.uk', 'sam! @ live.co.uk', 'sam@^fastmail.co.uk', 'lily @ proton', 'mail me lily at proton', 'go to lilyart.me',
+    'check out lilyart.de', 'kid (at) web.de', 'write to sam at gmx.de', 'lily.parker at mail.ru', 'kid99 {at} lilyart.ninja',
+    'sam@*proton.me', 'sam#@ gmx.de', 'mia)@live .de', 'kid at pm.me too', 'sam at mac.com', 'mia at mail DOT de', 'kid@\u{1F171}yahoo',
+    'write to kid at mail。de', 'sam @ fastmail', 'lilyart . co . uk']) {
+    const v = gate(text);
+    assert.equal(v.ok, false, text);
+    assert.equal(v.error, 'contact_details', text);
+  }
+  // Everyday lines and typos near those shapes stay delivered: a full stop glued to the next word, "me too", slang
+  // endings ("fr", "jp", "ru"), a name with a dot, an @ before a word that is no address.
+  for (const text of ['meet at school.it was fun', 'go to bed.me too', 'i am at home.me too', 'look at this.me and lily', 'same.fr',
+    'lol.fr fr', 'the wi.fi is down', 'hey.ru there', 'hola.de donde eres', 'go to school.it was fun', 'im a.ninja', 'see you at 5. me too',
+    'lol @ him. hes so funny', 'see u @ 4. ok?', 'i have a t shirt', 'draw a dot in the middle', 'Mr.Bean is funny', 'A.J is my friend',
+    'i love cats・dogs', 'hi!@ everyone', 'at 5.30 pm', 'i scored 9.5 at school', 'see you at school.es']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});

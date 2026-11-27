@@ -100,6 +100,58 @@ test('an email address is refused even when a name in the room is its provider (
   assert.deepEqual(await roomSays('@Velvet Lynx come look', { names: rosters[0] }), { delivered: '@Velvet Lynx come look' });
 });
 
+test('a friend named with a dot or a provider word can be @mentioned without pausing the sender (focus round 4, R3-1)', async () => {
+  // "A.J", "Mr.Bean", "Dr.Who": a dot between two letters, but no real ending after it, so an @ in front is a mention in
+  // both readings (the mention reading and the delivered text), and the line is delivered as typed.
+  const dotted = ['A.J', 'Mr.Bean', 'Dr.Who', 'J.J.', 'Mrs.Kitty', 'Lil.Pip', 'D.J. Max'];
+  for (const name of dotted) {
+    const names = chatMentionNames({ present: ['Coral Fox', name] });
+    for (const line of [`@${name} look at this`, `hi @${name}`, `@${name} come here`, `(@${name}) draw with me`, `thanks @${name}!`]) {
+      for (const state of [FILTERS, CHECKED]) {
+        for (const publicRoom of [true, false]) {
+          assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { delivered: line }, `${line} (${state.mode}, ${publicRoom ? 'public' : 'private'})`);
+        }
+      }
+    }
+  }
+  // A provider's name after an @ is still refused (it is what the other children would read: "@gmail"), but a mention
+  // of someone here never counts toward the pause, unless the rest of the line is contact talk.
+  const gmail = chatMentionNames({ present: ['Coral Fox', 'Gmail Pal'] });
+  for (const line of ['@Gmail Pal look at this', 'hi @Gmail Pal', '@Gmail come here', 'thanks @Gmail!']) {
+    assert.deepEqual(await roomSays(line, { names: gmail }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), null, `${line}: not counted`);
+  }
+  assert.deepEqual(await roomSays('@Gmail Pal email me', { names: gmail }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', 'contact talk still counts');
+  // A dotted name with a real ending is never a mention: the @ makes it an address, refused and counted as with
+  // nobody of that name here. An email glued to a known name's @ stays an email.
+  for (const [name, line] of [['proton.me', 'kid @proton.me'], ['Lily.Me', '@Lily.Me hi'], ['hotmail.co.uk', 'sam @hotmail.co.uk']]) {
+    const names = chatMentionNames({ present: ['Coral Fox', name] });
+    assert.deepEqual(await roomSays(line, { names }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+  }
+  for (const line of ['write to aj@A.J.com', 'kid@Mr.Bean.co.uk']) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['A.J', 'Mr.Bean'] }) }), { refused: 'contact_details' }, line);
+  }
+});
+
+test('plain addresses and links are refused with nobody named, in every room and state (focus round 4, R3-2)', async () => {
+  const lines = ['write to sam@^yahoo.fr', 'sam+ @ proton.me', 'write to sam at proton.me', 'kid at pm.me', 'my site is lilyart.co.uk',
+    'sam%@ live.co.uk', 'lily @ proton', 'go to lilyart.me', 'sam@*gmx.de', 'kid (at) web.de'];
+  for (const state of [FILTERS, CHECKED]) {
+    for (const publicRoom of [true, false]) {
+      for (const line of lines) {
+        assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'], state, publicRoom }), { refused: 'contact_details' }, `${line} (${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+      }
+    }
+  }
+  // An @ glued to a word by a symbol is an email's, never a mention: "lily~@mac" with a "Mac" here.
+  assert.deepEqual(await roomSays('write lily~@mac', { names: chatMentionNames({ present: ['Mac Cheese'] }) }), { refused: 'contact_details' });
+  assert.deepEqual(await roomSays('@Mac and @Pip come look', { names: chatMentionNames({ present: ['Mac Cheese', 'Pip'] }) }), { delivered: '@Mac and @Pip come look' });
+  assert.deepEqual(await roomSays('hi @Pip&@Mac', { names: chatMentionNames({ present: ['Mac Cheese', 'Pip'] }) }), { delivered: 'hi @Pip&@Mac' });
+});
+
 // The defect lines of focus re-verification 2 (F2-1): one invisible character or one circled letter by the @.
 const F2_1_LINES = [
   'write to sam\u2060@hotmail\u2060.co.uk', 'my mail is lily.parker\u200B@hotmail', 'write to bo\u24D1@gmail',

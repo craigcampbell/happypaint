@@ -213,15 +213,55 @@ const IDIOM_TAIL = /^\s+(?:over (?:it|this|that|homework|a drawing|the drawing)|
 // ---------------------------------------------------------------------------------------------------------
 // 1. Contact details: shapes that are contact details whatever the words around them. Tested on the cleaned text.
 // ---------------------------------------------------------------------------------------------------------
-const PROVIDER = /(?:\bat|\(at\)|\[at\]|@)\s*(?:g\s?mail|hot\s?mail|yahoo|outlook|icloud|aol|proton\s?mail|gmx|ymail|msn|yandex|zoho|mail\.ru)\b/i;
+// The endings of a web or mail address (chat focus round 4, R3-2). TLD is read after an @ and a name ("sam@web.de", "bob @
+// gmail . com", "sam+ @ proton.me") and names a "real ending" everywhere in room chat (an @word or a display name that ends
+// in one reads as an address). AT_TLD is read after the word "at" and a name ("kid at pm.me"): TLD without "it", "in",
+// "us" and "es", which start sentences ("meet at school.it was fun"). WEB_TLD is a bare "name.ending" ("lilyart.co.uk"),
+// so only endings that no everyday word or typo makes: not "fr" (for real), "jp" (just playing), "ru" (are you), "fi"
+// (wi.fi), "me", "de", "es", "ca", "ninja" or "ai". Those count after a word that points at a site ("go to lilyart.me",
+// "check out lilyart.de"): CUE_TLD, which leaves out the sentence words ("go to school.it was fun").
+const ENDINGS = ('com net org edu gov io co uk us ca au de fr es it nl me info biz xyz gg tv ly app dev ai online site ru br in jp '
+  + 'mx ie nz fm ninja email eu cc ws ch se dk fi pl pt cz gr hu ro sk tr ua kr cn tw hk sg ph za bg lt lv ee').split(' ');
+// "me" is an ending only when "me too", "me and", "me first" and the like do not follow: a glued full stop is a common
+// typo ("go to bed.me too", "i am at home.me too").
+const ending = (e) => (e === 'me' ? 'me(?!\\s+(?:too|2|and|n|or|either|neither|first|next|also|as|to)\\b)' : e);
+const TLD = `(?:${ENDINGS.map(ending).join('|')})`;
+const AT_TLD = `(?:${ENDINGS.filter((e) => !['it', 'in', 'us', 'es'].includes(e)).map(ending).join('|')})`;
+const SECOND_LEVEL = '(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2}';
+const WEB_TLD = `(?:com|net|org|gg|io|ly|xyz|tv|uk|au|nl|nz|ie|ch|dk|pl|cz|cc|fm|ws|biz|app|dev|${SECOND_LEVEL})`;
+const CUE_TLD = `(?:${['me', 'de', 'fr', 'es', 'ca', 'co', 'ai', 'jp', 'ru', 'fi', 'se', 'eu', 'pt', 'ninja', 'info', 'site', 'online', 'email', 'blog', 'shop', 'store'].map(ending).join('|')})`;
+// AT_SYMBOL: what may sit right after an @ in an address, up to two characters that are neither a space, a letter, a
+// digit nor another @ (a symbol, a dot, an emoji, a flag letter), so "sam@^yahoo.fr", "kid@*proton.me" and
+// "sam@\u{1F171}icloud" are read as the address they are. AT_GLUE: what glues an @ to the text on its left, so that @ is
+// an email's and never starts a mention: a letter, digit, mark, format character, "_", ".", "%", "+" or "-", or a letter
+// or digit followed by one or two of the name-part symbols "#$'^`{}~" ("lily~@mac", "lily'@proton"; not "!", "?" or "*",
+// which end or stress a word, "hi!@Pip", nor "&", "/", "|" or "=", which join two names, "@Pip&@Sam"). Both are shared
+// with room chat's mention reading (server/chatPipeline.js, server/chatGateWorker.js), so the readings agree on which @
+// starts a word.
+export const AT_SYMBOL = "[^\\s\\p{L}\\p{N}@]";
+export const AT_GLUE = "(?:[\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-]|[\\p{L}\\p{N}][#$'^`{}~]{1,2})";
+const PROVIDER = new RegExp(`(?:\\ba\\s?t\\b|[([{<]\\s*at\\s*[)\\]}>]|@${AT_SYMBOL}{0,2})\\s*(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|aol|proton(?:\\s?mail)?|gmx|ymail|rocketmail|msn|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))\\b`, 'iu');
+// An @word that ends in a real ending ("@proton.me", "lily @nova.ninja"): an address, never a mention.
+const AT_DOTTED = `@${AT_SYMBOL}{0,2}[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${TLD}(?![\\p{L}\\p{N}_])`;
+const DOTTED_NAME = new RegExp(`^[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${TLD}\\.?$`, 'iu');
+// A display name an @ in front of would turn into an address: a word of it is dotted and ends in a real ending
+// ("proton.me", "hotmail.co.uk", "Lily.Me"). Room chat never reads such an @name as a mention; "Mr.Bean", "A.J", "Dr.Who"
+// and "D.J. Max" are mentions like any other name (chat focus round 4, R3-1).
+export function addressShapedName(name) {
+  return String(name ?? '').trim().split(/\s+/).some((word) => DOTTED_NAME.test(word));
+}
 const HARD = [
-  // An email or an @name; not "@4", "@4:30", "@home", "@noon" or "@everyone".
-  ['at', /@(?!(?:\d{1,2}(?::\d{2})?\s?(?:[ap]\.?m\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\p{L}\p{N}_]))[\p{L}\p{N}_]/u],
+  // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
+  ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
   ['url', /(?:https?:\/\/|www\.)/i],
-  ['domain', /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.(?:com|net|org|gg|io|ly|xyz|tv)(?![\p{L}\p{N}])/iu],
+  ['domain', new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]+\\.${WEB_TLD}(?![\\p{L}\\p{N}])`, 'iu')],
+  // A site word before a name with an ending that is also a word or a slang ("go to lilyart.me", "my site is lily.ninja").
+  ['domain', new RegExp(`\\b(?:site|website|web\\s?site|page|blog|link|url|portfolio|shop|store|go\\s+to|goto|visit|check\\s+out|look\\s+up|search|google|type\\s+in|find\\s+(?:me|us)\\s+(?:at|on))\\b[^.!?\\n]{0,30}?(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]{2,}\\.${CUE_TLD}(?![\\p{L}\\p{N}])`, 'iu')],
+  // A name, the word "at" and a domain with its ending: "write to sam at proton.me", "kid (at) pm.me".
+  ['spelled', new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}._%+'-]+(?:\\s+a\\s?t\\s+|\\s*[([{<]\\s*at\\s*[)\\]}>]\\s*)[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.${AT_TLD}(?![\\p{L}\\p{N}])`, 'iu')],
   ['domain', /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i],
   ['path', /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.[a-z]{2,}\/[^\s]/iu],
-  ['spelled', /[a-z0-9-]{2,}\s*(?:\(dot\)|\[dot\]|\sdot\s|\sd0t\s|\sdot(?=com|net|org)|\sd0t(?=com|net|org))\s*(?:com|net|org|gg|io|ly|co|me|tv|xyz|uk)\b/i],
+  ['spelled', /[a-z0-9-]{2,}\s*(?:[([{<]\s*dot\s*[)\]}>]|\sdot\s|\sd0t\s|\sdot(?=com|net|org)|\sd0t(?=com|net|org))\s*(?:com|net|org|gg|io|ly|co|me|tv|xyz|uk|de|fr|ca|ru|nl|au|nz|ie|ch|fm|eu|ninja|email|info|biz)\b/i],
   // An email provider named after "at" or "@": "bobdraws22 at g mail", "bob.draws22 (at) gmail".
   ['spelled', PROVIDER],
   // A phone number shape: seven or more digits (any script, circled and dingbat digits too), typed as digits or
@@ -234,10 +274,11 @@ const HARD = [
   ['street', /\b\d{1,5}\s+(?!(?:rainbow|rocky|sesame|yellow brick|abbey) (?:road|street)\b)(?:(?!(?:on|by|in|at|the|a|an|my|your|ur|our|his|her|their|near|down|up|across|along|to|from|of|and|with|for|into|onto|over|under|behind|this|that|hours?|hrs?|minutes?|mins?|miles?|kms?|days?|seconds?|secs?|weeks?|cars?|houses?|trees?|lanes?|people|kids|dogs?|cats?)\b)[a-z]+\s+){1,3}(?:street|road|avenue|lane|drive|boulevard|blvd|rd|ave)\b/i],
 ];
 // An email or a link with spaces around its @ and dots: "bob @ gmail . com", "bit . ly / abc". The part after the
-// last dot must be a real ending, so "see u @ 4. ok?" and "lol @ him. hes so funny" are two sentences.
-const TLD = '(?:com|net|org|edu|gov|io|co|uk|us|ca|au|de|fr|es|it|nl|me|info|biz|xyz|gg|tv|ly|app|dev|ai|online|site|ru|br|in|jp|mx|ie|nz)';
-const SPACED_EMAIL = new RegExp(`[\\p{L}\\p{N}._-]+@(?=[\\p{N}-]*\\p{L})[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.${TLD}(?![\\p{L}\\p{N}])`, 'iu');
-const SPACED_DOMAIN = /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.(?:com|net|org|ly|io)(?![\p{L}\p{N}])/iu;
+// last dot must be a real ending, so "see u @ 4. ok?" and "lol @ him. hes so funny" are two sentences. The name part
+// may end in any symbol an email's name part may hold ("sam+ @ proton.me", "sam%@ live.co.uk"), and up to two other
+// symbols may stand on either side of the @ ("sam@^yahoo.fr", "mia)@live .de").
+const SPACED_EMAIL = new RegExp(`[\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+${AT_SYMBOL}{0,2}@${AT_SYMBOL}{0,2}(?=[\\p{N}-]*\\p{L})[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.${TLD}(?![\\p{L}\\p{N}])`, 'iu');
+const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|${SECOND_LEVEL})(?![\\p{L}\\p{N}])`, 'iu');
 const despace = (text) => text.replace(/\s*@\s*/g, '@').replace(/\s+\.\s*|\s*\.\s+/g, '.');
 
 // Numbers that are not a phone number. Each becomes a letter before the phone shape is tested, so it ends a run
@@ -922,13 +963,19 @@ export function cleanMessage(input) {
 // shapes: the stored text keeps them.
 const KEYCAP = /[\uFE0E\uFE0F\u20E3]/g;
 // The `at` rule with `atHandles: false` (room chat, server/chatGateWorker.js, after the line's @mentions were read on its
-// own copy): an @ glued to the character on its left, which is an email ("sam@hotmail", "kid\u0301@proton") and never a
-// mention (a letter, digit, mark, format character, "_", ".", "%", "+" or "-" glues it), and an @word shaped like a
-// domain ("lily @nova.ninja", "@proton.me"), which no mention is (chatGateInput never reads one as a mention).
-const AT_GLUED = new RegExp(`(?<=[\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-])${HARD[0][1].source}|@[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)+`, 'u');
+// own copy): an @ glued to the text on its left (AT_GLUE), which is an email ("sam@hotmail", "kid\u0301@proton",
+// "lily~@mac") and never a mention, and an @word that ends in a real ending ("lily @nova.ninja", "@proton.me"), which no
+// mention is (chatGateInput never reads one as a mention). A dotted @word without one ("@Mr.Bean", "@A.J") is a mention
+// of someone here (chat focus round 4, R3-1).
+const AT_GLUED = new RegExp(`(?<=${AT_GLUE})${HARD[0][1].source}|${AT_DOTTED}`, 'u');
 // The text without its accents and other marks: a mark on the @, a dot or a letter of an address does not hide it from
 // the contact shapes ("bob@\u0301yahoo", "www\u0301.me"). The deep readings drop marks too, but read a glued @ as "a".
-const skeletonOf = (text) => text.normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC');
+// It also reads a full stop look-alike that NFKC leaves alone (the ideographic and katakana stops, middle dots, bullets)
+// as a dot, and a regional-indicator or negative-squared letter as its letter ("live\u3002de", "kid@\u{1F171}yahoo").
+const DOT_LIKE = /[\u00B7\u0701\u0702\u2022\u2027\u2219\u22C5\u2E31\u2E33\u3002\u30FB\uFE12\uFF61\uFF65]/gu;
+const LETTER_LIKE = /[\u{1F1E6}-\u{1F1FF}\u{1F170}-\u{1F189}]/gu;
+const letterOf = (ch) => String.fromCharCode(0x61 + ch.codePointAt(0) - (ch.codePointAt(0) >= 0x1F1E6 ? 0x1F1E6 : 0x1F170));
+const skeletonOf = (text) => text.normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC').replace(DOT_LIKE, '.').replace(LETTER_LIKE, letterOf);
 // The name of the first rule that calls this cleaned text a contact detail, or null. `deep` is deepReadings(text) when the
 // caller has it already. `atHandles: false` reads an @ that starts a word as no contact detail by itself (the caller has
 // checked it is a mention); every other rule, the email shapes and the provider after an @ included, reads the text as is.
