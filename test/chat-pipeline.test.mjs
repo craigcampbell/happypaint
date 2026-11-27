@@ -33,11 +33,12 @@ const deferred = () => {
 function fakeGate({ delay = () => 0, resting = () => null } = {}) {
   const gate = {
     calls: [],
-    run({ text, forGate, keys }) {
+    run({ text, forGate, forCount, keys }) {
       gate.calls.push({ text, forGate, keys });
+      gate.counts = [...(gate.counts || []), forCount];
       const why = resting(text);
       if (why) return Promise.resolve({ resting: true, why });
-      const out = gateChatLine({ text, forGate });
+      const out = gateChatLine({ text, forGate, forCount });
       return sleep(delay(text)).then(() => out);
     },
   };
@@ -328,11 +329,13 @@ test('mention names never take the @ out of an email address or a domain (focus 
     assert.equal(chatGateInput(text, names), text, text);
   }
   // A mention is still a mention at the start of a word and before punctuation or a space.
-  assert.equal(chatGateInput('@Hotmail come look', names), 'Hotmail come look');
   assert.equal(chatGateInput('thanks @Pip.', names), 'thanks Pip.');
   assert.equal(chatGateInput('(@Pip) hi', names), '(Pip) hi');
   assert.equal(chatGateInput("@Pip's cat", names), "Pip's cat");
-  assert.equal(chatGateInput('hi @proton, look', names), 'hi proton, look');
+  assert.equal(chatGateInput('hi @Nova, look', names), 'hi Nova, look');
+  // Focus round 5 (orchestrator decision): a name that is an email provider is never a mention; its @ reaches the gate.
+  assert.equal(chatGateInput('@Hotmail come look', names), '@Hotmail come look');
+  assert.equal(chatGateInput('hi @proton, look', names), 'hi @proton, look');
 });
 
 test('mentions are read on the clean text, and a mark, a format character or a domain-shaped name never makes one (focus round 3, F2-1)', async () => {
@@ -345,7 +348,9 @@ test('mentions are read on the clean text, and a mark, a format character or a d
   for (const text of ['kid @proton.me', 'sam @hotmail.co.uk', 'lily @nova.ninja', '@proton.me hi', 'hi @hotmail.co.uk!']) {
     assert.equal(chatGateInput(text, names), text, text);
   }
-  assert.equal(chatGateInput('@Gmail come look', names), 'Gmail come look', 'a one-word name is still read as a mention');
+  // Focus round 5: a provider's name is never a mention either (an @ in front of it is what the other children read).
+  assert.equal(chatGateInput('@Gmail come look', names), '@Gmail come look', 'a provider-shaped name is no mention');
+  assert.equal(chatGateInput('@Pip come look', names), 'Pip come look', 'an ordinary name still is');
   // The pipeline cleans first: the gate gets the clean line and a mention reading of that same clean line, so an
   // invisible character or a letter symbol that cleaning removes or folds cannot hide a glued @.
   const gate = fakeGate();

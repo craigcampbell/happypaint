@@ -25,7 +25,8 @@
 import { createHash } from 'node:crypto';
 import { CHAT_IN_FLIGHT, CHAT_IN_FLIGHT_ROUND, CHAT_MAX } from '../src/data/chatCheck.js';
 import { CHAT_GATE_REFUSALS } from './chatCoolOffs.js';
-import { AT_GLUE, addressShapedName, cleanMessage } from './messageGate.js';
+import { DOT_CLASS } from './lookalikes.js';
+import { AT_GLUE, addressShapedName, cleanMessage, providerShapedName } from './messageGate.js';
 
 // The pre-gate limiter (5.2 step 4): it bounds the gate's work before anything async. Generous on purpose, so the
 // flood guard (8 per 10 s per socket, 20 in a live round) still decides normal pacing, and a school class behind one
@@ -99,27 +100,48 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
 // before "@bob"). Every other @word still reaches the gate as typed, and is refused as a contact detail.
 // Only an @ that starts a word is dropped (the left edge of AT_WORD in server/chatGateWorker.js), and only before a name
 // that ends there: never the @ inside an email ("sam@hotmail.co.uk" while a "Hotmail Kid" is here) and never before a
-// name that runs on into a domain ("@proton.me"), so an address always reaches the gate with its @ (focus round 2, N1).
+// name that runs on into a domain ("@proton.me", "@lilyart\u16EBcom": a full-stop look-alike counts as a dot), so an
+// address always reaches the gate with its @ (focus round 2, N1).
 // The pipeline passes the CLEAN line (cleanMessage), the text the room will receive, so an invisible character or a
 // letter symbol that cleaning removes or folds cannot make a glued @ look like a word start (focus round 3, F2-1). What
 // glues an @ to its left is the gate's AT_GLUE (server/messageGate.js: a letter, digit, mark, format character, "_",
-// ".", "%", "+" or "-", or a letter or digit and one or two other symbols an email's name part holds: "lily~@mac"). A
-// name that an @ turns into an address (addressShapedName: a dotted word with a real ending, "proton.me",
-// "hotmail.co.uk") is never a mention, so "kid @proton.me" and "lily @nova.ninja" always reach the gate with their @.
-// Other dotted names are mentions like any other ("@A.J", "@Mr.Bean", "@Dr.Who": focus round 4, R3-1). The gate then also
-// reads the delivered text itself with every rule but the @handle one (gateChatLine in server/chatGateWorker.js).
+// ".", "%", "+" or "-", or a letter or digit and one or two other symbols an email's name part holds: "lily~@mac").
+// A name only excuses the bare @handle rule (focus round 5, orchestrator decision): a name that an @ turns into an
+// address or an email provider, read on the gate's folded reading (server/lookalikes.js), is never a mention, so "kid
+// @proton.me", "lily @nova.ninja", "@lily.art", "@Gmail Pal", "@Gma\u0456l" and "@H0tmail" always reach the gate with
+// their @ (addressShapedName, providerShapedName). Other names, dotted or not, are mentions ("@A.J", "@Mr.Bean",
+// "@Dr.Who": focus round 4, R3-1). The gate then also reads the delivered text itself with every rule but the @handle one
+// (gateChatLine in server/chatGateWorker.js).
 const MENTION_BEFORE = `(?<!${AT_GLUE})`;
-const MENTION_AFTER = '(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[.%+\\-][\\p{L}\\p{N}\\p{M}\\p{Cf}])';
+const MENTION_AFTER = `(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[%+\\-${DOT_CLASS}\\u0660\\u06F0][\\p{L}\\p{N}\\p{M}\\p{Cf}])`;
+const mentionable = (name) => !addressShapedName(name) && !providerShapedName(name);
+const namesIn = (line, names, keep = () => true) => {
+  const lower = line.toLowerCase();
+  return [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
+    .filter((name) => lower.includes(`@${name}`) && keep(name))
+    .sort((a, b) => b.length - a.length);
+};
 export function chatGateInput(text, names) {
   const line = String(text ?? '');
   if (!line.includes('@')) return line;
-  const lower = line.toLowerCase();
-  const wanted = [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
-    .filter((name) => lower.includes(`@${name}`) && !addressShapedName(name))
-    .sort((a, b) => b.length - a.length);
   let out = line;
-  for (const name of wanted) {
+  for (const name of namesIn(line, names, mentionable)) {
     out = out.replace(new RegExp(`${MENTION_BEFORE}@(${escapeRe(name)})${MENTION_AFTER}`, 'giu'), (_, kept) => kept);
+  }
+  return out;
+}
+// What the gate counts a contact refusal on (focus round 5, orchestrator decision): the line without each @name of
+// someone the room has seen, mentionable or not (the same whole-token match as chatGateInput, the @ and the name both
+// taken out). A line refused only because a friend's name is domain- or provider-shaped ("write to sam @lily.art" with a
+// "lily.art" here, "@Gmail come look" with a "Gmail Pal") is still refused, but when this rest of the line is no contact
+// talk it counts toward neither the cool-off nor the signals report (gateChatLine's `forCount`), so a child is never
+// paused for mentioning a friend with an odd name. "@Gmail Pal email me" and "write to sam @gmail dot com" still count.
+export function chatNamesRemoved(text, names) {
+  const line = String(text ?? '');
+  if (!line.includes('@')) return line;
+  let out = line;
+  for (const name of namesIn(line, names)) {
+    out = out.replace(new RegExp(`${MENTION_BEFORE}@${escapeRe(name)}${MENTION_AFTER}`, 'giu'), ' ');
   }
   return out;
 }
@@ -295,7 +317,8 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
     if (hasText) {
       // 7. Mentions are read on the text the room will receive, and the gate judges that same text (F2-1).
       const said = cleanMessage(message);
-      const out = await gate.run({ text: said, forGate: chatGateInput(said, hooks.roomNames(room)), keys: msg.keys });
+      const names = hooks.roomNames(room);
+      const out = await gate.run({ text: said, forGate: chatGateInput(said, names), forCount: chatNamesRemoved(said, names), keys: msg.keys });
       if (!out || out.resting) return { refused: 'resting', why: out?.why || 'gate_failed' };
       const verdict = out.verdict;
       clean = out.clean || '';

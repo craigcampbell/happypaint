@@ -2,7 +2,7 @@
 // friend-message gate can read every room's chat without blocking the WebSocket thread.
 //
 //   const gate = createChatGate({ onHang, log });
-//   const out = await gate.run({ text, forGate, keys });
+//   const out = await gate.run({ text, forGate, forCount, keys });
 //   // out: { verdict, masked, clean }  or  { resting: true, why }
 //
 // run() never rejects. `resting` means the gate could not answer and the message must be refused as `resting`
@@ -54,7 +54,7 @@ export function createChatGate({
   let inlineReason = mode === 'inline' ? 'configured' : null;
   let current = null; // { worker, ready, stopped, error }
   let inFlight = null; // { item, timer }
-  const queue = []; // { id, text, forGate, keys, resolve }
+  const queue = []; // { id, text, forGate, forCount, keys, resolve }
   let nextId = 0;
   let startTimer = null;
   let restartTimer = null;
@@ -66,7 +66,7 @@ export function createChatGate({
 
   const warn = (line) => { try { (log.warn || log.log || console.warn).call(log, line); } catch { /* logging never breaks chat */ } };
   const inline = (item) => {
-    try { return settle(gateChatLine({ text: item.text, forGate: item.forGate })); } catch { return resting('gate_failed'); }
+    try { return settle(gateChatLine({ text: item.text, forGate: item.forGate, forCount: item.forCount })); } catch { return resting('gate_failed'); }
   };
   const refuseQueued = (why) => { for (const item of queue.splice(0)) item.resolve(resting(why)); };
 
@@ -128,7 +128,7 @@ export function createChatGate({
     const timer = setTimeout(() => hung(item), timeoutMs);
     inFlight = { item, timer };
     try {
-      current.worker.postMessage({ id: item.id, text: item.text, forGate: item.forGate });
+      current.worker.postMessage({ id: item.id, text: item.text, forGate: item.forGate, forCount: item.forCount });
     } catch {
       clearTimeout(timer);
       inFlight = null;
@@ -204,11 +204,12 @@ export function createChatGate({
     restartTimer.unref?.();
   }
 
-  function run({ text, forGate, keys } = {}) {
+  function run({ text, forGate, forCount, keys } = {}) {
     const item = {
       id: 0,
       text: typeof text === 'string' ? text : String(text ?? ''),
       forGate: typeof forGate === 'string' ? forGate : undefined,
+      forCount: typeof forCount === 'string' ? forCount : undefined,
       keys: Array.isArray(keys) ? keys.filter((key) => typeof key === 'string' && key).slice(0, 4) : [],
       resolve: null,
     };

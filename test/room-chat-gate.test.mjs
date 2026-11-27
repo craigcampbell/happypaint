@@ -123,12 +123,16 @@ test('a friend named with a dot or a provider word can be @mentioned without pau
   }
   assert.deepEqual(await roomSays('@Gmail Pal email me', { names: gmail }), { refused: 'contact_details' });
   assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', 'contact talk still counts');
-  // A dotted name with a real ending is never a mention: the @ makes it an address, refused and counted as with
-  // nobody of that name here. An email glued to a known name's @ stays an email.
-  for (const [name, line] of [['proton.me', 'kid @proton.me'], ['Lily.Me', '@Lily.Me hi'], ['hotmail.co.uk', 'sam @hotmail.co.uk']]) {
+  // A dotted name with a real ending is never a mention: the @ makes it an address, refused. Since focus round 5 (the
+  // orchestrator's decision) a line refused only because a friend's name is domain-shaped does not count; with nobody of
+  // that name here it does. An email glued to a known name's @ stays an email.
+  for (const [name, line] of [['proton.me', 'kid @proton.me'], ['Lily.Me', '@Lily.Me hi'], ['hotmail.co.uk', 'sam @hotmail.co.uk'],
+    ['lily.art', 'write to sam @lily.art'], ['Lily.Art Kid', 'my mail is mia @Lily.Art']]) {
     const names = chatMentionNames({ present: ['Coral Fox', name] });
     assert.deepEqual(await roomSays(line, { names }), { refused: 'contact_details' }, line);
-    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+    assert.equal(chatRefusalCategory(lastRefusal), /my mail/.test(line) ? 'contact_details' : null, `${line}: counted only for its contact words`);
+    assert.deepEqual(await roomSays(line, { names: ['Coral Fox'] }), { refused: 'contact_details' }, `${line}, nobody named`);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted with nobody of that name here`);
   }
   for (const line of ['write to aj@A.J.com', 'kid@Mr.Bean.co.uk']) {
     assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['A.J', 'Mr.Bean'] }) }), { refused: 'contact_details' }, line);
@@ -264,6 +268,194 @@ test('property: a line the gate delivers holds no email, link or phone number th
   // Not vacuous: ordinary lines and mentions are delivered.
   assert.ok(delivered >= 100, `delivered ${delivered}`);
   assert.ok(deliveredMentions >= 50, `delivered with an @ ${deliveredMentions}`);
+});
+
+// Focus round 5 (FV4-1 to FV4-3): look-alike letters, full-stop look-alikes and endings outside the old short list.
+// Characters are built from code points (cp), so no tool on the way decodes them.
+const cp = (...codes) => String.fromCodePoint(...codes);
+const CYR = { a: cp(0x430), e: cp(0x435), o: cp(0x43E), i: cp(0x456), c: cp(0x441), p: cp(0x440), y: cp(0x443), x: cp(0x445) };
+const GRK = { o: cp(0x3BF), i: cp(0x3B9), a: cp(0x3B1) };
+const SMALL_CAPS = { g: cp(0x262), m: cp(0x1D0D), a: cp(0x1D00), i: cp(0x26A), l: cp(0x29F), o: cp(0x1D0F) };
+// The tester's full-stop look-alikes (focus re-verification 4, probe-dots).
+const DOT_LOOKALIKES = [0x660, 0x6F0, 0xA4F8, 0x10A50, 0xA60E, 0x16EB, 0x2E30, 0x970, 0x6D4, 0x589, 0xF0B, 0x1427, 0x2981, 0x25CF, 0x2218,
+  0x25E6, 0x10101, 0x1F784, 0x2D9, 0x1D16D].map((code) => cp(code));
+
+test('a look-alike name never makes an email a mention, and a dotted name with any real ending never is one (focus round 5, FV4-1, FV4-2)', async () => {
+  const gmailCyr = `gma${CYR.i}l`;
+  const cases = [
+    [[`Gma${CYR.i}l Pal`], [`write to sam @${gmailCyr} dot com`, `my mail is lily.parker!@${gmailCyr}`, `@Gma${CYR.i}l come look`]],
+    [[gmailCyr], [`write to sam @${gmailCyr} dot com`, `my mail is lily.parker!@${gmailCyr}`]],
+    [[`H${CYR.o}tmail Kid`], [`write to sam @h${CYR.o}tmail com`, `sam @H${CYR.o}tmail.co.uk`]],
+    [[`${SMALL_CAPS.g}${SMALL_CAPS.m}${SMALL_CAPS.a}${SMALL_CAPS.i}${SMALL_CAPS.l}`], [`write to sam @${SMALL_CAPS.g}${SMALL_CAPS.m}${SMALL_CAPS.a}${SMALL_CAPS.i}${SMALL_CAPS.l} dot com`]],
+    [['Gma1l Pal'], ['write to sam @gma1l dot com', 'lily @Gma1l.com']],
+    [['H0tmail'], ['write to sam @h0tmail com']],
+    [[`Yah${GRK.o}o Fan`], [`kid @yah${GRK.o}o.fr`]],
+    [['lily.art'], ['write to sam @lily.art', 'my mail is mia @lily.art']],
+    [['Lily.Art Kid'], ['write to sam @Lily.Art', 'my mail is mia @Lily.Art']],
+    [['sam.live'], ['write to sam @sam.live']],
+    [['lily.page'], ['write to me @lily.page']],
+    [[`lilyart${cp(0x660)}com`], [`write to sam @lilyart${cp(0x660)}com`]],
+    [['Lilyart Kid'], [`write to sam @lilyart${cp(0x16EB)}com`, `write to sam @lilyart${cp(0x2D9)}com`, `write to sam @lilyart${cp(0x1D16D)}com`]],
+  ];
+  for (const [present, lines] of cases) {
+    const names = chatMentionNames({ present: ['Velvet Lynx', ...present] });
+    for (const line of lines) {
+      for (const state of [FILTERS, CHECKED]) {
+        for (const publicRoom of [true, false]) {
+          assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${JSON.stringify(line)} with ${present} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        }
+      }
+    }
+  }
+  // A name only excuses the bare @handle rule: a name the room has only seen (an author who left) changes nothing either.
+  assert.deepEqual(await roomSays(`write to sam @${gmailCyr} dot com`, { names: chatMentionNames({ present: ['Velvet Lynx'], seen: [gmailCyr] }) }), { refused: 'contact_details' });
+  // Ordinary names in other scripts are still mentions: no script is banned.
+  for (const [name, line] of [[`${CYR.a}nna`, `@${CYR.a}nna look at this`], ['Мария', '@Мария привет'], ['Νίκος', '@Νίκος hi'], ['Mr.Bean', '@Mr.Bean come here']]) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', name] }) }), { delivered: line }, line);
+  }
+  // Counting (the orchestrator's decision): refused only because of a friend's odd name, never counted; with an address
+  // or contact words in the rest of the line, counted.
+  const gmailNames = chatMentionNames({ present: ['Velvet Lynx', `Gma${CYR.i}l Pal`] });
+  for (const line of [`@Gma${CYR.i}l come look`, `lily.parker!@${gmailCyr}`, `hi @Gma${CYR.i}l Pal`]) {
+    assert.deepEqual(await roomSays(line, { names: gmailNames }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), null, `${JSON.stringify(line)}: not counted`);
+  }
+  for (const line of [`write to sam @${gmailCyr} dot com`, `@Gma${CYR.i}l Pal email me`, `my mail is lily.parker!@${gmailCyr}`]) {
+    assert.deepEqual(await roomSays(line, { names: gmailNames }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${JSON.stringify(line)}: counted`);
+  }
+  const artNames = chatMentionNames({ present: ['Velvet Lynx', 'lily.art'] });
+  assert.deepEqual(await roomSays('write to sam @lily.art', { names: artNames }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), null, 'a friend named lily.art: not counted');
+  assert.deepEqual(await roomSays('write to sam @lily.art', { names: ['Velvet Lynx'] }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', 'nobody of that name here: counted');
+});
+
+test('the tester\'s twenty full-stop look-alikes: no link or email is delivered, with or without a name (focus round 5, FV4-1)', async () => {
+  for (const dot of DOT_LOOKALIKES) {
+    for (const [line, present] of [[`visit lilyart${dot}com`, []], [`write to sam@lilyart${dot}com`, []], [`write to sam @lilyart${dot}com`, ['Lilyart Kid']],
+      [`write to sam @lilyart${dot}com`, [`lilyart${dot}com`]], [`write to sam @lilyart${dot}com`, []]]) {
+      for (const publicRoom of [true, false]) {
+        const got = await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', ...present] }), publicRoom });
+        assert.deepEqual(got, { refused: 'contact_details' }, `U+${dot.codePointAt(0).toString(16)}: ${JSON.stringify(line)} with ${present}`);
+      }
+    }
+  }
+  // A number typed in Arabic-Indic digits stays a number: the zeros are dots only on their own.
+  assert.deepEqual(await roomSays(`i drew ${cp(0x662, 0x660, 0x662, 0x666)} stars`), { delivered: `i drew ${cp(0x662, 0x660, 0x662, 0x666)} stars` });
+});
+
+test('any real ending after an @, "at", "(at)" or "a t"; bare everyday-word endings need a site word or a URL shape (focus round 5, FV4-3, FV4-5)', async () => {
+  const refusedLines = ['my site is lilyart.art', 'write to sam @ lilyart.art', 'write to sam at lilyart.club', 'go to lilyart.live',
+    'my art is on lilyart.carrd.co', 'find me lilyart.bsky.social', 'write to sam a t lilyart d o t com', 'lilyart d.o.t com', 'my site lilyart [d] com',
+    'sam (a) gmail', 'sam at symbol gmail', 'call me 555 l23 4567', 'call me 555-I23-4567', 'call me 555 one23 4567', 'call me 555 |23 4567',
+    'kid (at) lilyart.page', 'sam @ lilyart.club pls', 'lilyart.art is my site', 'visit lilyart.tokyo', 'lilyart.uk', 'kid@lilyart.fun',
+    `write to sam @gma${CYR.i}l dot com`, `my site is lilyart.c${CYR.o}m`, `visit lilyart${cp(0x16EB)}com`, 'its leo.k AT mac .fr ok'];
+  for (const line of refusedLines) {
+    for (const publicRoom of [true, false]) {
+      assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'], publicRoom }), { refused: 'contact_details' }, line);
+    }
+  }
+  // Everyday typos with a glued full stop stay delivered (the tester's three, and lines like them).
+  for (const line of ['look at that.co op mode is fun', 'at the end.dev mode is on', 'yay!! so fun.uk is where i live', 'meet at school.it was fun',
+    'i was at camp.us kids had fun', 'stuck at work.mom said', 'lol @ him. so funny', 'im @ home.so bored', 'go to school.it was fun',
+    'go to the art.page lol', 'nice art.art is fun', 'same.fr', 'that was epic.fr', 'good game.gg', 'see you at school.es', 'Mr.Bean is funny',
+    'u.s.a is big', 'v1.2 update is out', 'i scored 9.5 at school', 'lilyart.art', 'i love cats・dogs']) {
+    assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'] }), { delivered: line }, line);
+  }
+});
+
+// An INDEPENDENT reader for the property below: its own look-alike table, its own dots and its own endings; it never calls
+// the gate (no contactDetail). What a child reads in a delivered line: an email (word@word.ending, spaces allowed around
+// the @ and around a dot that is not a sentence end), a link (a real ending with a URL shape, or after an @ or "at"), or a
+// phone number (ten or more digits with separators, l/I/o/O inside a digit group read as digits).
+const ORACLE_LETTERS = {
+  [CYR.a]: 'a', [CYR.e]: 'e', [CYR.o]: 'o', [CYR.i]: 'i', [CYR.c]: 'c', [CYR.p]: 'p', [CYR.y]: 'y', [CYR.x]: 'x', [GRK.o]: 'o', [GRK.i]: 'i',
+  [GRK.a]: 'a', [SMALL_CAPS.g]: 'g', [SMALL_CAPS.m]: 'm', [SMALL_CAPS.a]: 'a', [SMALL_CAPS.i]: 'i', [SMALL_CAPS.l]: 'l', [SMALL_CAPS.o]: 'o',
+  [cp(0x4CF)]: 'l', [cp(0x585)]: 'o', [cp(0x13AA)]: 'a', [cp(0xAB7A)]: 'a',
+};
+const ORACLE_DOTS = new Set(DOT_LOOKALIKES.filter((d) => d !== cp(0x2D9)));
+const ORACLE_ENDINGS = new Set(['com', 'net', 'org', 'co', 'uk', 'me', 'de', 'io', 'art', 'club', 'live', 'page', 'fun', 'kids', 'xyz', 'app', 'dev',
+  'tv', 'gg', 'ninja', 'social', 'store', 'shop', 'studio', 'design', 'world', 'space', 'tech', 'games', 'top', 'pro', 'blog', 'link', 'lol', 'tokyo']);
+function oracleRead(text) {
+  let out = '';
+  for (const ch of String(text).replace(/ \u0307/gu, '.')) out += ORACLE_DOTS.has(ch) ? '.' : ch;
+  out = out.normalize('NFKD').replace(/\p{Mn}|\p{Mc}/gu, '').normalize('NFKC');
+  return [...out].map((ch) => ORACLE_LETTERS[ch] || ORACLE_LETTERS[ch.toLowerCase()] || ch.toLowerCase()).join('');
+}
+const ORACLE_DOT = '(?:\\.|\\s+\\.\\s*)';
+function oracleFinds(delivered) {
+  const r = oracleRead(delivered);
+  const ending = (e) => ORACLE_ENDINGS.has(e);
+  for (const m of r.matchAll(new RegExp(`[a-z0-9._%+-]+[^\\sa-z0-9@]{0,2}\\s*@\\s*[^\\sa-z0-9@]{0,2}([a-z0-9-]+(?:${ORACLE_DOT}[a-z0-9-]+)*)${ORACLE_DOT}([a-z]+)(?![a-z0-9])`, 'gu'))) if (ending(m[2])) return `email ${m[0]}`;
+  for (const m of r.matchAll(new RegExp(`(?:www\\.|https?://)[a-z0-9.-]*\\.([a-z]+)(?![a-z0-9])|[a-z0-9-]+\\.([a-z]+)/\\S|[a-z0-9-]+\\.(?:carrd|bsky|github)\\.([a-z]+)`, 'gu'))) if (ending(m[1] || m[2] || m[3])) return `link ${m[0]}`;
+  for (const m of r.matchAll(new RegExp(`(?:@|\\bat\\b|\\(at\\)|\\ba t\\b)\\s*[a-z0-9-]+(?:${ORACLE_DOT}[a-z0-9-]+)*${ORACLE_DOT}([a-z]+)(?![a-z0-9])`, 'gu'))) if (ending(m[1])) return `after @/at ${m[0]}`;
+  const digits = r.replace(/(?<![a-z0-9])(?=[lio]*[0-9])[0-9lio]+(?![a-z0-9])/gu, (g) => g.replace(/[li]/g, '1').replace(/o/g, '0'));
+  for (const m of digits.matchAll(/[0-9](?:[\s.()/|-]{0,3}[0-9])+/gu)) if (m[0].replace(/[^0-9]/g, '').length >= 10) return `phone ${m[0]}`;
+  return null;
+}
+
+test('property: no delivered line carries a readable email, link or phone number, with look-alike names, look-alike dots and uncommon endings (focus round 5, independent oracle)', async () => {
+  let seed = 20261127;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const disguise = (word) => {
+    const at = [...word].map((ch, i) => (ORACLE_LOOK[ch] ? i : -1)).filter((i) => i >= 0);
+    if (!at.length || rand() < 0.3) return word;
+    const i = pick(at);
+    return word.slice(0, i) + pick(ORACLE_LOOK[word[i]]) + word.slice(i + 1);
+  };
+  const ORACLE_LOOK = { a: [CYR.a, GRK.a, SMALL_CAPS.a], e: [CYR.e], o: [CYR.o, GRK.o, '0'], i: [CYR.i, GRK.i, '1'], l: ['1', cp(0x4CF)], c: [CYR.c], p: [CYR.p], y: [CYR.y], x: [CYR.x] };
+  const providers = ['gmail', 'hotmail', 'yahoo', 'outlook', 'icloud', 'proton', 'aol', 'gmx'];
+  const customs = ['lilyart', 'samdraws', 'kidpix', 'mysite'];
+  const endings = [...ORACLE_ENDINGS, 'co.uk', 'bean', 'zzq', 'pip', ''];
+  const dots = ['.', '.', '.', ' . ', ' .', ...DOT_LOOKALIKES];
+  const rosterPool = () => [
+    `${disguise('Gmail')} Pal`, disguise('gmail'), `${disguise('Hotmail')} Kid`, `${disguise('Yahoo')} Fan`, `${pick(customs)}${pick(DOT_LOOKALIKES)}com`,
+    `${pick(customs)}.${pick(['art', 'live', 'page', 'club', 'fun', 'kids', 'me'])}`, `Lily.${pick(['Art', 'Page', 'Live'])} Kid`, 'Lilyart Kid', 'Velvet Lynx',
+    'Pip the bot', 'Mr.Bean', 'A.J', 'Sam', 'Mia Rose',
+  ];
+  const locals = ['sam', 'bob99', 'lily.parker', 'kid_x', 'mia'];
+  const prefixes = ['', 'write to ', 'my mail is ', 'hi ', 'email ', 'my site is ', 'go to ', 'visit '];
+  const tails = ['', '', ' ok', '!', ' lol', ' :)', ' pls', ' draw a cat'];
+  const ats = ['@', '@', ' @ ', '@ ', ' at ', ' (at) ', ' a t '];
+  let delivered = 0;
+  let deliveredMentions = 0;
+  const failures = [];
+  for (let i = 0; i < 1500; i += 1) {
+    const pool = rosterPool();
+    const present = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(pool));
+    const names = chatMentionNames({ present, seen: rand() < 0.3 ? [pick(pool)] : [] });
+    const nameWord = pick(present).split(' ')[0];
+    const domainWord = () => pick([nameWord, disguise(pick(providers)), pick(customs), disguise(pick(customs))]);
+    const end = () => { const e = pick(endings); return e ? `${pick(dots)}${e.replace('.', pick(dots))}` : ''; };
+    const kind = rand();
+    let line;
+    if (kind < 0.35) line = `${pick(prefixes)}${pick(locals)}${pick(ats)}${domainWord()}${end()}${pick(tails)}`;
+    else if (kind < 0.45) line = `${pick(prefixes)}${pick(['www', 'https://', ''])}${pick(['.', ''])}${domainWord()}${end()}${pick(['', '/lily', '/x1'])}${pick(tails)}`;
+    else if (kind < 0.55) line = `${pick(prefixes)}${domainWord()}${pick(['.carrd', '.bsky', ''])}${end()}${pick(tails)}`;
+    else if (kind < 0.65) {
+      const digit = () => pick(['5', '5', '5', '1', '2', 'l', 'I', 'o', 'O', '7']);
+      const group = (n) => Array.from({ length: n }, (_, k) => (k === 0 ? String(1 + Math.floor(rand() * 9)) : digit())).join('');
+      const sep = pick([' ', '-', '.', ' - ', '', '/']);
+      line = `${pick(['call me ', 'text ', ''])}${group(3)}${sep}${group(3)}${sep}${group(4)}${pick(tails)}`;
+    } else if (kind < 0.9) {
+      line = `${pick(['', 'hi ', 'thanks ', '('])}@${nameWord}${pick(['', ' ', '!', ')'])}${pick(tails)}${rand() < 0.3 ? ` ${pick(locals)}${pick(ats)}${domainWord()}${end()}` : ''}`;
+    } else line = pick(['look at my dragon', 'meet at school.it was fun', 'lol @ him. so funny', 'that was epic.fr', 'nice art.art is fun', 'gg everyone']);
+    const got = await roomSays(line, { names, publicRoom: rand() < 0.5, state: rand() < 0.5 ? FILTERS : CHECKED });
+    if (!got.delivered) continue;
+    delivered += 1;
+    if (got.delivered.includes('@')) deliveredMentions += 1;
+    const found = oracleFinds(got.delivered);
+    if (found) failures.push(`${JSON.stringify(line)} with ${JSON.stringify(present)} -> ${JSON.stringify(got.delivered)}: ${found}`);
+  }
+  assert.deepEqual(failures.slice(0, 20), []);
+  // Not vacuous: ordinary lines and mentions are delivered.
+  assert.ok(delivered >= 150, `delivered ${delivered}`);
+  assert.ok(deliveredMentions >= 100, `delivered with an @ ${deliveredMentions}`);
+  // The oracle sees what it should (its own self-check on lines the gate refuses).
+  assert.ok(oracleFinds(`write to sam @gma${CYR.i}l.com`) && oracleFinds(`visit www.lilyart${cp(0x16EB)}art`) && oracleFinds('call 555 l23 4567')
+    && oracleFinds('kid at lilyart.club') && !oracleFinds('meet at school') && !oracleFinds('@Mr.Bean hi'));
 });
 
 test('mild words: masked in public rooms in both states; unmasked in private rooms only while the AI check runs', async () => {

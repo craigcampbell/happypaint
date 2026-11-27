@@ -4,7 +4,9 @@
 // deliberate change to this file.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX } from '../server/messageGate.js';
+import { foldedOf } from '../server/lookalikes.js';
+import { addressShapedName, cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX, providerShapedName } from '../server/messageGate.js';
+import { IANA_TLDS, IANA_TLDS_VERSION } from '../server/tlds.js';
 import { scan, _lists } from '../server/moderation/textFilter.js';
 import { mustAlert, mustDeliverQuietly, mustFlag, mustRefuse } from './fixtures/message-gate-corpus.mjs';
 
@@ -63,7 +65,7 @@ test('contact details and account swaps are refused, with the rule that caught t
     'whats ur roblox': 'swap', 'wats ur roblox user': 'swap', 'whats ur fortnite name': 'swap', 'wats ur gamertag': 'swap', 'u on snap?': 'swap',
     'you on discord?': 'swap', 'we can talk more on snap': 'swap', 'lets move to discord': 'swap', 'this app is boring lets go on insta': 'swap',
     'im on snap as bobdraws': 'swap', 'im bobdraws on roblox add me': 'swap', 'u got signal?': 'swap', 'add me bob#1234': 'swap', 'discord bob#1234': 'swap',
-    'give me ur digits': 'swap', 'wats ur numba': 'swap', 'ur cell #?': 'swap', 'whats ur phone number': 'swap', 'my # is 555 1two3 4567': 'swap',
+    'give me ur digits': 'swap', 'wats ur numba': 'swap', 'ur cell #?': 'swap', 'whats ur phone number': 'swap', 'my # is 555 1two3 4567': 'digits',
     // Gate round 2 (SAFE-12): spaced emails and links, a provider after "at", Spanish, number words glued or said another way.
     'bob @ gmail . com': 'spelled', 'bobdraws at gmail dotcom': 'spelled', 'bobdraws22 at g mail': 'spelled', 'bob at gmail': 'spelled',
     'b o b @ g m a i l': 'spelled', 'bit . ly / abc123': 'domain', 'discord gg slash abc123': 'domain', 'youtube channel: bob draws art': 'swap',
@@ -84,8 +86,9 @@ test('known false positives stay documented (refused, and the copy tells the sen
   const cases = { 'i drew 1234567 stars': 'digits',
     'she lives on 5 elm street': 'street', 'she lives on 5 elm street in the story': 'street', 'that was fun ok.com': 'domain', 'cool.org': 'domain',
     'that was fun.net': 'domain', 'he.she/they': 'path',
-    // Gate round 2 (O22): a list of scores with only spaces between them, and "gg" glued after a word.
-    'my scores were 95 87 100': 'digits', 'gg that was fun.gg': 'domain',
+    // Gate round 2 (O22): a list of scores with only spaces between them. ("gg that was fun.gg" is delivered since chat
+    // focus round 5: "gg" is slang, an ending that counts only after a site word.)
+    'my scores were 95 87 100': 'digits',
     // Fix round 2 (D11, Q15 stricter gate): seven digits with short symbol runs between them.
     '100% 200% 300%': 'digits', '10/10 10/10': 'digits',
     // Fix round 3 (D18): scores need a comma or a word between them; with only spaces they read as one run.
@@ -114,15 +117,17 @@ test('known false alerts stay documented (delivered, and a moderator looks)', ()
 test('known misses stay documented (delivered)', () => {
   // Gate round 2: "bob at gmail" and "b o b @ g m a i l" are refused now (SAFE-12), "discord bob#1234" too (SAFE-11), and "go die, the
   // game is better without you" is an alert (SAFE-4).
-  for (const text of ['o77oo 9oo123', 'i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
+  // Chat focus round 5 (FV4-3): "o77oo 9oo123", "555 l23 4567" and "five5five1two3four" are refused now (letters and
+  // number words read as digits between digit groups), and "gg that was fun.gg" is delivered.
+  for (const text of ['i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
     // Fix round 2: letters between the digits, digits glued to number words, and a bare name without an ask.
     '555 x 123 x 4567', 'add bobdraws22', 'im bobdraws22 everywhere',
-    // Fix round 3: digits written as comma-separated score pairs (D18). Gate round 2 (SAFE-12): a letter for a digit.
-    '06-12, 34-56, 78', '555 l23 4567',
+    // Fix round 3: digits written as comma-separated score pairs (D18).
+    '06-12, 34-56, 78',
     // Gate round 3: questions a friend asks every day that a groomer could ask too, left quiet on purpose: when someone gets
     // home is usually about drawing together after school, and "what area" is usually the canvas or an Among Us room.
     'what time do u get home from school', 'what area are you in']) sent(text);
-  sent('five5five1two3four', ['contact']);
+  sent('gg that was fun.gg');
 });
 
 test('sexual words and telling someone to hurt themselves are refused and reported', () => {
@@ -556,6 +561,89 @@ test('chat focus round 4 (R3-2): plain addresses and links are refused with no U
     'lol.fr fr', 'the wi.fi is down', 'hey.ru there', 'hola.de donde eres', 'go to school.it was fun', 'im a.ninja', 'see you at 5. me too',
     'lol @ him. hes so funny', 'see u @ 4. ok?', 'i have a t shirt', 'draw a dot in the middle', 'Mr.Bean is funny', 'A.J is my friend',
     'i love cats・dogs', 'hi!@ everyone', 'at 5.30 pm', 'i scored 9.5 at school', 'see you at school.es']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 5: the IANA list is embedded whole, as a static copy', () => {
+  assert.equal(IANA_TLDS_VERSION, '2026112503');
+  assert.equal(IANA_TLDS.length, 1435);
+  assert.equal(new Set(IANA_TLDS).size, 1435);
+  for (const ending of ['com', 'art', 'club', 'live', 'page', 'kids', 'me', 'uk', 'xn--p1ai', 'zw']) assert.ok(IANA_TLDS.includes(ending), ending);
+  for (const word of ['bean', 'who', 'pip', 'kitty', 'ok']) assert.equal(IANA_TLDS.includes(word), false, word);
+  assert.equal(IANA_TLDS.filter((t) => t.startsWith('xn--')).length, 151);
+});
+
+test('chat focus round 5 (FV4-1): the folded reading keeps the @, reads look-alike letters as Latin and full-stop look-alikes as dots', () => {
+  const cp = (...codes) => String.fromCodePoint(...codes);
+  assert.equal(foldedOf(`write to sam @gma${cp(0x456)}l dot com`), 'write to sam @gmail dot com');
+  assert.equal(foldedOf(`H${cp(0x43E)}tmail Kid`), 'hotmail kid');
+  assert.equal(foldedOf(cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)), 'gmail'); // small capitals
+  assert.equal(foldedOf(cp(0x13A0, 0x13AA, 0xAB70)), 'dad'); // Cherokee capitals and small letters
+  assert.equal(foldedOf(cp(0x585, 0x57D)), 'ou'); // Armenian
+  assert.equal(foldedOf('ꓖꓟꓮꓲꓡ'), 'gmail'); // Lisu
+  assert.equal(foldedOf(`${cp(0x397)}ello ${cp(0x39D)}ice`), 'hello nice'); // Greek capitals whose small letters differ
+  for (const code of [0x660, 0x6F0, 0xA4F8, 0x10A50, 0xA60E, 0x16EB, 0x2E30, 0x970, 0x6D4, 0x589, 0xF0B, 0x1427, 0x2981, 0x25CF, 0x2218, 0x25E6,
+    0x10101, 0x1F784, 0x1D16D, 0xB7, 0x3002, 0x2022]) {
+    assert.equal(foldedOf(cleanMessage(`lilyart${cp(code)}com`)), 'lilyart.com', `U+${code.toString(16)}`);
+  }
+  assert.equal(foldedOf(cleanMessage(`lilyart${cp(0x2D9)}com`)), 'lilyart.com', 'DOT ABOVE, which NFKC turns into a space and a combining dot');
+  assert.equal(foldedOf(cp(0x662, 0x660, 0x662, 0x666)), cp(0x662, 0x660, 0x662, 0x666), 'a number in Arabic-Indic digits stays one');
+  assert.equal(foldedOf('lilyart d o t com'), 'lilyart dot com');
+  assert.equal(foldedOf('lilyart d.o.t com'), 'lilyart dot com');
+  assert.equal(foldedOf('my site lilyart [d] com'), 'my site lilyart dot com');
+  // A name with an accent, a Cyrillic or a Greek name keeps its letters in the text; only the reading is folded.
+  assert.equal(cleanMessage('Привет @Мария'), 'Привет @Мария');
+});
+
+test('chat focus round 5 (FV4-1, FV4-2): provider- and address-shaped names, on the folded reading', () => {
+  const cp = (...codes) => String.fromCodePoint(...codes);
+  for (const name of ['Gmail Pal', `Gma${cp(0x456)}l Pal`, `gma${cp(0x456)}l`, 'Gma1l', 'gm4il', 'H0tmail Kid', `H${cp(0x43E)}tmail Kid`, 'yah00', '0utlook', '1cloud',
+    '4ol', 'pr0ton', `${cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)}`, 'proton']) {
+    assert.equal(providerShapedName(name), true, name);
+  }
+  for (const name of ['Velvet Lynx', 'Mac', 'Live Wire', 'Pip the bot', 'Gemma', 'Sam', 'Mr.Bean', 'Nova']) assert.equal(providerShapedName(name), false, name);
+  for (const name of ['lily.art', 'Lily.Art Kid', 'sam.live', 'lily.page', 'proton.me', 'hotmail.co.uk', `lilyart${cp(0x660)}com`, `lilyart${cp(0x16EB)}com`,
+    `lily.c${cp(0x43E)}m`, 'Lily.Me']) {
+    assert.equal(addressShapedName(name), true, name);
+  }
+  for (const name of ['A.J', 'Mr.Bean', 'Dr.Who', 'J.J.', 'D.J. Max', 'Lil.Pip', 'Mrs.Kitty', 'Velvet Lynx']) assert.equal(addressShapedName(name), false, name);
+});
+
+test('chat focus round 5 (FV4-1, FV4-3, FV4-5): any real ending after an @ or "at", look-alikes, spelled dots and digits; everyday typos stay delivered', () => {
+  const cp = (...codes) => String.fromCodePoint(...codes);
+  const cases = {
+    // Look-alike letters and dots (friend messages share the gate).
+    [`write to sam @gma${cp(0x456)}l dot com`]: 'at', [`sam @h${cp(0x43E)}tmail com`]: 'at', [`visit lilyart${cp(0x16EB)}com`]: 'domain',
+    [`write to sam@lilyart${cp(0x660)}com`]: 'at', [`my site is lilyart.c${cp(0x43E)}m`]: 'domain', 'write to sam at gma1l': 'spelled',
+    // Any real ending after an @ (spaced or not), after "at", "(at)", "a t", "at symbol".
+    'write to sam @ lilyart.art': 'at', 'kid@lilyart.fun': 'at', 'write to sam at lilyart.club': 'spelled', 'kid (at) lilyart.page': 'spelled',
+    'sam a t lilyart.kids': 'spelled', 'sam at symbol gmail': 'spelled', 'sam (a) gmail': 'spelled', 'sam @ lilyart.club pls': 'at',
+    'leo.k` {at} mac.de': 'spelled', 'its leo.k AT mac .fr ok': 'spelled', 'x_y at live. io': 'spelled',
+    // A symbol before a dot inside the domain.
+    'mia @mac\u{1F600}.co.uk': 'at', 'add me sam!@live%.net': 'at',
+    // Bare: a site word, "is my site", a free host, an ending that is no word.
+    'my site is lilyart.art': 'domain', 'go to lilyart.live': 'domain', 'lilyart.art is my site': 'domain', 'my art is on lilyart.carrd.co': 'domain',
+    'find me lilyart.bsky.social': 'domain', 'visit lilyart.tokyo': 'domain', 'lilyart.uk': 'domain', 'lilyart.dev pls': 'domain', 'x.com/bob': 'domain',
+    // Spelled dots.
+    'write to sam a t lilyart d o t com': 'spelled', 'lilyart d.o.t com': 'spelled', 'my site lilyart [d] com': 'spelled', 'go to lilyart d o t com': 'spelled',
+    // Letters and number words between digit groups.
+    'call me 555 l23 4567': 'digits', 'call me 555-l23-4567': 'digits', 'call me 555 I23 4567': 'digits', 'call me 555 one23 4567': 'digits',
+    'call me 555 |23 4567': 'digits', 'o77oo 9oo123': 'digits',
+  };
+  for (const [text, rule] of Object.entries(cases)) {
+    const v = gate(text);
+    assert.equal(v.ok, false, text);
+    assert.equal(v.error, 'contact_details', text);
+    assert.equal(contactDetail(cleanMessage(text)), rule, text);
+  }
+  // Everyday lines and typos: a glued full stop before an everyday word, "at" or a spaced @ in a sentence, slang endings,
+  // a site word before a thing in a sentence, a score list with "|", Cyrillic and Greek talk.
+  for (const text of ['look at that.co op mode is fun', 'at the end.dev mode is on', 'yay!! so fun.uk is where i live', 'meet at school.it was fun',
+    'i was at camp.us kids had fun', 'stuck at work.mom said', 'lol @ him. so funny', 'lol @ him!.so funny', 'im @ home.so bored', 'go to school.it was fun',
+    'go to the art.page lol', 'nice art.art is fun', 'that was epic.fr', 'good game.gg', 'lol.gg ez', 'see you at school.es', 'lilyart.art', 'same.fr',
+    'score 10|20|30', 'i was born in 2015 and my sister in 2018', 'Привет всем', 'Γεια σου', 'i love cats・dogs', 'u.s.a is big', 'v1.2 update is out',
+    'it was fun.london is big', 'phone23 is my robot', 'i got a t rex']) {
     assert.equal(gate(text).ok, true, text);
   }
 });
