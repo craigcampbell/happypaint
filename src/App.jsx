@@ -12895,6 +12895,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         const keep = bar ? [...quickBar.querySelectorAll("[data-pen-keep]")].filter((el) => el.getClientRects().length).map(rel) : [];
         dock = phoneDock({ box: { w: canvas.clientWidth, h: canvas.clientHeight }, chip: chipSize, row, bar, split, keep });
       }
+      // The tips on the phone tier: a room's ambient chat lines start above
+      // them while they show (.studio-shell[data-pen-tips] and this height
+      // from the bottom of the screen, pen-path.css). They were drawn over
+      // the tips (z-index 26 over 20), most of all on a landscape phone,
+      // where the tips sit in the bottom row (FV2-5).
+      const shell = canvas.closest(".studio-shell");
+      const tips = canvas.parentElement?.querySelector(".pen-hint");
+      if (shell && tips && layoutTier === "phone") {
+        shell.style.setProperty("--pen-tips-top", `${Math.max(0, Math.round(window.innerHeight - tips.getBoundingClientRect().top))}px`);
+      }
       // The chip changed its buttons or its size in place (a point chosen,
       // Done enabled, Inking…): settle it now, in this commit, before the
       // tap that caused it delivers its click. The guide loop only settles
@@ -13390,6 +13400,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // The phone tier docks the pen chip in the bottom chrome row from the first
   // point until the path ends (inked, thrown away or pen mode off).
   const penDocked = penMode && layoutTier === "phone" && penUi.count > 0;
+  // The pen tips are up on the phone tier (a room's ambient chat lines start
+  // above them meanwhile: pen-path.css).
+  const penTipsUp = penMode && layoutTier === "phone" && penHintStage < 2 && (penHintStage === 0 || penUi.count >= 2) && !penHintFading;
   const isPaintActive = !handTool && selectedTool === "brush" && selectedBrush !== "eraser";
   const isEraserActive = !handTool && selectedTool === "brush" && selectedBrush === "eraser";
   // What the paint bots hook may do to the studio, refreshed every render so
@@ -13693,6 +13706,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       data-hand={inputPrefs.hand}
       data-pen-dock={penDocked ? "row" : undefined}
       data-pen-on={penMode && layoutTier === "phone" ? "" : undefined}
+      data-pen-tips={penTipsUp ? "" : undefined}
       translate="no"
     >
       <NaturalBreakAds enabled={adSupportedRoom} />

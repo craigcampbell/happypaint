@@ -40,7 +40,7 @@
 //         (a tablet's chip clear of a room's vote card), 47 (the dock
 //         stays put with the reactions menu left open), 48 (a room's
 //         vote card lifted when pen mode turns on, not at the first
-//         point), 22
+//         point), 49 (a room's chat lines start above the pen tips), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2603,6 +2603,39 @@ async function touchItems(server) {
     check(48, `${where}: the vote card is lifted when pen mode turns on and does not move when the first point lands`,
       n === 1 && penOnCard !== before && firstPoint === penOnCard, `before ${before}, pen mode on ${penOnCard}, first point ${firstPoint}, ${n} point(s)`);
     check(48, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
+  // 49 (pen focus fix round 1, FV2-5). A room's ambient chat lines (z-index
+  // 26) were drawn over the pen tips on a landscape phone, where the tips sit
+  // in the bottom row and the lines start. While the tips show, the lines
+  // start above them (on portrait phones too).
+  for (const [w, h] of [[667, 375], [640, 360], [375, 667]]) {
+    const where = `${w}x${h} room`;
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PL')}`, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(400);
+    for (let i = 0; i < 3; i += 1) {
+      await T(page, (k) => window.__T.findRef((c) => c instanceof WebSocket).current.send(JSON.stringify({ type: 'chat', message: `hello from the tips test, line ${k + 1}` })), i);
+      await sleep(300);
+    }
+    await until(() => T(page, () => document.querySelectorAll('.cc-ambient-line').length >= 3), 'the chat lines', 10_000).catch(() => {});
+    await sleep(400);
+    const look = () => T(page, () => {
+      const tips = document.querySelector('.canvas-paper .pen-hint');
+      const t = tips.getBoundingClientRect();
+      const lines = [...document.querySelectorAll('.cc-ambient-line')].map((l) => l.getBoundingClientRect());
+      const overlap = lines.filter((q) => q.left < t.right && t.left < q.right && q.top < t.bottom && t.top < q.bottom).length;
+      return { tips: `${Math.round(t.left)}..${Math.round(t.right)} x ${Math.round(t.top)}..${Math.round(t.bottom)}`, lines: lines.length, overlap, lowest: lines.length ? Math.round(Math.max(...lines.map((q) => q.bottom))) : null };
+    });
+    const before = await look();
+    // The first point: the tips stay, the lines stay above them.
+    const rect = await T(page, () => window.__T.rect());
+    await page.touchscreen.tap(Math.round(rect.x + rect.w * 0.6), Math.round(Math.max(rect.y, 0) + 140)); await sleep(500);
+    const after = await look();
+    check(49, `${where}: with the pen tips up and three chat lines, no chat line is drawn over the tips (before and after the first point)`,
+      before.lines >= 3 && before.overlap === 0 && after.overlap === 0, `before ${JSON.stringify(before)} after ${JSON.stringify(after)}`);
+    check(49, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
 

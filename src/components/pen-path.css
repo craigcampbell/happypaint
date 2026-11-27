@@ -169,6 +169,15 @@
 .canvas-paper .pen-chip-tray[data-measure]:not([data-where="bar"]) { visibility: hidden; }
 
 
+/* The tips on the phone tier: a room's ambient chat lines (z-index 26, over
+   the tips' 20) were drawn over them, most of all on a landscape phone,
+   where the tips sit in the bottom row and the lines start (FV2-5). While
+   the tips show, the lines start 8 px above them (--pen-tips-top: the tips'
+   top, measured from the bottom of the screen by App's A11). */
+.studio-shell[data-layout="phone"][data-pen-tips] .cc-ambient {
+  bottom: calc(var(--pen-tips-top, 200px) + 8px);
+}
+
 /* ---- The tips -------------------------------------------------------------- */
 /* Centred with left/right + auto margins (left: 50% would cap the
    shrink-to-fit width at half the box and force an overflow on phones). */
