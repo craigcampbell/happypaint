@@ -497,3 +497,65 @@ test('friend codes in public room chat are masked; other tokens are not', () => 
   assert.equal(maskFriendCodes('drawesome.art/friends?add=ABCDEFGH2345'), 'drawesome.art/friends?add=************');
   for (const text of ['extravaganza', 'ABCDEFGHJKLM', '222222222222', 'room ABCD2345 now', 'ABCDEFGH23456', 'A1CDEFGH2345', 'ABCD EFGH 2345']) assert.equal(maskFriendCodes(text), text);
 });
+
+test('plurals of the severe words are refused like the words, spaced out too; ordinary plurals are not', () => {
+  for (const text of ['niggas', 'niggaz', 'niggers', 'faggots', 'retards', 'whores', 'pussies', 'n i g g a s are ruining this drawing', 'f a g g o t s']) {
+    const v = gate(text);
+    assert.equal(v.ok, false, text);
+    assert.equal(v.error, 'language', text);
+    assert.equal(v.report, true, text);
+  }
+  for (const text of ['grapes and glasses', 'my classes are fun', 'drapes', 'therapists help', 'cumulus clouds', 'passes', 'Dickens novels', 'I love pancakes']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 2: an @name given in words, the @ set apart, is refused; other talk about an @ is not', () => {
+  for (const text of ['my @ is lilyxdraws', 'my at is lilyxdraws', 'my @ = lily22', 'ur @ is bobdraws', 'whats ur @?', 'what is your @']) {
+    refused(text, 'contact_details', { rule: 'swap' });
+  }
+  for (const text of ['my @ is broken', 'my @ key is stuck', 'your @ is cool', 'we are at my house', 'look at my art', 'see you at 4']) sent(text);
+});
+
+test('chat focus round 3 (F2-1): every character that prints as nothing is cleaned away, and a mark never hides an address', () => {
+  // Format and default-ignorable characters the reader never sees: removed, so no rule reads a word or an address split
+  // by one. Emoji presentation selectors and keycaps stay, the blank letters still become spaces.
+  assert.equal(cleanMessage('send nu\u180Edes'), 'send nudes');
+  assert.equal(cleanMessage('sam\u{E0020}@hot\u061Cmail\u034F.co\u2061.uk'), 'sam@hotmail.co.uk');
+  assert.equal(cleanMessage('a\u17B4b\u{1D173}c\uFFF9d\uFE00e'), 'abcde');
+  assert.equal(cleanMessage('I \u2764\uFE0F it 5\uFE0F\u20E3'), 'I \u2764\uFE0F it 5\uFE0F\u20E3');
+  assert.equal(cleanMessage('555\u3164123\u31644567'), '555 123 4567');
+  // Cleaning a clean text changes nothing (room chat delivers cleanMessage(line); the gate cleans what it reads again).
+  for (const text of ['e\u200B\u0301', 'n\u034F\u0303o', '\u1100\u200B\u1161', 'ok\u3164\u0301 then', ' x\u0007\u0301 ']) {
+    assert.equal(cleanMessage(cleanMessage(text)), cleanMessage(text), JSON.stringify(text));
+  }
+  for (const text of ['send nu\u180Edes', 'send nu\u{E0020}des', 'kill yo\u180Eurself', 'f\u061Cuck you']) refused(text, 'language');
+  // A mark on the @, on a dot or on a letter of an address.
+  for (const [text, rule] of Object.entries({ 'mail me bob99@\u0301yahoo ok': 'at', 'bob99\u0301@ www\u0301.me': 'url', 'mail me @ proton.\u0301com': 'domain',
+    'hi @\u0301yahoo(.me ok': 'at', 'kid @ lily\u034F dot com': 'spelled', 'write to bob\u0301@ lily.c\u0301om': 'domain' })) {
+    refused(text, 'contact_details', { rule });
+  }
+  for (const text of ['café at 4', 'jalapeño pizza', 'naïve résumé', 'I \u2764\uFE0F it', 'crème brûlée @everyone']) assert.equal(gate(text).ok, true, text);
+});
+
+test('chat focus round 4 (R3-2): plain addresses and links are refused with no Unicode trick; everyday typos are not', () => {
+  // The tester's lines: a symbol by the @, a symbol before a spaced @, "at" with an ending outside the short lists, a
+  // provider outside the list, and a site with a two-part ending. Friend messages share this gate.
+  for (const text of ['write to sam@^yahoo.fr', 'sam+ @ proton.me', 'write to sam at proton.me', 'kid at pm.me', 'my site is lilyart.co.uk',
+    'sam%@ live.co.uk', 'sam! @ live.co.uk', 'sam@^fastmail.co.uk', 'lily @ proton', 'mail me lily at proton', 'go to lilyart.me',
+    'check out lilyart.de', 'kid (at) web.de', 'write to sam at gmx.de', 'lily.parker at mail.ru', 'kid99 {at} lilyart.ninja',
+    'sam@*proton.me', 'sam#@ gmx.de', 'mia)@live .de', 'kid at pm.me too', 'sam at mac.com', 'mia at mail DOT de', 'kid@\u{1F171}yahoo',
+    'write to kid at mail。de', 'sam @ fastmail', 'lilyart . co . uk']) {
+    const v = gate(text);
+    assert.equal(v.ok, false, text);
+    assert.equal(v.error, 'contact_details', text);
+  }
+  // Everyday lines and typos near those shapes stay delivered: a full stop glued to the next word, "me too", slang
+  // endings ("fr", "jp", "ru"), a name with a dot, an @ before a word that is no address.
+  for (const text of ['meet at school.it was fun', 'go to bed.me too', 'i am at home.me too', 'look at this.me and lily', 'same.fr',
+    'lol.fr fr', 'the wi.fi is down', 'hey.ru there', 'hola.de donde eres', 'go to school.it was fun', 'im a.ninja', 'see you at 5. me too',
+    'lol @ him. hes so funny', 'see u @ 4. ok?', 'i have a t shirt', 'draw a dot in the middle', 'Mr.Bean is funny', 'A.J is my friend',
+    'i love cats・dogs', 'hi!@ everyone', 'at 5.30 pm', 'i scored 9.5 at school', 'see you at school.es']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});

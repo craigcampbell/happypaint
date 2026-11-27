@@ -16,6 +16,7 @@ import BrandMark from "./BrandMark";
 import { NavInkMark } from "./NavDoodles";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { useUnreadMessages } from "../hooks/useUnreadMessages";
+import { useInboxCount } from "../hooks/useInboxCount";
 import "../seasonal.css";
 
 // Always-visible destinations (top level at desktop, first rows in the sheet).
@@ -114,11 +115,19 @@ export default function SiteNav({ onNavigate, current }) {
     };
   }, []);
 
-  // Friend messages: a Messages tile and an unread badge, only when the server
-  // says messages are on for this signed-in account (never in builds without accounts).
-  const inbox = useUnreadMessages(session);
-  const unread = inbox.enabled && !inbox.off ? inbox.count : 0;
+  // The account inbox (chat spec 2.6): an Inbox tile with the unread badge where
+  // Messages sits, when the server has the inbox on. Its count already includes
+  // friend requests and unread friend messages. Until it answers "off" the
+  // friend-messages poller is not started, so the two never poll at once; with the
+  // inbox off, friend messages keep today's Messages tile and badge (never in
+  // builds without accounts).
+  const inboxCount = useInboxCount(session);
+  const inboxOn = inboxCount.state === "on";
+  const inbox = useUnreadMessages(inboxCount.state === "off" ? session : null);
+  const unread = inboxOn ? inboxCount.count : inbox.enabled && !inbox.off ? inbox.count : 0;
   const badge = unread > 0 ? <span className="sn-badge" aria-hidden="true">{unread > 9 ? "9+" : unread}</span> : null;
+  const tile = inboxOn ? { href: "/inbox", label: "Inbox", aria: `Inbox, ${unread} new` }
+    : inbox.enabled ? { href: "/messages", label: "Messages", aria: `Messages, ${unread} unread` } : null;
 
   const follow = (event, href) => {
     // Let the browser handle new-tab/download clicks; SPA-route the rest.
@@ -159,18 +168,18 @@ export default function SiteNav({ onNavigate, current }) {
         </a>
 
         <nav id={menuId} className={`sn-menu${menuOpen ? " is-open" : ""}`} aria-label="Site navigation">
-          <div className={`sn-primary${inbox.enabled ? " has-messages" : ""}`}>
+          <div className={`sn-primary${tile ? " has-messages" : ""}`}>
             {PRIMARY.map((link) => renderLink(link, "oval"))}
-            {inbox.enabled ? (
+            {tile ? (
               <a
-                href="/messages"
+                href={tile.href}
                 data-nav-ink
-                className={`sn-link sn-messages${current === "/messages" ? " is-current" : ""}`}
-                aria-current={current === "/messages" ? "page" : undefined}
-                aria-label={unread > 0 ? `Messages, ${unread} unread` : undefined}
-                onClick={(e) => follow(e, "/messages")}
+                className={`sn-link sn-messages${current === tile.href ? " is-current" : ""}`}
+                aria-current={current === tile.href ? "page" : undefined}
+                aria-label={unread > 0 ? tile.aria : undefined}
+                onClick={(e) => follow(e, tile.href)}
               >
-                Messages
+                {tile.label}
                 {badge}
                 <NavInkMark kind="oval" />
               </a>
@@ -220,7 +229,7 @@ export default function SiteNav({ onNavigate, current }) {
               aren't configured, the app stays anonymous-first). */}
           {session ? (
             <a href="/me" data-nav-ink aria-current={current === "/me" ? "page" : undefined} className="site-nav-account-cta" onClick={(event) => follow(event, "/me")}
-              aria-label={unread > 0 ? `My studio, ${unread} unread messages` : undefined}>
+              aria-label={unread > 0 ? `My studio, ${unread} ${inboxOn ? "new in your inbox" : "unread messages"}` : undefined}>
               My studio
               {badge}
               <NavInkMark kind="oval" />

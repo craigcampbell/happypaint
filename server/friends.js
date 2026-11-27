@@ -110,8 +110,10 @@ export function createFriends(dataDir) {
     index();
   }
   // `handles: true` adds social handles to the caller's own row and to accepted
-  // friends. Requests in either direction never carry them.
-  function view(id, isBlocked, { handles = false } = {}) {
+  // friends. Requests in either direction never carry them. `at: true` adds when
+  // each request was sent (`at`, 0 for links older than that field) to requests
+  // in both directions, for the inbox (chat spec 5.10).
+  function view(id, isBlocked, { handles = false, at = false } = {}) {
     ready();
     const me = profiles.get(id);
     const state = { self: me ? { code: me.code, name: me.name } : null, incoming: [], outgoing: [], friends: [] };
@@ -132,7 +134,7 @@ export function createFriends(dataDir) {
       if (link.kind === 'friend') {
         const theirs = handles ? handlesOf(person) : null;
         state.friends.push({ ...item, roomCode: link.roomCode, ...(theirs ? { handles: theirs } : {}) });
-      } else state[link.kind].push(item);
+      } else state[link.kind].push(at ? { ...item, at: Number.isFinite(link.at) ? link.at : 0 } : item);
     }
     return state;
   }
@@ -172,8 +174,9 @@ export function createFriends(dataDir) {
       if (theirs[me.code]?.kind === 'quiet' && theirs[me.code].until > Date.now()) throw new FriendError(404, 'contact_unavailable');
       if (countLinks(me, 'outgoing') >= MAX_PENDING || countLinks(other, 'incoming') >= MAX_PENDING
           || countLinks(me, 'friend') >= MAX_CONTACTS || countLinks(other, 'friend') >= MAX_CONTACTS) throw new FriendError(429, 'contact_limit');
-      mine[code] = { kind: 'outgoing' };
-      theirs[me.code] = { kind: 'incoming' };
+      const sentAt = Date.now();
+      mine[code] = { kind: 'outgoing', at: sentAt };
+      theirs[me.code] = { kind: 'incoming', at: sentAt };
     } else if (action === 'accept') {
       if (link?.kind === 'friend') return;
       if (link?.kind !== 'incoming') throw new FriendError(409, 'no_incoming_request');

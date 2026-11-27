@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import PageImage from "./PageImage";
 import DoodlePad from "./DoodlePad";
+import { CHAT_NOTICE, CHAT_NOTICE_HREF } from "../data/chatCheck.js";
+import "./chat-check.css";
 
 // Canvas Chat: Twitch × iMessage, ON the canvas.
 //
@@ -20,6 +22,12 @@ import DoodlePad from "./DoodlePad";
 // onHype(kind), onNameTap(userId). `messages` is useMultiplayer's chat list
 // ({ msgId, user, message, ts, system?, replyTo?, reactions?, myReacts?,
 // arrivedAt? }). `panelExtras` hosts the vote card / participants / room row.
+//
+// Chat checks (useMultiplayer): `notice` ('checked' or null) shows the one-line
+// strip under the header; `pending` are the sender's own messages still being
+// checked (shown at once, at full strength, with a small grey dot); `notes` say
+// why one was not sent or could not be checked. A note's text goes back into an
+// empty composer by itself, and tapping the note puts it back at any time.
 
 import { HYPES } from "../utils/hypes";
 
@@ -43,8 +51,17 @@ function clusterOf(list, i) {
   return "mid";
 }
 
+// A system line's link (the support note's "Get help"): a page of this site
+// only, opened in a new tab so the room stays open.
+const safeSysLink = (link) => (
+  link && typeof link.label === "string" && link.label && typeof link.href === "string" && /^\/[A-Za-z0-9/_#-]*$/.test(link.href)
+    ? link
+    : null
+);
+
 const Bubble = memo(function Bubble({ m, mine, cluster, onReact, onNameTap, onReply, onQuoteTap, pickerOpen, onTogglePicker }) {
   const sys = !!m.system;
+  const sysLink = sys ? safeSysLink(m.link) : null;
   return (
     <div className={`cc-row ${mine ? "is-mine" : ""} ${sys ? "is-system" : ""} cc-${cluster}`}>
       {!mine && !sys && (cluster === "solo" || cluster === "first") ? (
@@ -74,6 +91,9 @@ const Bubble = memo(function Bubble({ m, mine, cluster, onReact, onNameTap, onRe
           {m.doodle ? <PageImage id={m.doodle} alt="a doodle" className="cc-doodle" placeholder="🎨 doodle faded" /> : null}
           {m.message ? <span className="cc-text">{m.message}</span> : null}
         </button>
+        {sysLink ? (
+          <a className="cc-sys-link" href={sysLink.href} target="_blank" rel="noopener noreferrer">{sysLink.label}</a>
+        ) : null}
         {m.reactions && Object.keys(m.reactions).length ? (
           <span className="cc-tapbacks">
             {Object.entries(m.reactions).map(([e, n]) => (
@@ -119,6 +139,9 @@ export default function CanvasChat({
   onHype,
   onNameTap,
   panelExtras,
+  notice = null,
+  pending = [],
+  notes = [],
 }) {
   const [draft, setDraft] = useState("");
   const [replyTo, setReplyTo] = useState(null); // { msgId, name, message }
@@ -134,6 +157,29 @@ export default function CanvasChat({
   const lastSeenRef = useRef(0); // highest msgId seen while open
 
   const myId = self?.id;
+
+  // A refused or handed-back message: its text goes back into the composer
+  // when that is empty, never over something new the person started typing
+  // (then tapping the note puts it back).
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const restoredRef = useRef(new Set());
+  const restoreText = useCallback((text) => {
+    if (!text) return;
+    setDraft(String(text).slice(0, 300));
+    inputRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    for (const n of notes) {
+      if (restoredRef.current.has(n.clientId)) continue;
+      restoredRef.current.add(n.clientId);
+      if (n.text && !draftRef.current.trim()) {
+        setDraft(String(n.text).slice(0, 300));
+        draftRef.current = n.text;
+      }
+    }
+    if (restoredRef.current.size > 50) restoredRef.current = new Set(notes.map((n) => n.clientId));
+  }, [notes]);
 
   // ---- Ambient stream: recent arrivals only, fading out -------------------
   // fadeTick is a real dependency: each 1s tick recomputes the filter so
@@ -194,6 +240,10 @@ export default function CanvasChat({
     lastPinnedRef.current = lastId;
     logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [open, messages]);
+  // Our own pending line, or a note about it, is the newest thing: keep it in view.
+  useEffect(() => {
+    if (open && logRef.current && (pending.length || notes.length)) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [open, pending.length, notes.length]);
 
   const submit = (e) => {
     e.preventDefault();
@@ -230,6 +280,33 @@ export default function CanvasChat({
   // Render the FULL client buffer (80) so a reply-quote jump can always find
   // its target while the original is still held locally.
   const visible = messages.slice(-80);
+  // Notes sit in the log in time order, where the pending line was when it
+  // settled: after every line that had arrived by then, before every newer one
+  // (so a later line, such as the support note, is never stuck above a stale
+  // note). Both clocks are this device's: a note's `ts` and a live line's
+  // `arrivedAt`; history lines (no arrivedAt) arrived before any note.
+  const notesBefore = new Map(); // index in `visible` -> notes shown just before it
+  const notesAfter = [];
+  for (const n of notes) {
+    const at = visible.findIndex((m) => m.arrivedAt && m.arrivedAt > n.ts);
+    if (at < 0) notesAfter.push(n);
+    else notesBefore.set(at, [...(notesBefore.get(at) || []), n]);
+  }
+  const renderNote = (n) => (
+    <div
+      key={`note_${n.clientId}_${n.ts}`}
+      className={`cc-note${n.outcome === "given_back" ? " is-given-back" : ""}`}
+      role="button"
+      tabIndex={0}
+      aria-label={n.text ? `${n.note} Tap to put your message back in the box.` : n.note}
+      onClick={(e) => { e.stopPropagation(); restoreText(n.text); }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); restoreText(n.text); }
+      }}
+    >
+      {n.note}
+    </div>
+  );
 
   return (
     <>
@@ -263,7 +340,7 @@ export default function CanvasChat({
 
       {/* Open panel: iMessage over the canvas. */}
       {open ? (
-        <section className={`cc-panel${padOpen ? " has-pad" : ""}`} aria-label="Room chat">
+        <section className={`cc-panel${padOpen ? " has-pad" : ""}${hypeOpen ? " has-tray" : ""}`} aria-label="Room chat">
           <header className="cc-head">
             <span className="cc-head-title">💬 Chat</span>
             <button type="button" className="cc-close" onClick={() => { onOpenChange?.(false); setPickerFor(null); setHypeOpen(false); }} aria-label="Close chat">
@@ -271,13 +348,21 @@ export default function CanvasChat({
             </button>
           </header>
 
-          {panelExtras}
+          {notice ? (
+            <a className="cc-notice" href={CHAT_NOTICE_HREF} target="_blank" rel="noopener noreferrer">
+              {CHAT_NOTICE}
+            </a>
+          ) : null}
+
+          {/* The room rows scroll here when the panel is short, so the composer stays pinned (chat-check.css). */}
+          {panelExtras ? <div className="cc-extras">{panelExtras}</div> : null}
 
           <div className="cc-log" ref={logRef} onClick={() => setPickerFor(null)}>
-            {visible.length === 0 ? (
+            {visible.length === 0 && !pending.length && !notes.length ? (
               <p className="cc-empty">Say hi to your friends! 👋</p>
             ) : (
-              visible.map((m, i) => (
+              visible.flatMap((m, i) => [
+                ...(notesBefore.get(i) || []).map(renderNote),
                 <div key={m.msgId || `${m.ts}_${i}`} data-mid={m.msgId}>
                   <Bubble
                     m={m}
@@ -290,9 +375,21 @@ export default function CanvasChat({
                     pickerOpen={pickerFor === m.msgId}
                     onTogglePicker={(id) => setPickerFor((cur) => (cur === id ? null : id))}
                   />
-                </div>
-              ))
+                </div>,
+              ])
             )}
+            {notesAfter.map(renderNote)}
+            {pending.map((p) => (
+              <div key={p.clientId} className="cc-row is-mine cc-solo cc-pending">
+                <div className="cc-bubble-wrap">
+                  <span className="cc-bubble">
+                    {p.doodle ? <span className="cc-pending-doodle" aria-hidden="true">🎨 </span> : null}
+                    {p.message ? <span className="cc-text">{p.message}</span> : null}
+                    <span className="cc-pending-dot" role="img" aria-label="sending" />
+                  </span>
+                </div>
+              </div>
+            ))}
           </div>
 
           {hypeOpen ? (
@@ -307,7 +404,9 @@ export default function CanvasChat({
 
           {padOpen ? <DoodlePad onSend={sendDoodle} onClose={() => setPadOpen(false)} /> : null}
 
-          {replyTo ? (
+          {/* The reply bar steps aside while the big-reaction tray is open (a reaction is not a reply) and comes back when
+              it closes, so the composer stays in the panel on short phones (chat-check.css). */}
+          {replyTo && !hypeOpen ? (
             <div className="cc-replying">
               <span>↩ Replying to <strong>{replyTo.name}</strong>: “{String(replyTo.message).slice(0, 44)}{String(replyTo.message).length > 44 ? "…" : ""}”</span>
               <button type="button" onClick={() => setReplyTo(null)} aria-label="Cancel reply">✕</button>

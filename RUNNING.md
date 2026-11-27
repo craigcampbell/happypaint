@@ -69,6 +69,62 @@ the tunnel for a routine app update. Keep `ENABLE_CLIENT_SNAPSHOTS` unset;
 client-rendered catch-up snapshots remain experimental. Preserve the existing
 billing configuration; this deployment does not enable payments.
 
+## Chat checks (operator settings)
+
+Room chat can be checked in every room by the chat gate (word filters, contact
+details refused) and by an AI check through OpenRouter. Nobody can turn either
+off from a room or from `/admin`; these server settings in the production `.env`
+are the only controls. Changing one means recreating the app
+(`docker compose up -d --no-deps app`); messages held at that moment are handed
+back to their senders, who can send them again. The full rules and the moderator
+runbook are in [docs/CONTENT_MODERATION.md](docs/CONTENT_MODERATION.md) section 12.
+
+- `CHAT_GATE_ENABLED=true` turns the gate on in every room with no key: the
+  strict filters (contact details refused, mild words masked everywhere, private
+  room codes masked in public rooms). It is the default in `docker-compose.yml`
+  and `.env.example`, so production runs the strict filters until the key is
+  set. `false` with no key keeps the old word filter, which lets contact details
+  through: for local development only (a bare `node server.js` with no settings
+  also runs it). Works without accounts.
+- `CHAT_CHECK_OPENROUTER_API_KEY` turns the AI check on in every room, and with it
+  the gate, whatever `CHAT_GATE_ENABLED` says. Use a **dedicated** OpenRouter key,
+  never the shared `OPENROUTER_API_KEY` (the check never borrows it). In OpenRouter,
+  give that key a guardrail set to **ZDR only** (the request's zero-retention flag
+  alone still allows "Safety Retention" endpoints) and a monthly limit of about
+  $21, a little above the app's own cap, so the app's ledger stops first.
+- `CHAT_CHECK_ENABLED=false` is the one way to stop the model calls on purpose,
+  for a provider outage or a cost emergency. Chat then runs on the strict filters
+  (never unchecked) and no room is told anything. Set it back to `true` (or remove
+  it) and recreate the app to resume.
+- `CHAT_CHECK_GLOBAL_MONTHLY_USD` (default 20) is the provider cost allowed per UTC
+  month for all checks together; OpenRouter's 5.5% credit fee comes on top. To
+  raise the budget, raise this **and** the key's limit in OpenRouter, then recreate
+  the app; the new cap applies from the restart, and checks resume (within
+  today's share, worked out again from the new cap) if the old one was used up. `0` means no AI check (strict filters). `CHAT_CHECK_DAY_FLOOR` (0.5) sets how
+  much of an even day's budget each later day keeps.
+- `CHAT_CHECK_MODEL`, `CHAT_CHECK_FALLBACK_MODEL` (empty = no fallback) and
+  `CHAT_CHECK_PROVIDER_ORDER` (fastest first) come from the owner's eval
+  (`node scripts/chat-check-eval.mjs --dry-run` shows what it would send and cost;
+  the paid run needs `--i-understand-this-costs-money` and the dedicated key).
+- `MOD_ALERT_WEBHOOK_URL` (optional, https) receives one fixed sentence, with no
+  names or text, for urgent chat reports, the 50/80/100% budget alerts and the
+  fallback alert.
+- `INBOX_ENABLED=true` turns on the account inbox at `/inbox` (needs `PB_URL`).
+
+**What the strict filters do.** Whenever the AI check cannot run (no key, the
+operator setting, the month's budget or the day's share used up, the provider
+down, the key refused or at its limit, the ledger unwritable), every message still
+goes through the gate: contact details and blocked words are refused in every room
+and mild words are masked in every room. Chat is never delivered unchecked and
+never switched off for everyone. The Chat checks card on `/admin` names the reason,
+and the server log has one line per change, such as
+`[chat-check] strict filters: budget (2026-11-26T14:02Z)`.
+
+**After a deploy with the key:** press `Try one check` on the `/admin` Chat checks
+card and confirm the serving provider is a zero-retention one and the latency is
+near 0.9 s. The boot log has one `[chat-check]` line with the gate mode, the models
+and the budget.
+
 ## Admin sign-in (two-factor)
 
 `/admin`, `/admin/*` and `/watch/*` sign in with the admin key **and** a 6-digit

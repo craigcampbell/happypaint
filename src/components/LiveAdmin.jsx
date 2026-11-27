@@ -7,6 +7,8 @@ import AdminContactInbox from "./AdminContactInbox";
 import AdminPaintBots from "./AdminPaintBots";
 import AdminPaintBuddy from "./AdminPaintBuddy";
 import { DmReportActions, DmReportHeader, DmSnapshotNote } from "./AdminDmReport";
+import AdminChatCheck from "./AdminChatCheck";
+import { ChatLineMark, ChatReportActions, ChatReportHeader, ChatSnapshotNote } from "./AdminChatReport";
 import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "../utils/adminAuth";
 
 function currentTab() {
@@ -722,8 +724,9 @@ export default function LiveAdmin({ onNavigate }) {
             {openReports.map((r) => (
               <div key={r.id} className="admin-report">
                 <div className="admin-report-main">
-                  <strong>{r.kind === "dm" ? "Friend messages" : `Room ${r.room}`}</strong>
+                  <strong>{r.kind === "dm" ? "Friend messages" : r.kind === "chat" ? `Room ${r.room} · chat` : `Room ${r.room}`}</strong>
                   {r.kind === "dm" ? <DmReportHeader report={r} />
+                    : r.kind === "chat" ? <ChatReportHeader report={r} />
                     : <span className="admin-muted">· by {r.reporterName} · {timeAgo(r.ts)}</span>}
                   <p className="admin-reason">{r.reason || "(no reason given)"}</p>
                   {r.opIds?.length ? (
@@ -748,9 +751,10 @@ export default function LiveAdmin({ onNavigate }) {
                   {r.chatContext?.length ? (
                     <div className="admin-report-chat" aria-label={r.kind === "dm" ? "Friend messages snapshot" : "Recent chat around this report"}
                       {...(r.kind === "dm" ? { tabIndex: 0, style: { maxHeight: 320, overflowY: "auto" } } : {})}>
-                      {r.chatContext.slice(r.kind === "dm" ? -100 : -8).map((c, i) => (
+                      {r.chatContext.slice(r.kind === "dm" ? -100 : r.kind === "chat" ? -20 : -8).map((c, i) => (
                         <p key={i}>
                           <strong>{c.name}:</strong> {c.message}
+                          {r.kind === "chat" ? <ChatLineMark line={c} /> : null}
                           {r.kind === "dm" && Array.isArray(c.flags) && c.flags.length ? <em className="admin-muted"> (flagged: {c.flags.join(", ")})</em> : null}
                           {r.kind === "dm" && c.refused === true ? <em className="admin-muted"> (refused by the filter, never delivered)</em> : null}
                           {c.doodle ? (
@@ -771,10 +775,11 @@ export default function LiveAdmin({ onNavigate }) {
                       ))}
                     </div>
                   ) : null}
-                  {r.kind === "dm" ? <DmSnapshotNote report={r} /> : null}
+                  {r.kind === "dm" ? <DmSnapshotNote report={r} /> : r.kind === "chat" ? <ChatSnapshotNote report={r} /> : null}
                 </div>
                 <div className="admin-actions">
-                  {r.kind === "dm" ? <DmReportActions report={r} adminKey={adminKey} onUnauthorized={endSession} onDone={refresh} /> : <>
+                  {r.kind === "dm" ? <DmReportActions report={r} adminKey={adminKey} onUnauthorized={endSession} onDone={refresh} />
+                    : r.kind === "chat" ? <ChatReportActions report={r} adminKey={adminKey} onUnauthorized={endSession} onWatch={watchRoom} onDone={refresh} /> : <>
                     <button type="button" onClick={() => watchRoom(r.room)}>🕵️ Watch (invisible)</button>
                     <button type="button" className="admin-danger" onClick={() => clearRoom(r.room)}>Clear room</button>
                   </>}
@@ -913,6 +918,7 @@ export default function LiveAdmin({ onNavigate }) {
       ) : null}
 
       <AdminPaintBuddy adminKey={adminKey} onUnauthorized={endSession} />
+      <AdminChatCheck adminKey={adminKey} onUnauthorized={endSession} />
 
         </>
       ) : null}
@@ -961,8 +967,11 @@ export default function LiveAdmin({ onNavigate }) {
                     <small>{line.account ? `account ${line.account}` : "guest"}</small>
                   </span>
                   <span className="admin-chat-text">
-                    {line.blocked ? <em className="admin-chat-flag">BLOCKED{line.terms?.length ? ` (${line.terms.join(", ")})` : ""} · </em> : null}
-                    {line.message || (line.doodle ? "" : "(empty)")}
+                    {line.refused ? (
+                      <span className="admin-chat-chip is-refused">{line.refused.by === "check" ? `refused (check: ${line.refused.c})` : "refused (gate)"}</span>
+                    ) : line.blocked ? <em className="admin-chat-flag">BLOCKED{line.terms?.length ? ` (${line.terms.join(", ")})` : ""} · </em> : null}
+                    {line.unchecked ? <span className="admin-chat-chip">filters only</span> : null}
+                    {line.message || (line.refused ? "(not kept: personal or contact details)" : line.doodle ? "" : "(empty)")}
                     {line.doodle ? (
                       <span className="admin-doodle">
                         <em> (doodle {line.doodle})</em>

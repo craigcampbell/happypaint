@@ -167,6 +167,7 @@ import DrawPhonePanel from "./components/DrawPhonePanel";
 import { useRoomBots } from "./hooks/useRoomBots";
 import RoomBotsLayer, { BotRosterRows } from "./components/RoomBotsLayer";
 import CanvasChat from "./components/CanvasChat";
+import { CHAT_BLOCKED_REASONS, CHAT_MOD_ALERT_TOAST, CHAT_REFUSED_COPY } from "./data/chatCheck.js";
 import { HYPES } from "./utils/hypes";
 import { evictPageImage } from "./utils/pageImageCache";
 import WallPostModal from "./components/WallPostModal";
@@ -177,6 +178,8 @@ import { SOUNDTRACK_MAX_BYTES, decodeSoundtrack, fileToDataUrl, playSoundtrack, 
 import { VIDEO_TRACE_MAX_BYTES, createVideoTrace, disposeVideoTrace, drawVideoTrace, framesToCoverClip, seekVideoTrace } from "./utils/videoTrace";
 import ArtPostcard from "./components/ArtPostcard";
 import ShareInviteSheet from "./components/ShareInviteSheet";
+import InviteFriendSheet from "./components/InviteFriendSheet";
+import { refreshInboxCount, useInboxCount } from "./hooks/useInboxCount";
 import BoardLimitCard from "./components/BoardLimitCard";
 import { fetchBoardQuota } from "./utils/boardsApi";
 import ShareArtSheet from "./components/ShareArtSheet";
@@ -1386,6 +1389,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [wallPostDraft, setWallPostDraft] = useState(null);
   const [showPostcard, setShowPostcard] = useState(false);
   const [showShareInvite, setShowShareInvite] = useState(false); // "Invite friends" sheet (copy / share / Instagram / X)
+  const [showInviteFriend, setShowInviteFriend] = useState(false); // "Invite a friend" to this room through the inbox (chat spec 2.6)
+  const inboxToastAtRef = useRef(0); // the last "something new in your Inbox" note (inbox_hint), at most one a minute
   const [showShareArt, setShowShareArt] = useState(false); // "Share this picture" sheet (the painting only, no room link)
   // Inktober sketchbook page rooms (docs/SKETCHBOOKS-CONTRACT.md): the banner
   // under the room bar resolves the pinned page metadata ONCE per room/auth
@@ -10043,7 +10048,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           }
           break;
         case "storybook_rejected":
-          showToast("That caption needs a kinder rewrite.");
+          // 'paused': the writer's chat is paused (a cool-off), which says nothing about this caption.
+          showToast(data.reason === "paused" ? CHAT_REFUSED_COPY.cooling_off
+            : data.reason === "retry" ? "Couldn't check that caption, try again in a moment."
+              : "That caption needs a kinder rewrite.");
           break;
         case "clear": {
           // A room clear wipes the shared frame it names. Without a frameId it
@@ -10552,7 +10560,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
         }
         case "phone_rejected": {
-          showToast(data.reason === "text" ? "Let's keep it kind, try another word." : "Couldn't use that drawing, try again.");
+          // 'paused': the player's chat is paused (a cool-off), which says nothing about this guess.
+          showToast(data.reason === "paused" ? CHAT_REFUSED_COPY.cooling_off
+            : data.reason === "text" ? "Let's keep it kind, try another word."
+              : data.reason === "retry" ? "Couldn't check that guess, try again in a moment."
+                : "Couldn't use that drawing, try again.");
           setPhoneSubmitted(false);
           break;
         }
@@ -10670,15 +10682,35 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         case "mod_alert":
           // Host-only, the server only sends these to a room's hosts.
           setModAlerts((list) => [{ ...data, id: `ma_${Date.now()}_${list.length}`, ts: Date.now() }, ...list].slice(0, 50));
-          showToast(data.hidden ? "🛡️ Auto-hid a flagged drawing, see Host controls" : "🛡️ A drawing was flagged, see Host controls");
+          // Chat checks (chat spec 5.7): a chat alert says so. A line that was
+          // delivered and flagged, or a sender paused, shows the server's
+          // child-safe sentence (a label, never the words or the category).
+          if (data.kind === "chat") {
+            const said = typeof data.reason === "string" ? data.reason.trim().slice(0, 120) : "";
+            showToast(!said || said.startsWith("Chat message stopped") ? CHAT_MOD_ALERT_TOAST : `🛡️ ${said}`);
+          } else showToast(data.hidden ? "🛡️ Auto-hid a flagged drawing, see Host controls" : "🛡️ A drawing was flagged, see Host controls");
           break;
         case "chat_blocked":
           // Honest feedback per cause, a rate-limited kid shouldn't be told
           // the safety filter caught them.
           if (data.reason === "slow_down") showToast("Whoa, slow down a little, try again in a moment! 🐢");
           else if (data.reason === "doodle") showToast("That doodle couldn't be sent, try drawing it again!");
+          // Chat checks (chat spec 4.2): contact details, the gate restarting,
+          // and the sender's own limits and pauses each say what happened.
+          else if (CHAT_BLOCKED_REASONS.includes(data.reason)) showToast(CHAT_REFUSED_COPY[data.reason]);
           else showToast("That message was blocked by the room's safety filter.");
           break;
+        case "inbox_hint": {
+          // Something new in this account's inbox (chat spec D23): the frame carries nothing; the count is
+          // fetched again and a short note shows at most once a minute.
+          refreshInboxCount();
+          const at = Date.now();
+          if (at - inboxToastAtRef.current > 60_000) {
+            inboxToastAtRef.current = at;
+            showToast("📬 Something new in your Inbox");
+          }
+          break;
+        }
         case "wipe_state":
           setRoomWipe(data.wipe || null);
           break;
@@ -10901,6 +10933,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     setNotifications(addNotification(mention));
   });
   const unreadNotifs = notifications.filter((n) => !n.read).length;
+  // The account inbox (chat spec 2.6): asked once per session here, never on a timer (the room socket's
+  // inbox_hint says when something arrived). Off without accounts, signed out, or on a local drawing.
+  const inboxCount = useInboxCount(initialLocal ? null : session, { poll: false });
+  const inboxOn = inboxCount.state === "on" && Boolean(session?.access_token);
+  const inboxLink = inboxOn ? (
+    <a className="avatar-notifs-inbox" href="/inbox" target="_blank" rel="noopener">
+      See your Inbox{inboxCount.count > 0 ? ` (${inboxCount.count > 99 ? "99+" : inboxCount.count} new)` : ""}
+    </a>
+  ) : null;
 
   // On mobile the notifications inbox lives in the tools drawer's "You" panel, so
   // clear the unread badge whenever that drawer opens (desktop clears on menu open).
@@ -10937,6 +10978,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       {notifications.length === 0 ? (
         <p className="avatar-notifs-empty">
           No updates yet. When someone @mentions you in another room you&apos;re in, it shows up here.
+          {inboxLink ? <> {inboxLink}</> : null}
         </p>
       ) : (
         <ul className="avatar-notifs-list">
@@ -10959,6 +11001,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           ))}
         </ul>
       )}
+      {inboxLink && notifications.length ? <p className="avatar-notifs-foot">{inboxLink}</p> : null}
     </div>
   );
 
@@ -12238,7 +12281,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     window.location.href = `/join/${code}`;
   };
 
-  const inviteFriends = shareRoomLink;
+  // With the account inbox on and a signed-in painter, "Invite friends" opens the friend picker first (it can
+  // still copy the link); otherwise today's share sheet (chat spec 2.6).
+  const inviteFriends = useCallback(() => {
+    if (inboxOn && !initialLocal && !roomBotsRef.current?.state?.solo) {
+      setShowInviteFriend(true);
+      return;
+    }
+    shareRoomLink();
+  }, [inboxOn, initialLocal, shareRoomLink]);
 
   const submitReport = async () => {
     if (initialLocal) {
@@ -12476,7 +12527,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             {showRoomBanner && <small>Ad-supported</small>}
           </button>
           {soloRoom ? null : (
-            <button type="button" className="fab-invite" onClick={shareRoomLink} aria-label="Invite friends" title="Share a link to this room">
+            <button type="button" className="fab-invite" onClick={inviteFriends} aria-label="Invite friends" title="Share a link to this room">
               Invite
             </button>
           )}
@@ -13183,7 +13234,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               >
                 {soloRoom
                   ? "🔒 Practice room: only this device can come in. Sign in to play with friends."
-                  : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
+                  // While chat is checked in every room (mp.chatNotice), only drawings differ from public rooms.
+                  : mp.chatNotice
+                    ? "🔓 Drawings in private rooms aren't auto-checked like public rooms. Only invite people you know."
+                    : "🔓 Private room, not auto-moderated like public rooms. Only invite people you know."}
               </RoomNoteChip>
             ) : null}
 
@@ -13587,6 +13641,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             onReact={mp.sendChatReact}
             onHype={mp.sendHype}
             onNameTap={focusChatUser}
+            notice={mp.chatNotice}
+            pending={mp.chatPending}
+            notes={mp.chatNotes}
             panelExtras={
               <>
                 <div className="mp-chat-room">
@@ -14860,6 +14917,14 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         <PlanEventSheet room={{ code: roomId, title: roomTitle }} token={session?.access_token || null} onClose={() => setShowPlanSheet(false)} />
       ) : null}
       {showShareArt ? <ShareArtSheet getImage={getShareArt} onClose={() => setShowShareArt(false)} /> : null}
+      {showInviteFriend && inboxOn && !initialLocal ? (
+        <InviteFriendSheet
+          token={session.access_token}
+          roomId={roomId}
+          onCopyLink={() => { setShowInviteFriend(false); shareRoomLink(); }}
+          onClose={() => setShowInviteFriend(false)}
+        />
+      ) : null}
 
       {wallPostDraft ? (
         <WallPostModal
