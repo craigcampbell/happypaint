@@ -1105,6 +1105,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const penCanvasRef = useRef(null);
   const penActionsRef = useRef({});
   const penChipRef = useRef(null); // the Done / Cancel chip (PenPathChip)
+  const penTrayRef = useRef(null); // its point tray, over the quick bar while the chip is split (phone tier)
   // The chip's size and the studio chrome it keeps clear of, in pen canvas
   // px, measured when the chip's content or the layout changes (A11).
   const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], dock: null, layout: "", boxW: 0, boxH: 0 });
@@ -12615,6 +12616,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     // The chip as last written: its element, rounded position, and the view
     // and layout it was placed for (a change of either places it afresh).
     let chipEl = null;
+    let trayEl = null;
     let chipKey = "";
     let chipView = "";
     let chipLayout = "";
@@ -12711,10 +12713,14 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // chrome; it stays put after an edit while that spot is still allowed.
       // On the phone tier it has one fixed place in the bottom chrome row
       // (measured.dock), left only while a point lies under it: then along
-      // the row, or over the quick bar, never over a point.
+      // the row, never over a point; a chosen-point chip with no room there
+      // splits (✕ and Done in the row, the point tray over the quick bar's
+      // left end, clear of Chat and Undo).
       const el = penChipRef.current;
-      if (el !== chipEl) {
+      const tray = penTrayRef.current;
+      if (el !== chipEl || tray !== trayEl) {
         chipEl = el;
+        trayEl = tray;
         chipKey = "";
         doneSpot = "";
       }
@@ -12743,17 +12749,20 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       });
       const x = Math.round(at.x);
       const y = Math.round(at.y);
+      const parted = Boolean(at.tray && tray && measured.split);
+      const size = parted ? measured.split.main : measured.chip;
+      const trayAt = parted ? `${Math.round(at.tray.x)},${Math.round(at.tray.y)}` : "";
       // Done in the spot it has held for a whole settle already (the phone
       // dock keeps it there while the chip grows, shrinks or enables it):
       // it keeps taking taps while the rest of the chip settles.
       const now = performance.now();
-      const spot = el.querySelector(".pen-chip-done") ? `${x + measured.chip.w},${Math.round(y + measured.chip.h / 2)}` : "";
+      const spot = el.querySelector(".pen-chip-done") ? `${x + size.w},${Math.round(y + size.h / 2)}` : "";
       if (spot !== doneSpot) {
         doneSpot = spot;
         doneSince = now;
       }
       const doneStays = Boolean(spot) && now - doneSince >= PEN_CHIP_SETTLE_MS;
-      const key = `${x},${y}`;
+      const key = `${x},${y}|${trayAt}`;
       if (key === chipKey) {
         pen.chipAt = { ...at, movedAt: pen.chipAt?.movedAt || 0 };
         if (doneStays) {
@@ -12764,6 +12773,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       chipKey = key;
       el.style.transform = `translate(${x}px, ${y}px)`;
       el.dataset.where = at.where;
+      if (parted) {
+        el.dataset.split = "";
+        tray.style.transform = `translate(${Math.round(at.tray.x)}px, ${Math.round(at.tray.y)}px)`;
+        tray.dataset.where = "bar";
+      } else {
+        delete el.dataset.split;
+        if (tray) {
+          tray.dataset.where = "";
+        }
+      }
       pen.chipAt = { ...at, movedAt: now };
       // Settling: for 300 ms after it arrives or moves, taps fall through it
       // to the canvas (a tap aimed at the canvas must not press a button that
@@ -12820,16 +12839,38 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           obstacles.push({ l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top });
         }
       }
-      // The chip's size, rounded up (offsetWidth rounds a 144.4 px chip down
-      // to 144, and a chip placed by it ran 0.4 px past the 8 px margin).
-      const chipRect = chip ? chip.getBoundingClientRect() : null;
-      const chipSize = chipRect ? { w: Math.ceil(chipRect.width), h: Math.ceil(chipRect.height) } : null;
+      // The chip's size in both its forms (whole; split: only ✕ and Done)
+      // and the point tray's, rounded up (offsetWidth rounds a 144.4 px chip
+      // down to 144, and a chip placed by it ran 0.4 px past the 8 px
+      // margin). data-measure shows each form for one read, and the chip is
+      // back as it was before anything paints.
+      const sizeOf = (el) => {
+        const r = el.getBoundingClientRect();
+        return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
+      };
+      const tray = penTrayRef.current;
+      let chipSize = null;
+      let split = null;
+      if (chip) {
+        chip.dataset.measure = "full";
+        chipSize = sizeOf(chip);
+        if (tray) {
+          chip.dataset.measure = "split";
+          const main = sizeOf(chip);
+          tray.dataset.measure = "";
+          split = { main, tray: sizeOf(tray) };
+          delete tray.dataset.measure;
+        }
+        delete chip.dataset.measure;
+      }
       // The phone tier: the chip's one fixed place, in the bottom chrome
       // row (penEdit phoneDock), from the row's own chrome only (the
       // reactions button and the zoom pill, which the CSS hides while the
       // chip is docked: .canvas-paper[data-pen-dock]), never from the tips,
-      // so it does not move as they come and go. The quick bar is its second
-      // place, while points in the row leave it no room there.
+      // so it does not move as they come and go. While points in the row
+      // leave the chosen-point chip no room there, its point buttons go to
+      // the tray over the quick bar's left end (pen focus fix round 1),
+      // clear of the bar buttons marked data-pen-keep (Chat, Undo).
       let dock = null;
       if (chip && layoutTier === "phone") {
         resized?.observe(chip); // its size sets where its right edge goes
@@ -12845,7 +12886,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
         const quickBar = document.querySelector(".mobile-quickbar");
         const bar = quickBar && quickBar.getClientRects().length ? rel(quickBar) : null;
-        dock = phoneDock({ box: { w: canvas.clientWidth, h: canvas.clientHeight }, chip: chipSize, row, bar });
+        const keep = bar ? [...quickBar.querySelectorAll("[data-pen-keep]")].filter((el) => el.getClientRects().length).map(rel) : [];
+        dock = phoneDock({ box: { w: canvas.clientWidth, h: canvas.clientHeight }, chip: chipSize, row, bar, split, keep });
       }
       // The chip changed its buttons or its size in place (a point chosen,
       // Done enabled, Inking…): settle it now, in this commit, before the
@@ -12854,7 +12896,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // touch tap: its click hit-tests after pointerup, so it pressed
       // whatever button the grown chip had put under the finger.
       const chipSig = chip
-        ? `${chip.offsetWidth}x${chip.offsetHeight}|${chip.textContent}|${chip.querySelectorAll("button:disabled").length}`
+        ? `${chipSize.w}x${chipSize.h}|${chip.textContent}|${chip.querySelectorAll("button:disabled").length}`
         : "";
       const before = penObstaclesRef.current;
       if (chip && chipSig !== before.chipSig) {
@@ -12862,6 +12904,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
       penObstaclesRef.current = {
         chip: chipSize,
+        split,
         chipSig,
         obstacles,
         dock,
@@ -14105,6 +14148,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             {penMode ? (
               <PenPathChip
                 chipRef={penChipRef}
+                trayRef={penTrayRef}
                 ui={penUi}
                 mac={isMac}
                 onDone={() => penActionsRef.current.commit()}
@@ -15877,6 +15921,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             className={showChat ? "qb-btn is-active" : "qb-btn"}
             onClick={() => setShowChat((open) => !open)}
             aria-pressed={showChat}
+            data-pen-keep=""
           >
             <span className="qb-ico" aria-hidden="true">💬</span>
             <span className="qb-label">Chat</span>
@@ -15884,10 +15929,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         )}
         {/* Undo on its own at the end of the bar, behind a hairline: it is an
             action, not a tool, and the far end is the easiest thumb reach.
-            Takes back YOUR last stroke only, never a friend's. */}
+            Takes back YOUR last stroke only, never a friend's. data-pen-keep
+            (here and on Chat): the pen chip's point tray never covers it. */}
         <span className="qb-sep" aria-hidden="true" />
         <button
           type="button"
+          data-pen-keep=""
           className="qb-btn qb-undo"
           onClick={penAwareUndo}
           disabled={historyCount === 0 && penUi.count === 0 && !penUi.memo}

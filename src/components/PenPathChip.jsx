@@ -13,10 +13,30 @@ import "./pen-path.css";
 //   reopened line Put back instead of Cancel, ↩ instead of ✕
 //   inking        one disabled "Inking…"
 // On the phone tier the studio docks it, in every state, in one fixed place
-// in the bottom chrome row (penEdit phoneDock; while points the person put in
-// that row leave it no room, further along the row or over the quick bar);
-// Done always reads "✓ Done".
-export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutBack, onKind, onDelete }) {
+// in the bottom chrome row (penEdit phoneDock); Done always reads "✓ Done".
+// On phones up to 430 px wide Sharp and Smooth are icon buttons (their names
+// stay "Sharp" and "Smooth"). While points the person put in that row leave
+// the chosen-point chip no room there, the studio splits it (data-split):
+// ✕ and ✓ Done stay together in the row, and Sharp, Smooth and the bin move
+// to the point tray (`trayRef`, a second pill) over the quick bar's left
+// end, clear of its Chat and Undo, so nothing that inks or throws the path
+// away is ever over a quick-bar button. The tray is rendered with a point
+// chosen on a path of 2+ points and shown only while the studio places it
+// (data-where="bar").
+const SHARP_ICON = (
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="miter" strokeLinecap="round">
+    <path d="M4 19 12 7l8 12" />
+    <rect x="9.5" y="4.5" width="5" height="5" fill="currentColor" stroke="none" />
+  </svg>
+);
+const SMOOTH_ICON = (
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+    <path d="M4 19C6 9 9 7.5 12 7.5S18 9 20 19" />
+    <circle cx="12" cy="7.5" r="2.6" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export default function PenPathChip({ chipRef, trayRef, ui, mac, onDone, onCancel, onPutBack, onKind, onDelete }) {
   if (!ui.count) {
     return null;
   }
@@ -29,8 +49,40 @@ export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutB
     action();
   };
   const alt = mac ? "Option" : "Alt";
-  const chosen = ui.chosenKind != null;
+  const chosen = ui.chosenKind != null && !ui.inking;
   const canInk = ui.count >= 2;
+  // Sharp | Smooth and the bin: in the chip, and in the point tray.
+  const pointButtons = () => (
+    <>
+      <span className="pen-chip-seg" role="group" aria-label="Point">
+        <button
+          type="button"
+          className="pen-chip-kind"
+          aria-pressed={ui.chosenKind === "corner"}
+          aria-label="Sharp"
+          onClick={press(() => onKind("corner"))}
+          title={`Sharp corner (${alt}-click a point)`}
+        >
+          <span className="pen-chip-glyph" aria-hidden="true">{SHARP_ICON}</span>
+          <span className="pen-chip-word">Sharp</span>
+        </button>
+        <button
+          type="button"
+          className="pen-chip-kind"
+          aria-pressed={ui.chosenKind === "smooth"}
+          aria-label="Smooth"
+          onClick={press(() => onKind("smooth"))}
+          title={`Smooth curve (${alt}-click a point)`}
+        >
+          <span className="pen-chip-glyph" aria-hidden="true">{SMOOTH_ICON}</span>
+          <span className="pen-chip-word">Smooth</span>
+        </button>
+      </span>
+      <button type="button" className="pen-chip-icon pen-chip-del" onClick={press(onDelete)} aria-label="Delete point" title="Delete point (Delete)">
+        🗑
+      </button>
+    </>
+  );
   let body;
   if (ui.inking) {
     body = (
@@ -65,30 +117,10 @@ export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutB
     body = (
       <>
         {chosen ? (
-          <>
-            <span className="pen-chip-seg" role="group" aria-label="Point">
-              <button
-                type="button"
-                aria-pressed={ui.chosenKind === "corner"}
-                onClick={press(() => onKind("corner"))}
-                title={`Sharp corner (${alt}-click a point)`}
-              >
-                Sharp
-              </button>
-              <button
-                type="button"
-                aria-pressed={ui.chosenKind === "smooth"}
-                onClick={press(() => onKind("smooth"))}
-                title={`Smooth curve (${alt}-click a point)`}
-              >
-                Smooth
-              </button>
-            </span>
-            <button type="button" className="pen-chip-icon" onClick={press(onDelete)} aria-label="Delete point" title="Delete point (Delete)">
-              🗑
-            </button>
+          <span className="pen-chip-edit">
+            {pointButtons()}
             <span className="pen-chip-sep" aria-hidden="true" />
-          </>
+          </span>
         ) : null}
         {leave}
         <button
@@ -104,8 +136,15 @@ export default function PenPathChip({ chipRef, ui, mac, onDone, onCancel, onPutB
     );
   }
   return (
-    <div ref={chipRef} className="pen-chip" role="group" aria-label="Pen path" aria-busy={ui.inking ? "true" : undefined} data-where="">
-      {body}
-    </div>
+    <>
+      <div ref={chipRef} className="pen-chip" role="group" aria-label="Pen path" aria-busy={ui.inking ? "true" : undefined} data-where="">
+        {body}
+      </div>
+      {chosen && canInk ? (
+        <div ref={trayRef} className="pen-chip-tray" role="group" aria-label="Pen path point" data-where="">
+          {pointButtons()}
+        </div>
+      ) : null}
+    </>
   );
 }

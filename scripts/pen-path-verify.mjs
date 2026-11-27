@@ -29,12 +29,14 @@
 //         never presses the chip it grows), 37 (the chrome-row dock on a
 //         cramped /draw band), 38 (a room note without data-pen-avoid, and
 //         one that grows), 39 (a point under the tips fades them), 40 (a
-//         frame through the freed bottom row: the chosen-point chip slides
-//         along the row or goes over the quick bar, never over a point), 41
-//         (a quick Done right after the chip changed around it), 42 (a
-//         room's theme vote card clear of the docked chip), 43 (the chip
-//         drawn over a room's ambient chat lines), 44 (a landscape
-//         phone's tips in the bottom row, out of the band), 22
+//         frame through the freed bottom row: the chosen-point chip stays
+//         in the row, never over a point), 41 (a quick Done right after the
+//         chip changed around it), 42 (a room's theme vote card clear of
+//         the docked chip), 43 (the chip drawn over a room's ambient chat
+//         lines), 44 (a landscape phone's tips in the bottom row, out of
+//         the band), 45 (the narrow chosen-point chip; with no room in the
+//         row it splits, its point tray over the quick bar's left end,
+//         Undo and Chat uncovered, a tap on Undo's spot never inks), 22
 //         (finger-paint room), 29
 //         (tablet: a lone finger after a stylus)
 //
@@ -2095,12 +2097,13 @@ async function touchItems(server) {
     await page.touchscreen.tap(R, MY); await sleep(520);
     const look = () => T(page, () => {
       const el = document.querySelector('.canvas-paper .pen-chip');
+      const tray = document.querySelector('.canvas-paper .pen-chip-tray');
       const pen = window.__T.penRef();
       const under = [];
       pen.nodes.forEach((n, j) => {
         if (j === pen.selected) return;
         const s = window.__T.w2s(n.x, n.y);
-        for (const [dx, dy] of [[0, 0], [0, 8], [0, -8], [8, 0], [-8, 0]]) if (el.contains(document.elementFromPoint(s.x + dx, s.y + dy))) under.push(`point ${j} ${dx},${dy}`);
+        for (const [dx, dy] of [[0, 0], [0, 8], [0, -8], [8, 0], [-8, 0]]) { const e = document.elementFromPoint(s.x + dx, s.y + dy); if (el.contains(e) || tray?.contains(e)) under.push(`point ${j} ${dx},${dy}`); }
       });
       const done = el.querySelector('.pen-chip-done');
       const d = done.getBoundingClientRect();
@@ -2113,8 +2116,8 @@ async function touchItems(server) {
       };
     });
     const chosen = await look();
-    check(40, `${where}: the frame's 6 taps make 6 points; with the right-middle point chosen, the chip is in the row or over the quick bar (drawn on top), over no other point`,
-      n6 === 6 && chosen.selected === 2 && (chosen.where === 'row' || chosen.where === 'bar') && chosen.under.length === 0 && chosen.doneOnTop,
+    check(40, `${where}: the frame's 6 taps make 6 points; with the right-middle point chosen, the chip is in the row (its point buttons on the tray over the quick bar when the row has no room: item 45), over no other point`,
+      n6 === 6 && chosen.selected === 2 && chosen.where === 'row' && chosen.under.length === 0 && chosen.doneOnTop,
       `${n6} points; ${JSON.stringify(chosen)}`);
     await page.touchscreen.tap(R, T0); await sleep(600);
     const next = await T(page, () => ({ ...window.__T.state(), inking: !!window.__T.penRef().inking }));
@@ -2348,6 +2351,141 @@ async function touchItems(server) {
     check(44, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
     await context.close();
   }
+
+  // 45 (pen focus fix round 1, FV2-1; the orchestrator's decision). With
+  // points in the freed bottom row the chosen-point chip had no room there
+  // and went over the quick bar, right-aligned: it hid 7 or 8 of the bar's 8
+  // buttons and put ✓ Done exactly where Undo was, so a reach for Undo inked
+  // the path (in a room, for good). Now, on phones up to 430 px wide, Sharp
+  // and Smooth are icon buttons; the chip slides along the row first; and
+  // when the row has no room it splits: ✕ and ✓ Done stay in the row, and
+  // Sharp, Smooth and the bin go to a point tray over the bar's left end,
+  // never over Chat or Undo. The frame of item 40, the right-middle point
+  // chosen (and dragged: a path change to take back), then a real tap on the
+  // quick bar's Undo spot, Smooth on the tray, a let-go, and Done.
+  for (const [w, h, path] of [[320, 568, '/draw'], [360, 640, '/draw'], [375, 667, `/join/${roomCode('PU')}`], [390, 844, '/draw'], [412, 732, `/join/${roomCode('PU')}`], [667, 375, `/join/${roomCode('PU')}`]]) {
+    const where = `${w}x${h} ${path.startsWith('/join') ? 'room' : '/draw'}`;
+    const { page, context, errors, sent } = await openStudio(server.base, path, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(350);
+    // The quick bar's buttons, with no path open.
+    const bar = await T(page, () => [...document.querySelectorAll('.mobile-quickbar button')].filter((b) => b.getClientRects().length).map((b) => {
+      const q = b.getBoundingClientRect();
+      return { label: (b.getAttribute('aria-label') || b.innerText).trim().replace(/\s+/g, ' ').slice(0, 24), undo: b.classList.contains('qb-undo'), chat: /chat/i.test(b.innerText), x: Math.round((q.left + q.right) / 2), y: Math.round((q.top + q.bottom) / 2) };
+    }));
+    const undo = bar.find((b) => b.undo);
+    const geo = await T(page, () => {
+      const r = document.querySelector('.overlay-canvas').getBoundingClientRect();
+      const bare = (y) => [0.08, 0.5, 0.92].every((f) => document.elementFromPoint(r.left + r.width * f, y)?.classList.contains('overlay-canvas'));
+      let best = { y0: 0, y1: 0 }; let s0 = null;
+      for (let y = Math.ceil(Math.max(r.top, 0)); y <= Math.floor(r.bottom); y += 2) { if (bare(y)) { if (s0 == null) s0 = y; if (y - s0 > best.y1 - best.y0) best = { y0: s0, y1: y }; } else s0 = null; }
+      const row = [document.querySelector('.zoom-controls'), document.querySelector('.reaction-picker')].map((e) => e?.getBoundingClientRect()).filter((q) => q && (q.top + q.bottom) / 2 > innerHeight / 2);
+      return { band: best, rowMid: Math.round((Math.min(...row.map((q) => q.top)) + Math.max(...row.map((q) => q.bottom))) / 2) };
+    });
+    const L = 26; const T0 = geo.band.y0 + 26; const B = geo.rowMid; const MY = Math.round((T0 + B) / 2);
+    await page.touchscreen.tap(L, T0); await sleep(480);
+    const c1 = await T(page, () => window.__T.chip().box);
+    const R = Math.round(c1.x0 - 34);
+    for (const [x, y] of [[R, T0], [R, MY], [R, B], [L, B], [L, MY]]) { await page.touchscreen.tap(x, y); await sleep(480); }
+    const n6 = await T(page, () => window.__T.state().nodes.length);
+    await page.touchscreen.tap(R, MY); await sleep(600);
+    // What the chip and the tray do to the quick bar and to the points.
+    const look = () => T(page, (btns) => {
+      const chip = document.querySelector('.canvas-paper .pen-chip');
+      const tray = document.querySelector('.canvas-paper .pen-chip-tray');
+      const shown = (e) => !!e && e.getClientRects().length > 0 && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden';
+      const ours = (e) => !!e && (chip?.contains(e) || tray?.contains(e));
+      const which = (e) => { const b = e?.closest?.('button'); return b ? (b.getAttribute('aria-label') || b.innerText).trim() : 'body'; };
+      const barHits = btns.map((b) => { const e = document.elementFromPoint(b.x, b.y); return ours(e) ? { label: b.label, undo: b.undo, chat: b.chat, by: which(e) } : null; }).filter(Boolean);
+      const pen = window.__T.penRef();
+      const under = [];
+      pen.nodes.forEach((n, j) => {
+        if (j === pen.selected) return;
+        const s = window.__T.w2s(n.x, n.y);
+        for (const [dx, dy] of [[0, 0], [0, 8], [0, -8], [8, 0], [-8, 0]]) if (ours(document.elementFromPoint(s.x + dx, s.y + dy))) under.push(`point ${j} ${dx},${dy}`);
+      });
+      const qb = document.querySelector('.mobile-quickbar').getBoundingClientRect();
+      const cr = chip.getBoundingClientRect();
+      const visible = [...chip.querySelectorAll('button')].filter(shown).map((b) => (b.getAttribute('aria-label') || b.innerText).trim().replace(/\s+/g, ' '));
+      const trayButtons = tray && shown(tray) ? [...tray.querySelectorAll('button')].filter(shown).map((b) => ({ name: (b.getAttribute('aria-label') || b.innerText).trim(), title: b.title, w: Math.round(b.getBoundingClientRect().width), word: shown(b.querySelector('.pen-chip-word')), glyph: shown(b.querySelector('.pen-chip-glyph')) })) : [];
+      const kinds = [...chip.querySelectorAll('.pen-chip-kind')].concat(tray ? [...tray.querySelectorAll('.pen-chip-kind')] : []).filter(shown).map((b) => ({ name: b.getAttribute('aria-label'), title: b.title, w: Math.round(b.getBoundingClientRect().width), word: shown(b.querySelector('.pen-chip-word')), glyph: shown(b.querySelector('.pen-chip-glyph')) }));
+      const d = chip.querySelector('.pen-chip-done').getBoundingClientRect();
+      return {
+        selected: pen.selected, n: pen.nodes.length, where: chip.dataset.where, split: chip.hasAttribute('data-split'),
+        chipOverBar: cr.bottom > qb.top && cr.top < qb.bottom && cr.right > qb.left && cr.left < qb.right,
+        chipBox: `${Math.round(cr.left)}..${Math.round(cr.right)} x ${Math.round(cr.top)}..${Math.round(cr.bottom)}`,
+        tray: tray && shown(tray) ? (() => { const q = tray.getBoundingClientRect(); return `${Math.round(q.left)}..${Math.round(q.right)} x ${Math.round(q.top)}..${Math.round(q.bottom)}`; })() : null,
+        visible, trayButtons, kinds, barHits, under,
+        done: { x: Math.round((d.left + d.right) / 2), y: Math.round((d.top + d.bottom) / 2), onTop: document.elementFromPoint((d.left + d.right) / 2, (d.top + d.bottom) / 2)?.closest?.('.pen-chip-done') != null, text: chip.querySelector('.pen-chip-done').innerText.replace(/\s+/g, ' ').trim() },
+      };
+    }, bar);
+    const chosen = await look();
+    const narrow = w <= 430;
+    const leaveOrDoneOnBar = chosen.barHits.filter((b) => /done|cancel|put/i.test(b.by));
+    check(45, `${where}: the frame's 6 points, the right-middle point chosen: no point under the chip or the tray, Done on top and reading "✓ Done"`,
+      n6 === 6 && chosen.selected === 2 && chosen.under.length === 0 && chosen.done.onTop && chosen.done.text === '✓ Done', `${n6} points; ${JSON.stringify(chosen)}`);
+    check(45, `${where}: the quick bar's Undo and Chat are not under the chip or the tray; neither ✕ nor ✓ Done is on any quick-bar button; the chip itself is never over the bar`,
+      !chosen.barHits.some((b) => b.undo || b.chat) && leaveOrDoneOnBar.length === 0 && !chosen.chipOverBar,
+      `bar buttons under the chip or the tray: ${JSON.stringify(chosen.barHits)}; chip ${chosen.chipBox} (${chosen.where}${chosen.split ? ', split' : ''}), tray ${chosen.tray}`);
+    check(45, `${where}: ${narrow ? 'Sharp and Smooth are 44 px icon buttons named "Sharp" / "Smooth", with their titles' : 'Sharp and Smooth keep their words (wider than 430 px)'}; a split chip shows only ✕ and ✓ Done, its tray Sharp, Smooth and the bin`,
+      chosen.kinds.length === 2 && chosen.kinds.every((k) => (narrow ? k.glyph && !k.word && k.w === 44 : k.word && !k.glyph) && /^(Sharp|Smooth)$/.test(k.name) && /^(Sharp corner|Smooth curve) \(Alt-click a point\)$/.test(k.title))
+      && (!chosen.split || (JSON.stringify(chosen.visible) === JSON.stringify(['Cancel path', '✓ Done']) && JSON.stringify(chosen.trayButtons.map((b) => b.name)) === JSON.stringify(['Sharp', 'Smooth', 'Delete point']))),
+      JSON.stringify({ kinds: chosen.kinds, visible: chosen.visible, tray: chosen.trayButtons }));
+    // Move the chosen point (a path change), then a real tap on the quick
+    // bar's Undo spot: the path change is taken back; nothing is inked.
+    const s0 = await T(page, () => ({ sel: window.__T.penRef().selected, past: window.__T.penRef().past.length, n: window.__T.penRef().nodes.length }));
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1, radiusX: 3, radiusY: 3, force: 0.5 }] });
+    await sleep(500);
+    await touch('touchStart', R, MY);
+    for (let k = 1; k <= 10; k += 1) { await sleep(16); await touch('touchMove', R - k * 3, MY); }
+    await sleep(16); await touch('touchEnd'); await sleep(700);
+    const s1 = await T(page, () => ({ sel: window.__T.penRef().selected, past: window.__T.penRef().past.length, n: window.__T.penRef().nodes.length }));
+    const onUndo = await T(page, ({ x, y }) => { const e = document.elementFromPoint(x, y); return e?.closest?.('.qb-undo') ? 'the quick bar Undo' : (e ? `${e.tagName.toLowerCase()}.${[...e.classList].join('.')}` : null); }, undo);
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    const sent0 = sent.length;
+    await page.touchscreen.tap(undo.x, undo.y); await sleep(900);
+    const s2 = await T(page, () => ({ sel: window.__T.penRef().selected, past: window.__T.penRef().past.length, n: window.__T.penRef().nodes.length, inking: !!window.__T.penRef().inking }));
+    const h1 = (await T(page, () => window.__T.history())) || 0;
+    const ops = sent.slice(sent0).filter((f) => f && f.type === 'op').length;
+    check(45, `${where}: with the point dragged, a real tap on the quick bar's Undo spot takes the drag back (the path stays open, nothing inked, nothing sent)`,
+      s1.past === s0.past + 1 && s2.n === 6 && s2.past === s1.past - 1 && !s2.inking && h1 === h0 && ops === 0 && onUndo === 'the quick bar Undo',
+      `before ${JSON.stringify(s0)} dragged ${JSON.stringify(s1)} after ${JSON.stringify(s2)}; on the Undo spot ${onUndo}; history ${h0} -> ${h1}; ops ${ops}`);
+    // Smooth, on the tray when split (else on the chip), makes the point smooth.
+    if ((await T(page, () => window.__T.penRef().selected)) !== 2) { await page.touchscreen.tap(R, MY); await sleep(600); }
+    const again = await look();
+    const smooth = await T(page, () => {
+      const tray = document.querySelector('.canvas-paper .pen-chip-tray');
+      const host = tray && tray.dataset.where === 'bar' ? tray : document.querySelector('.canvas-paper .pen-chip');
+      const b = [...host.querySelectorAll('.pen-chip-kind')].find((e) => e.getAttribute('aria-label') === 'Smooth');
+      const q = b.getBoundingClientRect();
+      return { x: Math.round((q.left + q.right) / 2), y: Math.round((q.top + q.bottom) / 2), inTray: host === tray };
+    });
+    await page.touchscreen.tap(smooth.x, smooth.y); await sleep(400);
+    const kind = await T(page, () => window.__T.penRef().nodes[2]?.kind);
+    check(45, `${where}: Smooth (${smooth.inTray ? 'on the point tray' : 'on the chip'}) makes the chosen point smooth`, kind === 'smooth' && again.selected === 2, `kind ${kind}; ${JSON.stringify(again.barHits)}`);
+    // Let go: the tray goes and every quick-bar button is back.
+    await page.touchscreen.tap(Math.round((L + R) / 2), Math.round((T0 + MY) / 2)); await sleep(600);
+    const back = await look();
+    check(45, `${where}: a let-go gives every quick-bar button back and the plain chip is in the row`,
+      back.selected == null && back.barHits.length === 0 && back.tray === null && back.where === 'row' && !back.split, JSON.stringify(back));
+    // Choose again and press Done on the chip: the path inks.
+    await page.touchscreen.tap(R, MY); await sleep(600);
+    const last = await look();
+    const hh0 = (await T(page, () => window.__T.history())) || 0;
+    await page.touchscreen.tap(last.done.x, last.done.y);
+    await inked(page);
+    const hh1 = (await T(page, () => window.__T.history())) || 0;
+    check(45, `${where}: ✓ Done (in the row) inks the path`, last.selected === 2 && hh1 === hh0 + 1, `${JSON.stringify(last.done)}; history ${hh0} -> ${hh1}`);
+    check(45, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
 
   // 22. Finger-paint room: no Draw with row, P does nothing.
   {

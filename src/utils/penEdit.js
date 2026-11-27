@@ -42,6 +42,7 @@ const CHIP_KEEP_RING = 0.8;
 // handle's centre lies within this far of it (a point the person put in the
 // bottom row itself, or panned there): a press on that point must reach it.
 const DOCK_CLEAR_PX = 8;
+const TRAY_KEEP_GAP = 4;
 
 // Screen-px reach per pointer type (point, handle, line), the slop a press
 // must travel before it becomes a drag, and the double-click distance. A
@@ -542,31 +543,40 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 // tall, the zoom pill 54 and the reactions button 44, so it reaches 2 to 7 px
 // above them); with no row in the bottom half it sits 8 px above the bottom
 // of the box.
-// `bar` (optional) is the quick bar's rect: the chip's second chrome place,
-// used only while points in the row leave it no room there (placeChip). The
-// chip goes over the bar, right-aligned to the bar's right edge (on a
-// landscape phone the bar is narrower than the box, so it stays over chrome)
-// and centred on its height; `lo` is the leftmost x it may slide to and still
-// be over the bar. The studio draws the chip above the bar while it is there.
-//   -> { x, y, bar?: { x, y, lo, l, t, r, b } }
-export function phoneDock({ box, chip, row = [], bar = null }) {
+// `split` (optional, with a point chosen) is the chip's split form: `main`,
+// the size of the chip with only ✕ (or ↩) and Done, and `tray`, the size of
+// the point tray (Sharp, Smooth, the bin). Pen focus fix round 1 (FV2-1, the
+// orchestrator's decision): while points in the row leave the chosen-point
+// chip no room there (placeChip), nothing that inks or throws the path away
+// may go over the quick bar (`bar`, its rect): only the tray does, at the
+// bar's left end, centred on its height, and never over the bar buttons in
+// `keep` (Chat and Undo, TRAY_KEEP_GAP px clear); `hi` is the furthest right
+// it may slide. The main part keeps the row, right-aligned. No split when
+// the tray does not fit there.
+//   -> { x, y, split?: { x, y, w, h, tray: { x, y, hi, w, h, l, t, r, b } } }
+export function phoneDock({ box, chip, row = [], bar = null, split = null, keep = [] }) {
   const M = CHIP_MARGIN;
-  const x = Math.max(M, box.w - M - chip.w);
-  const over = bar && (bar.t + bar.b) / 2 > box.h / 2 ? barSpot(box, chip, bar) : null;
-  const extra = over ? { bar: over } : {};
   const lower = row.filter((o) => (o.t + o.b) / 2 > box.h / 2);
-  if (!lower.length) return { x, y: Math.max(M, box.h - M - chip.h), ...extra };
-  const top = Math.min(...lower.map((o) => o.t));
-  const bottom = Math.max(...lower.map((o) => o.b));
-  return { x, y: Math.max(M, Math.min(box.h - M - chip.h, Math.round((top + bottom - chip.h) / 2))), ...extra };
+  const rowY = (h) => {
+    if (!lower.length) return Math.max(M, box.h - M - h);
+    const top = Math.min(...lower.map((o) => o.t));
+    const bottom = Math.max(...lower.map((o) => o.b));
+    return Math.max(M, Math.min(box.h - M - h, Math.round((top + bottom - h) / 2)));
+  };
+  const out = { x: Math.max(M, box.w - M - chip.w), y: rowY(chip.h) };
+  const tray = split && bar && (bar.t + bar.b) / 2 > box.h / 2 ? traySpot(box, split.tray, bar, keep) : null;
+  if (tray) out.split = { x: Math.max(M, box.w - M - split.main.w), y: rowY(split.main.h), w: split.main.w, h: split.main.h, tray };
+  return out;
 }
 
-function barSpot(box, chip, bar) {
+function traySpot(box, tray, bar, keep) {
   const M = CHIP_MARGIN;
-  const hi = Math.max(M, Math.min(box.w - M - chip.w, Math.floor(bar.r - chip.w)));
-  const lo = Math.min(hi, Math.max(M, Math.ceil(bar.l)));
-  const y = Math.max(M, Math.min(box.h - chip.h, Math.round((bar.t + bar.b - chip.h) / 2)));
-  return { x: hi, y, lo, l: bar.l, t: bar.t, r: bar.r, b: bar.b };
+  const lo = Math.max(M, Math.ceil(bar.l));
+  let hi = Math.min(box.w - M - tray.w, Math.floor(bar.r - tray.w));
+  for (const k of keep) if (k.r > lo) hi = Math.min(hi, Math.floor(k.l - TRAY_KEEP_GAP - tray.w));
+  if (hi < lo) return null;
+  const y = Math.max(M, Math.min(box.h - tray.h, Math.round((bar.t + bar.b - tray.h) / 2)));
+  return { x: lo, y, hi, w: tray.w, h: tray.h, l: bar.l, t: bar.t, r: bar.r, b: bar.b };
 }
 
 // Where the Done / Cancel chip goes, in the canvas box's CSS px.
@@ -579,21 +589,25 @@ function barSpot(box, chip, bar) {
 //   keep       keepClearZones circles; obstacles: rects { l, t, r, b } of the
 //              studio chrome (quick bar, zoom pill, hint, ...)
 //   previous   the last placement, to keep it still while it is allowed
-//   dock       the phone tier's fixed place { x, y, bar? } (phoneDock): the
-//              chip goes there, in every state, whatever the path, the tips
-//              or the next-press guesses (the row is chrome, out of the
+//   dock       the phone tier's fixed place { x, y, split? } (phoneDock):
+//              the chip goes there, in every state, whatever the path, the
+//              tips or the next-press guesses (the row is chrome, out of the
 //              band), unless a point's or a handle's centre lies under it or
 //              within DOCK_CLEAR_PX of it (a point the person put in the row
 //              itself, or panned there). Then it slides along the row to the
-//              rightmost x that leaves every point clear (where: "row"); if
-//              the row has no such x (the wide chosen-point chip on a narrow
-//              phone), it goes over the quick bar (`dock.bar`, where:
-//              "bar"), sliding left along it the same way. A point under the
-//              bar itself does not count there: the bar takes that press
-//              anyway. Only if neither has room does it take the spots
-//              below, and then a spot that leaves every point clear first.
-//              The row's chrome is not an obstacle to it: the studio hides
-//              the zoom pill and the reactions button there.
+//              rightmost x that leaves every point clear (where: "row"). If
+//              the row has no such x and the dock has a split (a point
+//              chosen), the chip splits: the point tray goes over the quick
+//              bar's left end, sliding right past points just above the bar
+//              (a point under the bar itself does not count: the bar takes
+//              that press anyway) but never past `tray.hi`, and the main part
+//              (✕ and Done) slides along the row the same way, or, with no
+//              room there either, takes the spots below at its own size:
+//              { where, tray: { x, y } }. Nothing else ever goes over the
+//              quick bar. Otherwise the whole chip takes the spots below, a
+//              spot that leaves every point clear first. The row's chrome is
+//              not an obstacle to it: the studio hides the zoom pill and the
+//              reactions button there.
 // A spot is out when it leaves the box (8 px margin) or overlaps an obstacle.
 // Spots, in order: the previous one (unless it was docked or at the side,
 // only while within 96 px of the path); centred above the path; centred
@@ -609,7 +623,7 @@ function barSpot(box, chip, bar) {
 // touches its worst circle least. A kept spot wins near-ties, so the chip
 // does not hop. Only if every spot leaves the box or covers chrome: the
 // bottom dock.
-//   -> { x, y, where: "row" | "bar" | "kept" | "above" | "below" | "dock" | "top", base, side? }
+//   -> { x, y, where: "row" | "kept" | "above" | "below" | "dock" | "top", base, side?, tray? }
 // `base` is the fresh placement a kept chip came from and `side` marks a spot
 // at the side of the box, so a kept dock or side spot stays one on the next
 // call.
@@ -625,6 +639,56 @@ export function placeChip({
   previous = null,
   dock = null,
 }) {
+  const M = CHIP_MARGIN;
+  const C = DOCK_CLEAR_PX;
+  // Points and handles are the circles with no flag (the focus circle is
+  // centred on a point too); the rings and the look-ahead are guesses about
+  // the band, and the row and the bar are not in the band.
+  const points = keep.filter((k) => !k.ring && !k.ahead && !k.strong);
+  const leavesClear = (x, y, size, list = points) => !list.some((k) => k.x >= x - C && k.x <= x + size.w + C && k.y >= y - C && k.y <= y + size.h + C);
+  const phone = Boolean(dock && Number.isFinite(dock.x) && Number.isFinite(dock.y));
+  const args = { bounds, box, safeTop, gap, below, keep, obstacles, previous, pointClear: phone ? leavesClear : null };
+  if (!phone) return besidePath({ ...args, chip });
+  // The rightmost x in lo..hi at height y with every point clear: hi
+  // itself, or just left of a point in the way (or lo).
+  const slide = (y, lo, hi, size) => {
+    if (leavesClear(hi, y, size)) return hi;
+    let pick = null;
+    for (const x of [lo, ...points.map((k) => Math.floor(k.x - C - size.w) - 1)]) {
+      if (x >= lo && x <= hi && (pick == null || x > pick) && leavesClear(x, y, size)) pick = x;
+    }
+    return pick;
+  };
+  const inRow = slide(dock.y, Math.min(M, dock.x), dock.x, chip);
+  if (inRow != null) return { x: inRow, y: dock.y, where: "row", base: "row" };
+  const s = dock.split;
+  if (s && s.tray) {
+    // The point buttons go to the tray over the quick bar's left end, as far
+    // left as the points around it allow and never over the bar buttons it
+    // must leave uncovered (tray.hi). A point under the bar itself cannot be
+    // pressed (the bar takes the press), so only points around it count.
+    const t = s.tray;
+    const around = points.filter((k) => !(k.x >= t.l && k.x <= t.r && k.y >= t.t && k.y <= t.b));
+    let tx = null;
+    for (const x of [t.x, ...around.map((k) => Math.ceil(k.x + C) + 1)]) {
+      if (x >= t.x && x <= t.hi && (tx == null || x < tx) && leavesClear(x, t.y, t, around)) tx = x;
+    }
+    if (tx != null) {
+      // ✕ and ✓ Done stay together: in the row, else beside the path.
+      const size = { w: s.w, h: s.h };
+      const mx = slide(s.y, Math.min(M, s.x), s.x, size);
+      const tray = { x: tx, y: t.y };
+      if (mx != null) return { x: mx, y: s.y, where: "row", base: "row", tray };
+      return { ...besidePath({ ...args, chip: size }), tray };
+    }
+  }
+  return besidePath({ ...args, chip });
+}
+
+// Rules 4 to 7 of spec 2.4 (beside the path), for the chip at its size.
+// `pointClear(x, y, size)` (phone tier only): never a spot over a point (or
+// 8 px around one) while one that leaves them all clear exists.
+function besidePath({ bounds, chip, box, safeTop, gap, below, keep, obstacles, previous, pointClear }) {
   const M = CHIP_MARGIN;
   const clampX = (x) => Math.max(M, Math.min(box.w - chip.w - M, x));
   const overlaps = (x, y, o) => x < o.r && x + chip.w > o.l && y < o.b && y + chip.h > o.t;
@@ -646,40 +710,11 @@ export function placeChip({
     const dy = Math.max(bounds.t - (p.y + chip.h), 0, p.y - bounds.b);
     return hyp(dx, dy) <= CHIP_STICKY_PX;
   };
-  // Points and handles are the circles with no flag (the focus circle is
-  // centred on a point too); the rings and the look-ahead are guesses about
-  // the band, and the row and the bar are not in the band.
-  const C = DOCK_CLEAR_PX;
-  const points = keep.filter((k) => !k.ring && !k.ahead && !k.strong);
-  const leavesClear = (x, y, list = points) => !list.some((k) => k.x >= x - C && k.x <= x + chip.w + C && k.y >= y - C && k.y <= y + chip.h + C);
-  const phone = Boolean(dock && Number.isFinite(dock.x) && Number.isFinite(dock.y));
-  if (phone) {
-    // The rightmost x in lo..hi at height y with every point clear: hi
-    // itself, or just left of a point in the way (or lo).
-    const slide = (y, lo, hi, list) => {
-      if (leavesClear(hi, y, list)) return hi;
-      let pick = null;
-      for (const x of [lo, ...list.map((k) => Math.floor(k.x - C - chip.w) - 1)]) {
-        if (x >= lo && x <= hi && (pick == null || x > pick) && leavesClear(x, y, list)) pick = x;
-      }
-      return pick;
-    };
-    const inRow = slide(dock.y, Math.min(M, dock.x), dock.x, points);
-    if (inRow != null) return { x: inRow, y: dock.y, where: "row", base: "row" };
-    const bar = dock.bar;
-    if (bar && Number.isFinite(bar.x) && Number.isFinite(bar.y)) {
-      // A point under the quick bar itself cannot be pressed (the bar takes
-      // the press), so only points around it count.
-      const around = points.filter((k) => !(k.x >= bar.l && k.x <= bar.r && k.y >= bar.t && k.y <= bar.b));
-      const onBar = slide(bar.y, Math.min(bar.lo, bar.x), bar.x, around);
-      if (onBar != null) return { x: onBar, y: bar.y, where: "bar", base: "bar" };
-    }
-  }
   const spots = [];
   if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.y)) {
     const base = previous.base || previous.where;
     // A refused phone dock is never kept: it was refused for covering a point.
-    if (base !== "row" && base !== "bar" && (base === "dock" || base === "top" || previous.side || nearPath(previous))) {
+    if (base !== "row" && (base === "dock" || base === "top" || previous.side || nearPath(previous))) {
       spots.push({ x: previous.x, y: previous.y, where: "kept", base, kept: true, side: previous.side });
     }
   }
@@ -713,10 +748,10 @@ export function placeChip({
   }
   add(dx, ty, "top");
   let open = spots.filter((p) => !out(p));
-  if (phone) {
-    // The phone dock and the bar had no room: never a spot over a point
-    // (or 8 px around one) while one that leaves them all clear exists.
-    const clear = open.filter((p) => leavesClear(p.x, p.y));
+  if (pointClear) {
+    // The phone dock had no room: never a spot over a point (or 8 px around
+    // one) while one that leaves them all clear exists.
+    const clear = open.filter((p) => pointClear(p.x, p.y, chip));
     if (clear.length) open = clear;
   }
   const result = (p) => ({ x: p.x, y: p.y, where: p.kept ? "kept" : p.where, base: p.base, ...(p.side ? { side: true } : {}) });

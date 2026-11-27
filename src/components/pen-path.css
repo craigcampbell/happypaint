@@ -18,7 +18,8 @@
    draw over the docked chip's buttons; level with the brief hype bursts
    (27, later in the page, so still over it for a moment) and under the room
    notes (28 and up). */
-.canvas-paper .pen-chip {
+.canvas-paper .pen-chip,
+.canvas-paper .pen-chip-tray {
   position: absolute;
   left: 0;
   top: 0;
@@ -38,17 +39,21 @@
 /* Not placed yet (the guide loop writes data-where on its first pass). */
 .canvas-paper .pen-chip[data-where=""] { visibility: hidden; }
 /* Just arrived or moved: a tap aimed at the canvas falls through to it
-   instead of pressing a button that has just slid under the finger. */
-.canvas-paper .pen-chip.is-settling { pointer-events: none; }
+   instead of pressing a button that has just slid under the finger. The
+   point tray (below) settles with the chip. */
+.canvas-paper .pen-chip.is-settling,
+.canvas-paper .pen-chip.is-settling ~ .pen-chip-tray { pointer-events: none; }
 /* ... except Done when it has not moved: the chip grew, shrank or enabled
    Done around it while Done kept its spot (the phone dock keeps Done in one
    place), so a tap there is meant for Done ("done-settling" is on whenever
    Done itself just arrived or moved). Never while a point is dragged. */
 .canvas-paper .overlay-canvas:not([data-pen-hover="busy"]) ~ .pen-chip.is-settling:not(.done-settling) .pen-chip-done { pointer-events: auto; }
 /* Out of the way while a point or handle is being dragged. */
-.canvas-paper .overlay-canvas[data-pen-hover="busy"] ~ .pen-chip { opacity: 0; pointer-events: none; }
+.canvas-paper .overlay-canvas[data-pen-hover="busy"] ~ .pen-chip,
+.canvas-paper .overlay-canvas[data-pen-hover="busy"] ~ .pen-chip-tray { opacity: 0; pointer-events: none; }
 
-.canvas-paper .pen-chip button {
+.canvas-paper .pen-chip button,
+.canvas-paper .pen-chip-tray button {
   min-height: 36px;
   min-width: 36px;
   margin: 0;
@@ -64,37 +69,64 @@
   box-shadow: none;
   cursor: pointer;
 }
-.canvas-paper .pen-chip button:hover:not(:disabled) { background: #eef3fb; }
-.canvas-paper .pen-chip button:disabled { opacity: 0.45; cursor: default; }
-.canvas-paper .pen-chip .pen-chip-seg {
+.canvas-paper .pen-chip button:hover:not(:disabled),
+.canvas-paper .pen-chip-tray button:hover:not(:disabled) { background: #eef3fb; }
+.canvas-paper .pen-chip button:disabled,
+.canvas-paper .pen-chip-tray button:disabled { opacity: 0.45; cursor: default; }
+.canvas-paper .pen-chip .pen-chip-seg,
+.canvas-paper .pen-chip-tray .pen-chip-seg {
   display: inline-flex;
   border: 1px solid #c9d4e0;
   border-radius: 999px;
   overflow: hidden;
 }
-.canvas-paper .pen-chip .pen-chip-seg button { border: 0; border-radius: 0; }
-.canvas-paper .pen-chip .pen-chip-seg button[aria-pressed="true"] { background: #e6efff; color: #1d4fb8; }
-.canvas-paper .pen-chip .pen-chip-icon { width: 36px; padding: 0; font-size: 15px; }
-.canvas-paper .pen-chip .pen-chip-done { border-color: #1d6bf3; background: #1d6bf3; color: #fff; }
-.canvas-paper .pen-chip .pen-chip-done:hover:not(:disabled) { background: #1558cf; }
-.canvas-paper .pen-chip .pen-chip-sep { width: 1px; height: 22px; background: #dbe3ec; }
+.canvas-paper .pen-chip .pen-chip-seg button,
+.canvas-paper .pen-chip-tray .pen-chip-seg button { border: 0; border-radius: 0; }
+.canvas-paper .pen-chip .pen-chip-seg button[aria-pressed="true"],
+.canvas-paper .pen-chip-tray .pen-chip-seg button[aria-pressed="true"] { background: #e6efff; color: #1d4fb8; }
+.canvas-paper .pen-chip .pen-chip-icon,
+.canvas-paper .pen-chip-tray .pen-chip-icon { width: 36px; padding: 0; font-size: 15px; }
+.canvas-paper .pen-chip .pen-chip-done,
+.canvas-paper .pen-chip-tray .pen-chip-done { border-color: #1d6bf3; background: #1d6bf3; color: #fff; }
+.canvas-paper .pen-chip .pen-chip-done:hover:not(:disabled),
+.canvas-paper .pen-chip-tray .pen-chip-done:hover:not(:disabled) { background: #1558cf; }
+.canvas-paper .pen-chip .pen-chip-sep,
+.canvas-paper .pen-chip-tray .pen-chip-sep { width: 1px; height: 22px; background: #dbe3ec; }
 
 /* Phone and tablet: 44px targets. */
-.studio-shell[data-layout="phone"] .canvas-paper .pen-chip button,
-.studio-shell[data-layout="tablet"] .canvas-paper .pen-chip button { min-height: 44px; min-width: 44px; }
-.studio-shell[data-layout="phone"] .canvas-paper .pen-chip .pen-chip-icon,
-.studio-shell[data-layout="tablet"] .canvas-paper .pen-chip .pen-chip-icon { width: 44px; }
+.studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) button,
+.studio-shell[data-layout="tablet"] .canvas-paper :is(.pen-chip, .pen-chip-tray) button { min-height: 44px; min-width: 44px; }
+.studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-icon,
+.studio-shell[data-layout="tablet"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-icon { width: 44px; }
+
+/* Sharp and Smooth: words, except on phones up to 430 px wide (below). */
+.canvas-paper .pen-chip-glyph { display: none; }
+/* The chosen-point chip's Sharp | Smooth and bin: in line with the rest
+   (the wrapper adds no box), except while the chip is split (below). */
+.canvas-paper .pen-chip .pen-chip-edit { display: contents; }
 
 @media (max-width: 380px) {
-  .canvas-paper .pen-chip { gap: 4px; }
-  .canvas-paper .pen-chip button { padding: 0 9px; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) { gap: 4px; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) button { padding: 0 9px; }
 }
 /* 320px phones: the chosen-point chip ran past the 8px margin. */
 @media (max-width: 340px) {
-  .canvas-paper .pen-chip { gap: 3px; padding: 4px; }
-  .canvas-paper .pen-chip button { padding: 0 7px; }
-  .canvas-paper .pen-chip .pen-chip-icon { padding: 0; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) { gap: 3px; padding: 4px; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) button { padding: 0 7px; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-icon { padding: 0; }
   .canvas-paper .pen-chip .pen-chip-sep { display: none; }
+}
+/* Phones up to 430 px wide (pen focus fix round 1, the orchestrator's
+   decision): the chosen-point chip's Sharp and Smooth are icon buttons (a
+   corner with a square point, a curve with a round one, as the guide draws
+   them; names "Sharp" and "Smooth", titles as before), and there is no
+   separator, so the chip fits the bottom row more often. Done keeps its
+   words. */
+@media (max-width: 430px) {
+  .studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-kind { width: 44px; padding: 0; }
+  .studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-word { display: none; }
+  .studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-glyph { display: inline-grid; place-items: center; }
+  .studio-shell[data-layout="phone"] .canvas-paper .pen-chip .pen-chip-sep { display: none; }
 }
 
 /* The phone tier (fix round 3): the chip has one fixed place, the bottom
@@ -117,10 +149,23 @@
   max-height: calc(100dvh - 166px - env(safe-area-inset-bottom));
   overflow-y: auto;
 }
-/* Points the person put in that row leave the chip no room there (the wide
-   chosen-point chip on a narrow phone): it goes over the quick bar until the
-   row is free, drawn above the bar (fixed, z-index 70). */
-.canvas-paper .pen-chip[data-where="bar"] { z-index: 71; }
+/* Points the person put in that row leave the chosen-point chip no room
+   there: the studio splits it (data-split). ✕ and ✓ Done stay in the row
+   (or, failing that, beside the path), and Sharp, Smooth and the bin move to
+   the point tray over the quick bar's left end, drawn above the bar (fixed,
+   z-index 70) and never over its Chat or Undo. So nothing that inks or
+   throws the path away is ever over a quick-bar button, and the bar's
+   buttons under the tray come back when the point is let go. The chip itself
+   keeps z-index 27, under the phone tools sheet (60). data-measure lets the
+   studio's measure read both forms of the chip and the tray's size in one
+   pass. */
+.canvas-paper .pen-chip[data-split]:not([data-measure="full"]) .pen-chip-edit,
+.canvas-paper .pen-chip[data-measure="split"] .pen-chip-edit { display: none; }
+.canvas-paper .pen-chip-tray { display: none; z-index: 71; }
+.canvas-paper .pen-chip-tray[data-where="bar"],
+.canvas-paper .pen-chip-tray[data-measure] { display: flex; }
+.canvas-paper .pen-chip-tray[data-measure]:not([data-where="bar"]) { visibility: hidden; }
+
 
 /* ---- The tips -------------------------------------------------------------- */
 /* Centred with left/right + auto margins (left: 50% would cap the
@@ -207,5 +252,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .canvas-paper .pen-chip,
+  .canvas-paper .pen-chip-tray,
   .canvas-paper .pen-hint { transition: none; }
 }
