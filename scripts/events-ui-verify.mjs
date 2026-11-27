@@ -876,7 +876,7 @@ async function planningChecks() {
     }));
     const [first, second] = notes;
     check(`${tag} D25: the theme chip comes first and the private-room notice is in the row under it`, notes.length === 2
-      && first.text.includes('Dragon drawing party: Dragons who bake cookies') && second.text.includes('Private room') && second.top >= first.bottom, JSON.stringify(notes));
+      && first.text.includes('Dragon drawing party: Dragons who bake cookies') && PRIVATE_ROOM_NOTE.test(second.text) && second.top >= first.bottom, JSON.stringify(notes));
     check(`${tag} D25: both notes are on screen, readable and dismissable (nothing covers their words or ✕)`, notes.every((n) => n.onScreen && n.wordsOnTop && n.closeOnTop), JSON.stringify(notes));
     // The host's symmetry picker drops below the notes rather than under the notice.
     const picker = await page.locator('.symmetry-panel select').evaluate((el) => {
