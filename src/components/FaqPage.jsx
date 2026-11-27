@@ -29,15 +29,19 @@ export default function FaqPage({ onNavigate }) {
         <QA q="Is Drawesome safe for my kid?">
           <p>
             <strong>Public rooms</strong> have moderation tools.
-            Chat is filtered for bad words, drawings are scanned for inappropriate images when a capable
+            Chat is checked in every room and contact details are blocked in chat; drawings are scanned for inappropriate images when a capable
             device is present, hosts can mute / remove / hide, and anyone can report with one tap.
           </p>
           <p>These tools can miss harmful content. For younger artists, start in a private room with people you know and an adult present.</p>
           <p>
             <strong>Private rooms</strong>, the ones you make by sharing a short code, are meant for people
-            you already know. Serious/explicit chat is filtered everywhere. Private rooms are unlisted,
+            you already know. Chat in private rooms is checked the same way as everywhere else. Private rooms are unlisted,
             and a forwarded link or code lets someone else try to enter. Keep invitations with people you trust.
           </p>
+        </QA>
+
+        <QA q="Is chat checked?">
+          <p>Yes, in every room. Each message is checked by automated tools, including an AI service, before anyone else sees it; if the AI service is unavailable, word filters keep checking. Moderators can read chat. Messages with personal information, contact details, hate or bullying are not sent. Checks can miss things, so please report anything that worries you.</p>
         </QA>
 
         <QA q="Who can see a public room?">

@@ -179,10 +179,10 @@ is not sold, it is not a Jam Pass benefit, and free and paying people are checke
 the same way. Settings and the operator switch are in RUNNING.md ("Chat checks");
 the moderator runbook is in docs/CONTENT_MODERATION.md section 12.
 
-- `CHAT_CHECK_OPENROUTER_API_KEY`: a dedicated OpenRouter key with a ZDR-only
-  guardrail. Set the key's own monthly limit to about $21 so the app's ledger
-  (`CHAT_CHECK_GLOBAL_MONTHLY_USD=20`) stops first and the key limit only catches
-  a bug. Set `18.95` instead for $20 of card spend: OpenRouter adds a 5.5% fee when
+- `CHAT_CHECK_OPENROUTER_API_KEY`: a dedicated OpenRouter key with a guardrail that
+  enforces Zero Data Retention. Give the key its own monthly limit (OpenRouter's
+  smallest is $50, 2026-11-27) so the app's ledger (`CHAT_CHECK_GLOBAL_MONTHLY_USD=20`)
+  stops first and the key limit only catches a bug. Set `18.95` instead for $20 of card spend: OpenRouter adds a 5.5% fee when
   credits are bought, so $20 of checks costs about $21.10.
 - Planning cost with `anthropic/claude-haiku-5.5` at the 2026-11-26 list price:
   about $0.000138 a message with twelve lines of context, hedged second requests

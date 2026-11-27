@@ -93,6 +93,7 @@ import { isBotStrokeId, isReservedBotName } from './src/utils/botIdentity.js';
 import { FILL_RATE_SERVER, createFillBudget, fillBudgetVerdict, normalizeFillOp } from './src/utils/fill.js';
 import { fillDependents, fillDependentsAfter } from './server/fillDeps.js';
 import { createFillLedger } from './server/fillLedger.js';
+import { filterColoringIndex, isHiddenSheetPath } from './server/coloringHidden.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -15127,16 +15128,21 @@ app.get('/api/admin/metrics', (req, res) => {
 // (a Docker volume in production); a filename-derived search index lets kids
 // find a sheet with no AI classifier. Build it with scripts/prep-sheets.mjs.
 const COLORING_DIR = process.env.COLORING_DIR || join(__dirname, 'coloring-library');
-app.use('/coloring-sheets/full', express.static(join(COLORING_DIR, 'full'), { maxAge: '7d', immutable: true }));
-app.use('/coloring-sheets/thumbs', express.static(join(COLORING_DIR, 'thumbs'), { maxAge: '7d', immutable: true }));
+// Sheets kept out of the library (server/coloringHidden.js) answer 404 here too,
+// so a cached index or an old link cannot bring them into a room.
+const hiddenSheetGuard = (req, res, next) => (isHiddenSheetPath(req.path) ? res.status(404).end() : next());
+app.use('/coloring-sheets/full', hiddenSheetGuard, express.static(join(COLORING_DIR, 'full'), { maxAge: '7d', immutable: true }));
+app.use('/coloring-sheets/thumbs', hiddenSheetGuard, express.static(join(COLORING_DIR, 'thumbs'), { maxAge: '7d', immutable: true }));
 
 let coloringIndexRaw = null;
 let coloringSheets = [];
 function loadColoringIndex() {
   if (coloringIndexRaw !== null) return;
   try {
-    coloringIndexRaw = readFileSync(join(COLORING_DIR, 'index.json'), 'utf8');
-    coloringSheets = JSON.parse(coloringIndexRaw).sheets || [];
+    // Minus the sheets kept out of the library (server/coloringHidden.js).
+    const library = filterColoringIndex(readFileSync(join(COLORING_DIR, 'index.json'), 'utf8'));
+    coloringIndexRaw = library.raw;
+    coloringSheets = library.sheets;
   } catch {
     coloringIndexRaw = JSON.stringify({ count: 0, sheets: [] });
     coloringSheets = [];

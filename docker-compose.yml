@@ -134,7 +134,9 @@ services:
       - CHAT_CHECK_ENABLED=${CHAT_CHECK_ENABLED:-true}
       - CHAT_CHECK_OPENROUTER_API_KEY=${CHAT_CHECK_OPENROUTER_API_KEY:-}
       - CHAT_CHECK_MODEL=${CHAT_CHECK_MODEL:-anthropic/claude-haiku-5.5}
-      - CHAT_CHECK_FALLBACK_MODEL=${CHAT_CHECK_FALLBACK_MODEL-openai/gpt-oss-safeguard-20b}
+      # No fallback model by default: openai/gpt-oss-safeguard-20b failed the paid eval on 2026-11-27 (21 % unclear or
+      # truncated replies, 23 % of the hate set refused). Set one here only after it passes scripts/chat-check-eval.mjs.
+      - CHAT_CHECK_FALLBACK_MODEL=${CHAT_CHECK_FALLBACK_MODEL-}
       - CHAT_CHECK_PROVIDER_ORDER=${CHAT_CHECK_PROVIDER_ORDER:-google-vertex,amazon-bedrock}
       - CHAT_CHECK_GLOBAL_MONTHLY_USD=${CHAT_CHECK_GLOBAL_MONTHLY_USD:-20}
       - CHAT_CHECK_DAY_FLOOR=${CHAT_CHECK_DAY_FLOOR:-0.5}

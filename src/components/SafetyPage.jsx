@@ -17,10 +17,15 @@ const SAFETY = [
     body: "Start drawing, coloring, and painting together without signing up or entering an email address. Optional accounts, when available, add gallery sync and persistent room ownership. Younger artists should draw with an adult present.",
   },
   {
-    id: "chat",
     icon: "🛡️",
     title: "Understand the limits of moderation",
-    body: "Public chat is filtered. Drawesome's moderators can read room chat, including in private rooms. Image scanning depends on a capable participant's device being available, and filters can miss harmful content. Hosts can review and hide flagged art. Use a private room with people you know for an adult-led group session.",
+    body: "Chat in every room is checked by automated tools, including an AI service, and Drawesome's moderators can read chat, including in private rooms. Image scanning depends on a capable participant's device being available, and filters can miss harmful content. Hosts can review and hide flagged art. Use a private room with people you know for an adult-led group session.",
+  },
+  {
+    id: "chat",
+    icon: "💬",
+    title: "How chat is checked",
+    body: "Every chat message is checked before other people see it. Word filters and an AI service look for personal information, contact details, hate, bullying, sexual content and other risks. Messages like that are not sent, and some others are passed to moderators. If the AI service is unavailable, the word filters keep checking every message. Moderators can read chat in every room. Checks can miss things, so keep real names, schools and contact details out of chat, and report anything that worries you.",
   },
   {
     icon: "⭐",
