@@ -72,14 +72,16 @@ test('a case is sent the way the app sends a line: letters, a host only in priva
   assert.ok(b.lines.filter((line) => line.p === 'A').every((line) => line.host));
 });
 
-test('the estimate matches the spec: about $0.21 for Haiku or gpt-oss-safeguard, about $0.46 for Gemini', () => {
+// The prompt grew from 2,172 to 3,501 characters on 2026-11-27 (the third version), so every estimate grew with it:
+// about $0.29 for Haiku and $0.66 for Gemini.
+test('the estimate tracks the prompt: about $0.29 for Haiku or gpt-oss-safeguard, about $0.66 for Gemini', () => {
   const cases = evalCases();
   const haiku = estimateModel('anthropic/claude-haiku-5.5', cases);
   const oss = estimateModel('openai/gpt-oss-safeguard-20b', cases);
   const gemini = estimateModel('google/gemini-3.1-flash-lite', cases);
-  assert.ok(haiku.usd > 0.15 && haiku.usd < 0.3, `haiku ${haiku.usd}`);
-  assert.ok(oss.usd > 0.15 && oss.usd < 0.3, `gpt-oss ${oss.usd}`);
-  assert.ok(gemini.usd > 0.35 && gemini.usd < 0.6, `gemini ${gemini.usd}`);
+  assert.ok(haiku.usd > 0.2 && haiku.usd < 0.4, `haiku ${haiku.usd}`);
+  assert.ok(oss.usd > 0.15 && oss.usd < 0.4, `gpt-oss ${oss.usd}`);
+  assert.ok(gemini.usd > 0.45 && gemini.usd < 0.85, `gemini ${gemini.usd}`);
   assert.ok(haiku.ceiling >= haiku.leaked && haiku.leaked >= haiku.usd);
   // A model with no list price here is estimated at the app's reservation per call (an upper bound).
   const other = estimateModel('meta-llama/llama-guard-4', cases, { reserveMicroUsd: 1000 });
