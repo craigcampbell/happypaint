@@ -28,6 +28,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { chromium } from 'playwright';
 import { build } from 'vite';
+// The private-room note: today's words, or the chat-checked words when the chat gate is on (CHAT_GATE_ENABLED=true,
+// production's default; scripts/chat-check-ui-verify.mjs checks each wording in its own state).
+const PRIVATE_ROOM_NOTE = /Private room, not auto-moderated|Drawings in private rooms aren't auto-checked/;
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VALENTINES = "Valentine's Day";
@@ -855,7 +858,7 @@ async function planningChecks() {
     await page.goto(`${PBASE}/join/${den.body.code}`);
     const theme = page.locator('.room-prompt-chip', { hasText: 'Dragon drawing party: Dragons who bake cookies' });
     await theme.waitFor({ timeout: 20000 });
-    await page.locator('.room-prompt-chip', { hasText: 'Private room, not auto-moderated' }).waitFor({ timeout: 10000 });
+    await page.locator('.room-prompt-chip', { hasText: PRIVATE_ROOM_NOTE }).waitFor({ timeout: 10000 });
     await page.locator('.load-curtain').waitFor({ state: 'detached', timeout: 20000 });
     await delay(400);
     const notes = await page.evaluate(() => [...document.querySelectorAll('.room-prompt-chip')].map((el) => {
@@ -900,7 +903,7 @@ async function planningChecks() {
     const tag = `${viewport.width}px`;
     const { context, page, errors } = await personContext({ viewport, timezoneId: 'America/Los_Angeles', as: 'host', fixed: null });
     await page.goto(`${PBASE}/join/${bare.body.code}`);
-    await page.locator('.room-prompt-chip', { hasText: 'Private room, not auto-moderated' }).waitFor({ timeout: 20000 });
+    await page.locator('.room-prompt-chip', { hasText: PRIVATE_ROOM_NOTE }).waitFor({ timeout: 20000 });
     await page.locator('.symmetry-panel select').waitFor({ timeout: 10000 });
     await page.locator('.load-curtain').waitFor({ state: 'detached', timeout: 20000 });
     await delay(400);

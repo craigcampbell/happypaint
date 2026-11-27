@@ -26,6 +26,7 @@ import { paintRadius } from '../server/botCanvas.js';
 import { brushSettings } from '../server/botDoodles.js';
 import { REVIEW_MODEL, REVIEW_RULES } from '../server/openRouter.js';
 import { AI_BUDDY_CONSENT_VERSION } from '../src/data/aiBuddy.js';
+import { CHAT_NOTICE } from '../src/data/chatCheck.js';
 import { SAMPLE_PLAN } from './fixtures/buddy-plans.mjs';
 import { freePort, freshCode, sleep } from './harness/botsServer.mjs';
 import { SimClient } from './harness/client.mjs';
@@ -920,7 +921,10 @@ test('17. Hostile plan: at most 40 strokes arrive, all inside the area, all with
     const strokes = assertStrokesClosed(ops, 'hostile plan');
     assert.ok(strokes >= 1 && strokes <= 40, `${strokes} strokes`);
     assert.equal(owner.all('op').every((message) => message.op.kind === 'draw'), true);
-    assert.equal(owner.all('chat').every((message) => message.system === true && message.message === SYSTEM_LINE), true,
+    // With the chat gate on (production's default) an old test client also gets the chat-checked note as its own
+    // personal line on joining; nothing else may arrive.
+    const lines = owner.all('chat').filter((message) => !(message.personal === true && message.message === CHAT_NOTICE));
+    assert.equal(lines.every((message) => message.system === true && message.message === SYSTEM_LINE), true,
       'the only chat line is the fixed system line');
   } finally {
     await server.closeClients();
