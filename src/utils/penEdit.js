@@ -43,6 +43,11 @@ const CHIP_KEEP_RING = 0.8;
 // bottom row itself, or panned there): a press on that point must reach it.
 const DOCK_CLEAR_PX = 8;
 const TRAY_KEEP_GAP = 4;
+// The phone dock's floor: the chip ends at least this far above the quick
+// bar's top. (Centred on the reactions button, 12 px above the bar, the 56
+// to 58 px chip already ends 5 or 6 px above it; this only binds where the
+// box runs under the bar with no row in its bottom half: /draw in landscape.)
+const DOCK_BAR_GAP = 4;
 
 // Screen-px reach per pointer type (point, handle, line), the slop a press
 // must travel before it becomes a drag, and the double-click distance. A
@@ -544,8 +549,8 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 // above them); with no row in the bottom half it sits 8 px above the bottom
 // of the box.
 // The quick bar (`bar`, when its centre is in the box's bottom half) is the
-// row's floor: the chip never comes within 8 px of its top (pen focus fix
-// round 2, PFV1-1). On /draw in landscape the "Just you" panel shortens the
+// row's floor: the chip never comes within DOCK_BAR_GAP (4 px) of its top
+// (pen focus fix round 2, PFV1-1). On /draw in landscape the "Just you" panel shortens the
 // box, which still runs under the bar, so the reactions button falls in the
 // box's top half and the dock went to 8 px above the box's bottom: under the
 // bar (z-index 27 under 70), hiding Cancel, ✕, Sharp, Smooth and the bin. In
@@ -576,7 +581,8 @@ export function phoneDock({ box, chip, row = [], bar = null, split = null, keep 
       y = Math.min(y, Math.round((top + bottom - h) / 2));
     }
     if (floor == null) return Math.max(M, y);
-    return Math.max(Math.min(M, Math.max(0, floor - M - h)), Math.min(y, floor - M - h));
+    const cap = floor - DOCK_BAR_GAP - h;
+    return Math.max(Math.min(M, Math.max(0, cap)), Math.min(y, cap));
   };
   const out = { x: Math.max(M, box.w - M - chip.w), y: rowY(chip.h) };
   const tray = split && bar && (bar.t + bar.b) / 2 > box.h / 2 ? traySpot(box, split.tray, bar, keep) : null;

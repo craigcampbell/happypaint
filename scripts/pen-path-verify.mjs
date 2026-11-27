@@ -2695,11 +2695,12 @@ async function touchItems(server) {
     const states = { plain, chosen, back };
     const hidden = Object.entries(states).flatMap(([k, s]) => s.buttons.filter((b) => b.seen < 21).map((b) => `${k}: ${b.name} ${b.seen}/21`));
     const underBar = Object.entries(states).flatMap(([k, s]) => s.buttons.filter((b) => !b.inTray && b.bottom > s.barTop).map((b) => `${k}: ${b.name} to ${b.bottom}, bar top ${s.barTop}`));
-    // Room for the 8 px gap: the chip ends 8 px above the bar (not at 568x320,
-    // where the box holds 53 px above the bar: its bottom padding may tuck under).
+    // Room for the gap: the chip ends 4 px or more above the bar, as in the
+    // rooms (not at 568x320, where the box holds 53 px above the bar: its
+    // bottom padding may tuck under).
     const roomy = w !== 568;
-    const gap = Object.entries(states).filter(([, s]) => roomy && s.chip.b > s.barTop - 8).map(([k, s]) => `${k}: chip to ${s.chip.b}, bar top ${s.barTop}`);
-    check(50, `${where}: three points; the plain chip, the chosen-point chip and the chip after a let-go have every button fully on top (a 7x3 grid over each hits the chip), none under the quick bar${roomy ? ', the chip 8 px above it' : ''}`,
+    const gap = Object.entries(states).filter(([, s]) => roomy && s.chip.b > s.barTop - 4).map(([k, s]) => `${k}: chip to ${s.chip.b}, bar top ${s.barTop}`);
+    check(50, `${where}: three points; the plain chip, the chosen-point chip and the chip after a let-go have every button fully on top (a 7x3 grid over each hits the chip), none under the quick bar${roomy ? ', the chip 4 px or more above it' : ''}`,
       spots.length === 3 && plain.n === 3 && chosen.selected === 1 && back.selected == null && hidden.length === 0 && underBar.length === 0 && gap.length === 0,
       `${spots.length} spots; hidden: ${hidden.join(' | ') || 'none'}; under the bar: ${underBar.join(' | ') || 'none'}; gap: ${gap.join(' | ') || 'ok'}; ${JSON.stringify({ plain: plain.chip, chosen: chosen.chip, barTop: plain.barTop, where: [plain.where, chosen.where, back.where] })}`);
     const h0 = (await T(page, () => window.__T.history())) || 0;

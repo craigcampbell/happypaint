@@ -950,7 +950,7 @@ const SHORT_DRAW = {
   "draw 844x340": { box: { w: 844, h: 200 }, react: { l: 12, t: 72, r: 56, b: 116 }, zoom: { l: 670, t: 10, r: 834, b: 64 }, bar: { l: 187, t: 128, r: 658, b: 190 } },
 };
 
-test("phone dock: never under the quick bar, on /draw in landscape too, and the portrait docks do not move (PFV1-1)", () => {
+test("phone dock: never under the quick bar, on /draw in landscape too, and the rooms' docks do not move (PFV1-1)", () => {
   const [plain, chosenChip] = LANDSCAPE_BOXES["room 667x375"].chip;
   // A chip's buttons are 44 px tall, centred on its height.
   const buttonsEnd = (y, h) => y + (h + 44) / 2;
@@ -968,11 +968,13 @@ test("phone dock: never under the quick bar, on /draw in landscape too, and the 
       assert.ok(d, `${label} ${what}: no dock`);
       // Right-aligned on the 8 px margin, so Done keeps one spot.
       assert.equal(d.x + chip.w, g.box.w - 8, `${label} ${what}`);
-      const room = g.bar.t - 8 - chip.h;
+      // The chip ends 4 px or more above the bar (as it does in the rooms,
+      // centred on the reactions button 12 px above the bar).
+      const room = g.bar.t - 4 - chip.h;
       if (room >= 8) {
-        assert.ok(d.y >= 8 && d.y + chip.h <= g.bar.t - 8, `${label} ${what}: ${d.y}..${d.y + chip.h}, bar top ${g.bar.t}`);
+        assert.ok(d.y >= 8 && d.y + chip.h <= g.bar.t - 4, `${label} ${what}: ${d.y}..${d.y + chip.h}, bar top ${g.bar.t}`);
       } else if (room >= 0) {
-        assert.equal(d.y + chip.h, g.bar.t - 8, `${label} ${what}`);
+        assert.equal(d.y + chip.h, g.bar.t - 4, `${label} ${what}`);
       } else {
         // Too short for the gap: the box's top edge, the buttons clear of the bar.
         assert.equal(d.y, 0, `${label} ${what}`);
@@ -988,17 +990,14 @@ test("phone dock: never under the quick bar, on /draw in landscape too, and the 
     const at = chipAt(gg, path, null, plain, null);
     assert.deepEqual([at.where, at.y], ["row", placed[0][2].y], `${label}: ${JSON.stringify(at)}`);
   }
-  // The rooms' landscape docks are above the bar too.
-  for (const [label, g] of Object.entries(LANDSCAPE_BOXES)) {
+  // Where the row is in the box's bottom half (every room, portrait /draw,
+  // /draw at 844x390) it is already clear of the bar: the bar moves nothing,
+  // and the chip ends 5 px or more above the bar.
+  for (const [label, g] of Object.entries({ ...PHONE_BOXES, ...LANDSCAPE_BOXES })) {
     for (const chip of g.chip) {
       const d = phoneDock({ box: g.box, chip, row: g.row, bar: g.bar });
-      assert.ok(d.y + chip.h <= g.bar.t - 8, `${label}: ${d.y + chip.h} vs bar top ${g.bar.t}`);
-    }
-  }
-  // On portrait phones the row is already clear of the bar: the bar moves nothing.
-  for (const [label, g] of Object.entries(PHONE_BOXES)) {
-    for (const chip of g.chip) {
-      assert.deepEqual(phoneDock({ box: g.box, chip, row: g.row, bar: g.bar }), phoneDock({ box: g.box, chip, row: g.row }), label);
+      assert.deepEqual(d, phoneDock({ box: g.box, chip, row: g.row }), label);
+      assert.ok(d.y + chip.h <= g.bar.t - 5, `${label}: ${d.y + chip.h} vs bar top ${g.bar.t}`);
     }
   }
 });
