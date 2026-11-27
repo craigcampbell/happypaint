@@ -2712,6 +2712,43 @@ async function touchItems(server) {
     await context.close();
   }
 
+  // 52 (pen focus fix round 2, PFV1-3). A reactions menu left open (it opens
+  // above the 😀 button) was drawn over the tips' first steps until the first
+  // point hid the picker. Pen mode on closes the menu; the 😀 button stays
+  // and opens it again.
+  for (const [w, h] of [[375, 667], [667, 375]]) {
+    const where = `${w}x${h} room`;
+    const { page, context, errors } = await openStudio(server.base, `/join/${roomCode('PM')}`, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 0 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await page.locator('.reaction-toggle').tap(); await sleep(400);
+    const menuBefore = await T(page, () => !!document.querySelector('.reaction-menu'));
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(500);
+    const s = await T(page, () => {
+      const tips = document.querySelector('.canvas-paper .pen-hint');
+      const t = tips.getBoundingClientRect();
+      const hits = {};
+      for (let i = 0; i < 9; i += 1) for (let j = 0; j < 3; j += 1) {
+        const e = document.elementFromPoint(t.left + 4 + ((t.width - 8) * i) / 8, t.top + 4 + ((t.height - 8) * j) / 2);
+        // The tips' words let taps through to the canvas (item 39).
+        const k = tips.contains(e) || e?.classList.contains('overlay-canvas') ? 'tips' : e ? `${e.tagName.toLowerCase()}.${[...e.classList].join('.')}` : 'none';
+        hits[k] = (hits[k] || 0) + 1;
+      }
+      const toggle = document.querySelector('.reaction-toggle');
+      return { menu: !!document.querySelector('.reaction-menu'), hits, toggle: !!toggle && getComputedStyle(toggle).visibility === 'visible' && toggle.getClientRects().length > 0, pen: document.querySelector('.overlay-canvas').classList.contains('is-pen') };
+    });
+    await page.locator('.reaction-toggle').tap(); await sleep(400);
+    const reopened = await T(page, () => !!document.querySelector('.reaction-menu'));
+    check(52, `${where}: with the reactions menu left open, pen mode on closes it: nothing over the tips (27 grid points hit the tips or the canvas under their words), the 😀 button still there and a tap on it opens the menu again`,
+      menuBefore && s.pen && !s.menu && s.hits.tips === 27 && s.toggle && reopened, `menu before ${menuBefore}; ${JSON.stringify(s)}; reopened ${reopened}`);
+    check(52, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
   // 53 (pen focus fix round 2, PFV1-4; older than the pen path). From 431
   // to about 490 px wide the quick bar's buttons kept their 54 px, more than
   // the bar's 96vw holds, and Undo ran off the right edge (an iPhone 16 Pro

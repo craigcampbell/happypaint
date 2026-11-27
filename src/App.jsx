@@ -5709,6 +5709,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     setHandTool(false);
     setSelectedTool("brush");
     hideBrushCursor();
+    // A reactions menu left open (it opens above the 😀 button) was drawn
+    // over the tips' first steps until the first point hid the picker
+    // (PFV1-3). The 😀 button stays; a tap opens the menu again.
+    setReactionPickerOpen(false);
     // Hand the keyboard back to the canvas: a focused toolbar button would
     // swallow Enter / Space meant for the path.
     if (document.activeElement?.classList?.contains("zoom-pen")) {
