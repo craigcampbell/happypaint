@@ -2639,6 +2639,79 @@ async function touchItems(server) {
     await context.close();
   }
 
+  // 50 (pen focus fix round 2, PFV1-1). On /draw in landscape the "Just you"
+  // panel shortens the canvas box, which still runs under the quick bar, so
+  // the dock fell back to 8 px above the box's bottom: under the quick bar
+  // (z-index 27 under 70), with Cancel, ✕, Sharp, Smooth and the bin hidden
+  // and, at 568x320, a tap on Done pressing the bar. The bar is the row's
+  // floor now. Three points in the free band, the plain chip, a point chosen,
+  // a let-go, then Done.
+  for (const [w, h] of [[667, 325], [640, 360], [844, 340], [568, 320]]) {
+    const where = `${w}x${h} /draw`;
+    const { page, context, errors } = await openStudio(server.base, '/draw', { viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    await page.evaluate(() => localStorage.setItem('happypaint:input-prefs:v1', JSON.stringify({ penTips: 2 })));
+    await page.reload({ waitUntil: 'networkidle' });
+    await until(() => page.evaluate(() => !!document.querySelector('.overlay-canvas')), 'the studio again', 30_000);
+    await sleep(1000);
+    await page.evaluate(IN_PAGE);
+    await openBrushMenu(page);
+    await page.locator('.qs-pop .bqm-draw button', { hasText: 'Pen path' }).tap(); await sleep(500);
+    const spots = await T(page, () => {
+      const free = (x, y) => [[0, 0], [24, 0], [-24, 0], [0, 24], [0, -24]].every(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.classList.contains('overlay-canvas'));
+      const out = [];
+      for (let y = 30; y < innerHeight - 30 && out.length < 3; y += 6) for (let x = Math.round(innerWidth * 0.1); x < innerWidth * 0.45 && out.length < 3; x += 10) if (free(x, y) && !out.some((p) => Math.hypot(p[0] - x, p[1] - y) < 60)) out.push([x, y]);
+      return out;
+    });
+    for (const [x, y] of spots) { await page.touchscreen.tap(x, y); await sleep(480); }
+    const look = () => T(page, () => {
+      const chip = document.querySelector('.canvas-paper .pen-chip');
+      const tray = document.querySelector('.canvas-paper .pen-chip-tray');
+      const trayOn = !!tray && tray.dataset.where === 'bar' && getComputedStyle(tray).display !== 'none';
+      const bar = document.querySelector('.mobile-quickbar').getBoundingClientRect();
+      const c = chip.getBoundingClientRect();
+      const buttons = [...chip.querySelectorAll('button'), ...(trayOn ? tray.querySelectorAll('button') : [])].filter((b) => b.getClientRects().length && getComputedStyle(b).display !== 'none').map((b) => {
+        const q = b.getBoundingClientRect();
+        let seen = 0;
+        // A grid point (4 px in from the button's edges, so the chip's own
+        // rounded corner is not counted as cover) is seen when it hits the
+        // chip (or the tray) it belongs to: the rounded buttons' corners hit
+        // the chip's own background.
+        const host = trayOn && tray.contains(b) ? tray : chip;
+        for (let i = 0; i < 7; i += 1) for (let j = 0; j < 3; j += 1) if (host.contains(document.elementFromPoint(q.left + 4 + ((q.width - 8) * i) / 6, q.top + 4 + ((q.height - 8) * j) / 2))) seen += 1;
+        return { name: (b.getAttribute('aria-label') || b.innerText).replace(/\s+/g, ' ').trim(), seen, bottom: Math.round(q.bottom), inTray: trayOn && tray.contains(b) };
+      });
+      const d = chip.querySelector('.pen-chip-done').getBoundingClientRect();
+      return { n: window.__T.penRef().nodes.length, selected: window.__T.penRef().selected, where: chip.dataset.where, split: chip.hasAttribute('data-split'),
+        chip: { t: Math.round(c.top), b: Math.round(c.bottom), l: Math.round(c.left), r: Math.round(c.right) }, barTop: Math.round(bar.top), buttons,
+        done: { x: Math.round((d.left + d.right) / 2), y: Math.round((d.top + d.bottom) / 2) } };
+    });
+    const plain = await look();
+    const p1 = await T(page, () => window.__T.nodeAt(1));
+    await page.touchscreen.tap(Math.round(p1.x), Math.round(p1.y)); await sleep(700);
+    const chosen = await look();
+    await blur(page);
+    await page.keyboard.press('Escape'); await sleep(600);
+    const back = await look();
+    const states = { plain, chosen, back };
+    const hidden = Object.entries(states).flatMap(([k, s]) => s.buttons.filter((b) => b.seen < 21).map((b) => `${k}: ${b.name} ${b.seen}/21`));
+    const underBar = Object.entries(states).flatMap(([k, s]) => s.buttons.filter((b) => !b.inTray && b.bottom > s.barTop).map((b) => `${k}: ${b.name} to ${b.bottom}, bar top ${s.barTop}`));
+    // Room for the 8 px gap: the chip ends 8 px above the bar (not at 568x320,
+    // where the box holds 53 px above the bar: its bottom padding may tuck under).
+    const roomy = w !== 568;
+    const gap = Object.entries(states).filter(([, s]) => roomy && s.chip.b > s.barTop - 8).map(([k, s]) => `${k}: chip to ${s.chip.b}, bar top ${s.barTop}`);
+    check(50, `${where}: three points; the plain chip, the chosen-point chip and the chip after a let-go have every button fully on top (a 7x3 grid over each hits the chip), none under the quick bar${roomy ? ', the chip 8 px above it' : ''}`,
+      spots.length === 3 && plain.n === 3 && chosen.selected === 1 && back.selected == null && hidden.length === 0 && underBar.length === 0 && gap.length === 0,
+      `${spots.length} spots; hidden: ${hidden.join(' | ') || 'none'}; under the bar: ${underBar.join(' | ') || 'none'}; gap: ${gap.join(' | ') || 'ok'}; ${JSON.stringify({ plain: plain.chip, chosen: chosen.chip, barTop: plain.barTop, where: [plain.where, chosen.where, back.where] })}`);
+    const h0 = (await T(page, () => window.__T.history())) || 0;
+    await page.touchscreen.tap(back.done.x, back.done.y);
+    await until(() => T(page, () => window.__T.penRef().nodes.length === 0), 'the ink', 20_000).catch(() => {});
+    await sleep(300);
+    const h1 = (await T(page, () => window.__T.history())) || 0;
+    check(50, `${where}: a tap on Done's centre inks the path`, h1 === h0 + 1, `history ${h0} -> ${h1} (Done at ${back.done.x},${back.done.y})`);
+    check(50, `${where}: no page errors`, errors.length === 0, errors.slice(0, 3).join(' | '));
+    await context.close();
+  }
+
   // 22. Finger-paint room: no Draw with row, P does nothing.
   {
     const { page, errors } = await openStudio(server.base, '/join/FINGERS', { viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });

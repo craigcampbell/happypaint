@@ -933,6 +933,76 @@ test("phone dock: one fixed place in the bottom chrome row, right-aligned, whate
   assert.deepEqual(phoneDock({ box: land, chip: plain, row: [] }), { x: 667 - 8 - plain.w, y: 375 - 8 - plain.h });
 });
 
+// Pen focus fix round 2 (PFV1-1): /draw on a landscape phone. The "Just you"
+// panel shortens the canvas box, which still runs under the quick bar, so the
+// reactions button falls in the box's top half and the dock went to 8 px
+// above the box's bottom: under the quick bar (z-index 27 under 70), with
+// Cancel, ✕, Sharp, Smooth and the bin hidden there. Measured in Chrome on
+// e02eff3 (scratchpad pw/pen-focus2/r6/geo.mjs), canvas-box px: the box, the
+// reactions button, the zoom pill (top right there) and the quick bar.
+const SHORT_DRAW = {
+  "draw 568x320": { box: { w: 568, h: 125 }, react: { l: 12, t: -3, r: 56, b: 41 }, zoom: { l: 394, t: 10, r: 558, b: 64 }, bar: { l: 49, t: 53, r: 520, b: 115 } },
+  "draw 640x360": { box: { w: 640, h: 165 }, react: { l: 12, t: 37, r: 56, b: 81 }, zoom: { l: 466, t: 10, r: 630, b: 64 }, bar: { l: 85, t: 93, r: 556, b: 155 } },
+  "draw 640x400": { box: { w: 640, h: 205 }, react: { l: 12, t: 77, r: 56, b: 121 }, zoom: { l: 466, t: 10, r: 630, b: 64 }, bar: { l: 85, t: 133, r: 556, b: 195 } },
+  "draw 667x300": { box: { w: 667, h: 160 }, react: { l: 12, t: 32, r: 56, b: 76 }, zoom: { l: 493, t: 10, r: 657, b: 64 }, bar: { l: 98, t: 88, r: 569, b: 150 } },
+  "draw 667x325": { box: { w: 667, h: 185 }, react: { l: 12, t: 57, r: 56, b: 101 }, zoom: { l: 493, t: 10, r: 657, b: 64 }, bar: { l: 98, t: 113, r: 569, b: 175 } },
+  "draw 740x300": { box: { w: 740, h: 160 }, react: { l: 12, t: 32, r: 56, b: 76 }, zoom: { l: 566, t: 10, r: 730, b: 64 }, bar: { l: 135, t: 88, r: 606, b: 150 } },
+  "draw 844x340": { box: { w: 844, h: 200 }, react: { l: 12, t: 72, r: 56, b: 116 }, zoom: { l: 670, t: 10, r: 834, b: 64 }, bar: { l: 187, t: 128, r: 658, b: 190 } },
+};
+
+test("phone dock: never under the quick bar, on /draw in landscape too, and the portrait docks do not move (PFV1-1)", () => {
+  const [plain, chosenChip] = LANDSCAPE_BOXES["room 667x375"].chip;
+  // A chip's buttons are 44 px tall, centred on its height.
+  const buttonsEnd = (y, h) => y + (h + 44) / 2;
+  for (const [label, g] of Object.entries(SHORT_DRAW)) {
+    const row = [g.react, g.zoom];
+    // Chat and Undo, where the 471 px landscape quick bar has them.
+    const keep = keepAt(g.bar.t, [g.bar.l + 347, g.bar.l + 401], [g.bar.l + 412, g.bar.l + 466]);
+    const chosenDock = phoneDock({ box: g.box, chip: chosenChip, row, bar: g.bar, split: SPLIT_LAND, keep });
+    const placed = [
+      ["plain", plain, phoneDock({ box: g.box, chip: plain, row, bar: g.bar })],
+      ["chosen", chosenChip, chosenDock],
+      ["split ✕ + Done", SPLIT_LAND.main, chosenDock.split],
+    ];
+    for (const [what, chip, d] of placed) {
+      assert.ok(d, `${label} ${what}: no dock`);
+      // Right-aligned on the 8 px margin, so Done keeps one spot.
+      assert.equal(d.x + chip.w, g.box.w - 8, `${label} ${what}`);
+      const room = g.bar.t - 8 - chip.h;
+      if (room >= 8) {
+        assert.ok(d.y >= 8 && d.y + chip.h <= g.bar.t - 8, `${label} ${what}: ${d.y}..${d.y + chip.h}, bar top ${g.bar.t}`);
+      } else if (room >= 0) {
+        assert.equal(d.y + chip.h, g.bar.t - 8, `${label} ${what}`);
+      } else {
+        // Too short for the gap: the box's top edge, the buttons clear of the bar.
+        assert.equal(d.y, 0, `${label} ${what}`);
+        assert.ok(buttonsEnd(d.y, chip.h) <= g.bar.t, `${label} ${what}: buttons end ${buttonsEnd(d.y, chip.h)}, bar top ${g.bar.t}`);
+      }
+      // Never under the quick bar, the buttons in no case.
+      assert.ok(buttonsEnd(d.y, chip.h) <= g.bar.t, `${label} ${what}`);
+    }
+    // As the studio places it: a path in the band above the bar takes the
+    // dock (in the row the reactions button shares, right of the tips).
+    const gg = { ...g, pointerType: "touch", below: 36, phone: true, row, obstacles: [g.react, g.zoom, g.bar], split: SPLIT_LAND, keep };
+    const path = { nodes: [sharp(80, Math.max(4, g.bar.t - 40)), sharp(200, Math.max(4, g.bar.t - 30))], closed: false };
+    const at = chipAt(gg, path, null, plain, null);
+    assert.deepEqual([at.where, at.y], ["row", placed[0][2].y], `${label}: ${JSON.stringify(at)}`);
+  }
+  // The rooms' landscape docks are above the bar too.
+  for (const [label, g] of Object.entries(LANDSCAPE_BOXES)) {
+    for (const chip of g.chip) {
+      const d = phoneDock({ box: g.box, chip, row: g.row, bar: g.bar });
+      assert.ok(d.y + chip.h <= g.bar.t - 8, `${label}: ${d.y + chip.h} vs bar top ${g.bar.t}`);
+    }
+  }
+  // On portrait phones the row is already clear of the bar: the bar moves nothing.
+  for (const [label, g] of Object.entries(PHONE_BOXES)) {
+    for (const chip of g.chip) {
+      assert.deepEqual(phoneDock({ box: g.box, chip, row: g.row, bar: g.bar }), phoneDock({ box: g.box, chip, row: g.row }), label);
+    }
+  }
+});
+
 test("phone dock: the chip takes it for any path in the band, the tips and the next-press guesses aside", () => {
   for (const [label, g] of Object.entries(PHONE_BOXES)) {
     const [plain, chosenChip] = g.chip;

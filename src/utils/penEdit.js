@@ -543,6 +543,16 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 // tall, the zoom pill 54 and the reactions button 44, so it reaches 2 to 7 px
 // above them); with no row in the bottom half it sits 8 px above the bottom
 // of the box.
+// The quick bar (`bar`, when its centre is in the box's bottom half) is the
+// row's floor: the chip never comes within 8 px of its top (pen focus fix
+// round 2, PFV1-1). On /draw in landscape the "Just you" panel shortens the
+// box, which still runs under the bar, so the reactions button falls in the
+// box's top half and the dock went to 8 px above the box's bottom: under the
+// bar (z-index 27 under 70), hiding Cancel, ✕, Sharp, Smooth and the bin. In
+// a box too short for that gap (about 53 px above the bar at 568 to 640 by
+// 320) the chip sits at the box's top edge instead (y 0, not the 8 px
+// margin), so its buttons stay clear of the bar and only its bottom padding
+// may tuck under the bar's top edge.
 // `split` (optional, with a point chosen) is the chip's split form: `main`,
 // the size of the chip with only ✕ (or ↩) and Done, and `tray`, the size of
 // the point tray (Sharp, Smooth, the bin). Pen focus fix round 1 (FV2-1, the
@@ -557,11 +567,16 @@ export function keepClearZones(path, toScreen, { pointerType = "mouse", selected
 export function phoneDock({ box, chip, row = [], bar = null, split = null, keep = [] }) {
   const M = CHIP_MARGIN;
   const lower = row.filter((o) => (o.t + o.b) / 2 > box.h / 2);
+  const floor = bar && (bar.t + bar.b) / 2 > box.h / 2 ? Math.floor(bar.t) : null;
   const rowY = (h) => {
-    if (!lower.length) return Math.max(M, box.h - M - h);
-    const top = Math.min(...lower.map((o) => o.t));
-    const bottom = Math.max(...lower.map((o) => o.b));
-    return Math.max(M, Math.min(box.h - M - h, Math.round((top + bottom - h) / 2)));
+    let y = box.h - M - h;
+    if (lower.length) {
+      const top = Math.min(...lower.map((o) => o.t));
+      const bottom = Math.max(...lower.map((o) => o.b));
+      y = Math.min(y, Math.round((top + bottom - h) / 2));
+    }
+    if (floor == null) return Math.max(M, y);
+    return Math.max(Math.min(M, Math.max(0, floor - M - h)), Math.min(y, floor - M - h));
   };
   const out = { x: Math.max(M, box.w - M - chip.w), y: rowY(chip.h) };
   const tray = split && bar && (bar.t + bar.b) / 2 > box.h / 2 ? traySpot(box, split.tray, bar, keep) : null;
