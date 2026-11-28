@@ -628,9 +628,14 @@ test('10. Draw Phone guesses: as today with every flag off; with the gate on, co
     await Promise.all(players.map((c) => taskOf(c, 'guessing', 1)));
     const rejections = [];
     for (let i = 0; i < 3; i += 1) {
-      for (const text of [].concat(guesses[i])) {
+      const list = [].concat(guesses[i]);
+      for (const [k, text] of list.entries()) {
         const before = players[i].all('phone_rejected').length;
         players[i].send({ type: 'phone_submit', round: 1, text });
+        // A player sends a next guess only after this one is answered (refused), as the studio does (a guess stays
+        // "submitted" until phone_rejected): on a fresh server the first guess may wait for the gate worker to start,
+        // and a guess sent while the player's last one is still being checked is not taken (focus round 7).
+        for (let t = 0; k < list.length - 1 && t < 150 && players[i].all('phone_rejected').length === before; t += 1) await sleep(100);
         await sleep(800);
         const got = players[i].all('phone_rejected').slice(before);
         for (const m of got) rejections.push([text, m.reason]);
