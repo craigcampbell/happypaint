@@ -1334,7 +1334,11 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   }
   const spaced = [...new Set([despace(bare), despace(skeleton), despace(folded)])];
   if (spaced.some((shape) => spacedEmail.test(shape))) return 'at';
-  if ([...new Set([despaceBefore(bare), despaceBefore(folded)])].some((shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
+  const before = [...new Set([despaceBefore(bare), despaceBefore(folded)])];
+  if (before.some((shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
+  // A site word before a name and a full stop with a space before it ("visit lilyart . store": focus round 7, found by the
+  // round-7 property), read as the dotted form with its sentence readings ("go to school . it was fun").
+  if (before.some((shape) => SITE_RULE.test(shape))) return 'domain';
   if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
   // on the reading with that dot as "." (focus round 7, FV6-2).
