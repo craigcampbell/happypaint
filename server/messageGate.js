@@ -449,9 +449,11 @@ export function looselyShapedName(name) {
     return PROVIDER_LOOSE.test(`@${wild}`) || PROVIDER_LOOSE.test(`@${wild.replace(IN_WORD_JOINER, '')}`);
   });
 }
-// An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention.
-const AT_DOTTED_RE = new RegExp(`@${AT_SYMBOL}{0,2}[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}(?![\\p{L}\\p{N}\\p{M}_])`, 'gu');
-const atDotted = (text) => anyMatch(AT_DOTTED_RE, text, (m, t) => realEnding(m[1]) && !meNot(m[1], restOf(m, t)));
+// An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention. An
+// internationalised ending in its printed form after a name in Chinese, Japanese or Korean is the next sentence, as it is in a
+// display name (realEnding): "@\u5C0F\u660E\u3002\u6211\u7231\u4F60" with a \u5C0F\u660E here is a mention and "I love you" (focus round 8, FV7V-5).
+const AT_DOTTED_RE = new RegExp(`@${AT_SYMBOL}{0,2}([\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}(?![\\p{L}\\p{N}\\p{M}_])`, 'gu');
+const atDotted = (text) => anyMatch(AT_DOTTED_RE, text, (m, t) => realEnding(m[2], m[1]) && !meNot(m[2], restOf(m, t)));
 const DOTTED_NAME = new RegExp(`^([\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}\\.?$`, 'u');
 // A display name an @ in front of would turn into an address: a word of its folded form is dotted and ends in a real
 // ending ("proton.me", "hotmail.co.uk", "Lily.Me", "lily.art", "Lily.Art Kid", "lilyart\u0660com"). Room chat never reads
