@@ -128,12 +128,17 @@ const LEET = { 4: 'a', 3: 'e', 1: 'i', 0: 'o', 5: 's', '@': 'a', $: 's' };
 const REPEAT = /(\p{L})\1{2,}/gu;
 // A capital I inside a lower-case word is an l ("kiII urself"); "Im" and "I" on their own stay.
 const CAPITAL_I = /(?<=\p{Ll})I/gu;
+// Each base is read from its skeleton (server/lookalikes.js: marks dropped first, full-stop look-alikes as ".", letter
+// symbols as letters, bracketed letters unbracketed), the same reading the provider and address rules fold, so the swap
+// and phrase rules read "my \u{1F173}\u{1F178}\u{1F182}\u{1F172}\u{1F17E}\u{1F181}\u{1F173} is sam", "my (i)(n)(s)(t)(a) is sam", "my dίscord is sam" (a Greek
+// vowel with its accent, folded only once the accent is gone) and "tel·egram" (what NFKC makes of "teŀegram") as the
+// words a reader sees (focus round 8, FV7V-1). Folding before the marks were dropped read none of those.
 function deepReadings(text) {
   const bases = [text];
   if (/\p{Ll}I/u.test(text)) bases.push(text.replace(CAPITAL_I, 'l').replace(CAPITAL_I, 'l'));
   const out = new Set();
   for (const original of bases) {
-    let base = foldLetters(original).normalize('NFD').replace(/\p{M}+/gu, '');
+    let base = foldLetters(skeletonOf(original)).normalize('NFD').replace(/\p{M}+/gu, '');
     base = speak(base).replace(LEET_GLUED, (ch) => LEET[ch]).replace(/(?<=\p{L})!+(?=\p{L})/gu, 'i');
     const stars = base.search(STAR) >= 0 ? ['u', 'e', 'i', 'o', 'a'].map((vowel) => base.replace(STAR, vowel)) : [base];
     for (const variant of stars) {
@@ -398,9 +403,18 @@ const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*(?:${fuzzy(PROVIDER_LONG)}|${
 // in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l; and each of those with a hyphen,
 // apostrophe, underscore or dot between two letters taken out ("@G-mail", "at g'mail", "at hot_mail": focus round 7, FV6-3).
 const IN_WORD_JOINER = /(?<=\p{L})[-'\u2019_.](?=\p{L})/gu;
+// A bracketed "a" or "d" inside a word, at its start or at its end ("gm(a)il", "(d)iscord", "inst(a)": what NFKC makes of the
+// parenthesized letters): the fold keeps "(a)" bracketed and reads "(d)" as " dot " (server/lookalikes.js: "sam(a)gmail" is
+// the at sign spelled, "lilyart(d)com" the dot), so these readings also read them as the letter ("write to sam at gm(a)il",
+// "my (d)iscord is sam": focus round 8, FV7V-1).
+const IN_WORD_BRACKETED = /(?<=\p{L})\(([adAD])\)(?=\p{L})|(?<![\p{L}\p{N}])\(([adAD])\)(?=\p{L}{2})|(?<=\p{L}{2})\(([adAD])\)(?![\p{L}\p{N}])/gu;
 const providerReadings = (text, folded = foldedOf(text)) => {
   L_LIKE.lastIndex = 0;
   const readings = L_LIKE.test(text) ? [folded, foldedOf(text.replace(L_LIKE, 'l'))] : [folded];
+  if (text.includes('(')) {
+    const unbracketed = text.replace(IN_WORD_BRACKETED, (all, inner, first, last) => inner || first || last);
+    if (unbracketed !== text) readings.push(foldedOf(unbracketed));
+  }
   return [...new Set([...readings, ...readings.map((reading) => reading.replace(IN_WORD_JOINER, ''))])];
 };
 // A display name whose folded form, after an @, names an email provider ("Gmail Pal", "Gma\u0456l", "H0tmail Kid").
@@ -1359,11 +1373,15 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providers.some((reading) => PROVIDER_FOLDED.test(reading))) return 'spelled';
   if ([...shapes, ...providers].some((shape) => PROVIDER_SPLIT.test(shape))) return 'spelled';
   const plain = new Set([text.toLowerCase(), ...deep]);
-  for (const shape of shapes) {
+  // The swap rules also read the provider rule's folded readings, with a joiner between two letters taken out: the deep
+  // readings expand text-speak before they join a word split by a mark, so "tel·egram" (what NFKC makes of "teŀegram")
+  // would be read as "tell egram" there (focus round 8, FV7V-1).
+  for (const shape of [...new Set([...shapes, ...providers])]) {
     if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
     if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
   }
-  if (asksToBeFound(text)) return 'swap';
+  // Also on the skeleton, case kept (a friend code is capitals): "add me \u{1F162}\u{1F150}\u{1F15C}\u{1F153}\u{1F161}\u{1F150}\u{1F166}\u{1F162}22" (focus round 8, FV7V-1).
+  if (asksToBeFound(text) || (skeleton !== text && asksToBeFound(skeleton))) return 'swap';
   return null;
 }
 // Phrases the room-chat word list holds that are ordinary words here ("cock-a-doodle-doo", "pussy willow"), and

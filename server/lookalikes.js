@@ -161,9 +161,10 @@ const ARABIC_ZERO = /(?<![\u0660-\u0669\u06F0-\u06F9])[\u0660\u06F0](?![\u0660-\
 const SPACING_DOT_MARK = /(?:^|\s)(?:\u0307|\u0323|\u0358|\u1DF8)+/gu;
 // Regional-indicator, negative-squared and negative-circled letters ("bubble" fancy text: chat focus round 6, FV5-1) print as
 // letters, and NFKC leaves them alone.
-const LETTER_LIKE = /[\u{1F1E6}-\u{1F1FF}\u{1F170}-\u{1F189}\u{1F150}-\u{1F169}]/gu;
+// NEGATIVE SQUARED LATIN SMALL LETTER D (U+1F1A5) reads as d too (focus round 8, FV7V-1).
+const LETTER_LIKE = /[\u{1F1E6}-\u{1F1FF}\u{1F170}-\u{1F189}\u{1F150}-\u{1F169}\u{1F1A5}]/gu;
 const letterBase = (code) => (code >= 0x1F1E6 ? 0x1F1E6 : code >= 0x1F170 ? 0x1F170 : 0x1F150);
-const letterOf = (ch) => String.fromCharCode(0x61 + ch.codePointAt(0) - letterBase(ch.codePointAt(0)));
+const letterOf = (ch) => (ch === '\u{1F1A5}' ? 'd' : String.fromCharCode(0x61 + ch.codePointAt(0) - letterBase(ch.codePointAt(0))));
 // The parenthesized letters (U+249C.., U+1F110..), which NFKC turns into "(g)(m)(a)(i)(l)": a run of two or more bracketed
 // letters reads as the word (FV5-1), and so does one bracketed letter glued to a letter ("g(m)ail"), except "(a)", which
 // is the at sign spelled ("sam(a)gmail"), and "(d)", which is "dot" spelled.

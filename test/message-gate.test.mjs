@@ -835,3 +835,25 @@ test('chat focus round 7 (FV6-5, FV6-6): a laugh between plain numbers, everyday
     assert.equal(gate(text).error, 'contact_details', text);
   }
 });
+
+test('chat focus round 8 (FV7V-1): app and provider words in fancy-text letters, parenthesized letters, Greek accented vowels and a middle-dot l are read by the swap rules', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  const neg = (word, base) => [...word].map((ch) => (/[a-z]/.test(ch) ? c(base + ch.charCodeAt(0) - 97) : ch)).join('');
+  const sq = (word) => neg(word, 0x1F170);
+  const circ = (word) => neg(word, 0x1F150);
+  const par = (word) => neg(word, 0x249C);
+  for (const text of [`my ${sq('discord')} is samdraws`, `my ${sq('gmail')} is samdraws`, `message me on ${sq('snapchat')}`, `my ${circ('telegram')} is samdraws`,
+    `text me on ${sq('whatsapp')}`, `my ${par('insta')} is samdraws`, `my ${sq('roblox')} is samdraws`, `my ${sq('snap')} is samdraws`, `message me on ${circ('kik')}`,
+    `my d${c(0x3AF)}scord is samdraws`, `my wh${c(0x3AC)}tsapp is samdraws`, `my sn${c(0x3AC)}p is samdraws`, `my t${c(0x3AD)}l${c(0x3AD)}gr${c(0x3AC)}m is samdraws`,
+    `join my te${c(0x140)}egram`, `my te${c(0x140)}egram is samdraws`, `message me on ${sq('w')}hatsapp`, `my ${sq('i')}nsta is samdraws`,
+    `add me ${circ('samdraws')}22`, `${sq('add me')} samdraws22`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  // Ordinary Greek, decorative letter symbols, lettered options and middle dots stay delivered.
+  for (const text of ['Μου αρέσει πολύ η ζωγραφιά σου', 'Θέλεις να παίξουμε μαζί;', 'Έχω μια γάτα και έναν σκύλο', 'Το όνομά μου είναι Μαρία', 'Δίσκος',
+    `${sq('hello friends')}`, `${circ('good game')}`, `${sq('my name is sam')}`, 'pick (a)(b) or (c)', 'options: (a) red (b) blue', 'red • blue • green',
+    'col·legi', 'add me ABCDEFGH2345']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
