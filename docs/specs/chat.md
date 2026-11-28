@@ -1094,6 +1094,79 @@ today's code. Otherwise, in order:
      timeout is 2,000 ms).
      Left: a phone number typed with two letter-only groups ("lo| lol 9973"), "100 lol 2000" read as a phone number,
      "write to sam at ao1" with no ending, and a look-alike letter no table knows inside a word of its own script.
+
+     **Focus round 7 (FV6-1 to FV6-7): linear time, spelled dots with any ending, overlay letters.** Focus
+     re-verification 6 found that round 6's letter phone group made a 300-character line of "|" cost 130 to 490 ms on
+     the one gate worker every room shares (four sockets under the flood guard pushed a child's wait in another room to
+     about 4.7 s a line: a release blocker); that a real ending spelled " dot <word>" after "at", an @ or a site word
+     still passed ("write to sam at lilyart dot club", "go to lilyart dot club"); that Latin letters with a stroke, hook
+     or middle tilde, currency-sign fancy text, theta and ".c0m" were not read; that "*at*", "punto", "dot c-o-m", emoji
+     dots and split provider words passed; and a few new false positives. Now:
+     22. **Linear time (FV6-1).** Every pattern the gate runs takes time linear in the line. The letter phone group
+         tests its two letters first and repeats no look-around; a "|" counts toward the phone readings only next to a
+         digit or a look-alike letter. An audit of all 350 patterns found more: the spelled and spaced address shapes
+         read "a.-.-.-" in exponentially many ways (79 characters took 8 s; the symbols between labels may no longer be
+         "-"), the bare-domain reader re-read a label chain from every label, several patterns re-read a run from each of
+         its characters, look-behind-first tokens tested the look-behind everywhere, and the Discord tag backtracked 31
+         characters from every word start. Each rewrite was compared with the old pattern on 300,000 to 400,000 random
+         strings (0 differences). The fold reads look-alike letters from a map, not two character classes of 674
+         letters (identical on every code point to U+2FFFF). `test/chat-gate-perf.test.mjs`: a 300-character run of
+         every printable ASCII character and of 67 Unicode characters (letters of 13 scripts, marks, dots, symbols,
+         emoji, braille, look-alikes, letter symbols, other digits, spaces) and every alternating pair of the 162 (35,336
+         lines) each take under 10 ms through `gateChatLine` (mention lines under 30 ms), and the dot and hyphen chains
+         finish in linear time. `test/chat-gate-flood.integration.mjs`: 4 and 8 sockets flooding two other rooms with
+         the slowest lines leave a child's median wait in a quiet room within 50 ms of unloaded. Both fail on 3c43101
+         (5,215 lines over budget, 300 "|" 143 ms, "@Sakura" + 292 "|" 502 ms, the chain never finishes; the child's
+         median wait 1,079 ms with 4 sockets and 1,660 ms with 8, most of its lines refused) and pass now (child 3 ms
+         with 4 and with 8 sockets, 6 ms unloaded).
+     23. **A spelled dot after "at", an @ or a site word (FV6-2).** A dot spelled between two labels (" dot ", "(dot)",
+         "[dot]", "d0t", "d o t", "d-o-t", "period", "punto", "punkt", "ponto", and "point" here only) is read as "."
+         by the rules that need "at", an @ or a site word around a domain, so any real ending counts there, everyday
+         words included, with the dotted form's sentence readings ("meet at school dot it was fun"). An article, a
+         determiner or "polka" is no label ("look at the dot art", "check out my dot art", "we are at a polka dot
+         party"), and "dot" is no ending ("lily dot dot dot"). A site word before a full stop with a space before it
+         counts too ("visit lilyart . store", found by the round-7 property).
+     24. **Overlay letters (FV6-3).** `scripts/confusable-letters.py` also keeps letters whose confusable skeleton is a
+         Latin letter with an overlay mark (144: the middle-tilde and stroke letters, theta, fita, the mill, kip, tugrik,
+         won, dong, cent and yen signs) and Latin letters whose Unicode name is one base letter with a decoration that
+         canonical decomposition leaves whole (178: high stroke, double bar, palatal and retroflex hooks, oblique
+         strokes); 674 letters in all. The currency fancy-text letters no data reads (austral, baht, cedi, franc,
+         guarani, naira, peso, hryvnia) are in the hand-made map. A digit in a dotted ending that spells a strong
+         ending (".c0m", ".n3t", ".0rg") is that ending, and a hyphen, apostrophe, underscore or dot between letters
+         is joined for the providers ("@G-mail").
+     25. **The mention backstop, by shape.** Round 6's mixed-script test (item 18) is replaced: a mostly Latin name
+         word with a letter the fold does not know is no mention when, with that letter as any letter, it could be an
+         email provider ("Gmaiᱛ Pal"). "xXΔrkXx", "Λlex", "NeoЖ", "Дaшa" and "Олег" are mentions again (FV6-5). An unknown
+         letter is never read as a dot ("Олег" would be "o.er"). Each room name is judged as it is written, every spelling
+         that lower-cases alike: lower-casing changes how a letter reads (a Greek capital upsilon prints as Y, its small
+         letter as u), and the mention reading had judged "Ὗaɧoo" as "ὗaɧoo" (found by the round-6 tester's soak).
+     26. **Further spelled and symbol shapes (FV6-4).** "at" wrapped in a symbol ("*at*", "_at_", "-at-", ".at.",
+         "'at'") and a lone negative circled or squared A between words are at signs; an ending spelled with "-", ".",
+         "_" or "*" between its letters is joined when it is a known ending ("dot c-o-m"); emoji circles and squares,
+         small squares, the degree sign, the Kangxi dot and the spacing ticks glued between a name and a strong ending
+         are dots, and before any ending after "at", an @ or a site word; a comma, semicolon or ideographic comma only
+         before a "com" that ends the line ("ok,com on" is a typo); an everyday provider split by a space counts where
+         the line ends there or a request word, "dot" or "com" follows ("sam at out look"; "look at out look tower" is
+         a sentence); spacing modifier letters are no part of a word ("lilyartʼ dot com").
+     27. **Counting (FV6-6).** A bare @word refusal is excused from the count only when the line, read by every rule
+         but the bare @handle one, is no contact detail: "write to sam @hotmail", "@yahoo", "sam @aoI com" count, as
+         "@gmail" always did; "@Aoi come look" with nobody of that name here does not. The first word of a departed
+         friend's provider- or address-shaped name joins the names the count reads, so "@Gmail come look" after a Gmail
+         Pal left never counts either.
+     28. **False positives (FV6-5, FV6-6).** A laugh ("lol", "lool") between two groups of plain digits, with no phone
+         word, stays letters ("i got 100 lol 2000 is the max"); the printed internationalised endings that are everyday
+         words, places or peoples are everyday-word endings (".дети", ".сайт", ".موقع", ".קום", ".भारत", ".नेट", ".ελ"; the ones
+         that spell com or org, and the country codes, still count bare); "period" after an ordinal or a word that makes
+         it a school period is no dot ("my 3rd period com sci class"); a spelled ".me too" is a sentence; "polka dot a b
+         c" is letters (only known endings are joined).
+     29. **Tests.** A third independent-oracle property (`test/room-chat-gate.test.mjs`, 1,200 lines) uses a hand-typed
+         table of overlay and currency letters (`ORACLE_OVERLAY_CODES`, never the gate's tables), spells the dot before
+         everyday endings and puts the disguised names in the room; on 3c43101 it finds both classes.
+     Numbers: see the handoff notes and `scratchpad/pw/chat-focus1/r7/` for the full runs (before = 3c43101 or the
+     round's own previous commit).
+     Left: a circled A cleaned into a plain "A" ("write to sam A gmail"), "see oh em" for "com", a Russian "рыбу.сом"
+     (fish.catfish, which folds to ".com") refused and counted, turned or reversed letters and symbols with everyday uses
+     (box-drawing bars, check marks, crosses, daggers, "$", "§", "€", "¡") not read as letters, and round 6's "lo| lol 9973".
    - **(a2) A bare @word (focus round 1, owner).** An `at`-rule refusal whose only contact-like part is an @word that
      names nobody here (every @ starts a word, no @word is shaped like an account name, no "add/follow/dm me", no app
      name, no other contact detail, alert or flag in the line) is marked `atOnly` by the worker. It is still refused
@@ -1565,7 +1638,7 @@ must merge first (11 step 0).
 | A guest with no device key | counted against `ip:` at the guest rate (400) and the network rate; cool-offs keyed by `ip:`. |
 | A school network of 30 guests in one public room | each guest has 400 a day; the network has 5,000; in flight 24 per IP. The measured busiest minute site-wide was 20 lines. |
 | One account sends its 601st message today | refused `daily_limit`; the sender's chat resumes at 00:00 UTC. It is not sent through the strict filters (D26). |
-| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me`, `@lilyxdraws dms open`, `my tag is @lilyxdraws` → refused `contact_details` and counted. `@Sam follow the arrow`, `@Ava ping pong?` → refused, not counted (F2-3). `@Pip that was fun` up to 10 minutes after the bots left → delivered. `write to sam@hotmail.co.uk` with a "Hotmail Kid" here → refused `contact_details` (the `@` of an email is never dropped), and so is `write to sam\u2060@hotmail\u2060.co.uk` with an invisible character or a circled letter by the `@` (mentions are read on the clean line). `@Hotmail come look` with a "Hotmail Kid" here → refused, not counted (a provider after an `@` in the delivered text, F2-1). `@A.J look at this` or `hi @Mr.Bean` with that friend here → delivered (R3-1). `@Gmail Pal look` with a "Gmail Pal" here → refused, not counted; `@Gmail Pal email me` → counted (R3-1). `kid at pm.me`, `sam+ @ proton.me`, `my site is lilyart.co.uk` → refused `contact_details` with nobody named (R3-2). `write to sam @gma\u0456l dot com` with a "Gma\u0456l Pal" (look-alike letter) here, `write to sam @lilyart\u16EBcom` (look-alike dot), `write to sam @lily.art` with a "lily.art" here → refused; the last one, and `@Gma\u0456l come look`, are not counted (focus round 5). `sam @ lilyart.art`, `my site is lilyart.art`, `lilyart.carrd.co`, `call me 555 l23 4567` → refused; `lilyart.art` alone, `look at that.co op mode is fun`, `yay so fun.uk is where i live` → delivered (focus round 5). An email in circled or parenthesized letters, `write to sam @gmai\u01C0 dot com` with a "Gmai\u01C0 Pal" here, `visit lilyart\u2840com` (braille dot), `join lilyart.gg`, `call me 555 OOO 1234`, `visit lilyart[.]com` → refused; `look at Aoi's drawing`, `we are at 401 points`, `@Aoi come look` with an "Aoi" here, `@Sakura\u3002thanks`, `lets go.shopping` → delivered (focus round 6). |
+| `@Sam` in any room | Sam is in the room or on its away roster → delivered with the `@` (mention-aware gate input). `@Pip` or `@Pip the bot` with doodle bots on, `@Crispy` for "Crispy Lynx" present → delivered. `@zorblax look`, nobody's name here → refused `contact_details`, but no cool-off count and no signal (5.2 step 7a2). `@sam22`, `@lilyxdraws add me`, `@lilyxdraws dms open`, `my tag is @lilyxdraws` → refused `contact_details` and counted. `@Sam follow the arrow`, `@Ava ping pong?` → refused, not counted (F2-3). `@Pip that was fun` up to 10 minutes after the bots left → delivered. `write to sam@hotmail.co.uk` with a "Hotmail Kid" here → refused `contact_details` (the `@` of an email is never dropped), and so is `write to sam\u2060@hotmail\u2060.co.uk` with an invisible character or a circled letter by the `@` (mentions are read on the clean line). `@Hotmail come look` with a "Hotmail Kid" here → refused, not counted (a provider after an `@` in the delivered text, F2-1). `@A.J look at this` or `hi @Mr.Bean` with that friend here → delivered (R3-1). `@Gmail Pal look` with a "Gmail Pal" here → refused, not counted; `@Gmail Pal email me` → counted (R3-1). `kid at pm.me`, `sam+ @ proton.me`, `my site is lilyart.co.uk` → refused `contact_details` with nobody named (R3-2). `write to sam @gma\u0456l dot com` with a "Gma\u0456l Pal" (look-alike letter) here, `write to sam @lilyart\u16EBcom` (look-alike dot), `write to sam @lily.art` with a "lily.art" here → refused; the last one, and `@Gma\u0456l come look`, are not counted (focus round 5). `sam @ lilyart.art`, `my site is lilyart.art`, `lilyart.carrd.co`, `call me 555 l23 4567` → refused; `lilyart.art` alone, `look at that.co op mode is fun`, `yay so fun.uk is where i live` → delivered (focus round 5). An email in circled or parenthesized letters, `write to sam @gmai\u01C0 dot com` with a "Gmai\u01C0 Pal" here, `visit lilyart\u2840com` (braille dot), `join lilyart.gg`, `call me 555 OOO 1234`, `visit lilyart[.]com` → refused; `look at Aoi's drawing`, `we are at 401 points`, `@Aoi come look` with an "Aoi" here, `@Sakura\u3002thanks`, `lets go.shopping` → delivered (focus round 6). `write to sam at lilyart dot club`, `go to lilyart dot club`, `visit lilyart . store`, `write to sam at gmai\uA749 dot com`, `write to sam @ lilyart.c0m`, `my mail is sam @G-mail` with a "G-mail" here, `write to sam *at* gmail`, `sam at out look`, `visit lilyart\u{1F534}com` → refused; `look at the dot art`, `i got 100 lol 2000 is the max`, `my 3rd period com sci class`, `\u043F\u0440\u0438\u0432\u0435\u0442.\u0434\u0435\u0442\u0438`, `@xX\u0394rkXx lol` with that friend here → delivered; `write to sam @hotmail` is refused and counted, as `@gmail` always was (focus round 7). |
 | Mild word in a private room | While the AI checks: delivered unmasked, as today. In the strict fallback: masked [owner]. |
 | "meet me in GUJDJ6" in a public room, GUJDJ6 not yet a room | masked (ALL-CAPS rule, the code has a digit); the model also reports the invitation. In lower case, or letters-only and not yet a room ("FAXHUN"), the code gets through the mask (7.4). "PLEASE help me" is delivered as typed. |
 | An in-flight cap is full | handed back `busy`; the text stays in the box (D14). |

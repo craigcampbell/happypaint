@@ -459,8 +459,9 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   and never a name an `@` turns into an address (a dotted word with any real ending:
   "proton.me", "lily.art") or an email provider ("Gmail Pal"), read with look-alike
   letters and dots folded ("Gma\u0456l" with a Cyrillic i, "H0tmail", "lilyart\u0660com",
-  GMAIL in circled letters), and never a name whose word mixes a Latin letter with a
-  letter of another script that the fold cannot read,
+  GMAIL in circled letters, "G\u1D6Fail" with a middle-tilde m, "G-mail"), and never a mostly
+  Latin name with a letter the fold cannot read that could then be a provider ("Gmai"
+  and a letter no table knows; "xX\u0394rkXx" and "\u041E\u043B\u0435\u0433" stay mentions),
   so "sam@hotmail.co.uk" is refused even with a "Hotmail Kid" in the room. A name
   excuses only the handle rule: emails, links, phone numbers and contact words are
   always read on the delivered text with the `@` kept. Other dotted names, and names
@@ -468,29 +469,36 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   only because a friend's name is provider- or address-shaped ("@Gmail Pal look",
   "write to sam @lily.art" with a "lily.art" here) does not count toward a cool-off
   or the signals report unless the rest of the line is contact talk ("@Gmail Pal
-  email me" counts). Any other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
+  email me" counts), also after that friend left the room. Any other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
   account-shaped name, no "add me", no app name, no contact words in a contact
   sense such as "@x follow me", "@x dms open", "@x ping me", "my tag is @x", no
   other contact detail, alert or flag) is refused but does not count toward a
-  cool-off or the signals report; its audit line says `atOnly` ("@Sam follow the
+  cool-off or the signals report; an email provider after the `@` is a contact detail
+  ("write to sam @hotmail" counts, as "@gmail" always did); its audit line says `atOnly` ("@Sam follow the
   arrow" and "@Ava ping pong?" are such lines, "@x follow pls" and "@x dm 4 collab"
   are not); "my @ is ..." is refused as a contact detail;
 - refuses plain addresses with no name involved: an `@` (with any symbols or spaces
-  around it) or "at", "(at)", "(a)", "a t", "at symbol", "at-sign", "@ symbol" between a name and a domain
+  around it) or "at", "(at)", "(a)", "a t", "at symbol", "at-sign", "@ symbol", "*at*" between a name and a domain
   with any real ending of the IANA list ("kid at pm.me", "sam @ lilyart.art",
-  "write to sam at lilyart.club"), an email provider after either ("lily @ proton",
-  also "gma1l"), a bare site whose ending is no everyday word ("lilyart.co.uk",
+  "write to sam at lilyart.club"), also with the dot spelled out ("write to sam at
+  lilyart dot club", "lily.parker @ samdraws (dot) club", "go to lilyart dot club",
+  "visit lilyart punto com"), an email provider after either ("lily @ proton",
+  also "gma1l", "sam at out look"), a bare site whose ending is no everyday word ("lilyart.co.uk",
   "lilyart.uk"), a site with an everyday-word ending after a site word, before
   "is my site" or on a free host ("go to lilyart.live", "lilyart.carrd.co"), bare
   .gg, .tv, .app, .cc and .fm links ("join lilyart.gg"), a spelled dot ("lilyart d o
-  t com", "d-o-t", "period", "dot c o m", "lilyart[.]com") and a phone number with
-  letters for digits ("555 l23 4567", "555 OOO 1234"). Look-alike letters (every letter
-  Unicode's confusables data reads as a Latin letter, fancy-text alphabets, circled and
-  bracketed letters) and full-stop look-alikes (the braille dots too) count as the
-  letters and dots they look like ("lilyart\u16EBcom"). A glued full stop before an
+  t com", "d-o-t", "period", "dot c o m", "dot c-o-m", "lilyart[.]com"), an emoji
+  circle or small square glued before ".com" and the like ("visit lilyart\u{1F534}com"), a
+  digit in an ending ("lilyart.c0m") and a phone number with letters for digits ("555
+  l23 4567", "555 OOO 1234"). Look-alike letters (every letter Unicode's confusables
+  data reads as a Latin letter, letters with a stroke, hook or middle tilde, fancy-text
+  alphabets including the currency signs, circled and bracketed letters) and full-stop
+  look-alikes (the braille dots too) count as the letters and dots they look like
+  ("lilyart\u16EBcom", "gmai\uA749"). A glued full stop before an
   everyday word in a sentence stays delivered ("meet at school.it was fun", "yay so
-  fun.uk is where i live", "lets go.shopping"), and so does a bare "lilyart.art" with
-  no site word; "look at Aoi's drawing" and "we are at 401 points" are no "aol".
+  fun.uk is where i live", "lets go.shopping", "\u043F\u0440\u0438\u0432\u0435\u0442.\u0434\u0435\u0442\u0438"), and so does a bare "lilyart.art"
+  with no site word; "look at Aoi's drawing" and "we are at 401 points" are no "aol",
+  "look at the dot art" and "i got 100 lol 2000 is the max" are ordinary.
   Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
@@ -504,7 +512,11 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
 
 A gate worker that hangs on one line is restarted at once; the line is refused
 ("Chat is taking a short break") and its sender is paused for 10 minutes. Three
-failed starts switch the gate to inline mode for the rest of the process.
+failed starts switch the gate to inline mode for the rest of the process. One worker
+serves every room, so every pattern it runs takes time linear in the line (focus
+round 7): a committed test keeps each 300-character line of any one character, or of
+any two alternating, under 10 ms, and another checks that sockets flooding other rooms
+with the slowest lines do not slow a child's line in a quiet room.
 
 **The AI check** (`checked` only) holds the line, sends it to the model with up to
 12 earlier lines from the last 30 minutes (letters for people, a host flag,
@@ -650,9 +662,11 @@ The strict filters deliver a bare site whose ending is an everyday word when no
 site word goes with it ("lilyart.art" alone), and an address whose ending is an
 everyday word when the line reads as a sentence around it ("meet at
 lilyart.club so fun"); the AI check reads those lines when it runs. They also miss a
-phone number typed with two letter-only groups ("lo| lol 9973") and a look-alike
-letter that no table knows inside a word of its own script, and they refuse "100 lol
-2000" as a phone number and "good game.gg" as a link.
+phone number typed with two letter-only groups ("lo| lol 9973"), a look-alike letter
+that no table knows inside a word of its own script, "see oh em" for "com", a circled
+A (cleaned into a plain "A") for an at sign, and turned letters or symbols with
+everyday uses (box-drawing bars, check marks, "$", "\u20AC") used as letters; they refuse
+"good game.gg" as a link and a Russian "\u0440\u044B\u0431\u0443.\u0441\u043E\u043C" (it folds to ".com").
 Guest limits rely on a device key that can be reset and on addresses schools share;
 the monthly cap and the daily share are the hard stops. Report review depends on
 people: nothing promises a response time.
