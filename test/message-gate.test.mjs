@@ -812,8 +812,14 @@ test('chat focus round 7 (FV6-4): "at" in symbols, a negative circled A, punto a
   }
   for (const text of ['good point me too', 'we are at match point me and lily', 'lets go to the point', 'the point is fun', 'game point net ball', 'she is good \'at\' math',
     'look *at* this', 'im at the -at- sign lol', 'i have a fishing net,com on', 'hi,com here', 'look at out look tower', 'we were at i cloud nine', 'punto final',
-    'el punto es', 'das ist ein punkt', `i got an ${c(0x1F170)} on my test`, `its 30${c(0xB0)}C today`, `Hawai${c(0x2BB)}i is pretty`, 'i drew a polka dot a b c']) {
+    'el punto es', 'das ist ein punkt', `i got an ${c(0x1F170)} on my test`, `its 30${c(0xB0)}C today`, `Hawai${c(0x2BB)}i is pretty`, 'i drew a polka dot a b c',
+    `i love art${c(0x1F534)}me`, `omg${c(0x1F534)}lol`, `go to the park${c(0x1F534)}fun`]) {
     assert.equal(gate(text).ok, true, text);
+  }
+  // Glued between two labels before an everyday ending, those marks are a dot after a site word or "at" (the round-6
+  // tester's soak, focus round 7).
+  for (const text of [`go to samdraws${c(0x1F534)}me`, `visit samdraws${c(0x25AA)}art`, `write to sam at lilyart${c(0x1F534)}club`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
   }
 });
 

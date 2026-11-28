@@ -540,6 +540,10 @@ const endingDigits = (text) => text.replace(ENDING_WITH_DIGIT, (e) => (/\d/.test
 // are full stops already (server/lookalikes.js).
 const OTHER_DOT = /(?<=[\p{L}\p{N}])(?:[\u00B0\u02CC\u02F3\u25AA\u25AB\u25FD\u25FE\u2F02\u4E36\u{1F534}\u{1F535}\u{1F7E0}-\u{1F7EB}](?=(?:com|net|org|edu|gov|info|biz)(?![\p{L}\p{N}]))|[,;\u3001](?=com[^\p{L}\p{N}]*$))/giu;
 const otherDots = (text) => text.replace(OTHER_DOT, '.');
+// The same marks (not the comma, semicolon or ideographic comma) glued between two labels before any ending: read only by
+// the rules that need "at", an @ or a site word around a domain, as a spelled dot is ("go to samdraws\u{1F534}me", "visit
+// samdraws\u25AAart": focus round 7, found by the round-6 tester's soak).
+const OTHER_DOT_ANY = /(?<=[\p{L}\p{N}])[\u00B0\u02CC\u02F3\u25AA\u25AB\u25FD\u25FE\u2F02\u4E36\u{1F534}\u{1F535}\u{1F7E0}-\u{1F7EB}](?=[\p{L}\p{N}])/gu;
 // A negative circled or squared A standing alone between words prints as an at sign ("write to sam \u{1F150} gmail"); a
 // circled A is cleaned into a plain "A", which reads as a letter (focus round 7, FV6-4).
 const AT_LETTER = /(?<=\s)[\u{1F150}\u{1F170}](?=\s)/gu;
@@ -1342,7 +1346,8 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
   // on the reading with that dot as "." (focus round 7, FV6-2).
-  const dotted = [...new Set([bare, folded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled))].filter((v) => !variants.includes(v));
+  const dotted = [...new Set([...[bare, folded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...[bare, folded].map((v) => v.replace(OTHER_DOT_ANY, '.'))])]
+    .filter((v) => !variants.includes(v));
   if (dotted.length) {
     if (dotted.some((v) => AT_GLUED.test(v))) return 'at';
     if (dotted.some((v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
