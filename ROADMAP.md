@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-27) 📍
-Production runs `main` at `ad6403e` (deployed 2026-11-27 08:44 UTC). Design specs for shipped and upcoming work
+Production runs `main` at `9b72c58` (deployed 2026-11-28 18:30 UTC). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -32,8 +32,9 @@ drawing-bug batch (two-finger pinches leave no paint, fills shared with the
 room, 8:5 replays and thumbnails, the `/live` crop following new art, symmetric
 shapes, account-deletion wipe of every browser store). Paint mixing part A is live
 (2026-11-26 12:13 UTC): the engine understands the new vivid model, no brush
-uses it yet. Part B, switching the presets, is approved and ships from
-2026-11-28 12:13 UTC. Coloring-page credits are deployed
+uses it yet. Part B is live too (2026-11-28): Paint, Gouache, Oil, Palette Knife, Acrylic,
+Watercolor and Wet Wash and the paint bots mix on the vivid model, so opaque paints no longer
+mix to gray. Coloring-page credits are deployed
 switched off (`COLORING_CREDITS_ENABLED`, `COLORING_CREDITS_PURCHASES_ENABLED`);
 their safety checks already protect Jam Pass AI pages (description check,
 franchise refusals, line-art check, a second image reviewer).
@@ -64,9 +65,7 @@ titles refuse body-word bird names without filing a report).
 its buttons dock in the bottom row and never cover Undo), `wip/chat` (the next
 filter round: look-alike letters in names and addresses, every real web ending such
 as .art and .live, and the AI check reading the cleaned text of captions and Draw
-Phone guesses), `wip/brushmix-b` (paint mixing part B: the seven mixing
-brushes and the paint bots switch to the vivid model, approved by the owner on
-2026-11-26; deploy no earlier than 2026-11-28 12:13 UTC). Designed and reviewed
+Phone guesses). Designed and reviewed
 ([docs/specs/wetfix.md](docs/specs/wetfix.md)): wet Watercolor and Wet Wash stop
 turning gray (16 strokes of 8 colors: median 6.5 % and 1 % gray instead of about 58 %
 and 83 %; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
