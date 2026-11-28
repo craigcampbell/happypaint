@@ -315,6 +315,9 @@ const PLACE_WORDS = new Set(`home school work camp church lunch dinner breakfast
   playground lunchtime break teatime`.split(/\s+/));
 // A word after an ending that only ends a request: it never makes the rest a sentence.
 const TAIL_WORDS = new Set('pls plz please pleasee ok okay k kk lol lmao lmfao haha hehe thx thanks ty tysm asap now rn bye cya xd xx xo'.split(' '));
+// What may follow a spelled or symbol dot's ending that ends there: the line's end, a symbol, or one of those words.
+const ENDS_THERE_BODY = `[^\\p{L}\\p{N}]*$|[^\\p{L}\\p{N}\\s]|\\s+(?:${[...TAIL_WORDS].join('|')})(?![\\p{L}\\p{N}])`;
+const ENDS_THERE = `(?=${ENDS_THERE_BODY})`;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 // A real ending. An internationalised one in its printed form counts after a name in another script only: CJK writing
 // has no spaces, so a full stop there is glued to the next sentence ("我喜欢你。中国").
@@ -382,7 +385,7 @@ const DOMAIN_SYMBOL = "[^\\s\\p{L}\\p{N}\\p{M}@-]";
 // and "Aoi" is a name ("look at Aoi's drawing", "@Aoi come look": chat focus round 6, FV5-5).
 const DIGIT_FOR = { a: '[a4]', e: '[e3]', i: '[i1l|!]', l: '[l1i|]', o: '[o0]', s: '[s5]', t: '[t7]', g: '[g9]', b: '[b8]', z: '[z2]' };
 const fuzzy = (source) => source.replace(/(\\.|\[[^\]]*\]|\(\?:|[()|?*+]|\\s)|([a-z])/g, (all, keep, letter) => (letter ? DIGIT_FOR[letter] || letter : all));
-const PROVIDER_LONG = '(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|proton(?:\\s?mail)?|ymail|rocketmail|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))';
+const PROVIDER_LONG = '(?:(?:g|gee)\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|proton(?:\\s?mail)?|ymail|rocketmail|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))';
 const PROVIDER_SHORT = '(?:aol|gmx|msn)';
 const PROVIDER_WORDS = `(?:${PROVIDER_LONG}|${PROVIDER_SHORT})`;
 const AT_SIGN = `@${AT_SYMBOL}{0,2}(?:\\s*(?:sign|symbol)\\b)?`;
@@ -518,12 +521,15 @@ const spelledAt = (m, text) => {
 };
 // A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
 // reads "d o t", "d-o-t", "period" as "dot" and "c o m" after it as "com"). Any real ending that is no everyday word, and
-// the short list it always had, also with a digit for a letter ("lilyart dot c0m": chat focus round 6, FV5-6).
+// the short list it always had, also with a digit for a letter ("lilyart dot c0m": chat focus round 6, FV5-6). Focus round 8
+// (FV7V-2): "dawt", "doht" and "full stop" for "dot", "point" before a "com" that ends the line or a request ("good point com
+// on" is "come on"), a "dot" glued to the name before com, net or org ("lilyartdotcom": no word ends so), and "kom" for
+// "com" ("lilyart dot kom").
 const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
-const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
+const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto|dawt|doht|full\\s?stop)\\s|\\spoint\\s(?=com${ENDS_THERE})|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org)|d[o0]t(?=(?:com|net|org)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
 const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
 const spelledDot = (m, text) => {
-  const e = m[1].toLowerCase();
+  const e = m[1].toLowerCase().replace(/^kom$/, 'com');
   if (meNot(e, restOf(m, text))) return false; // "see you at lunch dot me too" (focus round 7, FV6-5)
   const letters = /^[a-z]*/.exec(e)[0];
   if (letters.length >= 2 && (DOT_WORD_ENDINGS.has(letters) || (TLDS.has(letters) && !WORDY.has(letters)))) return true;
@@ -535,11 +541,26 @@ const spelledDot = (m, text) => {
 // samdraws dot club", "go to lilyart dot club"), so any real ending counts there, everyday words included, with the same
 // sentence readings as the dotted form ("meet at school dot it was fun"); a bare "lilyart dot club" stays with SPELLED_DOT
 // (focus round 7, FV6-2). Not a label before such a dot: an article or a determiner ("look at the dot art", "check out my
-// dot art") or "polka" ("we are at a polka dot party"); and "dot" is no ending ("lily dot dot dot").
+// dot art") or "polka" ("we are at a polka dot party"); and "dot" is no ending ("lily dot dot dot") unless the line ends
+// right after it, or a symbol or a word that only ends a request follows ("sam at lilyart dot dot", "sam at lilyart dot dot
+// pls": .dot is a real ending; focus round 8, FV7V-6).
+// Focus round 8 (FV7V-2): "dawt", "dott", "doht" and "full stop" are dots here too ("sam at lilyart dawt com", "email sam at
+// lilyart full stop com"); a "dot" glued inside a label before a real ending is one ("sam at lilyartdotcom", "visit
+// lilyartdotclub"), a two-letter ending only from the short spelled list (SPELLED_ENDINGS): in the system dictionaries the words
+// that hold a glued "dot" end in a two-letter one ("anecdotes", "antidotes", "anecdotal", "herodotus", Italian "prodotto",
+// French "radoter"), and only "endothermes" in a longer one; and "kom" after a spelled dot is "com" ("sam at lilyart dot kom").
 const NOT_A_LABEL = new Set('a an the this that these those my your ur yur his her its our their some any no every each one polka'.split(' '));
-const DOT_SPELLED = /(?<![\p{L}\p{N}\p{M}-])([\p{L}\p{N}\p{M}-]+)(?:\s*[([{<]\s*(?:d[o0]t|punto|punkt|ponto|point)\s*[)\]}>]\s*|\s+(?:d[o0]t|punto|punkt|ponto|point)\s+)(?=[\p{L}\p{N}])(?!d[o0]t(?![\p{L}\p{N}]))/giu;
-const DOT_HINT = /d[o0]t|punto|punkt|ponto|point/i;
-const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label) => (NOT_A_LABEL.has(label.toLowerCase()) ? all : `${label}.`));
+const DOT_WORD = '(?:d[o0]t|dawt|dott|doht|full\\s?stop|punto|punkt|ponto|point)';
+const DOT_SPELLED = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}-])([\\p{L}\\p{N}\\p{M}-]+)(?:\\s*[([{<]\\s*${DOT_WORD}\\s*[)\\]}>]\\s*|\\s+${DOT_WORD}\\s+)(?=[\\p{L}\\p{N}])(?!d[o0]t(?![\\p{L}\\p{N}])(?!${ENDS_THERE_BODY}))`, 'giu');
+const DOT_HINT = /d[o0]t|dawt|doht|full\s?stop|punto|punkt|ponto|point/i;
+// A "dot" glued between a label of at least two letters or digits and an ending (read first, so only the "dot" right before
+// a word's last letters is tried, and the look-behind is two characters: linear time).
+const GLUED_DOT = /(?=d[o0]t(\p{L}{2,24})(?![\p{L}\p{N}\p{M}]))(?<=[\p{L}\p{N}]{2})d[o0]t/giu;
+const gluedEnding = (e) => realEnding(e) && ([...e].length > 2 || SPELLED_ENDINGS.has(e.toLowerCase()));
+const SPELLED_KOM = /(?<=[\p{L}\p{N}]\.)kom(?![\p{L}\p{N}])/giu;
+const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label) => (NOT_A_LABEL.has(label.toLowerCase()) ? all : `${label}.`))
+  .replace(GLUED_DOT, (dot, e) => (gluedEnding(e) ? '.' : dot))
+  .replace(SPELLED_KOM, 'com');
 const URL_START = /(?:https?:\/\/|www\.)/i;
 const SITE_RULE = rule((text) => anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1])));
 const SPELLED_AT_RULE = rule((text) => anyMatch(SPELLED_AT, text, spelledAt));
@@ -552,12 +573,19 @@ const endingDigits = (text) => text.replace(ENDING_WITH_DIGIT, (e) => (/\d/.test
 // ("visit lilyart\u{1F534}com", "lilyart\u00B0net"); and a comma, a semicolon or an ideographic comma, only before a "com"
 // that ends the line ("visit lilyart,com": "hair,net", "more,info" and "ok,com on" are typos). The other dot look-alikes
 // are full stops already (server/lookalikes.js).
-const OTHER_DOT = /(?<=[\p{L}\p{N}])(?:[\u00B0\u02CC\u02F3\u25AA\u25AB\u25FD\u25FE\u2F02\u4E36\u{1F534}\u{1F535}\u{1F7E0}-\u{1F7EB}](?=(?:com|net|org|edu|gov|info|biz)(?![\p{L}\p{N}]))|[,;\u3001](?=com[^\p{L}\p{N}]*$))/giu;
+// Focus round 8 (FV7V-2) adds the large and medium squares and the small diamonds and the record button ("lilyart\u2B1Bcom").
+const OTHER_DOT_MARKS = '\\u00B0\\u02CC\\u02F3\\u25A0\\u25A1\\u25AA\\u25AB\\u25C6\\u25C7\\u25FB-\\u25FE\\u23FA\\u2B1B\\u2B1C\\u2F02\\u4E36\\u{1F534}-\\u{1F539}\\u{1F518}\\u{1F7E0}-\\u{1F7EB}';
+const STRONG_ENDING = '(?:com|net|org|edu|gov|info|biz)(?![\\p{L}\\p{N}])';
+const OTHER_DOT = new RegExp(`(?<=[\\p{L}\\p{N}])(?:[${OTHER_DOT_MARKS}](?=${STRONG_ENDING})|[,;\\u3001](?=com[^\\p{L}\\p{N}]*$))`, 'giu');
 const otherDots = (text) => text.replace(OTHER_DOT, '.');
 // The same marks (not the comma, semicolon or ideographic comma) glued between two labels before any ending: read only by
 // the rules that need "at", an @ or a site word around a domain, as a spelled dot is ("go to samdraws\u{1F534}me", "visit
-// samdraws\u25AAart": focus round 7, found by the round-6 tester's soak).
-const OTHER_DOT_ANY = /(?<=[\p{L}\p{N}])[\u00B0\u02CC\u02F3\u25AA\u25AB\u25FD\u25FE\u2F02\u4E36\u{1F534}\u{1F535}\u{1F7E0}-\u{1F7EB}](?=[\p{L}\p{N}])/gu;
+// samdraws\u25AAart": focus round 7, found by the round-6 tester's soak). With a space on either side or both, only before a
+// strong ending that ends the line or that a symbol or a word that only ends a request follows ("sam at lilyart \u{1F534} com",
+// "sam at lilyart \u25AA com", "lilyart \u{1F534}com pls": focus round 8, FV7V-2): a colour emoji between two words is everyday chat
+// ("my team is at red \u{1F534} blue \u{1F535}"), and so is "com on" for "come on" ("see you at lunch \u{1F535} com on").
+const OTHER_DOT_ANY = new RegExp(`(?<=[\\p{L}\\p{N}])[${OTHER_DOT_MARKS}](?=[\\p{L}\\p{N}])`, 'gu');
+const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?(?=(?:com|net|org|edu|gov|info|biz)${ENDS_THERE})`, 'giu');
 // A negative circled or squared A standing alone between words prints as an at sign ("write to sam \u{1F150} gmail"); a
 // circled A is cleaned into a plain "A", which reads as a letter (focus round 7, FV6-4).
 const AT_LETTER = /(?<=\s)[\u{1F150}\u{1F170}](?=\s)/gu;
@@ -771,6 +799,16 @@ const SWAP = [
   // Spanish: "cuál es tu snap", "dame tu numero", "pásame tu insta".
   /\btu\s+(?:snap|insta|ig|numero|telefono|tel|cel|celular|whats(?:app)?|discord|tiktok|correo|usuario|face)\b|\b(?:dame|pasame|mandame)\s+tu\b/gu,
 ];
+// An app's name split by a space ("my dis cord is samdraws", "my ins ta is samdraws", "add me on tele gram": focus round 8,
+// FV7V-2), read as the one word in an extra reading the swap rules read, so they still need their own request or handle
+// around it ("my dis cord is", "add me on"). Only names that no two everyday words make: not "we chat", "face book" or "be
+// real"; snap chat, tik tok, whats app and face time are spaced in APP already. The mail words too ("my gm ail is", "my e mail
+// is"), not "you tube" or "out look". Each alternative is a fixed run of letters and optional spaces, so it is read in linear
+// time.
+const SPLIT_APPS = ['discord', 'instagram', 'insta', 'telegram', 'twitter', 'twitch', 'skype', 'messenger', 'snapchat', 'whatsapp', 'tiktok', 'gmail',
+  'hotmail', 'icloud', 'email'];
+const SPLIT_APP = new RegExp(`(?<![\\p{L}\\p{N}])(?:${SPLIT_APPS.map((word) => [...word].join(' ?')).join('|')})(?![\\p{L}\\p{N}])`, 'gu');
+const joinSplitApps = (text) => text.replace(SPLIT_APP, (word) => word.replace(/ /g, ''));
 // An app or game named beside an account-shaped word. "ig" counts only in an app phrase ("my ig", "on ig"), because
 // it is also "I guess" ("ig we can finish it 2nite").
 const NAMES_OFFSITE = new RegExp(`\\b(?:${APP}|${SHORT_APP}|${MAIL}|number|${GAME_APP})\\b|\\b(?:my|ur|your|on|via|the)\\s+ig\\b|\\big\\s*(?:is\\b|[:=@]|name|user|handle|acc)`, 'u');
@@ -1360,7 +1398,7 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
   // on the reading with that dot as "." (focus round 7, FV6-2).
-  const dotted = [...new Set([...[bare, folded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...[bare, folded].map((v) => v.replace(OTHER_DOT_ANY, '.'))])]
+  const dotted = [...new Set([...[bare, folded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...[bare, folded].map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.'))])]
     .filter((v) => !variants.includes(v));
   if (dotted.length) {
     if (dotted.some((v) => AT_GLUED.test(v))) return 'at';
@@ -1375,8 +1413,9 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   const plain = new Set([text.toLowerCase(), ...deep]);
   // The swap rules also read the provider rule's folded readings, with a joiner between two letters taken out: the deep
   // readings expand text-speak before they join a word split by a mark, so "tel·egram" (what NFKC makes of "teŀegram")
-  // would be read as "tell egram" there (focus round 8, FV7V-1).
-  for (const shape of [...new Set([...shapes, ...providers])]) {
+  // would be read as "tell egram" there (focus round 8, FV7V-1). And an app's name split by a space, joined (SPLIT_APP).
+  const joined = [text.toLowerCase(), ...providers].map(joinSplitApps);
+  for (const shape of [...new Set([...shapes, ...providers, ...joined])]) {
     if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
     if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
   }

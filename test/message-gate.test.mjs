@@ -857,3 +857,23 @@ test('chat focus round 8 (FV7V-1): app and provider words in fancy-text letters,
   }
 });
 
+test('chat focus round 8 (FV7V-2, FV7V-6): a glued "dotcom", spaced emoji and square dots, dawt, dott, full stop, kom, gee mail, point com and split app names; "dot" as a final ending', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  for (const text of ['sam at lilyartdotcom', 'sam at lilyartdotnet', 'sam at lilyartdotorg', 'write to sam at lilyartdotclub', 'sam @ lilyartdotcom',
+    'samdraws at gmaildotcom', 'visit lilyartdotcom', 'samatlilyartdotcom', 'lilyartdotcom', `sam at lilyart ${c(0x1F534)} com`, `sam at lilyart ${c(0x25AA)} com`,
+    `sam at lilyart ${c(0x25FE)} com`, `sam at lilyart ${c(0x1F7E0)} com`, `sam at lilyart ${c(0x1F7E5)} com`, `sam at lilyart ${c(0x25FD)} com`,
+    `sam at lilyart ${c(0x1F534)}com`, `sam at lilyart ${c(0x1F534)} com pls`, `sam at lilyart${c(0x2B1B)}com`, `lilyart${c(0x2B1B)}com`, `visit lilyart ${c(0x2B1C)} net`,
+    'sam at lilyart dawt com', 'sam at lilyart dott com', 'sam at lilyart doht com', 'email sam at lilyart full stop com', 'sam at lilyart dot kom',
+    'lilyart dot kom', 'lilyart dawt com', 'sam at gee mail', 'sam at geemail dot com', 'sam chez lilyart point com', 'my dis cord is samdraws',
+    'my ins ta is samdraws', 'add me on tele gram', 'message me on twit ter', 'sam at lilyart dot dot', 'go to lilyart dot dot!']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of [`my team is at red ${c(0x1F534)} blue ${c(0x1F535)}`, `see you at lunch ${c(0x1F535)} com on`, `look at me ${c(0x1F534)} lol`,
+    `meet at school ${c(0x1F7E5)} fun`, `stop ${c(0x1F534)} go ${c(0x1F7E2)}`, `my list ${c(0x25AA)} paint ${c(0x25AA)} brush`, 'i said no full stop',
+    'that is the end full stop', 'good point com on', 'the point is to have fun', 'Dott. Rossi is our doctor', 'the antidote is blue', 'tell me an anecdote',
+    'look at the anecdotes', 'antidotes are cool', 'a dot com company', 'look at lily dot dot dot', 'he typed dot dot dot', 'look at this dot',
+    'this dis cord is broken', 'we chat every day', 'can we chat', 'my face book is full of drawings', 'be real with me', 'gee whiz', 'oh gee', 'look at gee',
+    'gee mail is slow today', 'i have a gmail']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
