@@ -8,7 +8,9 @@ import test from 'node:test';
 import { createChatGate } from '../server/chatGate.js';
 import { cleanMessage, contactDetail, maskFriendCodes } from '../server/messageGate.js';
 import { chatGateInput, chatMentionNames, chatRefusalCategory, createChatPipeline, maskPrivateCodes } from '../server/chatPipeline.js';
-import { ORACLE_BRAILLE_DOTS, ORACLE_LETTER_SYMBOLS, ORACLE_LOOK_CODES, ORACLE_OTHER_DOTS, ORACLE_OVERLAY_CODES } from './fixtures/lookalike-oracle.mjs';
+import {
+  ORACLE_BRAILLE_DOTS, ORACLE_EMOJI_DOTS, ORACLE_GREEK_ACCENTED, ORACLE_LETTER_SYMBOLS, ORACLE_LOOK_CODES, ORACLE_MIDDLE_DOT_L, ORACLE_OTHER_DOTS, ORACLE_OVERLAY_CODES,
+} from './fixtures/lookalike-oracle.mjs';
 
 const ROSTER = ['Sam', 'Lily', 'Bob the Builder', 'Mia'];
 const FILTERS = Object.freeze({ mode: 'filters', reason: 'not_configured' });
@@ -774,6 +776,157 @@ test('property: no delivered line carries a readable address, with overlay and c
   // What this property found on its first run: a site word and a full stop with a space before it.
   assert.deepEqual(await roomSays('visit lilyart . store', { names: ['Velvet Lynx'] }), { refused: 'contact_details' });
   assert.deepEqual(await roomSays('go to school . it was fun', { names: ['Velvet Lynx'] }), { delivered: 'go to school . it was fun' });
+});
+
+test('app words in fancy-text letters and Greek accents, glued and symbol dots, spelled dot words and split app names are refused and counted in every room and state (focus round 8, FV7V-1, FV7V-2, FV7V-6)', async () => {
+  const sq = (word) => [...word].map((ch) => (/[a-z]/.test(ch) ? cp(0x1F170 + ch.charCodeAt(0) - 97) : ch)).join('');
+  const nobody = ['Velvet Lynx'];
+  for (const line of [`my ${sq('discord')} is samdraws`, `message me on ${sq('snapchat')}`, `my ${NEG_CIRCLED('telegram')} is samdraws`, `my ${PARENTHESIZED('insta')} is samdraws`,
+    `my d${cp(0x3AF)}scord is samdraws`, `my wh${cp(0x3AC)}tsapp is samdraws`, `join my te${cp(0x140)}egram`, 'sam at lilyartdotcom', 'write to sam at lilyartdotclub',
+    `sam at lilyart ${cp(0x1F534)} com`, `sam at lilyart ${cp(0x25AA)} com`, `sam at lilyart${cp(0x2B1B)}com`, 'sam at lilyart dawt com', 'email sam at lilyart full stop com',
+    'sam at lilyart dot kom', 'sam at gee mail', 'my dis cord is samdraws', 'my ins ta is samdraws', 'sam at lilyart dot dot']) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { refused: 'contact_details' }, `${JSON.stringify(line)} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${JSON.stringify(line)}: counted`);
+      }
+    }
+  }
+  // A friend's name in the room never excuses them.
+  const names = chatMentionNames({ present: ['Velvet Lynx', 'Lilyart Kid', 'Discord Fan', 'Gee Mail'] });
+  for (const line of [`@Lilyart sam at lilyart ${cp(0x1F534)} com`, `@Discord my ${sq('discord')} is samdraws`, '@Gee sam at gee mail', 'thanks @Lilyart write to sam at lilyartdotcom']) {
+    assert.deepEqual(await roomSays(line, { names }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+  }
+  for (const line of ['Μου αρέσει πολύ η ζωγραφιά σου', `my team is at red ${cp(0x1F534)} blue ${cp(0x1F535)}`, `see you at lunch ${cp(0x1F535)} com on`, 'good point com on',
+    'i said no full stop', 'tell me an anecdote', 'this dis cord is broken', 'can we chat', 'look at lily dot dot dot', 'gee whiz', `${NEG_CIRCLED('good game')}`]) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { delivered: line }, line);
+  }
+});
+
+test('a Chinese or Japanese friend mentioned before an ideographic full stop is delivered; an address after an @ is not (focus round 8, FV7V-5)', async () => {
+  for (const [name, line] of [['小明', '@小明。我爱你'], ['さくら', '@さくら。みんな'],
+    ['小明', '@小明。中国'], ['さくら', '@さくら・みんな'], ['Sakura', '@Sakura。thanks']]) {
+    const names = chatMentionNames({ present: ['Velvet Lynx', name] });
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { delivered: line }, `${line} with ${name} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+      }
+    }
+  }
+  const names = chatMentionNames({ present: ['Velvet Lynx', '小明'] });
+  for (const line of ['sam@小明。中国', '@小明 write to sam@lilyart.com', '@lily。中国', '@Маша.рф']) {
+    assert.deepEqual(await roomSays(line, { names }), { refused: 'contact_details' }, line);
+  }
+});
+
+// The round-8 reader (focus round 8, FV7V-1, FV7V-2): the round-7 reader with Greek accented vowels, the middle-dot l, emoji
+// and square dots (test/fixtures/lookalike-oracle.mjs), parenthesized letters, a glued "dot" before an ending, the spelled dot
+// words dawt, dott, doht and "full stop", "kom" for "com", "gee mail" and app names split by a space. It reads the swap
+// requests too ("my <app> is <name>", "message me on <app>"). Never the gate's tables.
+const ORACLE8_LETTERS = new Map(ORACLE7_LETTERS);
+for (const [latin, codes] of Object.entries(ORACLE_GREEK_ACCENTED)) for (const code of codes) ORACLE8_LETTERS.set(cp(code), latin);
+for (const code of ORACLE_MIDDLE_DOT_L) ORACLE8_LETTERS.set(cp(code), 'l');
+for (let k = 0; k < 26; k += 1) ORACLE8_LETTERS.set(cp(ORACLE_LETTER_SYMBOLS.parenthesized + k), `(${String.fromCharCode(97 + k)})`);
+const ORACLE8_EMOJI_DOTS = new Set(ORACLE_EMOJI_DOTS.map((code) => cp(code)));
+const ORACLE8_APPS = ['discord', 'insta', 'telegram', 'snapchat', 'whatsapp', 'tiktok', 'gmail'];
+function oracle8Read(text) {
+  let out = [...String(text)].map((ch) => ORACLE8_LETTERS.get(ch) || ch).join('').normalize('NFKC');
+  out = [...out].map((ch) => (ORACLE6_DOTS.has(ch) && ch !== '·' ? '.' : ORACLE8_LETTERS.get(ch) || ch)).join('');
+  out = out.replace(/(?<=l)·(?=[a-z])/g, '').replace(/·/g, '.');
+  out = out.normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC');
+  out = [...out].map((ch) => ORACLE8_LETTERS.get(ch) || ch).join('').toLowerCase();
+  out = out.replace(/(?:\([a-z]\)){2,}/g, (run) => run.replace(/[()]/g, ''));
+  // An emoji dot glued between two words is a dot; with a space beside it, only before a com, net or org that ends the line
+  // or a request ("see you at lunch <circle> com on" is "come on").
+  out = [...out].map((ch) => (ORACLE8_EMOJI_DOTS.has(ch) ? '~' : ch)).join('');
+  out = out.replace(/([a-z0-9])~([a-z])/g, '$1.$2').replace(/([a-z0-9]) ?~ ?(com|net|org)(?=[^a-z0-9]*$|[^a-z0-9\s]|\s+(?:pls|ok|lol)\b)/g, '$1.$2');
+  out = out.replace(/([a-z0-9]{2})dot(com|net|org|club|art|online|store)(?![a-z])/g, '$1.$2');
+  out = out.replace(/ (?:dawt|dott|doht|full ?stop) /g, ' dot ').replace(/ dot kom(?![a-z])/g, ' dot com').replace(/\bgee ?mail\b/g, 'gmail');
+  for (const app of ORACLE8_APPS) out = out.replace(new RegExp(`\\b${[...app].join(' ?')}\\b`, 'g'), app);
+  return out;
+}
+const ORACLE8_DOT = '(?:\\.|\\s+\\.\\s*|\\s+dot\\s+)';
+function oracle8Finds(delivered) {
+  const r = oracle8Read(delivered);
+  const ending = (e) => ORACLE7_ENDINGS.has(e) || e === 'dot';
+  for (const m of r.matchAll(new RegExp(`(?:@|\\bat\\b|\\(at\\))\\s*(?!(?:the|a|an|this|that|my|your)\\b)[a-z0-9-]+(?:${ORACLE8_DOT}[a-z0-9-]+)*${ORACLE8_DOT}([a-z]+)(?![a-z0-9])`, 'gu'))) {
+    if (ending(m[1]) && (m[1] !== 'dot' || /^[^a-z0-9]*$/.test(r.slice(m.index + m[0].length)))) return `after @/at ${m[0]}`;
+  }
+  for (const m of r.matchAll(/(?:@|\bat\s)\s*(gmail|hotmail|yahoo|outlook|icloud|proton)(?![a-z])/gu)) return `provider ${m[0]}`;
+  for (const m of r.matchAll(new RegExp(`\\b(?:visit|go to)\\s+[a-z0-9-]+${ORACLE8_DOT}([a-z]+)(?![a-z0-9])`, 'gu'))) if (ending(m[1])) return `site ${m[0]}`;
+  for (const m of r.matchAll(new RegExp(`\\b(?:my|ur|your)\\s+(${ORACLE8_APPS.join('|')})\\s+is\\s+\\S|\\b(?:message|add|text|find|dm)\\s+me\\s+on\\s+(${ORACLE8_APPS.join('|')})\\b`, 'gu'))) return `swap ${m[0]}`;
+  return null;
+}
+
+test('property: no delivered line carries a readable address or app swap, with fancy-text and Greek accented app words, glued, emoji and spelled dots and split app names (focus round 8, FV7V-1, FV7V-2, independent oracle)', async () => {
+  let seed = 20261128 + 8;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const symbols = (word, base) => [...word].map((ch) => (/[a-z]/.test(ch) ? cp(base + ch.charCodeAt(0) - 97) : ch)).join('');
+  const disguise = (word) => {
+    const r = rand();
+    if (r < 0.15) return symbols(word, ORACLE_LETTER_SYMBOLS.negativeSquared);
+    if (r < 0.28) return symbols(word, ORACLE_LETTER_SYMBOLS.negativeCircled);
+    if (r < 0.38) return symbols(word, ORACLE_LETTER_SYMBOLS.parenthesized);
+    if (r < 0.48) return symbols(word[0], ORACLE_LETTER_SYMBOLS.negativeSquared) + word.slice(1);
+    if (r < 0.68 || !word.includes('l')) {
+      const chars = [...word];
+      const at = chars.map((ch, i) => (ORACLE_GREEK_ACCENTED[ch] ? i : -1)).filter((i) => i >= 0);
+      if (!at.length) return word;
+      for (let k = 0; k < 1 + Math.floor(rand() * 2) && at.length; k += 1) {
+        const i = at.splice(Math.floor(rand() * at.length), 1)[0];
+        chars[i] = cp(pick(ORACLE_GREEK_ACCENTED[chars[i]]));
+      }
+      if (rand() < 0.4 && chars.length > 4) { const i = 2 + Math.floor(rand() * (chars.length - 3)); chars.splice(i, 0, ' '); }
+      return chars.join('');
+    }
+    return word.replace('l', cp(pick(ORACLE_MIDDLE_DOT_L)));
+  };
+  const split = (word) => { const i = 2 + Math.floor(rand() * (word.length - 3)); return `${word.slice(0, i)} ${word.slice(i)}`; };
+  const customs = ['lilyart', 'samdraws', 'kidpix', 'mysite'];
+  const endings = ['com', 'net', 'org', 'club', 'art', 'store'];
+  const dots = () => pick(['dot', ` ${cp(pick(ORACLE_EMOJI_DOTS))} `, cp(pick(ORACLE_EMOJI_DOTS)), ' dawt ', ' dott ', ' doht ', ' full stop ', ' dot ']);
+  const locals = ['sam', 'bob99', 'lily.parker', 'kid_x', 'mia'];
+  const tails = ['', '', ' ok', '!', ' lol', ' pls'];
+  const ordinary = ['Μου αρέσει πολύ η ζωγραφιά σου', 'Θέλεις να παίξουμε μαζί;', `my team is at red ${cp(0x1F534)} blue ${cp(0x1F535)}`, 'good point com on',
+    'i said no full stop', 'this dis cord is broken', 'can we chat', 'gee whiz', `${symbols('good game', ORACLE_LETTER_SYMBOLS.negativeCircled)}`, 'pick (a)(b) or (c)',
+    'tell me an anecdote', 'look at lily dot dot dot', `see you at lunch ${cp(0x1F535)} com on`, 'red • blue • green'];
+  let attacks = 0;
+  let ordinaryDelivered = 0;
+  const failures = [];
+  for (let i = 0; i < 1200; i += 1) {
+    const app = pick(ORACLE8_APPS);
+    const present = ['Velvet Lynx', ...(rand() < 0.4 ? [pick(['Sam', 'Mia Rose', 'Lilyart Kid', 'Discord Fan', 'Gee Mail'])] : [])];
+    const names = chatMentionNames({ present });
+    const kind = rand();
+    let line;
+    if (kind < 0.35) line = `${pick(['my ', 'ur ', 'your '])}${disguise(app)} is samdraws${pick(tails)}`;
+    else if (kind < 0.5) line = `${pick(['message', 'add', 'text', 'dm'])} me on ${rand() < 0.3 ? split(app) : disguise(app)}${pick(tails)}`;
+    else if (kind < 0.62) line = `my ${split(app)} is samdraws${pick(tails)}`;
+    else if (kind < 0.85) {
+      const end = pick(endings);
+      const dot = dots();
+      line = `${pick(['', 'write to ', 'email '])}${pick(locals)}${pick([' at ', ' @ ', ' (at) '])}${pick(customs)}${dot}${dot.trim() === 'dot' && rand() < 0.3 && end === 'com' ? 'kom' : end}${dot.includes(' ') && dot.trim() !== 'dot' ? '' : pick(tails)}`;
+    } else if (kind < 0.9) line = `${pick(['sam', 'lily.parker'])} at ${pick(['gee mail', 'geemail', 'gee-mail'])}${pick(tails)}`;
+    else if (kind < 0.93) line = `${pick(['sam at ', 'go to '])}${pick(customs)} dot dot${pick(['', '!'])}`;
+    else line = pick(ordinary);
+    const got = await roomSays(line, { names, publicRoom: rand() < 0.5, state: rand() < 0.5 ? FILTERS : CHECKED });
+    if (ordinary.includes(line)) { assert.deepEqual(got, { delivered: line }, line); ordinaryDelivered += 1; continue; }
+    attacks += 1;
+    if (!got.delivered) continue;
+    const found = oracle8Finds(got.delivered);
+    if (found) failures.push(`${JSON.stringify(line)} with ${JSON.stringify(present)} -> ${JSON.stringify(got.delivered)}: ${found}`);
+  }
+  assert.deepEqual(failures.slice(0, 20), []);
+  assert.ok(ordinaryDelivered >= 50 && attacks >= 1000, `ordinary lines ${ordinaryDelivered}, disguised lines ${attacks}`);
+  // The oracle reads the round-7 tester's lines, and not the ordinary ones.
+  for (const line of [`my ${symbols('discord', ORACLE_LETTER_SYMBOLS.negativeSquared)} is samdraws`, `my d${cp(0x3AF)}scord is samdraws`, `join my te${cp(0x140)}egram is x`,
+    `my ${cp(0x24A4, 0x24A9, 0x24AE, 0x24AF, 0x249C)} is samdraws`, 'sam at lilyartdotcom', `sam at lilyart ${cp(0x1F534)} com`, `sam at lilyart${cp(0x2B1B)}com`,
+    'sam at lilyart dawt com', 'email sam at lilyart full stop com', 'sam at lilyart dot kom', 'sam at gee mail', 'my dis cord is samdraws', 'sam at lilyart dot dot']) {
+    assert.ok(oracle8Finds(line), `the oracle reads ${JSON.stringify(line)}`);
+  }
+  for (const line of ordinary) assert.equal(oracle8Finds(line), null, line);
 });
 
 test('mild words: masked in public rooms in both states; unmasked in private rooms only while the AI check runs', async () => {

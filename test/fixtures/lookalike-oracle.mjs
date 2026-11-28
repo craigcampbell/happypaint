@@ -64,3 +64,18 @@ export const ORACLE_OVERLAY_CODES = {
   y: [0x24F, 0x24E, 0xA5, 0x1B4],
   z: [0x1B6, 0x1B5, 0x1D76, 0x2C6C, 0x2C6B, 0x225],
 };
+// Chat focus round 8 (FV7V-1, FV7V-2): Greek vowels with an accent (tonos, dialytika or both) that print as a Latin vowel,
+// the Latin l with a middle dot, and the emoji circles and squares a reader takes for a dot between a name and an ending,
+// typed by hand from the Unicode block charts (Greek and Coptic, Latin Extended-A, Geometric Shapes, Miscellaneous Symbols
+// and Arrows, Geometric Shapes Extended). Never taken from the gate's tables.
+export const ORACLE_GREEK_ACCENTED = {
+  a: [0x3AC, 0x386],
+  e: [0x3AD, 0x388],
+  i: [0x3AF, 0x38A, 0x3CA, 0x390, 0x3AA],
+  o: [0x3CC, 0x38C],
+  u: [0x3CD, 0x3CB, 0x3B0],
+  n: [0x3AE],
+  w: [0x3CE],
+};
+export const ORACLE_MIDDLE_DOT_L = [0x140, 0x13F];
+export const ORACLE_EMOJI_DOTS = [0x1F534, 0x1F535, 0x1F7E0, 0x1F7E1, 0x1F7E2, 0x1F7E5, 0x1F7E6, 0x25AA, 0x25AB, 0x25FD, 0x25FE, 0x2B1B, 0x2B1C];
