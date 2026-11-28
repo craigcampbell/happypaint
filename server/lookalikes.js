@@ -161,8 +161,15 @@ const unbracket = (text) => text.replace(BRACKETED_RUN, (run) => run.replace(/[(
 const BRACKETED_DOT = / ?[([{<] ?\. ?[)\]}>] ?/gu;
 // "d o t", "d.o.t", "d-o-t", "d_o_t", "d*o*t", "D O T", "period" and "[d]", "(d)" spelled for "dot" (FV5-6).
 const SPELLED_DOT = /(?<![\p{L}\p{N}])(?:d[\s._*-]{1,3}o[\s._*-]{1,3}t|period)(?![\p{L}\p{N}])|[([{<]\s*d\s*[)\]}>]/gu;
-// An ending spelled letter by letter after " dot ": "dot c o m", "dot n e t" (FV5-6).
-const SPELLED_ENDING = /(?<= dot )[a-z](?: [a-z]){1,3}(?![\p{L}\p{N}])/gu;
+// An ending spelled letter by letter after " dot ": "dot c o m", "dot n e t" (FV5-6), also with "-", ".", "_" or "*" between
+// the letters ("dot c-o-m", "dot c.o.m": focus round 7, FV6-4). Only an ending of this short list is joined, so "polka dot
+// a b c" stays letters (FV6-5); server/messageGate.js counts these endings after a spelled dot (DOT_WORD_ENDINGS).
+export const SPELLED_ENDINGS = new Set('com net org gg io ly co me tv xyz uk de fr ca ru nl au nz ie ch fm eu info biz'.split(' '));
+const SPELLED_ENDING = /(?<= dot )[a-z](?:[ .\-_*][a-z]){1,3}(?![\p{L}\p{N}])/gu;
+const joinEnding = (letters) => { const word = letters.replace(/[ .\-_*]/g, ''); return SPELLED_ENDINGS.has(word) ? word : letters; };
+// Spacing modifier letters that print as an apostrophe, a prime, a tick or an accent on its own ("lilyart\u02BC dot com",
+// "lilyart\u02C8 dot com"): no part of a word in the folded reading (focus round 7, FV6-4).
+const MODIFIER_TICK = /[\u02B9-\u02BF\u02C6-\u02CF\u02D2-\u02DF]/gu;
 
 // Every full-stop look-alike read as ".".
 export const foldDots = (text) => String(text).replace(SPACING_DOT_MARK, '.').replace(ARABIC_ZERO, '.').replace(DOT_LIKE, '.').replace(BRACKETED_DOT, '.');
@@ -178,7 +185,7 @@ export const skeletonOf = (text) => unbracket(foldDots(text).normalize('NFKD').r
 // The folded reading of a cleaned text (cleanMessage), for the contact rules: the skeleton, lower-cased, with look-alike
 // letters as Latin, a spelled "dot" as " dot " and an ending spelled after it as one word. "@" is kept.
 export function foldedOf(text) {
-  return foldLetters(skeletonOf(text)).replace(SPELLED_DOT, ' dot ').replace(/ {2,}/g, ' ').replace(SPELLED_ENDING, (letters) => letters.replace(/ /g, ''));
+  return foldLetters(skeletonOf(text).replace(MODIFIER_TICK, '')).replace(SPELLED_DOT, ' dot ').replace(/ {2,}/g, ' ').replace(SPELLED_ENDING, joinEnding);
 }
 
 // Scripts a reader takes for Latin when they are mixed into a Latin word, each tested on its own; Chinese, Japanese and

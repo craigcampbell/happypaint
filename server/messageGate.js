@@ -29,7 +29,7 @@
 // dotted phrase re-read the same way: "donttellurparents", "send.me.a.pic", and one-letter text-speak read as the
 // word: "me n u", "no1 needs 2 know", "u should b dead").
 import { domainToUnicode } from 'node:url';
-import { L_LIKE, foldedOf, foldLetters, skeletonOf } from './lookalikes.js';
+import { L_LIKE, SPELLED_ENDINGS, foldedOf, foldLetters, skeletonOf } from './lookalikes.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { scan, normalize } from './moderation/textFilter.js';
 import { IANA_TLDS } from './tlds.js';
@@ -374,10 +374,18 @@ const PROVIDER_LONG = '(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icl
 const PROVIDER_SHORT = '(?:aol|gmx|msn)';
 const PROVIDER_WORDS = `(?:${PROVIDER_LONG}|${PROVIDER_SHORT})`;
 const AT_SIGN = `@${AT_SYMBOL}{0,2}(?:\\s*(?:sign|symbol)\\b)?`;
-const AT_WORDS = `(?:\\ba\\s?t(?:[\\s-]*(?:sign|symbol))?\\b|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|${AT_SIGN})`;
+// "at" may be wrapped in a symbol ("*at*", "_at_", "-at-", ".at.", "'at'": focus round 7, FV6-4).
+const AT_WRAP = "[*_.'\\u2019\"~-]";
+const AT_WORDS = `(?:(?<![\\p{L}\\p{N}])${AT_WRAP}?a\\s?t(?:[\\s-]*(?:sign|symbol))?${AT_WRAP}?(?![\\p{L}\\p{N}])|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|${AT_SIGN})`;
 const SHORT_DIGIT_FOR = { a: '[a4]', o: '[o0]', l: '[l1|]', g: '[g9]', s: '[s5]' };
 const fuzzyShort = (source) => source.replace(/[a-z]/g, (letter) => SHORT_DIGIT_FOR[letter] || letter);
 const PROVIDER = new RegExp(`${AT_WORDS}\\s*${PROVIDER_WORDS}\\b`, 'iu');
+// An everyday provider split by a space anywhere ("sam at gmai l", "sam at out look", "sam at i cloud": focus round 7,
+// FV6-4), only where the line ends there or a word that only ends a request, "dot" or "com" follows: "look at out look
+// tower" and "we were at i cloud nine" are sentences. A provider typed whole counts wherever it stands, as before.
+const splitAnywhere = (word) => [...word].join('\\s?');
+const PROVIDER_SPLIT = new RegExp(`${AT_WORDS}\\s*(?:${['gmail', 'hotmail', 'yahoo', 'outlook', 'icloud', 'proton', 'ymail'].map(splitAnywhere).join('|')})`
+  + `(?=[^\\p{L}\\p{N}]*$|[^\\p{L}\\p{N}\\s]|\\s+(?:${[...TAIL_WORDS].join('|')}|dot|com)(?![\\p{L}\\p{N}]))`, 'iu');
 const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*(?:${fuzzy(PROVIDER_LONG)}|${PROVIDER_SHORT})(?![\\p{L}\\p{N}])|${AT_SIGN}\\s*${fuzzyShort(PROVIDER_SHORT)}(?![\\p{L}\\p{N}])`, 'u');
 // The folded readings the provider rule reads: the folded reading, and when the text has a capital that prints as an l (L_LIKE
 // in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l; and each of those with a hyphen,
@@ -481,7 +489,7 @@ const siteCue = (m, text) => {
 const SITE_AFTER = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}._-])(${NAME}{2,})((?:\\.${NAME}+)*)\\.${END}\\s+(?:is|=|'?s)\\s+(?:my|our|the|his|her)\\s+(?:new\\s+)?(?:site|website|web\\s?site|page|blog|link|portfolio|shop|store|url)\\b`, 'giu');
 // A name, "at" (or "(at)", "(a)", "a t", "at sign", "at-sign", "atsign", "at symbol", "@ sign", "@ symbol") and a domain
 // with any real ending: "write to sam at lilyart.club", "kid (at) pm.me".
-const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)${AT_SYMBOL}{0,2}(\\s+a\\s?t(?:[\\s-]*(?:sign|symbol))?\\s+|\\s*[([{<]\\s*a(?:t)?\\s*[)\\]}>]\\s*|\\s*@${AT_SYMBOL}{0,2}\\s*(?:sign|symbol)\\s+)${AT_SYMBOL}{0,2}(${NAME}+)((?:${DOMAIN_SYMBOL}{0,3}\\.${NAME}+)*${DOMAIN_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
+const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)${AT_SYMBOL}{0,2}(\\s+a\\s?t(?:[\\s-]*(?:sign|symbol))?\\s+|\\s+${AT_WRAP}at${AT_WRAP}\\s+|\\s*[([{<]\\s*a(?:t)?\\s*[)\\]}>]\\s*|\\s*@${AT_SYMBOL}{0,2}\\s*(?:sign|symbol)\\s+)${AT_SYMBOL}{0,2}(${NAME}+)((?:${DOMAIN_SYMBOL}{0,3}\\.${NAME}+)*${DOMAIN_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const spelledAt = (m, text) => {
   const [, local, at, first, tail] = m;
   const plainAt = /^\s+at\s+$/i.test(at);
@@ -490,8 +498,8 @@ const spelledAt = (m, text) => {
 // A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
 // reads "d o t", "d-o-t", "period" as "dot" and "c o m" after it as "com"). Any real ending that is no everyday word, and
 // the short list it always had, also with a digit for a letter ("lilyart dot c0m": chat focus round 6, FV5-6).
-const DOT_WORD_ENDINGS = new Set('com net org gg io ly co me tv xyz uk de fr ca ru nl au nz ie ch fm eu ninja email info biz'.split(' '));
-const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
+const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
+const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
 const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
 const spelledDot = (m) => {
   const e = m[1].toLowerCase();
@@ -507,8 +515,8 @@ const spelledDot = (m) => {
 // (focus round 7, FV6-2). Not a label before such a dot: an article or a determiner ("look at the dot art", "check out my
 // dot art") or "polka" ("we are at a polka dot party"); and "dot" is no ending ("lily dot dot dot").
 const NOT_A_LABEL = new Set('a an the this that these those my your ur yur his her its our their some any no every each one polka'.split(' '));
-const DOT_SPELLED = /(?<![\p{L}\p{N}\p{M}-])([\p{L}\p{N}\p{M}-]+)(?:\s*[([{<]\s*d[o0]t\s*[)\]}>]\s*|\s+d[o0]t\s+)(?=[\p{L}\p{N}])(?!d[o0]t(?![\p{L}\p{N}]))/giu;
-const DOT_HINT = /d[o0]t/i;
+const DOT_SPELLED = /(?<![\p{L}\p{N}\p{M}-])([\p{L}\p{N}\p{M}-]+)(?:\s*[([{<]\s*(?:d[o0]t|punto|punkt|ponto|point)\s*[)\]}>]\s*|\s+(?:d[o0]t|punto|punkt|ponto|point)\s+)(?=[\p{L}\p{N}])(?!d[o0]t(?![\p{L}\p{N}]))/giu;
+const DOT_HINT = /d[o0]t|punto|punkt|ponto|point/i;
 const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label) => (NOT_A_LABEL.has(label.toLowerCase()) ? all : `${label}.`));
 const URL_START = /(?:https?:\/\/|www\.)/i;
 const SITE_RULE = rule((text) => anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1])));
@@ -517,6 +525,17 @@ const SPELLED_AT_RULE = rule((text) => anyMatch(SPELLED_AT, text, spelledAt));
 // "lily.0rg"): read as that ending, as the spelled form already is ("lilyart dot c0m": focus round 7, FV6-3).
 const ENDING_WITH_DIGIT = /(?<=[\p{L}\p{N}]\.)(?:c[o0]m|n[e3][t7]|[o0]r[g9]|[e3]du|g[o0]v|[i1]nf[o0]|b[i1][z2])(?![\p{L}\p{N}])/giu;
 const endingDigits = (text) => text.replace(ENDING_WITH_DIGIT, (e) => (/\d/.test(e) ? e.toLowerCase().replace(/[0-9]/g, (d) => ({ 0: 'o', 1: 'i', 3: 'e', 7: 't', 9: 'g', 2: 'z' }[d])) : e));
+// Marks that are no full stop but can stand for one when glued between a name and a strong ending (focus round 7, FV6-4):
+// emoji circles and squares, small squares, the degree sign, the Kangxi dot and its radical, and the spacing ticks
+// ("visit lilyart\u{1F534}com", "lilyart\u00B0net"); and a comma, a semicolon or an ideographic comma, only before a "com"
+// that ends the line ("visit lilyart,com": "hair,net", "more,info" and "ok,com on" are typos). The other dot look-alikes
+// are full stops already (server/lookalikes.js).
+const OTHER_DOT = /(?<=[\p{L}\p{N}])(?:[\u00B0\u02CC\u02F3\u25AA\u25AB\u25FD\u25FE\u2F02\u4E36\u{1F534}\u{1F535}\u{1F7E0}-\u{1F7EB}](?=(?:com|net|org|edu|gov|info|biz)(?![\p{L}\p{N}]))|[,;\u3001](?=com[^\p{L}\p{N}]*$))/giu;
+const otherDots = (text) => text.replace(OTHER_DOT, '.');
+// A negative circled or squared A standing alone between words prints as an at sign ("write to sam \u{1F150} gmail"); a
+// circled A is cleaned into a plain "A", which reads as a letter (focus round 7, FV6-4).
+const AT_LETTER = /(?<=\s)[\u{1F150}\u{1F170}](?=\s)/gu;
+const atLetters = (text) => text.replace(AT_LETTER, 'at');
 const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
   ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
@@ -1294,7 +1313,7 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   const bare = text.replace(KEYCAP, '');
   const skeleton = skeletonOf(bare);
   const folded = foldedOf(bare);
-  const variants = [...new Set([text, bare, skeleton, folded, endingDigits(folded)])];
+  const variants = [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])];
   for (const [name, test] of HARD) {
     const pattern = name === 'at' && !atHandles ? AT_GLUED : test;
     if ((name === 'digits' ? digitReadings(variants) : variants).some((v) => pattern.test(v))) return name;
@@ -1313,7 +1332,9 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
     if (dotted.some((v) => spacedEmail.test(despace(v)))) return 'at';
   }
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
-  if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providerReadings(bare, folded).some((reading) => PROVIDER_FOLDED.test(reading))) return 'spelled';
+  const providers = providerReadings(bare, folded);
+  if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providers.some((reading) => PROVIDER_FOLDED.test(reading))) return 'spelled';
+  if ([...shapes, ...providers].some((shape) => PROVIDER_SPLIT.test(shape))) return 'spelled';
   const plain = new Set([text.toLowerCase(), ...deep]);
   for (const shape of shapes) {
     if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';

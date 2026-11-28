@@ -799,3 +799,20 @@ test('chat focus round 7 (FV6-3): letters with a stroke, hook or middle tilde, o
     assert.equal(looselyShapedName(name), false, name);
   }
 });
+
+test('chat focus round 7 (FV6-4): "at" in symbols, a negative circled A, punto and point, a spelled ending with separators, other dots before a strong ending, split providers', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  for (const text of ['write to sam *at* gmail', 'write to sam _at_ gmail', 'write to sam -at- gmail', 'write to sam .at. gmail', "write to sam 'at' gmail",
+    `write to sam ${c(0x1F150)} gmail`, `write to sam ${c(0x1F170)} gmail`, 'write to sam *at* lilyart.club', 'visit lilyart punto com', 'visit lilyart punkt com',
+    'visit lilyart ponto com', 'visit lilyart point com', 'sam at lilyart point club', `visit lilyart${c(0x1F534)}com`, `visit lilyart${c(0x25AA)}com`,
+    `visit lilyart${c(0xB0)}net`, `visit lilyart${c(0x4E36)}com`, `visit lilyart${c(0x2F02)}com`, `visit lilyart${c(0x3001)}com`, 'visit lilyart,com', 'visit lilyart;com',
+    `visit lilyart${c(0x2CC)}com`, `write to sam at lilyart${c(0x1F534)}com`, 'sam at lilyart dot c-o-m', 'sam at lilyart dot c.o.m', 'sam at gmai l', 'sam at out look',
+    'sam at i cloud', 'sam at gmai l dot com', `visit lilyart${c(0x2BC)} dot com`, `visit lilyart${c(0x2C8)} dot com`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of ['good point me too', 'we are at match point me and lily', 'lets go to the point', 'the point is fun', 'game point net ball', 'she is good \'at\' math',
+    'look *at* this', 'im at the -at- sign lol', 'i have a fishing net,com on', 'hi,com here', 'look at out look tower', 'we were at i cloud nine', 'punto final',
+    'el punto es', 'das ist ein punkt', `i got an ${c(0x1F170)} on my test`, `its 30${c(0xB0)}C today`, `Hawai${c(0x2BB)}i is pretty`, 'i drew a polka dot a b c']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
