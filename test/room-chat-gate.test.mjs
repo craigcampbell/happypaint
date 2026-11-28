@@ -820,6 +820,48 @@ test('a Chinese or Japanese friend mentioned before an ideographic full stop is 
   }
 });
 
+test('a Chinese, Japanese or Korean name here or seen never lets an email to an internationalised domain through; the mention before a full stop still does (focus round 9, FV8V-2)', async () => {
+  const rosters = [chatMentionNames({ present: ['Velvet Lynx', '小明', '민수'] }), chatMentionNames({ present: ['Velvet Lynx'], seen: ['小明', '민수'] })];
+  for (const names of rosters) {
+    // An address request before the @ (an address word, or an email's name part): refused and counted, as round 7 read it.
+    for (const line of ['email sam @小明。中国', 'mail me @小明。中国', 'email me at sam @민수。한국', 'email @小明。中国', '@小明。中国 email me']) {
+      for (const state of [FILTERS, CHECKED]) {
+        for (const publicRoom of [true, false]) {
+          assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+          assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+        }
+      }
+    }
+    // An email's name part alone before the @: refused; the friend's name is why it is not counted.
+    for (const line of ['sam @小明。中国', 'write to sam @小明。公司', 'write to sam @민수。한국', '小红 @小明。中国']) {
+      assert.deepEqual(await roomSays(line, { names }), { refused: 'contact_details' }, line);
+      assert.equal(chatRefusalCategory(lastRefusal), null, `${line}: not counted`);
+    }
+    // Nothing before the @ reads as an address request: the mention and the next sentence (focus round 8, FV7V-5).
+    for (const line of ['@小明。我爱你', '@小明。中国', 'hi @小明。我爱你', 'thanks @小明。中国', '谢谢 @小明。我爱你', '@민수。한국']) {
+      assert.deepEqual(await roomSays(line, { names }), { delivered: line }, line);
+    }
+  }
+  // With nobody of that name, an email's name part before the @ counts again (round 7); a bare mention does not.
+  const nobody = ['Velvet Lynx'];
+  for (const line of ['write to sam @小明。中国', 'sam @小明。中国', 'email sam @小明。中国']) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+  }
+  for (const line of ['@小明。我爱你', 'hi @小明。中国']) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), null, `${line}: not counted`);
+  }
+  // The spaced and spelled forms with an address word or an email's name part, whoever is here.
+  for (const line of ['email sam @ 小明。中国', 'email me at 小明。中国', 'sam at 小明。中国', 'write to sam at 小明 dot 中国']) {
+    assert.deepEqual(await roomSays(line, { names: rosters[0] }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+  }
+  for (const line of ['look at 小明。我爱你', 'hi @ 小明。我爱你', 'we met at 小明。我爱你']) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { delivered: line }, line);
+  }
+});
+
 // The round-8 reader (focus round 8, FV7V-1, FV7V-2): the round-7 reader with Greek accented vowels, the middle-dot l, emoji
 // and square dots (test/fixtures/lookalike-oracle.mjs), parenthesized letters, a glued "dot" before an ending, the spelled dot
 // words dawt, dott, doht and "full stop", "kom" for "com", "gee mail" and app names split by a space. It reads the swap
