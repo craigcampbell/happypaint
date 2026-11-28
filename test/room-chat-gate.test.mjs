@@ -566,6 +566,35 @@ test('a dot spelled out after "at", an @ or a site word is refused and counted i
   }
 });
 
+test('letters with a stroke, hook or middle tilde, currency fancy text, theta and ".c0m" never get an address past the gate, with or without the name here; odd gamer names are mentions (focus round 7, FV6-3, FV6-5)', async () => {
+  const cases = [
+    [[], [`write to sam at gmai${cp(0xA749)} dot com`, `visit lilyar${cp(0x1D75)} dot com`, `sam at yaho${cp(0xA74B)} dot com`, `my mail is lily.parker at gmai${cp(0xA749)}`,
+      `sam at outl${cp(0x3B8, 0x3B8)}k`, 'write to sam @ lilyart.c0m', `my mail is lily.parker @${cp(0x20B2, 0x20A5, 0x20B3, 0x142, 0x2C60)}`]],
+    [[`G${cp(0x1D6F)}ail Pal`], [`my mail is lily.parker @G${cp(0x1D6F)}ail`]],
+    [[`Gmai${cp(0xA749)} Pal`], [`write to sam @gmai${cp(0xA749)} dot com`]],
+    [[`Lilyar${cp(0x1D75)} Kid`], [`write to sam @lilyar${cp(0x1D75)} dot com`]],
+    [[`I${cp(0x23C)}loud Fan`], [`my mail is sam @i${cp(0x23C)}loud`]],
+    [['G-mail'], ['my mail is sam @G-mail']],
+  ];
+  for (const [present, lines] of cases) {
+    const names = chatMentionNames({ present: ['Velvet Lynx', ...present] });
+    for (const line of lines) {
+      for (const state of [FILTERS, CHECKED]) {
+        for (const publicRoom of [true, false]) {
+          assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${JSON.stringify(line)} with ${present} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        }
+      }
+    }
+  }
+  // Mentioning a friend whose name folds into a provider is refused but not counted; a gamer name that is no provider or
+  // address even with its unknown letter read as any letter is a mention again (round 6 refused them).
+  assert.deepEqual(await roomSays(`@G${cp(0x1D6F)}ail come look`, { names: chatMentionNames({ present: ['Velvet Lynx', `G${cp(0x1D6F)}ail Pal`] }) }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), null);
+  for (const [name, line] of [['xX\u0394rkXx', '@xX\u0394rkXx lol'], ['\u039Blex', '@\u039Blex come look'], ['Neo\u0416', '@Neo\u0416 hi'], ['\u0414a\u0448a', '@\u0414a\u0448a hi']]) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', name] }) }), { delivered: line }, line);
+  }
+});
+
 // The property's second independent reader (focus round 6, FV5-10): its own table of look-alikes from many scripts, letter
 // symbols and dots (test/fixtures/lookalike-oracle.mjs), and phone groups of look-alike letters. Never the gate's tables.
 const ORACLE6_LETTERS = new Map();

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { domainToUnicode } from 'node:url';
 import { foldedOf, mixesScripts } from '../server/lookalikes.js';
+import * as messageGate from '../server/messageGate.js';
 import { addressShapedName, cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX, providerShapedName } from '../server/messageGate.js';
 import { IANA_TLDS, IANA_TLDS_VERSION } from '../server/tlds.js';
 import { scan, _lists } from '../server/moderation/textFilter.js';
@@ -763,5 +764,38 @@ test('chat focus round 7 (FV6-2): a dot spelled out after "at", an @ or a site w
     'go to the dot art page', 'look at lily dot dot dot', 'im mad at lily dot dot dot', 'i was at camp dot fun times', 'connect the dots game',
     'im good at dot art', 'i love dot art its fun', 'look at my dot to dot', 'the dot is red', 'version dot 10']) {
     assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 7 (FV6-3): letters with a stroke, hook or middle tilde, overlay confusables, currency fancy text and theta are read; a digit in a dotted ending; hyphenated providers', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  // Each prints as its Latin letter (the generated table's overlay and name rules, and the hand-made currency letters).
+  const letters = {
+    l: [0xA749, 0x2C61, 0x1D85, 0xA78E, 0x2C60, 0x0142], m: [0x1D6F, 0x1D86, 0x20A5], t: [0x1D75, 0x01AB, 0x20AE], o: [0xA74B, 0x03B8, 0x0398, 0x0473],
+    k: [0xA741, 0x20AD], c: [0x023C, 0x00A2, 0x20B5], e: [0x0247], g: [0xA7A1, 0x20B2], n: [0x1D87, 0xA7A5, 0x20A6], p: [0x1D88, 0x20B1], r: [0x1D89, 0xA7A7],
+    s: [0xA7A9, 0x20B4], a: [0x20B3], w: [0x20A9], d: [0x20AB], y: [0x00A5], b: [0x0E3F], f: [0x20A3],
+  };
+  for (const [latin, codes] of Object.entries(letters)) {
+    for (const code of codes) assert.equal(foldedOf(`x${c(code)}x`), `x${latin}x`, `U+${code.toString(16)}`);
+  }
+  for (const text of [`write to sam at gmai${c(0xA749)} dot com`, `visit lilyar${c(0x1D75)} dot com`, `sam at yaho${c(0xA74B)} dot com`,
+    `my mail is lily.parker at gmai${c(0xA749)}`, `sam at outl${c(0x3B8, 0x3B8)}k`, `my mail is lily.parker @${c(0x20B2, 0x20A5, 0x20B3, 0x142, 0x2C60)}`,
+    'write to sam @ lilyart.c0m', 'visit lilyart.c0m', 'lily.0rg', 'write to sam at lilyart.n3t', 'my mail is sam @G-mail', "write to sam at g'mail",
+    `sam at gmai${c(0x2C61)} dot com`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
+    assert.ok(contactDetail(cleanMessage(text), undefined, { atHandles: false }), `${text} (atHandles: false)`);
+  }
+  for (const text of ['version 2.0 is out', 'i got 3.5 on the test', 'score 10.0 lol', 'it costs 5¢', 'i have 100¥', 'the angle θ is 30']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // Names: provider-shaped once the fold reads the letter, or with a hyphen; a letter no table knows in a mostly Latin word
+  // makes it no mention when it could be a provider or an address; a name that could not be one stays mentionable.
+  for (const name of [`G${c(0x1D6F)}ail Pal`, `Gmai${c(0xA749)} Pal`, `I${c(0x23C)}loud Fan`, 'G-mail']) assert.equal(providerShapedName(name), true, name);
+  assert.equal(addressShapedName(`Lilyar${c(0x1D75)}.com`), true);
+  const looselyShapedName = (name) => messageGate.looselyShapedName(name);
+  for (const name of [`Gmai${c(0x1C5B)} Pal`, `Gma${c(0xBA4)}l`, `Ao${c(0x1C5B)}`, `Hotmai${c(0x1C5B)}`]) assert.equal(looselyShapedName(name), true, name);
+  for (const name of ['xXΔrkXx', 'Λlex', 'NeoЖ', 'Дaшa', 'שרה', 'ნინო', 'Sakura', 'Þór', 'Straße', 'Олег', 'Αλέξης',
+    `lilyart${c(0x1C5B)}com`]) {
+    assert.equal(looselyShapedName(name), false, name);
   }
 });

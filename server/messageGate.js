@@ -380,14 +380,42 @@ const fuzzyShort = (source) => source.replace(/[a-z]/g, (letter) => SHORT_DIGIT_
 const PROVIDER = new RegExp(`${AT_WORDS}\\s*${PROVIDER_WORDS}\\b`, 'iu');
 const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*(?:${fuzzy(PROVIDER_LONG)}|${PROVIDER_SHORT})(?![\\p{L}\\p{N}])|${AT_SIGN}\\s*${fuzzyShort(PROVIDER_SHORT)}(?![\\p{L}\\p{N}])`, 'u');
 // The folded readings the provider rule reads: the folded reading, and when the text has a capital that prints as an l (L_LIKE
-// in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l.
+// in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l; and each of those with a hyphen,
+// apostrophe, underscore or dot between two letters taken out ("@G-mail", "at g'mail", "at hot_mail": focus round 7, FV6-3).
+const IN_WORD_JOINER = /(?<=\p{L})[-'\u2019_.](?=\p{L})/gu;
 const providerReadings = (text, folded = foldedOf(text)) => {
   L_LIKE.lastIndex = 0;
-  return L_LIKE.test(text) ? [folded, foldedOf(text.replace(L_LIKE, 'l'))] : [folded];
+  const readings = L_LIKE.test(text) ? [folded, foldedOf(text.replace(L_LIKE, 'l'))] : [folded];
+  return [...new Set([...readings, ...readings.map((reading) => reading.replace(IN_WORD_JOINER, ''))])];
 };
 // A display name whose folded form, after an @, names an email provider ("Gmail Pal", "Gma\u0456l", "H0tmail Kid").
 export function providerShapedName(name) {
   return providerReadings(`@${String(name ?? '').trim()}`).some((reading) => PROVIDER_FOLDED.test(reading));
+}
+// A display name word with letters the fold leaves as no Latin letter (a look-alike no table knows: "Gmai\u1C5B", "Gma\u0BA4l"),
+// mostly Latin, read with each of those letters as any letter: is it then an email provider ("gmai?" can be gmail)? Chinese,
+// Japanese and Korean letters count as letters of their own. Such a word is never read as a mention (server/chatPipeline.js),
+// so a letter the fold does not know cannot excuse an address; a name that could not be one ("xX\u0394rkXx", "\u039Blex",
+// "Neo\u0416", "\u0414a\u0448a", "\u041E\u043B\u0435\u0433") stays mentionable (focus round 7, FV6-3 and FV6-5: this replaces the mixed-script backstop of round
+// 6). An unknown letter is never read as a dot: a letter that prints as one is in the full-stop table (server/lookalikes.js),
+// and read as any dot, "\u041E\u043B\u0435\u0433" would be "o.er".
+const UNREAD = '\uE000'; // a private-use character: cleanMessage removes them from chat, and one in a name only makes it less mentionable
+const UNREAD_LETTER = /(?=\p{L})(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}])\P{ASCII}/gu;
+const looseLetters = (source) => source.replace(/(\\.|\[[^\]]*\]|\(\?:|[()|?*+]|\\s)|([a-z])/g, (all, keep, letter) => (letter
+  ? `[${(DIGIT_FOR[letter] || letter).replace(/^\[|\]$/g, '')}${UNREAD}]` : all));
+const PROVIDER_LOOSE = new RegExp(`^@\\s*(?:${looseLetters(PROVIDER_LONG)}|${looseLetters(PROVIDER_SHORT)})(?![\\p{L}\\p{N}])`, 'u');
+export function looselyShapedName(name) {
+  const words = foldedOf(String(name ?? '').trim()).split(/\s+/).filter(Boolean);
+  return words.some((word) => {
+    UNREAD_LETTER.lastIndex = 0;
+    if (!UNREAD_LETTER.test(word)) return false;
+    const wild = word.replace(UNREAD_LETTER, UNREAD);
+    // A word of another script is no Latin word with a letter missing ("שרה" would match any three-letter
+    // provider): at least two Latin letters, and more of them than unknown ones.
+    const known = (wild.match(/[a-z]/g) || []).length;
+    if (known < 2 || wild.split(UNREAD).length - 1 >= known) return false;
+    return PROVIDER_LOOSE.test(`@${wild}`) || PROVIDER_LOOSE.test(`@${wild.replace(IN_WORD_JOINER, '')}`);
+  });
 }
 // An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention.
 const AT_DOTTED_RE = new RegExp(`@${AT_SYMBOL}{0,2}[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}(?![\\p{L}\\p{N}\\p{M}_])`, 'gu');
@@ -485,6 +513,10 @@ const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label) => (NOT_A_L
 const URL_START = /(?:https?:\/\/|www\.)/i;
 const SITE_RULE = rule((text) => anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1])));
 const SPELLED_AT_RULE = rule((text) => anyMatch(SPELLED_AT, text, spelledAt));
+// A digit typed for a letter in a dotted ending that then spells one of the strong endings ("lilyart.c0m", "sam@kidmail.n3t",
+// "lily.0rg"): read as that ending, as the spelled form already is ("lilyart dot c0m": focus round 7, FV6-3).
+const ENDING_WITH_DIGIT = /(?<=[\p{L}\p{N}]\.)(?:c[o0]m|n[e3][t7]|[o0]r[g9]|[e3]du|g[o0]v|[i1]nf[o0]|b[i1][z2])(?![\p{L}\p{N}])/giu;
+const endingDigits = (text) => text.replace(ENDING_WITH_DIGIT, (e) => (/\d/.test(e) ? e.toLowerCase().replace(/[0-9]/g, (d) => ({ 0: 'o', 1: 'i', 3: 'e', 7: 't', 9: 'g', 2: 'z' }[d])) : e));
 const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
   ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
@@ -1262,7 +1294,7 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   const bare = text.replace(KEYCAP, '');
   const skeleton = skeletonOf(bare);
   const folded = foldedOf(bare);
-  const variants = [...new Set([text, bare, skeleton, folded])];
+  const variants = [...new Set([text, bare, skeleton, folded, endingDigits(folded)])];
   for (const [name, test] of HARD) {
     const pattern = name === 'at' && !atHandles ? AT_GLUED : test;
     if ((name === 'digits' ? digitReadings(variants) : variants).some((v) => pattern.test(v))) return name;

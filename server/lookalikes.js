@@ -72,9 +72,13 @@ for (const [code, latin] of Object.entries(CHEROKEE)) {
 // Fancy-text letters that print as a Latin letter and that Unicode's confusables data lacks (chat focus round 6, FV5-2):
 // the Canadian syllabics and the Yi alphabet of "fancy text" generators ("\u161C\u15F0\u15E9I\u14AA" and
 // "\uA045\uA0B5\uA34F\uA024\uA492" for GMAIL), Ukrainian ie, kra and the Greek small san.
+// The currency signs of the "currency" fancy-text alphabet whose shape no Unicode data reads as a letter (focus round 7,
+// FV6-3: "\u20B2\u20A5\u20B3\u0142\u2C60" for GMAIL): austral A, baht B, cedi C, French franc F, guarani G, naira N, peso P and hryvnia S. The
+// alphabet's other signs (mill, kip, tugrik, won, dong, cent, yen) are read through server/confusables.js.
 const FANCY = {
   '\u15E9': 'a', '\u1455': 'c', '\u156E': 'e', '\u161C': 'g', '\u144E': 'n', '\u146B': 'q', '\u1515': 's', '\u15EF': 'w', '\u1614': 'z',
   '\u0454': 'e', '\u0404': 'e', '\u0138': 'k', '\u03FB': 'm',
+  '\u20B3': 'a', '\u0E3F': 'b', '\u20B5': 'c', '\u20A3': 'f', '\u20B2': 'g', '\u20A6': 'n', '\u20B1': 'p', '\u20B4': 's',
 };
 [...'\uA34F\uA303\uA253\uA038\uA35F\uA387\uA045\uA0C5\uA024\uA02D\uA018\uA492\uA0B5\uA224\uA0A6\uA263\uA1B0\uA2EA\uA317\uA4C4\uA00E\uA0F4\uA14F\uA2BC\uA329\uA074']
   .forEach((ch, i) => { FANCY[ch] = String.fromCharCode(0x61 + i); });

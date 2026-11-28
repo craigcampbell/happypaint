@@ -25,8 +25,8 @@
 import { createHash } from 'node:crypto';
 import { CHAT_IN_FLIGHT, CHAT_IN_FLIGHT_ROUND, CHAT_MAX } from '../src/data/chatCheck.js';
 import { CHAT_GATE_REFUSALS } from './chatCoolOffs.js';
-import { DOT_CLASS, mixesScripts } from './lookalikes.js';
-import { AT_GLUE, addressShapedName, cleanMessage, providerShapedName } from './messageGate.js';
+import { DOT_CLASS } from './lookalikes.js';
+import { AT_GLUE, addressShapedName, cleanMessage, looselyShapedName, providerShapedName } from './messageGate.js';
 
 // The pre-gate limiter (5.2 step 4): it bounds the gate's work before anything async. Generous on purpose, so the
 // flood guard (8 per 10 s per socket, 20 in a live round) still decides normal pacing, and a school class behind one
@@ -118,10 +118,11 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
 // A name only excuses the bare @handle rule (focus round 5, orchestrator decision): a name that an @ turns into an
 // address or an email provider, read on the gate's folded reading (server/lookalikes.js), is never a mention, so "kid
 // @proton.me", "lily @nova.ninja", "@lily.art", "@Gmail Pal", "@Gma\u0456l" and "@H0tmail" always reach the gate with
-// their @ (addressShapedName, providerShapedName). Neither is a name whose word mixes letters of two scripts ("Gmai\u15E9
-// Pal", "Gm\u0430il": mixesScripts in server/lookalikes.js), so a look-alike letter the fold does not know cannot excuse an
-// address either (focus round 6, FV5-2). Other names, dotted or not, are mentions ("@A.J", "@Mr.Bean", "@Dr.Who": focus
-// round 4, R3-1). The gate then also reads the delivered text itself with every rule but the @handle one (gateChatLine in
+// their @ (addressShapedName, providerShapedName). Nor is a name with a letter the fold does not know that, read as any
+// letter or a dot, could be a provider or an address ("Gmai\u1C5B Pal": looselyShapedName in server/messageGate.js), so a
+// look-alike letter the fold does not know cannot excuse an address either (focus round 6, FV5-2; focus round 7, FV6-3,
+// which also gave back "xX\u0394rkXx", "\u039Blex" and "Neo\u0416": FV6-5). Other names, dotted or not, are mentions ("@A.J",
+// "@Mr.Bean", "@Dr.Who": focus round 4, R3-1). The gate then also reads the delivered text itself with every rule but the @handle one (gateChatLine in
 // server/chatGateWorker.js).
 // A name runs on into a domain when a ".", "%", "+", "-" or an Arabic-Indic zero and a letter follow it ("@proton.me").
 // After any other full-stop look-alike it runs on only when the name, the dot and what follows make an address
@@ -132,7 +133,7 @@ const MENTION_AFTER = `(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[%+\\-.\\u0660\\u06F0][\\
 const OTHER_DOT_AFTER = new RegExp(`^[${DOT_CLASS}][\\p{L}\\p{N}\\p{M}\\p{Cf}]`, 'u');
 const runsOn = (name, rest) => OTHER_DOT_AFTER.test(rest)
   && addressShapedName(`${name}${/^\S*/u.exec(rest)[0].replace(/[^\p{L}\p{N}\p{M}]+$/u, '')}`);
-const mentionable = (name) => !addressShapedName(name) && !providerShapedName(name) && !mixesScripts(name);
+const mentionable = (name) => !addressShapedName(name) && !providerShapedName(name) && !looselyShapedName(name);
 const namesIn = (line, names, keep = () => true) => {
   const lower = line.toLowerCase();
   return [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
