@@ -530,6 +530,11 @@ has no floor; not measured as a pop number].
 3. **B2, the presets**: `wetBlend: "over"` on `watercolor` and `watercolor-wet`. Merge no earlier than 48 hours after
    A2 is live **and** after deploy B is live. If A2 deploys right after deploy B, the earliest B2 is 2026-11-30 12:13 UTC.
 
+Note (2026-11-28, `wclook`, `docs/specs/wclook.md`): once wclook's preset switch ships (rebased onto B2, ideally in
+the same preset deploy), B2's Watercolor and Wet Wash dabs also carry `sprite: "washSoft"`, along with wclook's jitter,
+flow, spacing, grain and granulation values. Golden group `v4-wclook` freezes exactly those dabs with `wetBlend: "over"`;
+`v4-wetover` stays frozen to the deploy-B dabs.
+
 ### 6.2 Stale tabs and old images
 
 | Who renders a B2 wash stroke | What they show |
