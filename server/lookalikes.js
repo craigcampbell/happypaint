@@ -100,10 +100,23 @@ for (const [latin, chars] of Object.entries(CONFUSABLE_LETTERS)) {
   }
 }
 const charClass = (chars) => chars.map((ch) => (/[\\\]^-]/.test(ch) ? `\\${ch}` : ch)).join('');
-const UPPER_RE = new RegExp(`[${charClass(Object.keys(UPPER))}]`, 'gu');
-const LOWER_RE = new RegExp(`[${charClass(Object.keys(LOWER))}]`, 'gu');
-// Lower-cased, with every look-alike letter read as its Latin letter. Marks are left as they are.
-export const foldLetters = (text) => String(text).replace(UPPER_RE, (ch) => UPPER[ch]).toLowerCase().replace(LOWER_RE, (ch) => LOWER[ch]);
+// Lower-cased, with every look-alike letter read as its Latin letter. Marks are left as they are. Read character by
+// character from the two maps: the same reading as replacing a character class of every key, without compiling classes of
+// hundreds of characters on a fresh gate worker's first line (focus round 7). No key is ASCII, so ASCII text is only
+// lower-cased.
+const UPPER_MAP = new Map(Object.entries(UPPER));
+const LOWER_MAP = new Map(Object.entries(LOWER));
+const ASCII_ONLY = /^\p{ASCII}*$/u;
+const mapEach = (text, map) => {
+  let out = '';
+  for (const ch of text) out += map.get(ch) ?? ch;
+  return out;
+};
+export const foldLetters = (text) => {
+  const s = String(text);
+  if (ASCII_ONLY.test(s)) return s.toLowerCase();
+  return mapEach(mapEach(s, UPPER_MAP).toLowerCase(), LOWER_MAP);
+};
 // The capitals that print as an l but fold to i ("\u0196", "\u0399", "\u0406": Unicode's confusables read them as l, their
 // small letters print as i), and a capital I after a small letter ("aoI"). The provider rule also reads them as l
 // (server/messageGate.js: "@ao\u0196" is aol), since its three-letter providers are read without look-alike digits.
