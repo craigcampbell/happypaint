@@ -17,8 +17,8 @@ same backend later.
 - **Nothing precious is lost**: room murals persist; signed-in art syncs to a
   per-account gallery.
 
-## Current status (updated 2026-11-27) 📍
-Production runs `main` at `9b72c58` (deployed 2026-11-28 18:30 UTC). Design specs for shipped and upcoming work
+## Current status (updated 2026-11-28) 📍
+Production runs `main` at `cab66a1` (deployed 2026-11-28 19:57 UTC). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -34,7 +34,9 @@ shapes, account-deletion wipe of every browser store). Paint mixing part A is li
 (2026-11-26 12:13 UTC): the engine understands the new vivid model, no brush
 uses it yet. Part B is live too (2026-11-28): Paint, Gouache, Oil, Palette Knife, Acrylic,
 Watercolor and Wet Wash and the paint bots mix on the vivid model, so opaque paints no longer
-mix to gray. Coloring-page credits are deployed
+mix to gray. Also live since 2026-11-28 19:57 UTC: the editable pen path (Done/Cancel and corner
+handles; on phones its buttons dock in the bottom row and never cover Undo) and the wet-wash engine
+(wetfix part A2: a new dab field, no brush preset changed yet). Coloring-page credits are deployed
 switched off (`COLORING_CREDITS_ENABLED`, `COLORING_CREDITS_PURCHASES_ENABLED`);
 their safety checks already protect Jam Pass AI pages (description check,
 franchise refusals, line-art check, a second image reviewer).
@@ -61,16 +63,16 @@ people planning events for their own rooms (`EVENT_PLANNING_ENABLED`; event
 titles refuse body-word bird names without filing a report).
 
 **Being built (one branch each, deployed as each passes its checks):**
-`wip/pen` (an editable pen path with Done/Cancel and corner handles; on phones
-its buttons dock in the bottom row and never cover Undo), `wip/chat` (the next
+`wip/chat` (the next
 filter round: look-alike letters in names and addresses, every real web ending such
 as .art and .live, and the AI check reading the cleaned text of captions and Draw
 Phone guesses). Designed and reviewed
 ([docs/specs/wetfix.md](docs/specs/wetfix.md)): wet Watercolor and Wet Wash stop
 turning gray (16 strokes of 8 colors: median 6.5 % and 1 % gray instead of about 58 %
-and 83 %; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
+and 83 %; the worst of the tested layouts is still 44.7 % gray; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
 dab field, engine first after part B, presets 48 hours later, earliest
-2026-11-30; approved by the owner on 2026-11-27 and being built on `wip/wetfix`. Smudge is held for one more design round
+2026-11-30 19:57 UTC (48 hours after the engine went live); approved by the owner on 2026-11-27. The engine (part A2) is live; the
+two preset lines (part B2) follow no earlier than 48 hours after it. Smudge is held for one more design round
 (its best prototype fixes orange into blue but still grays 8-color drags). The Google ads
 evaluation is done, see
 [docs/ads-readiness-2026-11-26.md](docs/ads-readiness-2026-11-26.md) (not yet: the AI chat check, a
