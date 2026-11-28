@@ -30,6 +30,59 @@
 const MIN_SIZE = 512;
 const MAX_SIZE = 2048;
 
+// wetfix lightness floor: how many times the wash copy is drawn over itself, so its alpha a
+// becomes 1 - (1 - a)^16 with its colors unchanged. FROZEN once wetBlend ops exist.
+const FLOOR_BOOST = 4;
+// The floor works in tiles of at most FLOOR_TILE x FLOOR_TILE on two scratch canvases made for
+// the commit and freed after it (2 MB at most): never a stroke-sized scratch (iOS canvas memory,
+// see above).
+const FLOOR_TILE = 512;
+function floorTiles(buf, bufCtx, x0, y0, tc, rx, ry, rw, rh) {
+  const floorD = document.createElement("canvas"); // the wash, made near-opaque, colors kept
+  floorD.width = Math.min(rw, FLOOR_TILE);
+  floorD.height = Math.min(rh, FLOOR_TILE);
+  const floorY = document.createElement("canvas"); // the floored wash color
+  floorY.width = floorD.width;
+  floorY.height = floorD.height;
+  const dc = floorD.getContext("2d");
+  const yc = floorY.getContext("2d");
+  bufCtx.save();
+  bufCtx.setTransform(1, 0, 0, 1, 0, 0);
+  bufCtx.globalAlpha = 1;
+  bufCtx.filter = "none";
+  for (let ty = ry; ty < ry + rh; ty += FLOOR_TILE) {
+    for (let tx = rx; tx < rx + rw; tx += FLOOR_TILE) {
+      const w = Math.min(FLOOR_TILE, rx + rw - tx);
+      const h = Math.min(FLOOR_TILE, ry + rh - ty);
+      dc.clearRect(0, 0, w, h);
+      dc.drawImage(buf, tx - x0, ty - y0, w, h, 0, 0, w, h);
+      for (let i = 0; i < FLOOR_BOOST; i += 1) {
+        dc.drawImage(floorD, 0, 0, w, h, 0, 0, w, h); // alpha a -> 1 - (1 - a)^2 each time
+      }
+      yc.globalCompositeOperation = "source-over";
+      yc.fillStyle = "#ffffff";
+      yc.fillRect(0, 0, w, h); // paper (opaque: covers the previous tile)
+      yc.drawImage(tc, tx, ty, w, h, 0, 0, w, h); // U as seen on white paper
+      yc.globalCompositeOperation = "color"; // the wash's hue and chroma at U's luminosity
+      yc.drawImage(floorD, 0, 0, w, h, 0, 0, w, h);
+      yc.globalCompositeOperation = "darken"; // never lighter than the wash itself either
+      yc.drawImage(floorD, 0, 0, w, h, 0, 0, w, h);
+      yc.save();
+      yc.beginPath();
+      yc.rect(0, 0, w, h);
+      yc.clip(); // destination-in clears outside the drawn image; an edge tile is smaller
+      yc.globalCompositeOperation = "destination-in"; // weight: the boosted wash alpha
+      yc.drawImage(floorD, 0, 0, w, h, 0, 0, w, h);
+      yc.restore();
+      bufCtx.globalCompositeOperation = "source-atop"; // recolor the wash, keep its alpha
+      bufCtx.drawImage(floorY, 0, 0, w, h, tx - x0, ty - y0, w, h);
+    }
+  }
+  bufCtx.restore();
+  floorD.width = 0; // free both backing stores now (iOS)
+  floorY.width = 0;
+}
+
 // Shared result objects so the per-point ensure() call allocates nothing on
 // the hot path.
 const ENSURE_OK = { overflow: false };
@@ -50,6 +103,10 @@ export function createStrokeBuffer() {
     w: 0,
     h: 0,
     composite: "source-over",
+    // wetfix: true on a wet-over stroke (makeStrokeEntryCore); floorRect is set by the commit
+    // passes (prepareStrokeCommit), the ink rect the floor works on.
+    floor: false,
+    floorRect: null,
     // The world->buffer transform as one reused object (see base()).
     _base: { s: 1, tx: 0, ty: 0 },
 
@@ -141,6 +198,23 @@ export function createStrokeBuffer() {
     commit(targetCtx, opacity, composite = this.composite) {
       if (!this.canvas) {
         return;
+      }
+      // wetfix lightness floor (a wet-over stroke), run once, just before the commit: the wash's
+      // colors are lowered so that, per pixel, they are never lighter (canvas luminosity) than the
+      // target as seen on white paper; hue and chroma stay the wash's. The buffer's alpha is not
+      // touched (source-atop), and pixels the stroke does not cover are untouched. Canvas
+      // compositing only: no readback, no JS per pixel. The target has the identity transform.
+      const fr = this.floor && composite === "source-over" ? this.floorRect : null;
+      if (fr && targetCtx.canvas) {
+        this.floorRect = null; // once per buffer
+        const tc = targetCtx.canvas;
+        const rx = Math.max(fr.x0, 0);
+        const ry = Math.max(fr.y0, 0);
+        const rw = Math.min(fr.x0 + fr.w, tc.width) - rx;
+        const rh = Math.min(fr.y0 + fr.h, tc.height) - ry;
+        if (rw > 0 && rh > 0) {
+          floorTiles(this.canvas, this.ctx, this.x0, this.y0, tc, rx, ry, rw, rh);
+        }
       }
       targetCtx.save();
       targetCtx.globalAlpha = opacity;

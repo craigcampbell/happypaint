@@ -78,6 +78,20 @@
 // vivid scrub gate is relative to km's scrub in the same run (VIVID_SCRUB_*
 // below, spec section 8).
 //
+// wetfix gates (full run): the wetover scenario (wet Watercolor and Wet Wash
+// with an explicit { mixModel: "vivid", wetBlend: "over" } override, so it
+// runs before deploy B2 writes the field into the presets): pairs, scrubs,
+// many colors in ten fixed layouts plus the median over 40 seeded random
+// ones, lines and fine detail kept, thin under-paint, lighten (patch band
+// and per pixel), pen-up pop and bytes outside the stroke, dry and no-field
+// identity, carry recovery, determinism, and the pen-up cost with the field
+// <= 1.2x without (the spec's pen-up fence, median of 21 paired rounds; in
+// the scenario's checks). The two washes' vivid scrub
+// timing rows also walk with the field (wetoverScrubCpuDeltaPer100Dabs),
+// gated like the vivid scrub (VIVID_SCRUB_*, relative to km's scrub in the
+// same run). The 4x CPU throttle pen-up check is
+// scripts/lab/wetover-timing.mjs.
+//
 // Stage 4 gates (full run): the smudge scenario's checks, v3 drag / blend
 // feathered vs the legacy square (no hard edge across the motion, no
 // corner signature), the drag carry (color travels, then thins out; blend
@@ -171,6 +185,8 @@ const kmBudget = useGpu ? KM_BUDGET : KM_BUDGET_SOFTWARE;
 // still gates both km and vivid.
 const VIVID_SCRUB_MARGIN = 0.3;
 const VIVID_SCRUB_CEILING = 1.0;
+// wetfix: the brushes whose timing rows also walk with wetBlend "over".
+const WETOVER_TIMING_BRUSHES = ["watercolor", "watercolor-wet"];
 // Why a vivid scrub delta fails the gate, or "" when it passes. Fails closed:
 // a missing or non-numeric measurement is a failure, not a pass.
 function vividScrubOver(vs, ks) {
@@ -715,6 +731,7 @@ try {
       { kind: "strokes" },
       { kind: "mixing" },
       { kind: "vivid" },
+      { kind: "wetover" },
       { kind: "smudge" },
       { kind: "goo" },
       { kind: "determinism" },
@@ -759,7 +776,7 @@ try {
     if (spec.kind === "determinism" && result.ok === false) {
       failures.push({ scenario: spec.kind, error: "determinism mismatch, see report.scenarios.determinism" });
     }
-    if ((spec.kind === "mixing" || spec.kind === "vivid") && result.ok === false) {
+    if ((spec.kind === "mixing" || spec.kind === "vivid" || spec.kind === "wetover") && result.ok === false) {
       for (const c of (result.checks || []).filter((c) => !c.pass)) {
         failures.push({ scenario: spec.kind, error: `${c.brush} ${c.name}: ${c.detail}` });
       }
@@ -790,6 +807,15 @@ try {
             const scrubOver = vividScrubOver(vs, ks);
             if (scrubOver) {
               failures.push({ scenario: spec.kind, error: `${brush} ${size}: vivid path over a scrub adds ${vs} ms/100 dabs of CPU work, km over its own scrub ${ks} (${scrubOver}, on the ${report.renderer} renderer)` });
+            }
+            // wetfix: the washes' scrub walk with wetBlend "over", same gate.
+            // Missing on a wash row fails.
+            if (WETOVER_TIMING_BRUSHES.includes(brush) && t.km.wet) {
+              const ws = t.km.wetoverScrubCpuDeltaPer100Dabs;
+              const wetoverOver = vividScrubOver(ws, ks);
+              if (wetoverOver) {
+                failures.push({ scenario: spec.kind, error: `${brush} ${size}: wetBlend "over" path over a scrub adds ${ws} ms/100 dabs of CPU work, km over its own scrub ${ks} (${wetoverOver}, on the ${report.renderer} renderer)` });
+              }
             }
           }
         }
@@ -858,12 +884,14 @@ if (Object.keys(timing).length) {
     console.log(`  Δcpu per 100 dabs is what the budget gates: ${KM_BUDGET} ms on the GPU renderer, ${KM_BUDGET_SOFTWARE} ms on the software one (its ring re-tints); this run: ${kmBudget}.`);
     console.log("  raster = the same stroke rasterised over blank paper / solid / gradient under-paint (best-of-N, prefetched map): context only)");
     console.log(`  Δscrub / Δvscrub = the same walk (green) over a red / blue scrub painted in its own model, km / vivid: the tint churn a solid fill hides (gate: Δvscrub <= Δscrub + ${VIVID_SCRUB_MARGIN} and <= ${VIVID_SCRUB_CEILING}).`);
-    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("Δscrub", 8, true)} ${pad("Δvscrub", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
+    console.log("  Δwscrub = the washes' vivid scrub walk with wetBlend \"over\" on it (wetfix; same gate as Δvscrub)");
+    console.log(`${pad("brush", 11)} ${pad("size", 4, true)} ${pad("path", 4)} ${pad("cpu", 7, true)} ${pad("cpu+km", 7, true)} ${pad("Δcpu/100", 9, true)} ${pad("Δvivid", 8, true)} ${pad("Δscrub", 8, true)} ${pad("Δvscrub", 8, true)} ${pad("Δwscrub", 8, true)} ${pad("blank", 7, true)} ${pad("solid", 7, true)} ${pad("grad", 7, true)} ${pad("Δsolid", 8, true)} ${pad("Δgrad", 8, true)}`);
     for (const [brush, size, t] of kmRows) {
       const k = t.km;
       const over = (v) => v != null && v > kmBudget;
-      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) || vividScrubOver(k.vividScrubCpuDeltaPer100Dabs, k.scrubCpuDeltaPer100Dabs) ? "  OVER BUDGET" : "";
-      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.vividCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.scrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.vividScrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
+      const wetoverFlag = WETOVER_TIMING_BRUSHES.includes(brush) && k.wet && vividScrubOver(k.wetoverScrubCpuDeltaPer100Dabs, k.scrubCpuDeltaPer100Dabs);
+      const flag = over(k.cpuDeltaPer100Dabs) || over(k.vividCpuDeltaPer100Dabs) || vividScrubOver(k.vividScrubCpuDeltaPer100Dabs, k.scrubCpuDeltaPer100Dabs) || wetoverFlag ? "  OVER BUDGET" : "";
+      console.log(`${pad(brush, 11)} ${pad(size, 4, true)} ${pad(k.wet ? "wet" : "dry", 4)} ${pad(k.cpuMsNoMix, 7, true)} ${pad(k.cpuMsMix, 7, true)} ${pad(k.cpuDeltaPer100Dabs ?? "-", 9, true)} ${pad(k.vividCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.scrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.vividScrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.wetoverScrubCpuDeltaPer100Dabs ?? "-", 8, true)} ${pad(k.addMsMinBlank, 7, true)} ${pad(k.addMsMinSolid, 7, true)} ${pad(k.addMsMinGradient, 7, true)} ${pad(k.deltaPer100DabsSolid ?? "-", 8, true)} ${pad(k.deltaPer100DabsGradient ?? "-", 8, true)}${flag}`);
     }
   }
 }
@@ -938,6 +966,61 @@ if (vividRun) {
   if (v.digest) console.log(`  digest ${v.digest.same ? "matches" : "DIFFERS from"} the pinned constants (${v.digest.userAgent})`);
   const failedV = (vividRun.checks || []).filter((c) => !c.pass);
   console.log(failedV.length ? `  ${failedV.length} vivid check(s) FAILED` : `  all ${(vividRun.checks || []).length} vivid checks passed`);
+}
+const wetoverRun = report.scenarios.wetover;
+if (wetoverRun) {
+  const w = wetoverRun.report || {};
+  const p = (v) => `${Math.round(v * 1000) / 10}%`;
+  console.log("\nWETOVER (wetfix; wet Watercolor / Wet Wash with { mixModel: \"vivid\", wetBlend: \"over\" } against vivid without the field; OKLab on white, gray = painted px with C < 0.04;");
+  console.log("  gates: pairs and scrubs gray <= 5%, scrub L after 10 >= 0.30, many median <= 10% and worst <= 20% over the 10 fixed layouts, median <= 10% over 40 random ones (tail reported), line L rise <= 0.03, stripes / checker keep >= 25%,");
+  console.log("  thin under-paint not darker (0.01) or grayer than vivid, lighten <= +0.04 and no pixel up > 7 levels, pop <= 0.024, 0 px changed outside, dry / no-field identical, pen-up <= 1.2x)");
+  for (const [brush, sets] of Object.entries(w.scrub || {})) {
+    const row = Object.entries(sets).filter(([k]) => k.endsWith("_over")).map(([k, series]) => `${k.replace("_over", "")} ${series.map((st) => `${st.strokes}:${p(st.gray)}`).join(" ")} L${series[series.length - 1].L.toFixed(2)}`).join("  ");
+    console.log(`  ${pad(brush, 15)} scrub gray after 2/4/10: ${row}`);
+  }
+  for (const [brush, rows] of Object.entries(w.many || {})) {
+    const cell = (k) => (rows[k] ? `median ${p(rows[k].median)} worst ${p(rows[k].worst)}` : "-");
+    console.log(`  ${pad(brush, 15)} many (10 layouts) op 1: over ${cell("over_op1")} (vivid ${cell("vivid_op1")})  op 0.86: over ${cell("over_op0.86")} (vivid ${cell("vivid_op0.86")})`);
+  }
+  // Tester D2: 40 seeded random layouts; median gated, the tail reported.
+  for (const [brush, rows] of Object.entries(w.manyRandom || {})) {
+    const cell = (k) => {
+      const r = rows[k];
+      return r ? `median ${p(r.median)} p90 ${p(r.p90)} worst ${p(r.worst)} (vivid ${p(r.worstLayout.vividGray)}), ${r.aboveTail} of ${r.layouts} above 20%` : "-";
+    };
+    console.log(`  ${pad(brush, 15)} many (${rows.over_op1?.layouts ?? "?"} random layouts) op 1: ${cell("over_op1")}  op 0.86: ${cell("over_op0.86")}`);
+  }
+  for (const [brush, rows] of Object.entries(w.lines || {})) {
+    const over = rows.filter((r) => r.model === "over").map((r) => r.rise);
+    const vivid = rows.filter((r) => r.model === "vivid").map((r) => r.rise);
+    console.log(`  ${pad(brush, 15)} line L rise: over ${Math.min(...over).toFixed(3)} .. ${Math.max(...over).toFixed(3)} (vivid ${Math.min(...vivid).toFixed(3)} .. ${Math.max(...vivid).toFixed(3)})`);
+  }
+  for (const [brush, rows] of Object.entries(w.texture || {})) {
+    const fine = (m) => rows.filter((r) => r.model === m && (r.under === "stripes2" || r.under === "checker4")).map((r) => r.keep);
+    console.log(`  ${pad(brush, 15)} stripes / checker kept after 3 passes: over ${p(Math.min(...fine("over")))} .. ${p(Math.max(...fine("over")))} (vivid ${p(Math.min(...fine("vivid")))} .. ${p(Math.max(...fine("vivid")))})`);
+  }
+  for (const [brush, cells] of Object.entries(w.thin || {})) {
+    const dl = cells.map((c) => c.overL - c.vividL);
+    console.log(`  ${pad(brush, 15)} thin under-paint: over - vivid L ${Math.min(...dl).toFixed(3)} .. ${Math.max(...dl).toFixed(3)}, grayer than vivid in ${cells.filter((c) => c.overGray > c.vividGray).length} of ${cells.length}`);
+  }
+  for (const [brush, rows] of Object.entries(w.lighten || {})) {
+    const px = (k) => Math.max(...rows.map((r) => r[k] ?? NaN));
+    console.log(`  ${pad(brush, 15)} lighten: patch L change over ${Math.min(...rows.map((r) => r.over)).toFixed(3)} .. ${Math.max(...rows.map((r) => r.over)).toFixed(3)} (vivid ${Math.min(...rows.map((r) => r.vivid)).toFixed(3)} .. ${Math.max(...rows.map((r) => r.vivid)).toFixed(3)}); largest pixel luminosity rise ${px("overMaxRise")} of 255, up to ${px("overLighter2")} px lighter by > 2 (vivid ${px("vividMaxRise")})`);
+  }
+  for (const [brush, cells] of Object.entries(w.pop || {})) {
+    const vals = (m) => Object.entries(cells).filter(([k]) => k.endsWith(`_${m}`)).map(([, v]) => v);
+    console.log(`  ${pad(brush, 15)} pen-up pop: over ${Math.min(...vals("over"))} .. ${Math.max(...vals("over"))} (vivid ${Math.min(...vals("vivid"))} .. ${Math.max(...vals("vivid"))})`);
+  }
+  for (const [brush, rows] of Object.entries(w.outside || {})) {
+    console.log(`  ${pad(brush, 15)} outside: ${rows.reduce((n, r) => n + r.outsideChanged, 0)} of ${rows.reduce((n, r) => n + r.outsidePx, 0)} px changed`);
+  }
+  for (const [brush, t] of Object.entries(w.penUp || {})) {
+    const second = t.sets > 1 ? `; first set ${t.firstSetRatio}x, so a second set ran` : "";
+    const c = t.commitOnly || {};
+    console.log(`  ${pad(brush, 15)} pen-up (${t.renderer}, spec fence, ${t.rounds} paired rounds): median ${t.overMs} ms with the field, ${t.vividMs} ms without; median per-round ratio ${t.ratio}x${second}; commit only ${c.overMs} / ${c.vividMs} ms, ${c.ratio}x (not gated)`);
+  }
+  const failedW = (wetoverRun.checks || []).filter((c) => !c.pass);
+  console.log(failedW.length ? `  ${failedW.length} wetover check(s) FAILED` : `  all ${(wetoverRun.checks || []).length} wetover checks passed`);
 }
 const mixPrefetch = report.scenarios.mixPrefetch?.report || {};
 if (Object.keys(mixPrefetch).length) {

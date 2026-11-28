@@ -284,6 +284,14 @@
       }
       // Drain the queue before stopping the clock (raw ctx, so the counting
       // Proxy never sees this readback as a draw-path getImageData).
+      // `penUpFence` (wetfix, tester D1): also time the spec's pen-up fence
+      // (spec section 8, rev/timing-rev.mjs), which starts with only the
+      // target drained, so the buffer's pending dab raster is inside it.
+      let t1a = null;
+      if (opts.penUpFence) {
+        flushGpu(targetCtx);
+        t1a = performance.now();
+      }
       if (buf.has()) flushGpu(buf.getCtx());
       flushGpu(targetCtx);
       const t1 = performance.now();
@@ -297,7 +305,7 @@
       if (mix) mix.markDirty(buf.bounds());
       const bounds = buf.bounds();
       buf.dispose();
-      return { addMs: t1 - t0, commitMs: t2 - t1b, counts: totals, bounds };
+      return { addMs: t1 - t0, commitMs: t2 - t1b, penUpMs: t1a == null ? undefined : t2 - t1a, counts: totals, bounds };
     };
 
     // RGB-on-white bytes for a rect of an RGBA canvas (what the viewer sees;
@@ -615,11 +623,12 @@
     const WASH_BRUSHES = ["watercolor", "watercolor-wet"]; // gated on the dry multiply glaze
     const RECOVERY_PATCH = { x: 60, w: 200 }; // the blue patch, in tile px
     const RECOVERY_TAIL = 300; // px of blank paper after the patch
-    const mixPath = ({ x0, y0, w, h, along }) => {
+    // `count` (optional): points along the path (the wetover gates use the
+    // prototype's 400).
+    const mixPath = ({ x0, y0, w, h, along, count = STROKE_POINTS }) => {
       // `along`: a gentle wave across the tile (stroke A); otherwise a path
       // that dives onto A's wave, rides it for the middle 40%, then leaves.
       const points = [];
-      const count = STROKE_POINTS;
       const waveY = (t) => y0 + h * 0.5 + h * 0.08 * Math.sin(t * Math.PI * 3);
       for (let i = 0; i < count; i += 1) {
         const t = i / (count - 1);
@@ -1043,6 +1052,844 @@
       const same = Object.keys(want).every((k) => got[k] === want[k]) && Object.keys(got).length === Object.keys(want).length;
       report.digest = { got, want, same, userAgent: navigator.userAgent };
       check("-", "digest", same, `this engine's vivid digest ${JSON.stringify(got)} differs from the pinned ${JSON.stringify(want)}: report it, never update the constants`);
+
+      return { images, report, checks, ok: checks.every((c) => c.pass) };
+    };
+
+    // (b3) WETOVER (wetfix, part A2): wet Watercolor and Wet Wash painted with
+    // the inline-dab field `wetBlend: "over"` through an explicit override
+    // (WETOVER_DAB = { mixModel: "vivid", wetBlend: "over" }), so the gates run
+    // before the presets write the field (deploy B2) and keep running after.
+    // `vivid` (VIVID_DAB, no field) is what every stored op and every tab
+    // without A2 paints: the comparison row. Measured in OKLab on pixels
+    // composited on white; "gray" = painted px (alpha > 128) with C < 0.04.
+    // Gates (spec 10.2, thresholds measured on the software rasteriser):
+    //   G1 pairs     B over A along one wave, six pairs: overlap gray <= 5%;
+    //   G2 scrubs    ten strokes back and forth, red/blue, blue/yellow,
+    //                red/green, rainbow4: gray <= 5% after 2, 4, 10 and mean
+    //                L after 10 >= 0.30 (a scrub that ends black is ~0.09);
+    //   G3 many      16 strokes cycling MANY_COLORS in ten layouts, opacity 1
+    //                and 0.86: median gray <= 10%, no layout above 20%; and
+    //                40 seeded random layouts (WETOVER_RANDOM_LAYOUTS): median
+    //                <= 10%, the tail (p90, worst, count above 20%) reported;
+    //   G4 lines     a 3 px dark line under 1 pass (yellow, pink; paper and
+    //                two light grounds), 4 passes (yellow, blue) and an 8 px
+    //                line under 1 pass: line L rises by <= 0.03; 2 px stripes
+    //                and a 4 px checker under 3 passes keep >= 25% of their L
+    //                standard deviation (Oil and pencil texture reported);
+    //   G5 thin      0.15 / 0.3 alpha films and 0.3 / 0.5 opacity under-washes
+    //                under a light wet wash: L >= vivid's - 0.01 and gray <=
+    //                vivid's, cell by cell;
+    //   lighten      a light wash over six dark or mid patches: L rises <= 0.04
+    //                (patch band), and no pixel of the patch, fringe included,
+    //                gains more than 7 levels of canvas luminosity (one pass);
+    //   G6 pop       B over A (pairs geometry), preview = the raw buffer drawn
+    //                at the stroke's composite and opacity (App.jsx's live
+    //                preview, which has no floor), mean stroke delta <= 0.024;
+    //   G6 outside   a striped, partly translucent ground: every pixel the
+    //                final buffer does not cover keeps its bytes;
+    //   dry          the many case dry, with and without the field: identical;
+    //   no field     the wet many and scrub cases with an unknown wetBlend
+    //                value ("OVER", true) paint exactly the no-field pixels
+    //                (normalizeInlineDab drops the key); old ops are covered by
+    //                the golden replay and scripts/lab/wetover-oldclient.mjs;
+    //   carry        the carry-recovery strip with the field;
+    //   determinism  rerun and batch 1 vs 7, 0 differing bytes;
+    //   pen-up       the 1100 px wash over six strokes of paint, with and
+    //                without the field, timed at the spec's pen-up fence
+    //                (section 8), 21 paired rounds, median of the per-round
+    //                ratios <= 1.2x (a second set of 21 only when the first is
+    //                over; then the median over both); commit-only reported.
+    const WETOVER_BRUSHES = ["watercolor", "watercolor-wet"];
+    const WETOVER_DAB = Object.freeze({ mixModel: "vivid", wetBlend: "over" });
+    const WETOVER_GRAY_MAX = 0.05;
+    const WETOVER_SCRUB_MIN_L = 0.3;
+    const WETOVER_MANY_MEDIAN = 0.1;
+    const WETOVER_MANY_WORST = 0.2;
+    const WETOVER_LINE_RISE = 0.03;
+    const WETOVER_DETAIL_KEEP = 0.25;
+    const WETOVER_THIN_SLACK = 0.01;
+    const WETOVER_LIGHTEN_MAX = 0.04;
+    // Tester D4: the floor is partial where the buffer alpha a is small (the
+    // faint fringe): its weight is 1 - (1 - a)^16 (FLOOR_BOOST 4), so one pass
+    // can lift a pixel's canvas luminosity by a (1 - a)^16 x (wash - paint),
+    // at most 0.0223 x 255 = 5.7 levels (at a = 1/17), plus byte rounding.
+    // A per-pixel bound of 7 levels after one pass; measured 2 to 5.
+    const WETOVER_LIGHTEN_PX_MAX = 7;
+    const WETOVER_POP_MAX = 0.024;
+    const WETOVER_PENUP_RATIO = 1.2;
+    const WETOVER_COLORS = { red: "#e53935", blue: "#1e88e5", yellow: "#fbd400", green: "#2ecc71", purple: "#8e44ad", orange: "#e67e22", pink: "#e84393", teal: "#0e9c7c", navy: "#1b2a49" };
+    const WETOVER_PAIRS = [["blue", "yellow"], ["red", "blue"], ["red", "green"], ["orange", "blue"], ["purple", "yellow"], ["pink", "teal"]];
+    const WETOVER_SCRUBS = [
+      { name: "red/blue", colors: ["red", "blue"] },
+      { name: "blue/yellow", colors: ["blue", "yellow"] },
+      { name: "red/green", colors: ["red", "green"] },
+      { name: "rainbow4", colors: ["red", "yellow", "blue", "purple"] },
+    ];
+    // The ten many-strokes layouts (spec Appendix A3): seed base, color
+    // rotation, offset shift, wave phase. Layout 0 is the plain `many` case.
+    const WETOVER_LAYOUTS = [
+      { seed: 6221056, rot: 0, shift: 0, phase: 0 }, { seed: 1234567, rot: 0, shift: 0, phase: 0 },
+      { seed: 6221056, rot: 3, shift: 0, phase: 0 }, { seed: 6221056, rot: 5, shift: 0, phase: 0 },
+      { seed: 6221056, rot: 0, shift: 4, phase: 0 }, { seed: 6221056, rot: 0, shift: 0, phase: 1.7 },
+      { seed: 777777, rot: 2, shift: 1, phase: 0.6 }, { seed: 99991, rot: 6, shift: 7, phase: 2.9 },
+      { seed: 424242, rot: 1, shift: 3, phase: 4.1 }, { seed: 31337, rot: 7, shift: 5, phase: 5.3 },
+    ];
+    // G3 random (tester D2, fix round 1): the ten layouts above are the spec's
+    // bar, and they under-sample the tail. 40 seeded layouts also vary the wave
+    // amplitude (0.06 to 0.16 of the height, fixed layouts 0.12) and, in three
+    // of four, give every stroke one wave count (2, 3 or 4), so strokes pile up
+    // along one path. Gated: median <= 10% (the spec's median bar). Reported,
+    // not gated: p90, the worst layout and how many are above 20% ("no layout
+    // above 20%" is measured on the ten fixed layouts only; owner decision).
+    // A fixed seed: the same 40 layouts on every run.
+    const WETOVER_RANDOM_LAYOUTS = (() => {
+      let s = 0x5eed2d;
+      const rnd = () => {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        return s / 4294967296;
+      };
+      const out = [];
+      for (let i = 0; i < 40; i += 1) {
+        const seed = Math.floor(rnd() * 1e7);
+        const rot = Math.floor(rnd() * 8);
+        const shift = Math.floor(rnd() * 9);
+        const phase = +(rnd() * 2 * Math.PI).toFixed(3);
+        const amp = +(0.06 + rnd() * 0.1).toFixed(3);
+        const w = Math.floor(rnd() * 4);
+        out.push({ seed, rot, shift, phase, amp, waves: w ? w + 1 : null });
+      }
+      return out;
+    })();
+    const WETOVER_RANDOM_TAIL = 0.2; // reported: layouts above this share of gray
+    const wetoverLab = new Float64Array(3);
+    // OKLab stats of a rect on white: L = mean over every pixel `pred` keeps
+    // (painted or not), sdL its standard deviation, gray / medianC over the
+    // painted (alpha > 128) ones.
+    const wetoverStats = (canvas, rect, pred = null) => {
+      const d = canvas.getContext("2d").getImageData(rect.x, rect.y, rect.w, rect.h).data;
+      let n = 0;
+      let sL = 0;
+      let sLL = 0;
+      let painted = 0;
+      let gray = 0;
+      const cs = [];
+      for (let y = 0; y < rect.h; y += 1) {
+        for (let x = 0; x < rect.w; x += 1) {
+          if (pred && !pred(rect.x + x, rect.y + y)) continue;
+          const i = (y * rect.w + x) * 4;
+          const al = d[i + 3] / 255;
+          paintMix.byteToOklab(
+            Math.round(d[i] * al + 255 * (1 - al)),
+            Math.round(d[i + 1] * al + 255 * (1 - al)),
+            Math.round(d[i + 2] * al + 255 * (1 - al)),
+            wetoverLab,
+          );
+          n += 1;
+          sL += wetoverLab[0];
+          sLL += wetoverLab[0] * wetoverLab[0];
+          if (d[i + 3] > 128) {
+            painted += 1;
+            const c = Math.sqrt(wetoverLab[1] * wetoverLab[1] + wetoverLab[2] * wetoverLab[2]);
+            cs.push(c);
+            if (c < VIVID_GRAY_C) gray += 1;
+          }
+        }
+      }
+      cs.sort((a, b) => a - b);
+      const mean = n ? sL / n : 0;
+      return {
+        n,
+        painted,
+        L: +mean.toFixed(4),
+        sdL: n ? +Math.sqrt(Math.max(0, sLL / n - mean * mean)).toFixed(4) : 0,
+        gray: painted ? +(gray / painted).toFixed(3) : 0,
+        medianC: cs.length ? +cs[cs.length >> 1].toFixed(3) : 0,
+      };
+    };
+    const straightPath = (x0, x1, y, count = 200) => {
+      const points = [];
+      for (let i = 0; i < count; i += 1) points.push({ x: q4(x0 + ((x1 - x0) * i) / (count - 1)), y: q4(y), pressure: 0.8 });
+      return points;
+    };
+    // The app's live preview of a stroke: the document so far plus the RAW
+    // buffer at the stroke's composite and opacity (App.jsx renderStrokeFrame).
+    // buf.commit would run the floor, which the preview never does.
+    const rawPreview = (work, buf, opacity) => {
+      const snap = makeCanvas(work.width, work.height);
+      const sctx = snap.getContext("2d");
+      sctx.drawImage(work, 0, 0);
+      if (buf.has()) {
+        sctx.globalAlpha = opacity;
+        sctx.globalCompositeOperation = buf.composite;
+        sctx.drawImage(buf.canvas, buf.x0, buf.y0);
+      }
+      return snap;
+    };
+    const scenarioWetover = ({ brushes, size = 40, rounds = 21, gpu = false }) => {
+      const images = [];
+      const report = { pairs: {}, scrub: {}, many: {}, manyRandom: {}, lines: {}, texture: {}, thin: {}, lighten: {}, pop: {}, outside: {}, identity: {}, carry: {}, determinism: {}, penUp: {} };
+      const checks = [];
+      const check = (brushId, name, pass, detail) => {
+        checks.push({ brush: brushId, name, pass, detail });
+        return pass;
+      };
+      const wanted = WETOVER_BRUSHES.filter((id) => brushes.includes(id));
+      const MODELS = { vivid: VIVID_DAB, over: WETOVER_DAB };
+      const pct = (v) => `${Math.round(v * 1000) / 10}%`;
+      const sheetOf = (w, h) => {
+        const sheet = makeCanvas(w, h);
+        const sctx = sheet.getContext("2d");
+        sctx.fillStyle = "#ffffff";
+        sctx.fillRect(0, 0, w, h);
+        return { sheet, sctx };
+      };
+
+      for (const brushId of wanted) {
+        // ---- G1 pairs -------------------------------------------------------
+        {
+          const tw = 360;
+          const th = 240;
+          const { sheet, sctx } = sheetOf(tw * WETOVER_PAIRS.length, th * 2);
+          report.pairs[brushId] = {};
+          for (const [row, model] of [[0, "vivid"], [1, "over"]]) {
+            WETOVER_PAIRS.forEach(([a, b], col) => {
+              const work = makeCanvas(tw, th);
+              const ctx = work.getContext("2d");
+              const mix = createMixMap(() => work, tw, th);
+              const box = { x0: 0, y0: 0, w: tw, h: th, count: 400 };
+              paintStroke(ctx, brushId, mixPath({ ...box, along: true }), { color: WETOVER_COLORS[a], size, seed: SEED_A, wet: true, mix, dab: MODELS[model] });
+              paintStroke(ctx, brushId, mixPath({ ...box, along: false }), { color: WETOVER_COLORS[b], size, seed: SEED_B, wet: true, mix, dab: MODELS[model] });
+              const overlap = { x: Math.round(tw * 0.4), y: Math.round(th * 0.5 - size / 4), w: Math.round(tw * 0.2), h: Math.round(size / 2) };
+              const st = wetoverStats(work, overlap);
+              report.pairs[brushId][`${b}/${a}_${model}`] = st;
+              if (model === "over") check(brushId, `G1 ${b} over ${a}`, st.painted > 0 && st.gray <= WETOVER_GRAY_MAX, `overlap gray ${pct(st.gray)} (want <= ${pct(WETOVER_GRAY_MAX)}), C ${st.medianC}`);
+              sctx.drawImage(work, col * tw, row * th);
+              label(sctx, `${brushId} wet ${b} over ${a}, ${model}: gray ${pct(st.gray)}`, col * tw + 6, row * th + 4, 12);
+              work.width = 0;
+            });
+          }
+          emit(images, `wetover-pairs-${brushId}.png`, sheet);
+        }
+
+        // ---- G2 scrubs (and the no-field identity on red/blue) --------------
+        {
+          const tw = 300;
+          const th = 160;
+          const { sheet, sctx } = sheetOf(tw * WETOVER_SCRUBS.length, th * 2);
+          report.scrub[brushId] = {};
+          const paintScrub = (set, dab, onStroke) => {
+            const work = makeCanvas(tw, th);
+            const ctx = work.getContext("2d");
+            const mix = createMixMap(() => work, tw, th);
+            for (let k = 0; k < 10; k += 1) {
+              const points = [];
+              for (let i = 0; i < 300; i += 1) {
+                const t = i / 299;
+                const u = (t * 3) % 2;
+                const xx = u < 1 ? u : 2 - u;
+                points.push({ x: q4(tw * (0.12 + 0.76 * (k % 2 ? 1 - xx : xx))), y: q4(th * 0.5 + size * 0.18 * Math.sin(t * 17 + k)), pressure: 0.8 });
+              }
+              paintStroke(ctx, brushId, points, { color: WETOVER_COLORS[set.colors[k % set.colors.length]], size, seed: (0xabc00 + k * 104729) >>> 0, wet: true, mix, dab });
+              if (onStroke) onStroke(k, work);
+            }
+            return work;
+          };
+          const region = { x: Math.round(tw * 0.3), y: Math.round(th * 0.5 - size / 3), w: Math.round(tw * 0.4), h: Math.round((size * 2) / 3) };
+          for (const [row, model] of [[0, "vivid"], [1, "over"]]) {
+            WETOVER_SCRUBS.forEach((set, col) => {
+              const series = [];
+              const work = paintScrub(set, MODELS[model], (k, w) => {
+                if (k === 1 || k === 3 || k === 9) series.push({ strokes: k + 1, ...wetoverStats(w, region) });
+              });
+              report.scrub[brushId][`${set.name}_${model}`] = series;
+              if (model === "over") {
+                for (const st of series) check(brushId, `G2 scrub ${set.name} after ${st.strokes}`, st.painted > 0 && st.gray <= WETOVER_GRAY_MAX, `gray ${pct(st.gray)} (want <= ${pct(WETOVER_GRAY_MAX)}), L ${st.L}`);
+                const last = series[series.length - 1];
+                check(brushId, `G2 scrub ${set.name} L after 10`, last.L >= WETOVER_SCRUB_MIN_L, `mean L ${last.L} (want >= ${WETOVER_SCRUB_MIN_L})`);
+              }
+              if (set.name === "red/blue" && model === "vivid") {
+                // no field: an unknown value is dropped, so it paints vivid's pixels.
+                for (const bad of ["OVER", true]) {
+                  const other = paintScrub(set, { mixModel: "vivid", wetBlend: bad });
+                  const cmp = comparePixels(work, other);
+                  report.identity[`${brushId}_scrub_${String(bad)}`] = cmp;
+                  check(brushId, `no field: scrub with wetBlend ${JSON.stringify(bad)}`, cmp.identical, `differs from the no-field scrub in ${cmp.differingPixels}px`);
+                  other.width = 0;
+                }
+              }
+              const last = series[series.length - 1];
+              sctx.drawImage(work, col * tw, row * th);
+              label(sctx, `${brushId} ${set.name} x10 wet, ${model}: gray ${pct(last.gray)} L ${last.L.toFixed(2)}`, col * tw + 6, row * th + 4, 11);
+              work.width = 0;
+            });
+          }
+          emit(images, `wetover-scrub-${brushId}.png`, sheet);
+        }
+
+        // ---- G3 many: ten layouts, opacity 1 and 0.86 (+ dry and no-field identity)
+        {
+          const tw = 420;
+          const th = 280;
+          const region = { x: Math.round(tw * 0.25), y: Math.round(th * 0.35), w: Math.round(tw * 0.5), h: Math.round(th * 0.3) };
+          const paintMany = (layout, { dab, opacity = 1, wet = true }) => {
+            const work = makeCanvas(tw, th);
+            const ctx = work.getContext("2d");
+            const mix = createMixMap(() => work, tw, th);
+            // amp / waves: only the random layouts set them (the defaults are
+            // the fixed layouts' geometry, so their pixels do not move).
+            const amp = layout.amp ?? 0.12;
+            for (let k = 0; k < 16; k += 1) {
+              const points = [];
+              const dir = k % 2 ? -1 : 1;
+              const off = (((k * 37 + layout.shift) % 9) - 4) * (th * 0.025);
+              const waves = layout.waves ?? 2 + ((k + layout.shift) % 3);
+              for (let i = 0; i < 360; i += 1) {
+                const t = i / 359;
+                const x = tw * (dir > 0 ? 0.06 + 0.88 * t : 0.94 - 0.88 * t);
+                const y = th * 0.5 + off + th * amp * Math.sin(t * Math.PI * waves + k * 0.9 + layout.phase);
+                points.push({ x: q4(x), y: q4(y), pressure: 0.8 });
+              }
+              paintStroke(ctx, brushId, points, { color: MANY_COLORS[(k + layout.rot) % MANY_COLORS.length], size, opacity, seed: (layout.seed + k * 7919) >>> 0, wet, mix, dab, preEnsure: true });
+            }
+            return work;
+          };
+          const { sheet, sctx } = sheetOf(tw * 2, th * 2);
+          report.many[brushId] = {};
+          for (const opacity of [1, 0.86]) {
+            for (const model of ["vivid", "over"]) {
+              const grays = [];
+              WETOVER_LAYOUTS.forEach((layout, index) => {
+                const work = paintMany(layout, { dab: MODELS[model], opacity });
+                const st = wetoverStats(work, region);
+                grays.push(st.gray);
+                if (index === 0 && opacity === 1) {
+                  const col = model === "vivid" ? 0 : 1;
+                  sctx.drawImage(work, col * tw, 0);
+                  label(sctx, `${brushId} wet, 16 strokes of 8 colors, ${model}: gray ${pct(st.gray)} L ${st.L.toFixed(2)}`, col * tw + 6, 4, 11);
+                  if (model === "vivid") {
+                    for (const bad of ["OVER", true]) {
+                      const other = paintMany(layout, { dab: { mixModel: "vivid", wetBlend: bad } });
+                      const cmp = comparePixels(work, other);
+                      report.identity[`${brushId}_many_${String(bad)}`] = cmp;
+                      check(brushId, `no field: many with wetBlend ${JSON.stringify(bad)}`, cmp.identical, `differs from the no-field many in ${cmp.differingPixels}px`);
+                      other.width = 0;
+                    }
+                  }
+                }
+                work.width = 0;
+              });
+              const sorted = [...grays].sort((a, b) => a - b);
+              const med = +median(grays).toFixed(3);
+              const worst = sorted[sorted.length - 1];
+              report.many[brushId][`${model}_op${opacity}`] = { median: med, worst, grays };
+              if (model === "over") {
+                check(brushId, `G3 many op ${opacity} median`, med <= WETOVER_MANY_MEDIAN, `median gray ${pct(med)} over ${grays.length} layouts (want <= ${pct(WETOVER_MANY_MEDIAN)}): ${grays.map(pct).join(" ")}`);
+                check(brushId, `G3 many op ${opacity} worst`, worst <= WETOVER_MANY_WORST, `worst layout ${pct(worst)} (want <= ${pct(WETOVER_MANY_WORST)})`);
+              }
+            }
+          }
+          // G3 random: the 40 seeded layouts with the field (WETOVER_RANDOM_LAYOUTS),
+          // and vivid on the worst one for comparison; a sheet of that layout.
+          report.manyRandom[brushId] = {};
+          const rnd = sheetOf(tw * 2, th * 2);
+          [1, 0.86].forEach((opacity, row) => {
+            const grays = WETOVER_RANDOM_LAYOUTS.map((layout) => {
+              const work = paintMany(layout, { dab: WETOVER_DAB, opacity });
+              const g = wetoverStats(work, region).gray;
+              work.width = 0;
+              return g;
+            });
+            const sorted = [...grays].sort((a, b) => a - b);
+            const med = +median(grays).toFixed(3);
+            const worstIndex = grays.indexOf(sorted[sorted.length - 1]);
+            const worstLayout = WETOVER_RANDOM_LAYOUTS[worstIndex];
+            const overWorst = paintMany(worstLayout, { dab: WETOVER_DAB, opacity });
+            const vividWorst = paintMany(worstLayout, { dab: VIVID_DAB, opacity });
+            const vividStats = wetoverStats(vividWorst, region);
+            const overStats = wetoverStats(overWorst, region);
+            rnd.sctx.drawImage(vividWorst, 0, row * th);
+            rnd.sctx.drawImage(overWorst, tw, row * th);
+            label(rnd.sctx, `${brushId} worst random layout ${worstIndex}, op ${opacity}, vivid: gray ${pct(vividStats.gray)} L ${vividStats.L.toFixed(2)}`, 6, row * th + 4, 11);
+            label(rnd.sctx, `with the field: gray ${pct(overStats.gray)} L ${overStats.L.toFixed(2)}`, tw + 6, row * th + 4, 11);
+            overWorst.width = 0;
+            vividWorst.width = 0;
+            report.manyRandom[brushId][`over_op${opacity}`] = {
+              layouts: grays.length,
+              median: med,
+              p90: sorted[Math.floor(sorted.length * 0.9)],
+              worst: sorted[sorted.length - 1],
+              aboveTail: grays.filter((g) => g > WETOVER_RANDOM_TAIL).length,
+              aboveMedianBar: grays.filter((g) => g > WETOVER_MANY_MEDIAN).length,
+              worstLayout: { index: worstIndex, ...worstLayout, vividGray: vividStats.gray, overL: overStats.L, overMedianC: overStats.medianC },
+              grays,
+            };
+            check(brushId, `G3 random op ${opacity} median`, med <= WETOVER_MANY_MEDIAN, `median gray ${pct(med)} over ${grays.length} seeded layouts (want <= ${pct(WETOVER_MANY_MEDIAN)}); worst ${pct(sorted[sorted.length - 1])}, ${grays.filter((g) => g > WETOVER_RANDOM_TAIL).length} above ${pct(WETOVER_RANDOM_TAIL)} (reported, not gated)`);
+          });
+          emit(images, `wetover-many-random-${brushId}.png`, rnd.sheet);
+          // dry identity: the field never touches a dry stroke.
+          const dryOver = paintMany(WETOVER_LAYOUTS[0], { dab: WETOVER_DAB, wet: false });
+          const dryPlain = paintMany(WETOVER_LAYOUTS[0], { dab: VIVID_DAB, wet: false });
+          const dryCmp = comparePixels(dryOver, dryPlain);
+          const dryStats = wetoverStats(dryPlain, region);
+          report.identity[`${brushId}_dry_many`] = { ...dryCmp, grayDry: dryStats.gray, L: dryStats.L };
+          check(brushId, "dry identity (many, with vs without the field)", dryCmp.identical, `differs in ${dryCmp.differingPixels}px (max visible delta ${dryCmp.maxVisibleDelta})`);
+          sctx.drawImage(dryPlain, 0, th);
+          label(sctx, `${brushId} DRY, 16 strokes (field or not: ${dryCmp.identical ? "identical" : "DIFFERENT"}): gray ${pct(dryStats.gray)}`, 6, th + 4, 11);
+          dryOver.width = 0;
+          dryPlain.width = 0;
+          emit(images, `wetover-many-${brushId}.png`, sheet);
+        }
+
+        // ---- G4 lines and detail -------------------------------------------
+        {
+          const tw = 200;
+          const th = 120;
+          const lx = 100;
+          const lineCases = [
+            { key: "line1", passes: 1, lineW: 3, grounds: [null, "#fde9a8", "#cfe8ff"], lines: ["#111111", "#1b2a49"], strokes: ["yellow", "pink"] },
+            { key: "line4", passes: 4, lineW: 3, grounds: [null, "#fde9a8"], lines: ["#111111"], strokes: ["yellow", "blue"] },
+            { key: "line8", passes: 1, lineW: 8, grounds: [null, "#fde9a8"], lines: ["#111111"], strokes: ["yellow"] },
+          ];
+          report.lines[brushId] = [];
+          const rowsTotal = lineCases.reduce((n, c) => n + c.strokes.length, 0) * 2;
+          const colsMax = Math.max(...lineCases.map((c) => c.grounds.length * c.lines.length));
+          const { sheet, sctx } = sheetOf(tw * colsMax, th * rowsTotal);
+          let row = 0;
+          for (const c of lineCases) {
+            for (const strokeKey of c.strokes) {
+              for (const model of ["vivid", "over"]) {
+                let col = 0;
+                for (const ground of c.grounds) {
+                  for (const line of c.lines) {
+                    const work = makeCanvas(tw, th);
+                    const ctx = work.getContext("2d");
+                    if (ground) {
+                      ctx.fillStyle = ground;
+                      ctx.fillRect(0, 0, tw, th);
+                    }
+                    ctx.fillStyle = line;
+                    ctx.fillRect(lx, 0, c.lineW, th);
+                    const mix = createMixMap(() => work, tw, th);
+                    const band = { x: lx - 24, y: th / 2 - 10, w: 48 + c.lineW, h: 20 };
+                    const onLine = (x) => x >= lx && x < lx + c.lineW;
+                    const before = wetoverStats(work, band, onLine);
+                    for (let p = 0; p < c.passes; p += 1) {
+                      paintStroke(ctx, brushId, straightPath(p % 2 ? 194 : 6, p % 2 ? 6 : 194, th / 2), { color: WETOVER_COLORS[strokeKey], size, seed: 777 + p, wet: true, mix, dab: MODELS[model], preEnsure: true });
+                    }
+                    const after = wetoverStats(work, band, onLine);
+                    const rise = +(after.L - before.L).toFixed(4);
+                    report.lines[brushId].push({ case: c.key, model, stroke: strokeKey, ground: ground || "paper", line, lineL0: before.L, lineL1: after.L, rise });
+                    if (model === "over") check(brushId, `G4 ${c.key} ${strokeKey} on ${ground || "paper"} line ${line}`, rise <= WETOVER_LINE_RISE, `line L ${before.L} -> ${after.L}, rise ${rise} (want <= ${WETOVER_LINE_RISE})`);
+                    sctx.drawImage(onWhite(work), col * tw, row * th);
+                    label(sctx, `${c.key} ${strokeKey} ${model} ${rise >= 0 ? "+" : ""}${rise.toFixed(3)}`, col * tw + 4, row * th + 2, 10);
+                    work.width = 0;
+                    col += 1;
+                  }
+                }
+                row += 1;
+              }
+            }
+          }
+          emit(images, `wetover-lines-${brushId}.png`, sheet);
+
+          // texture: 2 px stripes, a 4 px checker (gated), Oil and pencil (reported)
+          const unders = ["stripes2", "checker4", "oil", "pencilHatch"];
+          const texStrokes = ["yellow", "pink"];
+          const reg = { x: 60, y: th / 2 - 10, w: 80, h: 20 };
+          report.texture[brushId] = [];
+          const tex = sheetOf(tw * unders.length, th * texStrokes.length * 2);
+          let trow = 0;
+          for (const strokeKey of texStrokes) {
+            for (const model of ["vivid", "over"]) {
+              unders.forEach((under, col) => {
+                const work = makeCanvas(tw, th);
+                const ctx = work.getContext("2d");
+                const mix = createMixMap(() => work, tw, th);
+                if (under === "stripes2") {
+                  for (let x = 0; x < tw; x += 4) {
+                    ctx.fillStyle = "#1b2a49";
+                    ctx.fillRect(x, 0, 2, th);
+                    ctx.fillStyle = "#fde9a8";
+                    ctx.fillRect(x + 2, 0, 2, th);
+                  }
+                } else if (under === "checker4") {
+                  for (let y = 0; y < th; y += 4) {
+                    for (let x = 0; x < tw; x += 4) {
+                      ctx.fillStyle = ((x + y) / 4) % 2 ? "#3d1f5c" : "#cfe8ff";
+                      ctx.fillRect(x, y, 4, 4);
+                    }
+                  }
+                } else if (under === "oil") {
+                  for (let k = 0; k < 3; k += 1) {
+                    paintStroke(ctx, "oil", straightPath(10, 190, th / 2 - 20 + k * 20), { color: ["#1e4d2b", "#e53935", "#1e88e5"][k], size: 40, seed: 31 + k, mix, preEnsure: true });
+                  }
+                } else {
+                  for (let k = 0; k < 14; k += 1) {
+                    const a = { x: 40 + k * 9, y: 20 };
+                    const b = { x: 60 + k * 9, y: 100 };
+                    const pts = Array.from({ length: 40 }, (_, j) => ({ x: q4(a.x + ((b.x - a.x) * j) / 39), y: q4(a.y + ((b.y - a.y) * j) / 39), pressure: 0.8 }));
+                    paintStroke(ctx, "pencil", pts, { color: "#222222", size: 4, seed: 50 + k, mix, preEnsure: true });
+                  }
+                }
+                const before = wetoverStats(work, reg);
+                for (let p = 0; p < 3; p += 1) {
+                  paintStroke(ctx, brushId, straightPath(p % 2 ? 194 : 6, p % 2 ? 6 : 194, th / 2), { color: WETOVER_COLORS[strokeKey], size, seed: 900 + p, wet: true, mix, dab: MODELS[model], preEnsure: true });
+                }
+                const after = wetoverStats(work, reg);
+                const keep = before.sdL > 0 ? +(after.sdL / before.sdL).toFixed(3) : 0;
+                report.texture[brushId].push({ model, stroke: strokeKey, under, sd0: before.sdL, sd1: after.sdL, keep });
+                if (model === "over" && (under === "stripes2" || under === "checker4")) {
+                  check(brushId, `G4 ${under} under 3 ${strokeKey} passes`, keep >= WETOVER_DETAIL_KEEP, `L sd ${before.sdL} -> ${after.sdL}, kept ${pct(keep)} (want >= ${pct(WETOVER_DETAIL_KEEP)})`);
+                }
+                tex.sctx.drawImage(onWhite(work), col * tw, trow * th);
+                label(tex.sctx, `${under} x3 ${strokeKey} ${model}: keeps ${pct(keep)}`, col * tw + 4, trow * th + 2, 10);
+                work.width = 0;
+              });
+              trow += 1;
+            }
+          }
+          emit(images, `wetover-texture-${brushId}.png`, tex.sheet);
+        }
+
+        // ---- G5 thin under-paint, and lighten --------------------------------
+        {
+          const thin = [];
+          // films: a fillRect at alpha 0.15 / 0.3, then one wet yellow wash.
+          for (const film of ["#1b2a49", "#8e44ad", "#e53935"]) {
+            for (const alpha of [0.15, 0.3]) {
+              const cell = { kind: "film", under: film, level: alpha };
+              for (const model of ["vivid", "over"]) {
+                const tw = 200;
+                const th = 100;
+                const work = makeCanvas(tw, th);
+                const ctx = work.getContext("2d");
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = film;
+                ctx.fillRect(20, 10, tw - 40, th - 20);
+                ctx.globalAlpha = 1;
+                const mix = createMixMap(() => work, tw, th);
+                paintStroke(ctx, brushId, straightPath(6, 194, th / 2), { color: WETOVER_COLORS.yellow, size, seed: 99, wet: true, mix, dab: MODELS[model], preEnsure: true });
+                cell[model] = wetoverStats(work, { x: 60, y: th / 2 - 8, w: 80, h: 16 });
+                work.width = 0;
+              }
+              thin.push(cell);
+            }
+          }
+          // under-washes: the same brush dry at opacity 0.3 / 0.5, then a wet
+          // wash at the app's default 0.86, yellow and pink.
+          for (const strokeKey of ["yellow", "pink"]) {
+            for (const under of ["#1b2a49", "#8b5a2b", "#e53935", "#1e88e5", "#8e44ad", "#2ecc71"]) {
+              for (const level of [0.3, 0.5]) {
+                const cell = { kind: `underwash-${strokeKey}`, under, level };
+                for (const model of ["vivid", "over"]) {
+                  const tw = 220;
+                  const th = 140;
+                  const work = makeCanvas(tw, th);
+                  const ctx = work.getContext("2d");
+                  const mix = createMixMap(() => work, tw, th);
+                  paintStroke(ctx, brushId, straightPath(10, 210, th / 2), { color: under, size, opacity: level, seed: 5, mix, dab: MODELS[model], preEnsure: true });
+                  paintStroke(ctx, brushId, straightPath(6, 214, th / 2), { color: WETOVER_COLORS[strokeKey], size, opacity: 0.86, seed: 6, wet: true, mix, dab: MODELS[model], preEnsure: true });
+                  cell[model] = wetoverStats(work, { x: 70, y: th / 2 - 8, w: 80, h: 16 });
+                  work.width = 0;
+                }
+                thin.push(cell);
+              }
+            }
+          }
+          report.thin[brushId] = thin.map((c) => ({ kind: c.kind, under: c.under, level: c.level, vividL: c.vivid.L, overL: c.over.L, vividGray: c.vivid.gray, overGray: c.over.gray }));
+          for (const c of thin) {
+            check(
+              brushId,
+              `G5 ${c.kind} ${c.under} @${c.level}`,
+              c.over.L >= c.vivid.L - WETOVER_THIN_SLACK && c.over.gray <= c.vivid.gray,
+              `L ${c.over.L} vs vivid ${c.vivid.L} (want >= vivid - ${WETOVER_THIN_SLACK}); gray ${pct(c.over.gray)} vs vivid ${pct(c.vivid.gray)} (want <=)`,
+            );
+          }
+          // lighten: a light wet wash across a flat dark or mid patch.
+          report.lighten[brushId] = [];
+          for (const strokeKey of ["yellow", "pink"]) {
+            for (const patch of ["#1b2a49", "#3d1f5c", "#1e4d2b", "#4a2c17", "#111111", "#1e88e5"]) {
+              const row = { stroke: strokeKey, patch };
+              for (const model of ["vivid", "over"]) {
+                const tw = 160;
+                const th = 120;
+                const work = makeCanvas(tw, th);
+                const ctx = work.getContext("2d");
+                ctx.fillStyle = patch;
+                ctx.fillRect(20, 10, tw - 40, th - 20);
+                const mix = createMixMap(() => work, tw, th);
+                const rect = { x: 50, y: th / 2 - 8, w: 60, h: 16 };
+                const before = wetoverStats(work, rect);
+                const patchBefore = ctx.getImageData(20, 10, tw - 40, th - 20).data;
+                const points = [];
+                for (let i = 0; i < 160; i += 1) points.push({ x: q4(4 + i), y: q4(th / 2), pressure: 0.8 });
+                paintStroke(ctx, brushId, points, { color: WETOVER_COLORS[strokeKey], size, seed: 4321, wet: true, mix, dab: MODELS[model] });
+                row[model] = +(wetoverStats(work, rect).L - before.L).toFixed(4);
+                // Per pixel over the whole (opaque) patch, fringe included
+                // (tester D4): canvas luminosity rise in levels of 255.
+                const patchAfter = ctx.getImageData(20, 10, tw - 40, th - 20).data;
+                let maxRise = 0;
+                let lighter = 0;
+                for (let i = 0; i < patchAfter.length; i += 4) {
+                  const rise = 0.3 * (patchAfter[i] - patchBefore[i]) + 0.59 * (patchAfter[i + 1] - patchBefore[i + 1]) + 0.11 * (patchAfter[i + 2] - patchBefore[i + 2]);
+                  if (rise > maxRise) maxRise = rise;
+                  if (rise > 2) lighter += 1;
+                }
+                row[`${model}MaxRise`] = +maxRise.toFixed(2);
+                row[`${model}Lighter2`] = lighter;
+                work.width = 0;
+              }
+              report.lighten[brushId].push(row);
+              check(brushId, `lighten ${strokeKey} over ${patch}`, row.over <= WETOVER_LIGHTEN_MAX, `patch L change ${row.over} (vivid ${row.vivid}; want <= +${WETOVER_LIGHTEN_MAX})`);
+              check(brushId, `lighten ${strokeKey} over ${patch}, per pixel`, row.overMaxRise <= WETOVER_LIGHTEN_PX_MAX, `largest pixel luminosity rise ${row.overMaxRise} of 255, ${row.overLighter2} px lighter by > 2 (vivid ${row.vividMaxRise}; want <= ${WETOVER_LIGHTEN_PX_MAX})`);
+            }
+          }
+        }
+
+        // ---- G6 pop and outside ----------------------------------------------
+        {
+          const tw = 360;
+          const th = 240;
+          report.pop[brushId] = {};
+          for (const model of ["vivid", "over"]) {
+            for (const [a, b] of WETOVER_PAIRS) {
+              const work = makeCanvas(tw, th);
+              const ctx = work.getContext("2d");
+              const mix = createMixMap(() => work, tw, th);
+              const box = { x0: 0, y0: 0, w: tw, h: th, count: 400 };
+              paintStroke(ctx, brushId, mixPath({ ...box, along: true }), { color: WETOVER_COLORS[a], size, seed: SEED_A, wet: true, mix, dab: MODELS[model] });
+              const rect = { x: 0, y: 0, w: tw, h: th };
+              let before = null;
+              let preview = null;
+              paintStroke(ctx, brushId, mixPath({ ...box, along: false }), {
+                color: WETOVER_COLORS[b], size, seed: SEED_B, wet: true, mix, dab: MODELS[model],
+                beforeCommit: (buf, settings) => {
+                  before = onWhiteBytes(ctx, rect);
+                  const snap = rawPreview(work, buf, settings.opacity == null ? 1 : settings.opacity);
+                  preview = onWhiteBytes(snap.getContext("2d"), rect);
+                  snap.width = 0;
+                },
+              });
+              const after = onWhiteBytes(ctx, rect);
+              let sum = 0;
+              let px = 0;
+              for (let p = 0; p < after.length; p += 3) {
+                const changed = preview[p] !== before[p] || preview[p + 1] !== before[p + 1] || preview[p + 2] !== before[p + 2]
+                  || after[p] !== before[p] || after[p + 1] !== before[p + 1] || after[p + 2] !== before[p + 2];
+                if (!changed) continue;
+                px += 1;
+                sum += Math.abs(preview[p] - after[p]) + Math.abs(preview[p + 1] - after[p + 1]) + Math.abs(preview[p + 2] - after[p + 2]);
+              }
+              const meanDeltaStroke = px ? +(sum / (px * 3) / 255).toFixed(5) : 0;
+              report.pop[brushId][`${b}/${a}_${model}`] = meanDeltaStroke;
+              if (model === "over") check(brushId, `G6 pop ${b} over ${a}`, px > 0 && meanDeltaStroke <= WETOVER_POP_MAX, `pen-up mean stroke delta ${meanDeltaStroke} (want <= ${WETOVER_POP_MAX})`);
+              work.width = 0;
+            }
+          }
+          // outside: bytes the final buffer does not cover never change.
+          report.outside[brushId] = [];
+          for (const strokeKey of ["yellow", "blue", "pink"]) {
+            const ow = 240;
+            const oh = 160;
+            const work = makeCanvas(ow, oh);
+            const ctx = work.getContext("2d");
+            for (let x = 0; x < ow; x += 4) {
+              ctx.fillStyle = x % 8 ? "#1b2a49" : "#fde9a8";
+              ctx.fillRect(x, 0, 2, oh);
+            }
+            ctx.globalAlpha = 0.4;
+            ctx.fillStyle = "#e53935";
+            ctx.fillRect(0, 0, ow, 40);
+            ctx.globalAlpha = 1;
+            const mix = createMixMap(() => work, ow, oh);
+            const beforeData = ctx.getImageData(0, 0, ow, oh).data;
+            const points = straightPath(10, 230, 70).map((p, i) => ({ ...p, y: q4(70 + 30 * Math.sin(i / 30)) }));
+            let cover = null;
+            paintStroke(ctx, brushId, points, {
+              color: WETOVER_COLORS[strokeKey], size, seed: 11, wet: true, mix, dab: WETOVER_DAB, preEnsure: true,
+              beforeCommit: (buf) => {
+                // The coverage that counts is the buffer after the commit
+                // passes (prepareStrokeCommit runs after this hook), just
+                // before buf.commit: wrap the commit to read it there. The
+                // floor inside commit keeps the buffer's alpha.
+                const commit = buf.commit.bind(buf);
+                buf.commit = (...args) => {
+                  cover = { x0: buf.x0, y0: buf.y0, w: buf.w, h: buf.h, data: buf.canvas.getContext("2d").getImageData(0, 0, buf.w, buf.h).data };
+                  return commit(...args);
+                };
+              },
+            });
+            const afterData = ctx.getImageData(0, 0, ow, oh).data;
+            let outsidePx = 0;
+            let outsideChanged = 0;
+            let insideChanged = 0;
+            for (let y = 0; y < oh; y += 1) {
+              for (let x = 0; x < ow; x += 1) {
+                const bx = x - cover.x0;
+                const by = y - cover.y0;
+                const a = bx >= 0 && by >= 0 && bx < cover.w && by < cover.h ? cover.data[(by * cover.w + bx) * 4 + 3] : 0;
+                const i = (y * ow + x) * 4;
+                const changed = beforeData[i] !== afterData[i] || beforeData[i + 1] !== afterData[i + 1] || beforeData[i + 2] !== afterData[i + 2] || beforeData[i + 3] !== afterData[i + 3];
+                if (a === 0) {
+                  outsidePx += 1;
+                  if (changed) outsideChanged += 1;
+                } else if (changed) {
+                  insideChanged += 1;
+                }
+              }
+            }
+            report.outside[brushId].push({ stroke: strokeKey, outsidePx, outsideChanged, insideChanged });
+            check(brushId, `G6 outside ${strokeKey}`, outsidePx > 0 && insideChanged > 0 && outsideChanged === 0, `${outsideChanged} of ${outsidePx} px outside the stroke changed (want 0); ${insideChanged} inside changed`);
+            work.width = 0;
+          }
+        }
+
+        // ---- carry recovery and determinism ----------------------------------
+        {
+          const th = TILE_H / 2;
+          const strip = makeCanvas(TILE_W, th);
+          const stripCtx = strip.getContext("2d");
+          const y = th / 2;
+          stripCtx.fillStyle = COLORS.mixBlue;
+          stripCtx.fillRect(RECOVERY_PATCH.x, y - 100, RECOVERY_PATCH.w, 200);
+          const x1 = RECOVERY_PATCH.x + RECOVERY_PATCH.w + RECOVERY_TAIL;
+          const points = [];
+          for (let i = 0; i < STROKE_POINTS; i += 1) points.push({ x: q4(40 + ((x1 - 40) * i) / (STROKE_POINTS - 1)), y: q4(y), pressure: 0.75 });
+          const stripMix = createMixMap(() => strip, strip.width, strip.height);
+          paintStroke(stripCtx, brushId, points, { color: COLORS.yellow, size, seed: SEED_A, wet: true, mix: stripMix, dab: WETOVER_DAB });
+          const tailStart = x1 - RECOVERY_TAIL * 0.2;
+          const last = meanOnWhite(strip, { x: Math.round(tailStart), y: Math.round(y - size / 4), w: Math.round(x1 - tailStart - 4), h: Math.round(size / 2) });
+          const toBrush = rgbDistance(last, [249, 212, 35]);
+          const toBlue = rgbDistance(last, [30, 136, 229]);
+          report.carry[brushId] = { lastFifthMeanRgb: last, distanceToBrush: toBrush, distanceToBlue: toBlue };
+          check(brushId, "carry recovery with the field", toBrush < toBlue, `last 20% [${last}] is ${toBrush} from the brush color, ${toBlue} from blue`);
+          strip.width = 0;
+
+          const tw = 360;
+          const dh = 240;
+          const render = (batch) => {
+            const work = makeCanvas(tw, dh);
+            const ctx = work.getContext("2d");
+            const mix = createMixMap(() => work, tw, dh);
+            const box = { x0: 0, y0: 0, w: tw, h: dh, count: 400 };
+            paintStroke(ctx, brushId, mixPath({ ...box, along: true }), { color: WETOVER_COLORS.blue, size, seed: 1, wet: true, mix, dab: WETOVER_DAB });
+            paintStroke(ctx, brushId, mixPath({ ...box, along: false }), { color: WETOVER_COLORS.red, size, seed: 2, wet: true, mix, dab: WETOVER_DAB, batch, preEnsure: true });
+            return work;
+          };
+          const one = render(1);
+          const two = render(1);
+          const seven = render(7);
+          const rerun = comparePixels(one, two);
+          const batching = comparePixels(one, seven);
+          report.determinism[brushId] = { rerunIdentical: rerun.identical, batchIdentical: batching.identical, rerun, batching };
+          check(brushId, "determinism rerun", rerun.identical, `two runs differ in ${rerun.differingPixels}px`);
+          check(brushId, "determinism batch 1 vs 7", batching.identical, `batch 1 vs 7 differ in ${batching.differingPixels}px`);
+          [one, two, seven].forEach((c) => { c.width = 0; });
+        }
+      }
+
+      // ---- pen-up cost with and without the field (interleaved) --------------
+      // The 1100 px wash over six wet strokes of paint (spec section 8).
+      // Tester D1 (fix round 1): with 7 rounds the per-round ratio swung 0.97
+      // to 1.44 and its median 1.04 to 1.24 from run to run on a shared
+      // machine, so the 1.2x gate failed by chance. Two changes:
+      // - The gated time is the spec's pen-up fence (section 8, where the 1.2x
+      //   budget and the measured 1.10 to 1.11 come from): from a drained
+      //   target, so the buffer's pending dab raster is inside, through
+      //   prepareStrokeCommit + buf.commit + a 1x1 fence. The commit-only time
+      //   (buffer drained first; the stricter fence this row used before) is
+      //   reported next to it, not gated.
+      // - More samples: the six under-strokes are painted once per brush and
+      //   config and copied into each round's canvas (fixed seeds, so the
+      //   same pixels a repaint gives), which makes `rounds` (21) paired
+      //   rounds cost about what 7 did. A round times both configs back to
+      //   back, the order alternating; the gate is the median of the
+      //   per-round ratios, <= 1.2x. Only when that is over the limit does a
+      //   second set of `rounds` run, and the gate is then the median over
+      //   both sets (the report says so): more samples, the same limit.
+      if (wanted.length) {
+        const tw = 1200;
+        const th = 300;
+        const under = new Map();
+        const underOf = (brushId, model) => {
+          const key = `${brushId}|${model}`;
+          if (!under.has(key)) {
+            const work = makeCanvas(tw, th);
+            const ctx = work.getContext("2d");
+            const mix = createMixMap(() => work, tw, th);
+            const cols = ["#e53935", "#fbd400", "#1e88e5", "#2ecc71", "#8e44ad", "#e67e22"];
+            for (let k = 0; k < 6; k += 1) {
+              const pts = [];
+              for (let i = 0; i < 300; i += 1) pts.push({ x: q4(40 + i * 3.7), y: q4(150 + 60 * Math.sin(i / 40 + k)), pressure: 0.8 });
+              paintStroke(ctx, brushId, pts, { color: cols[k], size, seed: 77 + k, wet: true, mix, dab: MODELS[model] });
+            }
+            under.set(key, work);
+          }
+          return under.get(key);
+        };
+        const penUp = (brushId, model, run) => {
+          const work = makeCanvas(tw, th);
+          const ctx = work.getContext("2d");
+          ctx.drawImage(underOf(brushId, model), 0, 0);
+          const mix = createMixMap(() => work, tw, th);
+          const pts = [];
+          for (let i = 0; i < 1100; i += 1) pts.push({ x: q4(50 + i), y: q4(150 + 40 * Math.sin(i / 60)), pressure: 0.8 });
+          const r = paintStroke(ctx, brushId, pts, { color: "#e84393", size, seed: 991 + run, wet: true, mix, dab: MODELS[model], penUpFence: true });
+          work.width = 0;
+          return r;
+        };
+        const acc = {};
+        for (const brushId of wanted) {
+          acc[brushId] = { vivid: [], over: [], vividCommit: [], overCommit: [] };
+          for (const model of ["vivid", "over"]) penUp(brushId, model, 0); // untimed warm-up
+        }
+        const order = ["vivid", "over"];
+        const measureSet = (set) => {
+          for (let r = 0; r < rounds; r += 1) {
+            for (const brushId of wanted) {
+              const seq = r % 2 ? [...order].reverse() : order;
+              for (const model of seq) {
+                const t = penUp(brushId, model, 1 + set * rounds + r);
+                acc[brushId][model].push(t.penUpMs);
+                acc[brushId][`${model}Commit`].push(t.commitMs);
+              }
+            }
+          }
+        };
+        const pairedRatio = (over, vivid) => +median(over.map((o, i) => (vivid[i] > 0 ? o / vivid[i] : Infinity))).toFixed(3);
+        measureSet(0);
+        const firstSet = Object.fromEntries(wanted.map((brushId) => [brushId, pairedRatio(acc[brushId].over, acc[brushId].vivid)]));
+        const sets = wanted.some((brushId) => !(firstSet[brushId] <= WETOVER_PENUP_RATIO)) ? 2 : 1;
+        if (sets === 2) measureSet(1);
+        for (const canvas of under.values()) canvas.width = 0;
+        for (const brushId of wanted) {
+          const a = acc[brushId];
+          const v = median(a.vivid);
+          const o = median(a.over);
+          const ratio = pairedRatio(a.over, a.vivid);
+          const n = a.over.length;
+          const ms = (list) => list.map((t) => +t.toFixed(2));
+          report.penUp[brushId] = {
+            renderer: gpu ? "gpu" : "software",
+            fence: "spec section 8: from a drained target, the buffer's pending dab raster inside",
+            rounds: n,
+            sets,
+            vividMs: +v.toFixed(2),
+            overMs: +o.toFixed(2),
+            ratio,
+            firstSetRatio: firstSet[brushId],
+            ratioOfMedians: v > 0 ? +(o / v).toFixed(3) : null,
+            commitOnly: { vividMs: +median(a.vividCommit).toFixed(2), overMs: +median(a.overCommit).toFixed(2), ratio: pairedRatio(a.overCommit, a.vividCommit) },
+            vividRuns: ms(a.vivid),
+            overRuns: ms(a.over),
+            vividCommitRuns: ms(a.vividCommit),
+            overCommitRuns: ms(a.overCommit),
+          };
+          const second = sets === 2 ? `; the first ${rounds} rounds gave ${firstSet[brushId]}x, so a second set of ${rounds} ran` : "";
+          check(brushId, "pen-up with the field / without", Number.isFinite(ratio) && ratio <= WETOVER_PENUP_RATIO, `median of ${n} per-round ratios ${ratio}x (want <= ${WETOVER_PENUP_RATIO}x); medians ${o.toFixed(2)} ms with the field, ${v.toFixed(2)} ms without (spec fence); commit only ${report.penUp[brushId].commitOnly.ratio}x, not gated${second}`);
+        }
+      }
 
       return { images, report, checks, ok: checks.every((c) => c.pass) };
     };
@@ -1806,6 +2653,14 @@
             };
             const scrubKm = paintScrub(KM_DAB);
             const scrubVivid = paintScrub(VIVID_DAB);
+            // wetfix (spec 8, 10.2): the washes' vivid scrub row also runs with
+            // wetBlend "over" on the walk, over the same vivid scrub (painted
+            // dry, so the field would not change it): wetoverScrubCpuDeltaPer100Dabs,
+            // gated like the vivid scrub. The dab path has no wetBlend code;
+            // this row proves the field adds no dab-walk cost.
+            const wetoverRow = WETOVER_BRUSHES.includes(brushId) && wet;
+            const cpuNoMixScrubWetover = [];
+            const cpuMixScrubWetover = [];
             const cpuNoMixScrub = [];
             const cpuMixScrub = [];
             const cpuNoMixScrubVivid = [];
@@ -1819,6 +2674,10 @@
               cpuMixScrub.push(walkCpu(true, KM_DAB, scrubKm, SCRUB_WALK_COLOR));
               cpuNoMixScrubVivid.push(walkCpu(false, VIVID_DAB, null, SCRUB_WALK_COLOR));
               cpuMixScrubVivid.push(walkCpu(true, VIVID_DAB, scrubVivid, SCRUB_WALK_COLOR));
+              if (wetoverRow) {
+                cpuNoMixScrubWetover.push(walkCpu(false, WETOVER_DAB, null, SCRUB_WALK_COLOR));
+                cpuMixScrubWetover.push(walkCpu(true, WETOVER_DAB, scrubVivid, SCRUB_WALK_COLOR));
+              }
             }
             scrubKm.width = 0;
             scrubVivid.width = 0;
@@ -1833,6 +2692,7 @@
               vividCpuDeltaPer100Dabs: per100(Math.min(...cpuMixVivid) - Math.min(...cpuNoMixVivid)),
               scrubCpuDeltaPer100Dabs: per100(Math.min(...cpuMixScrub) - Math.min(...cpuNoMixScrub)),
               vividScrubCpuDeltaPer100Dabs: per100(Math.min(...cpuMixScrubVivid) - Math.min(...cpuNoMixScrubVivid)),
+              wetoverScrubCpuDeltaPer100Dabs: wetoverRow ? per100(Math.min(...cpuMixScrubWetover) - Math.min(...cpuNoMixScrubWetover)) : undefined,
               addMsMedianBlank: +median(blank).toFixed(2),
               addMsMedianSolid: +median(solid).toFixed(2),
               addMsMedianGradient: +median(gradient).toFixed(2),
@@ -2129,6 +2989,7 @@
       strokes: scenarioStrokes,
       mixing: scenarioMixing,
       vivid: scenarioVivid,
+      wetover: scenarioWetover,
       smudge: scenarioSmudge,
       goo: scenarioGoo,
       determinism: scenarioDeterminism,

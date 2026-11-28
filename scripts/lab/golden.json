@@ -10,7 +10,7 @@
     "src/utils/symmetry.js": "880d686d96e0",
     "src/utils/shapes.js": "4d2839771715"
   },
-  "fixture": "8fbfff3b566e",
+  "fixture": "d5ac8d8fc2d4",
   "fixtureSeed": "0x5eed0001",
   "canvas": {
     "width": 4000,
@@ -170,6 +170,13 @@
       "machineBound": false,
       "painted": 1400739,
       "ops": 849
+    },
+    "v4-wetover": {
+      "hash": "da0f9aa356665660e208310c48fddc47a48d00aa1ee10643285056fbe701a8d5",
+      "deterministic": true,
+      "machineBound": false,
+      "painted": 1632560,
+      "ops": 1407
     }
   },
   "appends": [
@@ -206,6 +213,41 @@
         "src/utils/opReplay.js": "477cd34b811a",
         "src/utils/symmetry.js": "880d686d96e0",
         "src/utils/shapes.js": "4d2839771715"
+      }
+    },
+    {
+      "at": "2026-11-27T05:17:29.468Z",
+      "fixture": "d5ac8d8fc2d4",
+      "previousFixture": "8fbfff3b566e",
+      "added": [
+        "v4-wetover"
+      ],
+      "allowedDrift": {
+        "v2-catalog": {
+          "stored": "4dc61d844dda2b56f51ec8ca1c47e8fc965578e3fb1838aa8fa8f3cf3967a2bc",
+          "painted": "cb5b8bb5b77f12573adc07fbc6d04ed9e0a8d98eb8c4eb241e23351a57e54b6d"
+        },
+        "v3-natural-wet": {
+          "stored": "6ea0d6f9675175bb95674fc7dc863141ddd912d5f37297ed54e1523df2cdf962",
+          "painted": "de343792774f3953ee2ef42828ffdceaddceb5bd3c36262b82a6e8790357fef2"
+        },
+        "text": {
+          "stored": "2ca394a7db484171eaf6249f8baee3393d110926fa64d18efe96e466f9407b9e",
+          "painted": "bd7b5223814b87b010bc20ed49325f88035b35859d0832ec98f62b8a7e87aa1e"
+        }
+      },
+      "engine": {
+        "src/utils/brushes.js": "b7b521313b00",
+        "src/utils/pigment.js": "490c7df82419",
+        "src/utils/paintMix.js": "2b8b460d467a",
+        "src/utils/srgbTables.js": "12d24cb2a0da",
+        "src/utils/brushSprites.js": "819c8a8c2c37",
+        "src/utils/strokeBuffer.js": "3fb5adf2e806",
+        "src/utils/mixMap.js": "7b5a8b686651",
+        "src/utils/layers.js": "cad646500a0c",
+        "src/utils/opReplay.js": "10e7c4e7b35e",
+        "src/utils/symmetry.js": "880d686d96e0",
+        "src/utils/shapes.js": "46c9a2525982"
       }
     }
   ]

@@ -50,6 +50,11 @@ const NOV_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-2026-11-dabs
 // frozen literals for the v3-vivid group, captured once before any preset
 // wrote "vivid". Never refresh this file either.
 const VIVID_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-2026-11-vivid-dabs.json"), "utf8"));
+// wetfix: the Watercolor and Wet Wash authoring dabs as they stood at deploy B
+// (mixModel "vivid") with wetBlend "over" added, normalized (the key lands
+// after pickup): frozen literals for the v4-wetover group, captured before any
+// preset wrote the field. Never refresh this file.
+const WETOVER_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-wetover-dabs.json"), "utf8"));
 
 const FIXTURE_SEED = 0x5eed0001;
 // The shared world canvas (layers.js CANVAS_WIDTH/HEIGHT). Hard-coded rather
@@ -733,6 +738,85 @@ const v3VividGroup = () => {
   return ops;
 };
 
+// ---- wetfix group --------------------------------------------------------------
+// (w) wetBlend "over" (wet Watercolor and Wet Wash commit source-over with
+// thin-only granulation and the lightness floor), every dab from the frozen
+// WETOVER_DABS literals. For each wash, WET: (a) 16 strokes cycling eight
+// colors over one region, (b) a 10-stroke red/blue scrub, (c) a yellow stroke
+// over a fill-rect navy patch, (d) a 3 px black fill-rect line under two
+// yellow passes, (e) a navy under-wash of the same brush at opacity 0.3 (dry)
+// under a yellow wash at 0.86; and (f) (a) and (b) DRY, where the field must
+// change nothing.
+const WETOVER_BRUSHES = ["watercolor", "watercolor-wet"];
+const WETOVER_MANY = ["#e53935", "#fbd400", "#1e88e5", "#2ecc71", "#8e44ad", "#e67e22", "#e84393", "#0e9c7c"];
+const WETOVER_RED = "#e53935";
+const WETOVER_BLUE = "#1e88e5";
+const WETOVER_YELLOW = "#fbd400";
+const WETOVER_NAVY = "#1b2a49";
+const v4WetoverGroup = () => {
+  const ops = [];
+  const cell = grid(4, 4, 24);
+  const wash = (brush, extra) => v3Settings(brush, { size: 40, frozen: WETOVER_DABS, ...extra });
+  const many = (brush, box, wet, tag) => {
+    for (let k = 0; k < 16; k += 1) {
+      const points = [];
+      const dir = k % 2 ? -1 : 1;
+      const off = (((k * 37) % 9) - 4) * (box.h * 0.025);
+      for (let i = 0; i < 70; i += 1) {
+        const t = i / 69;
+        points.push({
+          x: box.x0 + box.w * (dir > 0 ? 0.06 + 0.88 * t : 0.94 - 0.88 * t),
+          y: box.y0 + box.h * 0.5 + off + box.h * 0.12 * Math.sin(t * Math.PI * (2 + (k % 3)) + k * 0.9),
+          pressure: 0.8,
+        });
+      }
+      ops.push(...strokeOps(`wo${tag}Many${k}`, wash(brush, { color: WETOVER_MANY[k % WETOVER_MANY.length], wet }), points));
+    }
+  };
+  const scrub = (brush, box, wet, tag) => {
+    for (let k = 0; k < 10; k += 1) {
+      const points = [];
+      for (let i = 0; i < 90; i += 1) {
+        const t = i / 89;
+        const u = (t * 3) % 2;
+        const xx = u < 1 ? u : 2 - u;
+        points.push({ x: box.x0 + box.w * (0.12 + 0.76 * (k % 2 ? 1 - xx : xx)), y: box.y0 + box.h * 0.5 + 7 * Math.sin(t * 17 + k), pressure: 0.8 });
+      }
+      ops.push(...strokeOps(`wo${tag}Scrub${k}`, wash(brush, { color: k % 2 ? WETOVER_BLUE : WETOVER_RED, wet }), points));
+    }
+  };
+  const rect = (x0, y0, x1, y1, color) => ({ kind: "shape", tool: "rect", start: { x: Math.round(x0), y: Math.round(y0) }, end: { x: Math.round(x1), y: Math.round(y1) }, opts: { color, size: 8, opacity: 1, fillShape: true } });
+  WETOVER_BRUSHES.forEach((brush, b) => {
+    const at = (i) => cell(b * 8 + i);
+    const tag = b ? "Wash" : "Water";
+    many(brush, at(0), true, `${tag}Wet`);
+    scrub(brush, at(1), true, `${tag}Wet`);
+    // (c) yellow over a navy patch.
+    const patch = at(2);
+    const py = patch.y0 + patch.h / 2;
+    ops.push(rect(patch.x0 + patch.w * 0.25, py - 80, patch.x0 + patch.w * 0.75, py + 80, WETOVER_NAVY));
+    ops.push(...strokeOps(`wo${tag}Patch`, wash(brush, { color: WETOVER_YELLOW, wet: true }), flatLine(patch, py, { count: 70, pressure: 0.8 })));
+    // (d) a 3 px black line under two yellow passes, back and forth.
+    const line = at(3);
+    const ly = line.y0 + line.h / 2;
+    const lx = Math.round(line.x0 + line.w / 2);
+    ops.push(rect(lx, line.y0 + 20, lx + 3, line.y0 + line.h - 20, "#111111"));
+    for (let p = 0; p < 2; p += 1) {
+      const pass = flatLine(line, ly, { count: 70, pressure: 0.8 });
+      ops.push(...strokeOps(`wo${tag}Line${p}`, wash(brush, { color: WETOVER_YELLOW, wet: true }), p % 2 ? pass.reverse() : pass));
+    }
+    // (e) a thin (0.3) dry navy under-wash, then a yellow wet wash at 0.86.
+    const thin = at(4);
+    const ty = thin.y0 + thin.h / 2;
+    ops.push(...strokeOps(`wo${tag}Thin`, wash(brush, { color: WETOVER_NAVY, opacity: 0.3 }), flatLine(thin, ty, { count: 70, pressure: 0.8 })));
+    ops.push(...strokeOps(`wo${tag}OverThin`, wash(brush, { color: WETOVER_YELLOW, opacity: 0.86, wet: true }), flatLine(thin, ty + 4, { count: 70, pressure: 0.8 })));
+    // (f) the same many and scrub, dry.
+    many(brush, at(5), false, `${tag}Dry`);
+    scrub(brush, at(6), false, `${tag}Dry`);
+  });
+  return ops;
+};
+
 // ---- Assemble ------------------------------------------------------------------------
 // Group notes are fixture text: golden-ops.json embeds them and golden.json
 // pins that file's hash, so a note is frozen once its group is recorded. Two
@@ -773,6 +857,8 @@ const groups = [
   { name: "v3-goo", deterministic: true, note: "Stage 6: gooey finger paint (displacement + pigment) \u2014 thick and runny passes over a red|blue field plus a carry stroke that leaves the field", ops: v3GooGroup() },
   // brushmix (appended).
   { name: "v3-vivid", deterministic: true, note: "brushmix: mixModel vivid (frozen November 2026 dabs of paint/gouache/watercolor/Wet Wash/oil/knife/acrylic): dry and wet red over a v3 gouache blue under-layer, a wet red carry-recovery through a fill-rect blue patch onto blank paper, and an oil scrub of six alternating red and blue strokes", ops: v3VividGroup() },
+  // wetfix (appended).
+  { name: "v4-wetover", deterministic: true, note: "wetfix: wetBlend over (frozen deploy-B Watercolor and Wet Wash dabs with the field): wet 16 strokes of 8 colors, a 10-stroke red/blue scrub, yellow over a fill-rect navy patch, a 3 px fill-rect black line under two yellow passes, a 0.3 navy under-wash under a yellow wash at 0.86; and the many and scrub cases dry", ops: v4WetoverGroup() },
 ];
 
 const fixture = {
