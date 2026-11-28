@@ -575,6 +575,8 @@ test('letters with a stroke, hook or middle tilde, currency fancy text, theta an
     [[`Lilyar${cp(0x1D75)} Kid`], [`write to sam @lilyar${cp(0x1D75)} dot com`]],
     [[`I${cp(0x23C)}loud Fan`], [`my mail is sam @i${cp(0x23C)}loud`]],
     [['G-mail'], ['my mail is sam @G-mail']],
+    // A name is judged as it is written: a Greek capital upsilon prints as Y, its small letter as u (the round-6 tester's soak).
+    [[`${cp(0x1F5F)}a${cp(0x267)}oo`], [`my mail is lily.parker @${cp(0x1F5F)}a${cp(0x267)}oo`]],
   ];
   for (const [present, lines] of cases) {
     const names = chatMentionNames({ present: ['Velvet Lynx', ...present] });

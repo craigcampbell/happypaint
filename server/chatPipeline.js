@@ -134,10 +134,22 @@ const OTHER_DOT_AFTER = new RegExp(`^[${DOT_CLASS}][\\p{L}\\p{N}\\p{M}\\p{Cf}]`,
 const runsOn = (name, rest) => OTHER_DOT_AFTER.test(rest)
   && addressShapedName(`${name}${/^\S*/u.exec(rest)[0].replace(/[^\p{L}\p{N}\p{M}]+$/u, '')}`);
 const mentionable = (name) => !addressShapedName(name) && !providerShapedName(name) && !looselyShapedName(name);
+// The room's names an @ in `line` may name, lower-cased (the match is case-insensitive), longest first. `keep` judges each
+// display name as it is written, every spelling that lower-cases alike, since lower-casing can change how a letter reads
+// (a Greek capital upsilon prints as Y, its small letter as u: "\u1F5Fa\u0267oo" could be yahoo, "\u1F57a\u0267oo" could not; focus
+// round 7, found by the round-6 tester's soak).
 const namesIn = (line, names, keep = () => true) => {
   const lower = line.toLowerCase();
-  return [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
-    .filter((name) => lower.includes(`@${name}`) && keep(name))
+  const spellings = new Map();
+  for (const name of names || []) {
+    const tidy = String(name ?? '').trim();
+    if (!tidy) continue;
+    const key = tidy.toLowerCase();
+    if (!spellings.has(key)) spellings.set(key, []);
+    spellings.get(key).push(tidy);
+  }
+  return [...spellings.entries()].filter(([key, all]) => lower.includes(`@${key}`) && all.every((name) => keep(name)))
+    .map(([key]) => key)
     .sort((a, b) => b.length - a.length);
 };
 // Each @name of `name` in `line` that is a mention, replaced by `by(match)`.
