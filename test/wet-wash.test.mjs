@@ -81,11 +81,19 @@ test("deploy A2: no preset's authoring dab carries wetBlend (step 6, B2, replace
 // field added (normalizeInlineDab puts it after pickup). If a wash preset
 // changes before B2, this fails: the literal stays frozen (never refresh it),
 // so a new preset then needs its own appended golden group.
-test("golden-wetover-dabs.json = the normalized wash authoring dabs + wetBlend \"over\"", () => {
+// wclook moved the wash presets on (the washSoft sprite, golden group
+// v4-wclook, its own frozen literal), so the v4-wetover literal is now pinned
+// to the deploy-B vivid literal it was captured from, and the live presets to
+// golden-wclook-dabs.json (which already carries the field).
+test("golden-wetover-dabs.json = the deploy-B wash dabs + wetBlend \"over\"; the live washes = golden-wclook-dabs.json", () => {
   const frozen = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-wetover-dabs.json", import.meta.url), "utf8"));
+  const vivid = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-2026-11-vivid-dabs.json", import.meta.url), "utf8"));
+  const wclook = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-wclook-dabs.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.keys(frozen), ["watercolor", "watercolor-wet"]);
   for (const id of Object.keys(frozen)) {
-    const expected = normalizeInlineDab({ ...getAuthoringDab(id).dab, wetBlend: "over" });
+    const live = normalizeInlineDab({ ...getAuthoringDab(id).dab, wetBlend: "over" });
+    assert.equal(JSON.stringify(live), JSON.stringify(wclook[id]), `${id}: live vs wclook`);
+    const expected = normalizeInlineDab({ ...vivid[id], wetBlend: "over" });
     assert.equal(JSON.stringify(frozen[id]), JSON.stringify(expected), id);
     assert.equal(frozen[id].mixModel, "vivid", id);
     assert.equal(frozen[id].blend, "multiply", id);
