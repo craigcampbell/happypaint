@@ -8,7 +8,7 @@
 //     marks, symbols and dots, emoji, braille, look-alike letters, letter symbols, digits of other scripts, spaces);
 //   - the same 300 characters as every alternating pair of two of those characters ("|1|1|1...", "a.a.a...");
 //   - the runs and the printable-ASCII pairs again as mention lines ("@Sakura " and the run, with a Sakura in the room).
-// A plain line must take under LINE_BUDGET_MS and a mention line under MENTION_BUDGET_MS on this machine. A line over
+// Every line, plain or mention, must take under LINE_BUDGET_MS (MENTION_BUDGET_MS is the same) on this machine. A line over
 // budget is timed again up to four times and its fastest run counts; a line still over budget is timed again at the end,
 // up to RETRIES more times with a short pause before each run, so a scheduling hiccup, a garbage collection or a busy
 // machine (other test suites share it) is not mistaken for a slow pattern; with more than MAX_RETRIED lines over budget the
@@ -29,8 +29,11 @@ import { cleanMessage } from '../server/messageGate.js';
 const LINE_BUDGET_MS = 10;
 // The gate reads a mention line up to three times (server/chatGateWorker.js): the mention-aware copy, the delivered text
 // with every rule but the bare @handle one, and, for a contact refusal, the rest of the line without the room's names
-// (whether the refusal counts). So it gets three plain budgets.
-const MENTION_BUDGET_MS = 3 * LINE_BUDGET_MS;
+// (whether the refusal counts). Round 7 gave it three plain budgets; every line must take under 10 ms, so since focus round
+// 8 (FV7V-4) a mention line has the plain budget too: the address rules skip a text with no "." and a starred run longer
+// than a glued phrase gets no vowel readings (server/messageGate.js), which took the slowest mention lines from 25-28 ms
+// on a first run (12.8 ms at best) to under 10 ms.
+const MENTION_BUDGET_MS = LINE_BUDGET_MS;
 const LENGTH = 300;
 
 const cp = (...codes) => String.fromCodePoint(...codes);

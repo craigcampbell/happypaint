@@ -123,6 +123,11 @@ const unglue = (text) => text.replace(GLUED_RUN, (run) => {
 });
 const IN_WORD_MARK = /(?<=\p{L})[.\-_'’`´]+(?=\p{L})/gu;
 const STAR = /(?<=\p{L})\*+(?=\p{L})/gu;
+// A word with stars inside it ("f*ck", "k*ll"). One longer than a glued phrase (GLUED_RUN, 40) hides no phrase word, so its
+// stars stay stars, and a line with no shorter one gets no vowel readings: five readings of a 300-character starred run cost
+// a mention line its time budget (focus round 8, FV7V-4). Letters and stars never overlap, so it is read in linear time.
+const STARRED_WORD = /(?<![\p{L}*])\p{L}+(?:\*+\p{L}+)+(?![\p{L}*])/gu;
+const starVowel = (text, vowel) => text.replace(STARRED_WORD, (word) => (word.length <= 40 ? word.replace(STAR, vowel) : word));
 const LEET_GLUED = /[43105@$](?=\p{L})|(?<=\p{L})[43105@$]/gu;
 const LEET = { 4: 'a', 3: 'e', 1: 'i', 0: 'o', 5: 's', '@': 'a', $: 's' };
 const REPEAT = /(\p{L})\1{2,}/gu;
@@ -140,7 +145,7 @@ function deepReadings(text) {
   for (const original of bases) {
     let base = foldLetters(skeletonOf(original)).normalize('NFD').replace(/\p{M}+/gu, '');
     base = speak(base).replace(LEET_GLUED, (ch) => LEET[ch]).replace(/(?<=\p{L})!+(?=\p{L})/gu, 'i');
-    const stars = base.search(STAR) >= 0 ? ['u', 'e', 'i', 'o', 'a'].map((vowel) => base.replace(STAR, vowel)) : [base];
+    const stars = (base.match(STARRED_WORD) || []).some((word) => word.length <= 40) ? ['u', 'e', 'i', 'o', 'a'].map((vowel) => starVowel(base, vowel)) : [base];
     for (const variant of stars) {
       const joined = variant.replace(IN_WORD_MARK, '').replace(SPACED_RUN, (run) => {
         const letters = run.replace(/[^\p{L}]+/gu, '');
@@ -564,8 +569,11 @@ const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label) => (NOT_A_L
   .replace(GLUED_DOT, (dot, e) => (gluedEnding(e) ? '.' : dot))
   .replace(SPELLED_KOM, 'com');
 const URL_START = /(?:https?:\/\/|www\.)/i;
-const SITE_RULE = rule((text) => anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1])));
-const SPELLED_AT_RULE = rule((text) => anyMatch(SPELLED_AT, text, spelledAt));
+// These rules and the bare-domain, spaced-email and spaced-domain shapes below match only where the text holds a "." (each pattern
+// has a literal one before the ending), so a text without one is not scanned: the same verdicts, in less time on a long line
+// (focus round 8, FV7V-4).
+const SITE_RULE = rule((text) => text.includes('.') && (anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1]))));
+const SPELLED_AT_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAt));
 // A digit typed for a letter in a dotted ending that then spells one of the strong endings ("lilyart.c0m", "sam@kidmail.n3t",
 // "lily.0rg"): read as that ending, as the spelled form already is ("lilyart dot c0m": focus round 7, FV6-3).
 const ENDING_WITH_DIGIT = /(?<=[\p{L}\p{N}]\.)(?:c[o0]m|n[e3][t7]|[o0]r[g9]|[e3]du|g[o0]v|[i1]nf[o0]|b[i1][z2])(?![\p{L}\p{N}])/giu;
@@ -596,7 +604,7 @@ const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
   ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
   ['url', URL_START],
-  ['domain', rule((text) => { for (const m of bareDomains(text)) if (bareDomain(m, text)) return true; return false; })],
+  ['domain', rule((text) => { if (!text.includes('.')) return false; for (const m of bareDomains(text)) if (bareDomain(m, text)) return true; return false; })],
   ['domain', SITE_RULE],
   ['spelled', SPELLED_AT_RULE],
   ['domain', /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i],
@@ -621,7 +629,7 @@ const HARD = [
 // lilyart.art": focus round 6, FV5-6). Any real ending (focus round 5), except
 // an everyday-word ending that starts the next sentence ("lol @ him. so funny", "im @ home.so bored").
 const SPACED_EMAIL_RE = new RegExp(`(?<![\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-])([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)(?:\\s?${AT_SYMBOL}){0,2}@(?:${AT_SYMBOL}{1,2}\\s?)?(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${DOMAIN_SYMBOL}{0,3}\\.${NAME}+)*${DOMAIN_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
-const spacedEmail = rule((text) => anyMatch(SPACED_EMAIL_RE, text, (m, t) => endingsOf(m[3], restOf(m, t))
+const spacedEmail = rule((text) => text.includes('@') && text.includes('.') && anyMatch(SPACED_EMAIL_RE, text, (m, t) => endingsOf(m[3], restOf(m, t))
   .some(({ e, more, rest }) => realEnding(e, m[2]) && !sentenceAfterAt(m[1], m[2], e, rest, more))));
 const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}-])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})(?![\\p{L}\\p{N}])`, 'iu');
 // Each space run is read from its first space (a look-behind), so a long run of spaces is not re-read from each of them:
