@@ -11,3 +11,7 @@ The Drawesome doodle mascot was supplied by the project owner. Its exterior whit
 ## Homepage poster: coloring pages
 
 `public/media/poster/snail.webp` and `public/media/poster/whale.webp` are 540 x 700 line-art copies of two sheets from the project owner's coloring library (`rainbow-shell-snail-coloring-page` and `happy-whale-splashing-water-coloring-page`), with the drawesome.art mark kept. The whale's lines were thickened slightly so they stay visible at phone size. `src/data/poster/snail.js` and `src/data/poster/whale.js` hold the colouring plans generated from those copies by the same script.
+
+## Paint mixing
+
+`src/utils/pigment.js` uses the Kubelka-Munk mixing method and data tables of spectral.js v3.0.0 by Ronald van Wijnen (MIT license; the notice is in the file). `src/utils/paintMix.js` uses the OKLab color space published by Björn Ottosson (2020).

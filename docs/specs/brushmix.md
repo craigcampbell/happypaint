@@ -576,6 +576,59 @@ per renderer. Bundle: `paintMix.js` about 8 KB (3.5 KB
 gzip), `srgbTables.js` 11 KB (5.4 KB gzip). After deploy A every room's checkpoints are stale until rebuilt, so
 the first joins replay more history, as after any engine deploy.
 
+### 8.1 Revision for deploy B (2026-11-26): measured scrub cost, owner decision, the relative gate
+
+The paragraph above under-states the cost on scrubs, and the lab's solid-fill walk could not see it. Deploy A's
+final check (tester finding D1) measured it, and the fixer and the deploy B run measured again [ran; all on the
+Linux machine, Ryzen 7 5850U, headless Chromium 149, software raster, load average 3 to 6 from other work]:
+
+| Measure | Figure |
+|---|---|
+| Tester, vivid minus km per stroke, oil (435 sampled dabs) / acrylic (386), four cases, before the D1 trim | 0.7 / 0.5 / 0.6 / 1.4 ms and 0.6 / 0.5 / 0.3 / 0.9 ms |
+| Same, after the trim (`linearToByte` index; same bits) | 0.4 / 0.3 / 0.3 / 0.8 ms and 0.3 / 0.3 / 0.1 / 0.6 ms |
+| Tester, vivid over no-mix per 100 sampled dabs, worst case (green over a vivid scrub), before -> after the trim | oil 0.76 -> 0.62, acrylic 0.62 -> 0.52; the other cases 0.36 to 0.48 |
+| Per sampled dab on oil scrubs (corrects "+0.7 to +1.2 µs" above) | about 0.7 to 1.8 µs |
+| Fixer, lab scrub walk, vivid over its own scrub, ms per 100 estimated dabs, sizes 32 / 80 | paint 0.39/0.41, oil 0.33/0.49, knife 0.22/0.27, acrylic 0.31/0.40, gouache 0.23/0.32, watercolor 0.64/0.60, Wet Wash 0.52/0.70 |
+| Same walk, km over its own scrub (the shipped engine) | watercolor 0.50/0.60, Wet Wash 0.42/0.64: km alone is at or over the 0.5 solid-fill budget on the washes |
+| Deploy B run, six lab runs (5 `--only timing`, 1 full), vivid scrub minus km scrub, 14 brush/size rows | -0.06 to 0.223, median 0.10; worst vivid scrub 0.729 (watercolor 80); worst km scrub 0.639 |
+| Same runs, vivid minus km as a share of the stroke's full rendering cost per 100 dabs | 0.26 % to 1.81 % (row medians), worst single run 2.1 % |
+
+What is left after the trim is tint-ring re-tints: vivid strokes keep their colors varied, so they change 5-bit
+bucket more often (oil worst case 228 against 206 changes, 322 against 222 canvas calls). That follows from
+vivid's colors and cannot be removed without changing pixels. A memo of tint strings per wet color does not help
+(the distinct wet colors equal the bucket changes, hit rate about 0).
+
+**Owner decision (2026-11-26): vivid's measured extra cost is accepted**, about 1 to 2 % of a wet stroke's total
+rendering work. No pixel-changing speed fix is made.
+
+**The lab's vivid scrub gate is relative** (`scripts/brush-lab.mjs`, `VIVID_SCRUB_MARGIN`,
+`VIVID_SCRUB_CEILING`), replacing the absolute 0.5 ms per 100 dabs software budget for the scrub walk. For each
+brush and size, in the same run, it fails when:
+
+- vivid's scrub delta exceeds km's scrub delta by more than **0.30 ms per 100 dabs**, or
+- vivid's scrub delta exceeds **1.0 ms per 100 dabs** outright, or
+- either number is missing (fails closed).
+
+Thresholds, from the six runs above: the worst vivid minus km was 0.223 (one run at 0.204 was under load 6), so
+0.30 leaves about 0.08 of noise margin (the timer quantizes these deltas to 0.02 to 0.07 per tick); the worst
+vivid scrub was 0.729, so the ceiling leaves 0.27. 0.30 is about 3 µs per estimated dab. Proved in a scratch copy
+of the tree: about 4 µs injected into every `vividize` call failed all 14 rows (0.38 to 0.62 over km, or over the
+ceiling on the washes); about 4 µs injected into every chroma-keeping tint (`tintLab`) passed the solid-fill gate
+(0.26 to 0.29) but failed all four oil and acrylic rows (0.50 over km, or over the ceiling), while paint, which
+has no `loaded` tint, passed. The deploy B tester measured the detection threshold: borderline at about 1.2 µs
+per sampled dab (4 rows failed), reliable from about 2.5 µs (all 14 scrub rows). Smaller changes, such as one extra
+OKLab round trip per dab, are below the timer's noise and are not caught; this gate is for a change of class (per-dab
+tint work, an allocation, a second mix per dab). The 1.0 ceiling has a thin margin on a heavily loaded machine (worst
+vivid scrub 0.861 at load 10.8): run the timing gate on a quiet machine, and rerun once before acting on a
+ceiling-only failure.
+The thresholds were measured on the software rasteriser only; on a GPU canvas the ring re-tints are cheaper, so
+the same numbers are only looser there.
+
+Unchanged: the solid-fill KM budget gates (0.3 GPU / 0.5 software per 100 dabs) still gate both km and vivid.
+After deploy B the lab's km walks use an explicit `{ mixModel: "km" }` dab, so the km budget keeps measuring the
+frozen km path that every older stroke replays through, and the scrub gate keeps a same-run km baseline. The
+deploy-B blocker list is gone: no preset writes `"km"` any more.
+
 ---
 
 ## 9. Env and config
@@ -677,7 +730,8 @@ list includes `src/utils/paintMix.js` and `src/utils/srgbTables.js`, plus the im
     owner's machine before deploy A. The many-strokes gate has only 0.012 of margin.
 - **Determinism**: the km determinism pair, extended to vivid oil and paint: rerun and batch 1 versus 7 give 0
   differing bytes (pre-size the buffer as `preEnsure` does, so a buffer grow cannot add AA differences).
-- **KM budget**: unchanged thresholds, vivid brushes included.
+- **KM budget**: unchanged thresholds, vivid brushes included. The scrub walk's vivid gate is relative to km's
+  (section 8.1, deploy B).
 - **mixPrefetch equivalence**: unchanged, must pass.
 - **Pinned digest** (10.1 item 7) evaluated in the page.
 

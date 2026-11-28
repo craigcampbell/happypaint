@@ -191,11 +191,17 @@ repaints every mural on the server. The rules that follow from that:
   rasteriser), so every client builds the same bytes; formulas are immutable
   once shipped. Prebuilt in idle time after the studio mounts (one piece per
   idle slice, deferred while a pointer is down), released on unmount / hidden.
-- **Pigment mixing** (`pigment.js`, dabs with `mixModel: "km"`): a dab's
-  color is a Kubelka-Munk mix of what the bristles carry and the paint under
-  it (sampled from the 1/8-scale layer-0 mix map, `mixMap.js`). Sample-free
-  brushes (marker, ink, pencil, crayon, dry watercolor, glow) never touch the
-  map; watercolor mixes by its multiply glaze instead.
+- **Pigment mixing** (`pigment.js` + `paintMix.js`, dabs with `mixModel`
+  `"km"` or `"vivid"`): a dab's color is a Kubelka-Munk mix of what the
+  bristles carry and the paint under it (sampled from the 1/8-scale layer-0
+  mix map, `mixMap.js`). `"vivid"` (the presets since 2026-11-28) keeps K-M's
+  hue and lightness but lifts the chroma back toward the inputs' own in
+  OKLab, so complementary mixes go brown instead of gray; its color math uses
+  no `Math.pow`, `cbrt` or trig (literal sRGB tables in `srgbTables.js`,
+  frozen data: never regenerate them), so every engine computes the same
+  bits. `"km"` and every `"vivid"` constant are frozen for the strokes already
+  saved. Sample-free brushes (marker, ink, pencil, crayon, dry watercolor,
+  glow) never touch the map; watercolor mixes by its multiply glaze instead.
 - **Brush physics** (Stage 5, dab fields that default 0/off so pre-Stage-5
   ops render byte-identical): `tilt` steers a sprite dab with the pen's lean
   (the wire has carried integer tilt as `tx`/`ty` since Stage 3; touch / mouse

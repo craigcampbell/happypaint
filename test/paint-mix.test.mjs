@@ -17,10 +17,15 @@ register("../scripts/lab/node-esm-hooks.mjs", import.meta.url);
 const pm = await import("../src/utils/paintMix.js");
 const km = await import("../src/utils/pigment.js");
 const { SRGB_TO_LINEAR, LINEAR_MIDPOINTS } = await import("../src/utils/srgbTables.js");
-const { paletteCatalog, normalizeInlineDab, getAuthoringDab, getStrokeDab } = await import("../src/utils/brushes.js");
+const { brushCatalog, paletteCatalog, normalizeInlineDab, getAuthoringDab, getStrokeDab } = await import("../src/utils/brushes.js");
 const { paintMixProbe, PAINT_MIX_PROBE_DIGEST, PAINT_MIX_PROBE_N } = await import("../scripts/lab/paint-mix-probe.mjs");
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+// The frozen pre-switch dabs (captured at d2bcbcd, all "km") and the frozen
+// vivid literals of the v3-vivid golden group. Read-only here; never refresh.
+const readJson = (rel) => JSON.parse(fs.readFileSync(new URL(rel, import.meta.url), "utf8"));
+const NOV_DABS = readJson("../scripts/lab/golden-2026-11-dabs.json");
+const VIVID_DABS = readJson("../scripts/lab/golden-2026-11-vivid-dabs.json");
 const TABLES_FILE = fileURLToPath(new URL("../src/utils/srgbTables.js", import.meta.url));
 // SHA-256 of src/utils/srgbTables.js (LF line ends), pinned when the file was
 // written (Node 22.17). The file is FROZEN data: if this fails, the tables
@@ -425,14 +430,43 @@ test("normalizeInlineDab keeps \"vivid\" and \"km\", and blanks anything else", 
   assert.deepEqual({ ...a, mixModel: "" }, { ...b, mixModel: "" });
 });
 
-// Deploy A (brushmix spec 11, steps 3-4): the engine understands "vivid", but
-// no preset writes it yet, so a stroke made in the studio still carries "km".
-// Step 6 (deploy B, at least 48 hours after deploy A) flips these seven to
-// "vivid" and replaces this test with 10.1 item 10.
-test("deploy A: the seven mixing presets still write \"km\"", () => {
-  for (const id of ["paint", "gouache", "watercolor", "watercolor-wet", "oil", "knife", "acrylic"]) {
-    assert.equal(getAuthoringDab(id).dab.mixModel, "km", id);
+// --- 10. presets (deploy B) --------------------------------------------------------------------
+
+// Deploy B (brushmix spec 11, step 6): the seven mixing presets write "vivid";
+// every other preset is exactly as it was (no mixModel at all). Old strokes
+// keep their own "km" dab (getStrokeDab reads a v3 dab only from the op).
+const VIVID_PRESETS = ["paint", "gouache", "watercolor", "watercolor-wet", "oil", "knife", "acrylic"];
+
+test("presets: the seven mixing presets write \"vivid\", every other preset no mixModel", () => {
+  for (const id of VIVID_PRESETS) {
+    assert.equal(getAuthoringDab(id).dab.mixModel, "vivid", id);
   }
+  // Every other catalog brush: a v3 preset has an empty mixModel, a v2 dab none.
+  const others = brushCatalog.map((b) => b.id).filter((id) => !VIVID_PRESETS.includes(id));
+  let v3Others = 0;
+  for (const id of others) {
+    const authoring = getAuthoringDab(id);
+    if (!authoring || !authoring.dab) continue;
+    if (authoring.version === 3) v3Others += 1;
+    assert.ok(!authoring.dab.mixModel, `${id} must not mix (mixModel ${JSON.stringify(authoring.dab.mixModel)})`);
+  }
+  assert.ok(v3Others >= 4, `expected marker, pencil, crayon, glow among the v3 presets (got ${v3Others})`);
+  // The only change against the frozen pre-switch dabs is mixModel.
+  for (const id of VIVID_PRESETS) {
+    const frozen = NOV_DABS[id];
+    if (!frozen) continue; // NOV_DABS has no paint (it was never a "current" fixture brush)
+    assert.deepEqual({ ...getAuthoringDab(id).dab, mixModel: "km" }, frozen, `${id}: only mixModel changed`);
+  }
+  // Every frozen vivid literal of the v3-vivid golden group equals the live preset.
+  for (const id of VIVID_PRESETS) {
+    assert.deepEqual(getAuthoringDab(id).dab, VIVID_DABS[id], `${id}: live preset vs golden-2026-11-vivid-dabs.json`);
+  }
+});
+
+test("presets: a fresh oil stroke's settings carry \"vivid\", an old km op stays km", () => {
+  const live = getAuthoringDab("oil").dab;
+  assert.equal(getStrokeDab({ v: 3, brush: "oil", dab: live }).mixModel, "vivid");
+  assert.equal(getStrokeDab({ v: 3, brush: "oil", dab: NOV_DABS.oil }).mixModel, "km");
 });
 
 // --- 12. palette continuity --------------------------------------------------------------------

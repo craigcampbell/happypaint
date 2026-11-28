@@ -55,6 +55,9 @@ export { prebuildBrushSprites, releaseBrushSprites } from "./brushSprites";
 //                the bristles carry and the paint under the dab (Stage 3:
 //                kmSample in makeStrokeRenderer); absent = the frozen legacy
 //                RGB-lerp wet pickup
+//              `vivid`: the same mix, with the chroma lost to K-M lifted
+//                back in OKLab (`paintMix.js`), plus chroma-keeping
+//                bristle tints on `loaded`
 //   mix, km: the fraction of the under-paint a DRY dab takes on
 //                (0 = a dry stroke never samples)
 //   pickup, the fraction a WET dab (settings.wet) takes on; absent =
@@ -286,7 +289,7 @@ const NATURAL_DABS = {
     shape: "softOval",
     aspect: 1.6,
     rotJitter: 0.3,
-    mixModel: "km",
+    mixModel: "vivid",
     mix: 0.15,
     pickup: 0.3,
     drag: 0.15,
@@ -298,7 +301,7 @@ const NATURAL_DABS = {
     shape: "matte",
     aspect: 1.3,
     grain: 0.08,
-    mixModel: "km",
+    mixModel: "vivid",
     mix: 0.1,
     pickup: 0.2,
   },
@@ -333,7 +336,7 @@ const NATURAL_DABS = {
     granulation: 0.3,
     wetEdge: 0,
     blend: "multiply",
-    mixModel: "km",
+    mixModel: "vivid",
     mix: 0,
     pickup: 0.48,
     drag: 0.15,
@@ -365,7 +368,7 @@ const NATURAL_DABS = {
     granulation: 0.32,
     wetEdge: 0,
     blend: "multiply",
-    mixModel: "km",
+    mixModel: "vivid",
     mix: 0,
     pickup: 0.55,
     drag: 0.2,
@@ -400,7 +403,7 @@ const NATURAL_DABS = {
     bristleMemory: 0.72,
     laneWobble: 0.14,
     laneCull: 1,
-    mixModel: "km",
+    mixModel: "vivid",
     mix: 0.34,
     pickup: 0.35,
     drag: 0.18,
@@ -423,7 +426,7 @@ const NATURAL_DABS = {
     wetEdge: 0.1,
     impasto: 0.34,
     grain: 0.12,
-    mixModel: "km",
+    mixModel: "vivid",
     mix: 0.22,
     pickup: 0.18,
     drag: 0.12,
@@ -447,7 +450,7 @@ const NATURAL_DABS = {
     bristleMemory: 0.58,
     laneWobble: 0.09,
     laneCull: 1,
-    mixModel: "km",
+    mixModel: "vivid",
     mix: 0.15,
     pickup: 0.25,
     drag: 0.15,

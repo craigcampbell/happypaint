@@ -19,7 +19,7 @@ import { samplePenPath } from '../src/utils/penPath.js';
 export const BOT_DABS = {
   marker: { spacing: 0.1, minSize: 0.22, flow: 1, shape: 'round', blend: 'multiply' },
   crayon: { spacing: 0.14, minSize: 0.25, flow: 0.85, shape: 'wax', scatter: 0.08, rotJitter: 0.25, aspect: 1.05, aspectJitter: 0.25, grain: 0.22 },
-  paint: { spacing: 0.12, minSize: 0.2, flow: 0.9, shape: 'softOval', aspect: 1.6, rotJitter: 0.3, mixModel: 'km', mix: 0.15, pickup: 0.3, drag: 0.15 },
+  paint: { spacing: 0.12, minSize: 0.2, flow: 0.9, shape: 'softOval', aspect: 1.6, rotJitter: 0.3, mixModel: 'vivid', mix: 0.15, pickup: 0.3, drag: 0.15 },
   pencil: { spacing: 0.16, minSize: 0.12, flow: 0.72, shape: 'graphite', scatter: 0.05, aspect: 1.15, grain: 0.14, blend: 'multiply' },
 };
 
