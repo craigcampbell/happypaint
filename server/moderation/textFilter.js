@@ -57,8 +57,11 @@ function foldLeet(s) {
 // words together. Separator class: space, dot, dash, underscore, slash, comma,
 // asterisk, plus.
 const SEP_CLASS = '[\\s._\\-/,*+]';
+// Written as a first letter and then (separators, a letter that no letter follows) at least twice: the same runs as
+// "(letter separators){2,} letter", but in linear time, since a run that ends in a longer word ("a.b.c.de") is no longer
+// re-read from each of its letters (chat focus round 7, FV6-1).
 const SINGLE_LETTER_RUN = new RegExp(
-  `(?<![a-z])(?:[a-z]${SEP_CLASS}+){2,}[a-z](?![a-z])`,
+  `(?<![a-z])[a-z](?:${SEP_CLASS}+[a-z](?![a-z])){2,}`,
   'g',
 );
 const SEP_RE = new RegExp(SEP_CLASS + '+', 'g');
