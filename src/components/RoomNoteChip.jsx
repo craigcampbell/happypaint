@@ -22,6 +22,7 @@ export default function RoomNoteChip({ children, onDismiss, dismissLabel = "Dism
     <div
       className={`room-prompt-chip${open ? " is-open" : ""}${stacked ? " is-stacked" : ""}`}
       role="note"
+      data-pen-avoid=""
       style={style}
     >
       <button

@@ -1,7 +1,7 @@
 /* eslint-env node */
-/* global document, window, localStorage, HTMLCanvasElement */
-// The first view, image import, the pen path bar and the shape tools (bugfix
-// spec steps 10 to 14), measured in Chrome:
+/* global document, window, localStorage, HTMLCanvasElement, getComputedStyle */
+// The first view, image import, the pen path chip and tips, and the shape
+// tools (bugfix spec steps 10 to 14), measured in Chrome:
 //   firstview  the first view stays centred when the canvas box changes after
 //              mount (the header wrapping, the film strip arriving), on a
 //              desktop and a phone; once the person pans, a layout change
@@ -9,8 +9,14 @@
 //   import     an image imported while the middle of the view is over the
 //              table lands on the visible part of the page; in a normal view
 //              it is centred in the view, as before
-//   penbar     on phones the pen path bar covers neither the zoom pill nor
-//              the quick bar, and every zoom button stays tappable
+//   penbar     on phones and tablets the pen path tips and its Done / Cancel
+//              chip (with points placed, and with a point chosen) stay inside
+//              8px margins and cover neither each other, the zoom pill, the
+//              quick bar, the reaction picker, the rooms button nor the chat
+//              pill, and every zoom and pen path button stays tappable
+//   reactions  on phones 320 to 430 px wide every button of the reactions
+//              menu (😀) is on screen and takes its own tap, with no
+//              horizontal scroll (the 🌈 used to sit past the right edge)
 //   symmetry   Line, Rectangle and Ellipse draw the room's mirror / four-way /
 //              eight-way copies in the preview, on the painter's layer, for a
 //              friend, for a late joiner and through the shared-op replay
@@ -272,7 +278,7 @@ const IN_PAGE = (hashSource) => {
     return { x: c * dx + s * dy, y: -s * dx + c * dy };
   };
   T.undoDisabled = () => {
-    const b = [...document.querySelectorAll('[aria-label="Undo my last stroke"]')].find((el) => el.offsetParent !== null);
+    const b = [...document.querySelectorAll('.undo-fab, .qb-undo')].find((el) => el.offsetParent !== null);
     return b ? b.disabled : null;
   };
   window.__T = T;
@@ -455,38 +461,103 @@ try {
     await s.context.close();
   }
 
-  // ---- penbar: the pen path bar on phones ----
+  // ---- penbar: the pen path chip and tips on phones and tablets ----
+  // (The old pen path bar became the chip beside the path and the tips pill
+  // at the bottom: pen path spec 2.4 / 2.5.)
   if (want('penbar')) {
     for (const [w, h] of [[390, 844], [375, 667], [320, 568], [844, 390], [820, 1180], [1180, 820], [1024, 768]]) {
       const s = await openStudio(browser, base, roomCode('PB'), { width: w, height: h, touch: true });
       const { page, cdp } = s;
       await page.keyboard.press('p'); await sleep(300);
+      // Chrome hidden with visibility: hidden (on the phone tier the zoom
+      // pill and the reactions button step aside while the pen chip is
+      // docked in their row: pen path fix round 3) is not there to cover.
       const measure = () => page.evaluate(() => {
-        const rect = (sel) => { const el = document.querySelector(sel); if (!el || getComputedStyle(el).display === 'none') return null; const r = el.getBoundingClientRect(); return r.width && r.height ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null; };
-        const bar = rect('.pen-path-bar');
+        const shown = (el) => getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
+        const rect = (sel) => { const el = document.querySelector(sel); if (!el || !shown(el)) return null; const r = el.getBoundingClientRect(); return r.width && r.height ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null; };
+        const chip = rect('.pen-chip');
+        const hint = rect('.pen-hint');
         const overlap = (a, b2) => (a && b2 ? Math.max(0, Math.min(a.x1, b2.x1) - Math.max(a.x0, b2.x0)) * Math.max(0, Math.min(a.y1, b2.y1) - Math.max(a.y0, b2.y0)) : 0);
         const hits = {};
-        for (const sel of ['.zoom-controls', '.mobile-quickbar', '.reaction-picker', '.studio-rooms-fab']) hits[sel] = Math.round(overlap(bar, rect(sel)));
-        const buttons = [...document.querySelectorAll('.zoom-controls button, .mobile-quickbar .qb-zoom, .pen-path-bar button, .pen-path-bar input')]
-          .filter((el) => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0)
+        for (const sel of ['.zoom-controls', '.mobile-quickbar', '.reaction-picker', '.studio-rooms-fab', '.cc-pill']) {
+          const other = rect(sel);
+          hits[`chip ${sel}`] = Math.round(overlap(chip, other));
+          hits[`tips ${sel}`] = Math.round(overlap(hint, other));
+        }
+        hits['chip tips'] = Math.round(overlap(chip, hint));
+        const buttons = [...document.querySelectorAll('.zoom-controls button, .mobile-quickbar .qb-zoom, .pen-chip button, .pen-hint button')]
+          .filter((el) => shown(el) && el.getBoundingClientRect().width > 0)
           .map((el) => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { label: (el.getAttribute('aria-label') || el.title || el.innerText || el.type).trim().slice(0, 20), ok: top === el || el.contains(top) }; });
         const vw = window.innerWidth; const vh = window.innerHeight;
-        return { tier: document.querySelector('.studio-shell')?.dataset.layout, bar, hits, blocked: buttons.filter((x) => !x.ok).map((x) => x.label), count: buttons.length, onScreen: !!bar && bar.x0 >= 0 && bar.y0 >= 0 && bar.x1 <= vw && bar.y1 <= vh };
+        const inside = (r) => r.x0 >= 8 && r.y0 >= 8 && r.x1 <= vw - 8 && r.y1 <= vh - 8;
+        return {
+          tier: document.querySelector('.studio-shell')?.dataset.layout,
+          chip, hint, hits,
+          chipButtons: [...document.querySelectorAll('.pen-chip button')].map((el) => (el.getAttribute('aria-label') || el.innerText).trim()),
+          blocked: buttons.filter((x) => !x.ok).map((x) => x.label), count: buttons.length,
+          chipInside: !!chip && inside(chip), hintInside: !!hint && inside(hint),
+          hscroll: document.documentElement.scrollWidth > vw,
+        };
       });
+      const clear = (m) => Object.values(m.hits).every((n) => n === 0);
+      const box = (r) => (r ? `${Math.round(r.x0)}..${Math.round(r.x1)} x ${Math.round(r.y0)}..${Math.round(r.y1)}` : 'none');
       const m0 = await measure();
       const label = `${w}x${h} (${m0.tier})`;
-      check(`pen bar ${label}: on screen, covers no zoom button, quick bar, reaction picker or rooms button`, m0.bar && m0.onScreen && Object.values(m0.hits).every((n) => n === 0), JSON.stringify(m0.hits));
-      check(`pen bar ${label}: every zoom and pen bar control is tappable`, m0.blocked.length === 0 && m0.count > 0, m0.blocked.length ? `blocked: ${m0.blocked.join(', ')}` : `${m0.count} controls`);
-      // Two points placed with a finger: the bar grows (Undo point / Cancel / Ink it).
-      const box = await page.evaluate(() => window.__T.box());
-      for (const [fx, fy] of [[0.3, 0.35], [0.6, 0.4]]) {
-        const x = box.x + box.w * fx; const y = box.y + box.h * fy;
+      check(`pen tips ${label}: inside 8px margins, covers no zoom button, quick bar, reaction picker, rooms button or chat pill; no chip before a point`,
+        m0.hint && m0.hintInside && !m0.chip && clear(m0) && !m0.hscroll, `tips ${box(m0.hint)} ${JSON.stringify(m0.hits)}`);
+      check(`pen tips ${label}: every zoom and tips control is tappable`, m0.blocked.length === 0 && m0.count > 0, m0.blocked.length ? `blocked: ${m0.blocked.join(', ')}` : `${m0.count} controls`);
+      // Two points placed with a finger: the chip (Cancel / Done) arrives.
+      const fbox = await page.evaluate(() => window.__T.box());
+      const taps = [[0.3, 0.35], [0.6, 0.4]].map(([fx, fy]) => ({ x: fbox.x + fbox.w * fx, y: fbox.y + fbox.h * fy }));
+      const tap = async ({ x, y }) => {
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1, radiusX: 3, radiusY: 3, force: 0.5 }] }); await sleep(35);
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(180);
-      }
+      };
+      for (const p of taps) { await tap(p); await sleep(300); }
+      await sleep(450); // past the chip's 300ms settling
       const m1 = await measure();
-      check(`pen bar ${label}, two points placed: still clear of every control, all tappable`, m1.bar && m1.onScreen && Object.values(m1.hits).every((n) => n === 0) && m1.blocked.length === 0, `${JSON.stringify(m1.hits)} blocked: ${m1.blocked.join(', ') || 'none'}`);
-      check(`pen bar ${label}: no page errors`, s.errors.length === 0, s.errors.join(' | '));
+      check(`pen chip ${label}, two points placed: chip and tips inside 8px margins, clear of each other and of every control, all tappable`,
+        m1.chip && m1.chipInside && m1.hint && m1.hintInside && clear(m1) && m1.blocked.length === 0 && !m1.hscroll,
+        `chip ${box(m1.chip)} [${m1.chipButtons.join(' | ')}], tips ${box(m1.hint)} ${JSON.stringify(m1.hits)} blocked: ${m1.blocked.join(', ') || 'none'}`);
+      // Tap the first point: the chip grows its point tools.
+      await tap(taps[0]);
+      await sleep(450);
+      const m2 = await measure();
+      check(`pen chip ${label}, a point chosen: the point tools are on the chip, chip and tips inside 8px margins, clear of each other and of every control, all tappable`,
+        m2.chip && m2.chipButtons.includes('Delete point') && m2.chipInside && m2.hint && m2.hintInside && clear(m2) && m2.blocked.length === 0 && !m2.hscroll,
+        `chip ${box(m2.chip)} [${m2.chipButtons.join(' | ')}], tips ${box(m2.hint)} ${JSON.stringify(m2.hits)} blocked: ${m2.blocked.join(', ') || 'none'}`);
+      check(`pen chip ${label}: no page errors`, s.errors.length === 0, s.errors.join(' | '));
+      await s.context.close();
+    }
+  }
+
+  // ---- reactions: every reaction reachable on a phone ----
+  // One row of eight beside the 😀 button needs about 414px, so up to 430px
+  // the menu opens as two rows of four above the button (App.css).
+  if (want('reactions')) {
+    for (const [w, h] of [[320, 568], [360, 640], [375, 667], [390, 844], [412, 732], [667, 375]]) {
+      const s = await openStudio(browser, base, roomCode('RX'), { width: w, height: h, touch: true });
+      const { page } = s;
+      const toggle = await page.evaluate(() => { const r = document.querySelector('.reaction-toggle').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+      await page.touchscreen.tap(toggle.x, toggle.y); await sleep(350);
+      const m = await page.evaluate(() => {
+        const vw = window.innerWidth; const vh = window.innerHeight;
+        return {
+          buttons: [...document.querySelectorAll('.reaction-menu button')].map((b) => {
+            const r = b.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return { e: b.textContent, x0: Math.round(r.left), x1: Math.round(r.right), y0: Math.round(r.top), ok: (top === b || b.contains(top)) && r.left >= 0 && r.right <= vw && r.top >= 0 && r.bottom <= vh };
+          }),
+          hscroll: document.documentElement.scrollWidth > vw || document.body.scrollWidth > vw,
+        };
+      });
+      const rainbow = m.buttons.find((b) => b.e === '🌈');
+      if (rainbow) { await page.touchscreen.tap((rainbow.x0 + rainbow.x1) / 2, rainbow.y0 + 14); await sleep(300); }
+      const closed = await page.evaluate(() => !document.querySelector('.reaction-menu'));
+      check(`reactions ${w}x${h}: all eight reactions on screen and tappable, no horizontal scroll; a tap on 🌈 sends it (the menu closes)`,
+        m.buttons.length === 8 && m.buttons.every((b) => b.ok) && !m.hscroll && closed,
+        `${m.buttons.map((b) => `${b.e}${b.x0}..${b.x1}/${b.y0}${b.ok ? '' : ' OUT'}`).join(' ')} hscroll ${m.hscroll}, closed ${closed}`);
+      check(`reactions ${w}x${h}: no page errors`, s.errors.length === 0, s.errors.join(' | '));
       await s.context.close();
     }
   }

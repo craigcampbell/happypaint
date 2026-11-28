@@ -5,6 +5,9 @@ import BrushPreview from "./BrushPreview";
 // `items` is prepared by the studio: [{ id, name, locked, gated }], with the
 // same room gating the tool rail applies (finger-paint rooms, private-only
 // smudge, Studio-tier brushes), so both pickers always agree.
+// `penPath` (optional; the studio leaves it out in finger-paint rooms) adds
+// the "Draw with: Freehand | Pen path" row on top, and under it, while the pen
+// path is on, the "Taper the ends" checkbox: { on, taper, onMode, onTaper }.
 
 export const BRUSH_SIZE_MIN = 2;
 export const BRUSH_SIZE_MAX = 120;
@@ -18,6 +21,7 @@ export default function BrushQuickMenu({
   onSize,
   onChoose,
   onClose,
+  penPath = null,
 }) {
   return (
     <div className="bqm" role="dialog" aria-label="Brush">
@@ -27,6 +31,41 @@ export default function BrushQuickMenu({
           ✕
         </button>
       </div>
+      {penPath ? (
+        <>
+          <div className="cw-row bqm-draw" role="group" aria-label="Draw with">
+            <span className="cw-row-label">Draw with</span>
+            <div className="seg-toggle">
+              <button
+                type="button"
+                className={penPath.on ? "" : "is-on"}
+                aria-pressed={!penPath.on}
+                onClick={() => penPath.onMode(false)}
+              >
+                Freehand
+              </button>
+              <button
+                type="button"
+                className={penPath.on ? "is-on" : ""}
+                aria-pressed={penPath.on}
+                onClick={() => penPath.onMode(true)}
+              >
+                Pen path
+              </button>
+            </div>
+          </div>
+          {penPath.on ? (
+            <label className="cw-row bqm-taper">
+              <input
+                type="checkbox"
+                checked={penPath.taper}
+                onChange={(event) => penPath.onTaper(event.target.checked)}
+              />
+              <span>Taper the ends</span>
+            </label>
+          ) : null}
+        </>
+      ) : null}
       <label className="cw-row bqm-size">
         <span className="cw-row-label">Size</span>
         <input

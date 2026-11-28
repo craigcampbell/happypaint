@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   brushCatalog,
   drawBrushSegment,
@@ -35,7 +35,30 @@ import {
 } from "./utils/layers";
 import { FILL_OP_VERSION, FILL_RATE_STUDIO, FILL_TOLERANCE, applyFillOp, createFillBudget, fillMaskCovers, fillReplayPlan, floodFill, normalizeFillOp } from "./utils/fill";
 import { drawShapeSymmetric, drawText, isZeroLengthShape } from "./utils/shapes";
-import { constrainAngle, drawPenGuide, samplePenPath } from "./utils/penPath";
+import { constrainAngle, samplePenPath } from "./utils/penPath";
+import { drawPenGuide } from "./utils/penGuide";
+import {
+  PEN_MAX_ANCHORS,
+  PEN_MAX_SAMPLES,
+  PEN_PAST_MAX,
+  PEN_PULL_PX,
+  addAnchor,
+  closePath,
+  deleteAnchor,
+  dragHandle,
+  hitTest,
+  insertAnchor,
+  isDoubleDown,
+  keepClearZones,
+  moveAnchor,
+  phoneDock,
+  placeChip,
+  pullHandles,
+  reachFor,
+  screenBounds,
+  snapshot as penSnapshot,
+  toggleKind,
+} from "./utils/penEdit";
 import { drawSymmetryGuide } from "./utils/viewGuides";
 import { placeImport } from "./utils/importPlacement";
 import {
@@ -137,6 +160,8 @@ import {
 import { buildBrushAssetFields, recipeToBrushSettings } from "./utils/brushStudio";
 import { publishPack } from "./utils/brushPacks";
 import LayerPanel from "./components/LayerPanel";
+import PenPathChip from "./components/PenPathChip";
+import PenPathHint from "./components/PenPathHint";
 import BrandMark from "./components/BrandMark";
 import FilmStrip from "./components/FilmStrip";
 import PaintSpacePanel from "./components/PaintSpacePanel";
@@ -394,6 +419,94 @@ const MAX_PALETTE_COLORS = 10;
 const PEN_PRIORITY_MS = 1500;
 // Synthetic pointer id the pen path tool replays its finished path under.
 const PEN_PATH_POINTER_ID = -4711;
+// Inking a pen path feeds the stroke at most this many points at a time, in
+// slices of about this long (at least one batch a slice), each slice a task
+// of its own, so a long path never freezes the page. Batches start small and
+// at most double from one to the next.
+const PEN_INK_BATCH = 128;
+const PEN_INK_FIRST_BATCH = 4;
+const PEN_INK_SLICE_MS = 8;
+const PEN_KEY_ROLES = new Set(["slider", "button", "tab", "menuitem"]);
+// A control that owns the keyboard: the pen path keys (Enter, Esc, Delete,
+// the arrows, undo) leave it alone, and a press on the canvas blurs it so
+// they reach the path again.
+function isInteractiveElement(el) {
+  if (!el || typeof el.tagName !== "string") {
+    return false;
+  }
+  const tag = el.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || tag === "a") {
+    return true;
+  }
+  if (el.isContentEditable) {
+    return true;
+  }
+  return PEN_KEY_ROLES.has(el.getAttribute?.("role") || "");
+}
+// A field the person types into, which has its own Undo / Redo.
+const TEXT_INPUT_TYPES = new Set(["", "text", "search", "email", "url", "tel", "password", "number"]);
+function isTextEntry(el) {
+  if (!el || typeof el.tagName !== "string") {
+    return false;
+  }
+  const tag = el.tagName.toLowerCase();
+  if (tag === "textarea" || el.isContentEditable) {
+    return true;
+  }
+  return tag === "input" && TEXT_INPUT_TYPES.has((el.getAttribute("type") || "").toLowerCase());
+}
+// What the pen overlay's data-pen-hover says (the cursor follows it), written
+// only when it changes. null removes it.
+function penHoverName(hit) {
+  if (hit?.type === "point") {
+    return hit.close ? "close" : "point";
+  }
+  if (hit?.type === "handle" || hit?.type === "line") {
+    return hit.type;
+  }
+  return "add";
+}
+// The pen chip's settling (spec 2.4): for PEN_CHIP_SETTLE_MS after it
+// arrives, moves, or changes its buttons or size, it takes no pointer presses,
+// so a tap aimed at the canvas falls through instead of pressing a button that
+// has just appeared under the finger. `holder.timer` is shared by every
+// caller, so a later settle never gets cut short by an earlier one's timer.
+// Done settles too ("done-settling", its own timer) unless `doneStays`: the
+// guide loop passes it when Done is back in the very spot it has held for a
+// whole settle already (the phone dock keeps Done in one place while the chip
+// grows, shrinks or enables Done), so a tap there is a tap on Done (focus
+// round 2: a quick Done right after the 2nd point fell through and added a
+// point under it). The guide loop also lifts "done-settling" itself when the
+// chip's content changed in place and Done did not move.
+const PEN_CHIP_SETTLE_MS = 300;
+function settlePenChip(el, holder, { doneStays = false } = {}) {
+  if (!el) {
+    return;
+  }
+  el.classList.add("is-settling");
+  window.clearTimeout(holder.timer);
+  holder.timer = window.setTimeout(() => el.classList.remove("is-settling", "done-settling"), PEN_CHIP_SETTLE_MS);
+  if (doneStays) {
+    window.clearTimeout(holder.doneTimer);
+    el.classList.remove("done-settling");
+    return;
+  }
+  el.classList.add("done-settling");
+  window.clearTimeout(holder.doneTimer);
+  holder.doneTimer = window.setTimeout(() => el.classList.remove("done-settling"), PEN_CHIP_SETTLE_MS);
+}
+function setPenHoverAttr(el, value) {
+  if (!el) {
+    return;
+  }
+  if (value == null) {
+    if (el.dataset.penHover !== undefined) {
+      delete el.dataset.penHover;
+    }
+  } else if (el.dataset.penHover !== value) {
+    el.dataset.penHover = value;
+  }
+}
 // While a pen is in use, a touch contact wider/taller than this is the resting
 // palm / forearm. Sized for iPad Safari, which reports a touch's width as
 // 2 × UITouch.majorRadius: an ordinary fingertip there is ~40-65px and a
@@ -956,13 +1069,54 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const focusedUserIdRef = useRef(null); // a friend we just jumped the canvas to (pulses)
   const focusTimerRef = useRef(null);
   const brushCursorRef = useRef(null); // the brush-size preview ring (DOM-positioned)
-  // Pen path tool (mouse + keyboard): a Bezier guide built click by click,
-  // inked with the current brush when finished. See utils/penPath.js.
-  const penRef = useRef({ nodes: [], hover: null, drag: null, closed: false, dirty: true });
+  // Pen path tool: an editable Bezier guide built click by click, inked with
+  // the current brush when finished. utils/penEdit.js is the editing model,
+  // utils/penGuide.js draws it, utils/penPath.js samples it.
+  //   nodes / closed   the path (explicit nodes, penEdit normalizeNode form)
+  //   selected         index of the chosen point, or null
+  //   drag             the press that owns the path, pointerdown to pointerup
+  //   lastDown         the last press, for double-click / double-tap
+  //   hover            hitTest result under the hovering pointer
+  //   hoverClient      that pointer in client px (remapped each paint)
+  //   past / future    the path's own edit history (snapshots)
+  //   reEdit           a reopened line being edited (local drawings)
+  //   curved           a handle was pulled this pen session (tips)
+  //   inking           Done is feeding the stroke in slices
+  //   chipAt           where the Done / Cancel chip was last placed
+  const penRef = useRef({
+    nodes: [],
+    closed: false,
+    selected: null,
+    drag: null,
+    lastDown: null,
+    hover: { type: "none" },
+    hoverClient: null,
+    past: [],
+    future: [],
+    reEdit: null,
+    curved: false,
+    inking: null,
+    chipAt: null,
+    dirty: true,
+  });
   const penModeRef = useRef(false);
+  const penInkPortRef = useRef(null); // the MessageChannel that posts the inking slices (see penScheduleInk)
   const penTaperRef = useRef(true);
   const penCanvasRef = useRef(null);
   const penActionsRef = useRef({});
+  const penChipRef = useRef(null); // the Done / Cancel chip (PenPathChip)
+  const penTrayRef = useRef(null); // its point tray, over the quick bar while the chip is split (phone tier)
+  // The chip's size and the studio chrome it keeps clear of, in pen canvas
+  // px, measured when the chip's content or the layout changes (A11).
+  const penObstaclesRef = useRef({ chip: null, chipSig: "", obstacles: [], dock: null, layout: "", boxW: 0, boxH: 0 });
+  const penSettleRef = useRef({ timer: 0, doneTimer: 0 }); // the chip's settling timers (settlePenChip)
+  const penMeasureRef = useRef(null);
+  const penHintTimerRef = useRef(0);
+  // One in-memory note for Undo (pen path spec 2.8): { kind: "cancelled" |
+  // "inked", path, taper, historyTop, redoTop }. Valid only while the canvas
+  // history still has those same objects on top (identity, not length), so
+  // any other stroke, fill, undo or redo since then voids it.
+  const penMemoRef = useRef(null);
   const brushTipCanvasRef = useRef(null); // the ring's inner canvas: one dab of the brush
   const brushTipSigRef = useRef(""); // brush|color|size the tip was last drawn for
   const brushCursorHideRef = useRef(null);
@@ -1175,8 +1329,38 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [smudgeMode, setSmudgeMode] = useState("drag");
   const [fillShape, setFillShape] = useState(false);
   const [penMode, setPenMode] = useState(false);
+  // Taper the pen path's ends (session state). Its checkbox moves from the old
+  // pen bar to the brush menu's "Draw with" row (pen path spec, step 9); a
+  // path Undo brings back keeps the taper it had.
   const [penTaper, setPenTaper] = useState(true);
-  const [penNodeCount, setPenNodeCount] = useState(0);
+  // What the pen path controls show, set from penTouched only when a field
+  // changes (press, release and edits, never per move).
+  const [penUi, setPenUi] = useState({
+    count: 0,
+    chosenKind: null,
+    closed: false,
+    reEdit: false,
+    canUndo: false,
+    canRedo: false,
+    memo: false, // false | "cancelled" | "inked": the note Undo would use now
+    curved: false,
+    inking: false,
+  });
+  // What the Undo buttons do while the pen path owns Undo (null: the stroke).
+  const penUndoLabel =
+    penUi.count > 0
+      ? "Undo path change"
+      : penUi.memo === "cancelled"
+        ? "Bring the path back"
+        : penUi.memo === "inked"
+          ? "Undo the line and change its path"
+          : null;
+  // The tips fading out after the first ink (then inputPrefs.penTips -> 1).
+  const [penHintFading, setPenHintFading] = useState(false);
+  const isMac = useMemo(
+    () => /^Mac/.test(navigator.userAgentData?.platform || navigator.platform || ""),
+    [],
+  );
   const [textSize, setTextSize] = useState(64);
   const [galleryItems, setGallery] = useState([]);
   const gallerySessionRef = useRef(null);
@@ -4443,6 +4627,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   const startStroke = useCallback(
     (event) => {
+      // A pen path inking in slices owns the stroke until it is down: a held
+      // finger, a waiting tap or any other press must not take it over.
+      if (activePointerRef.current === PEN_PATH_POINTER_ID && event.pointerId !== PEN_PATH_POINTER_ID) {
+        return;
+      }
       if (shouldRejectPointer(event)) {
         return;
       }
@@ -5134,6 +5323,14 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     if (event.pointerType !== "touch") {
       brushHoverPointRef.current = null;
       hideBrushCursor();
+      // …and the pen path's hover: highlight, label, rubber band, cursor.
+      const pen = penRef.current;
+      if (!pen.drag) {
+        pen.hover = { type: "none" };
+        pen.hoverClient = null;
+        setPenHoverAttr(event.currentTarget, null);
+        pen.dirty = true;
+      }
     }
   };
 
@@ -5330,12 +5527,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   };
 
   // ---- Pen path tool ---------------------------------------------------------
-  // Click places a corner, click-and-drag pulls a smooth curve, Shift snaps to
-  // 45 degrees. Enter (or a click on the last point) inks the path with the
-  // current brush; a click on the first point closes the shape and inks it.
-  // The path itself never touches the layer or the wire: finishing it replays
-  // sampled points through startStroke / continueStroke / finishStroke, so it
-  // is an ordinary brush stroke to undo, peers, replay and room rules.
+  // An editable Bezier guide. Click places a sharp point, press-and-drag pulls
+  // a smooth one, Shift keeps straight angles. Points and handles can be
+  // dragged (Alt breaks a smooth point's handles, Alt-click switches a point
+  // between sharp and smooth), a click on the line adds a point there, and a
+  // click on the first point closes the shape and keeps it editable. Done, a
+  // double-click or Enter inks it with the current brush; Esc or Cancel
+  // throws it away; Undo steps back the last path change.
+  // The path itself never touches a layer or the wire: inking replays sampled
+  // points through startStroke / continueStroke / finishStroke, in short
+  // slices that are tasks of their own (so a long path never freezes the
+  // page), so it is an ordinary brush stroke to undo, peers, replay and room
+  // rules.
   const penToolLive = () =>
     penModeRef.current && canPaintRef.current && (settingsRef.current?.tool || "brush") === "brush";
 
@@ -5344,50 +5547,207 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     return screenToWorld(viewRef.current, event.clientX - rect.left, event.clientY - rect.top);
   };
 
-  const penTouched = () => {
-    penRef.current.dirty = true;
-    setPenNodeCount(penRef.current.nodes.length);
+  // The pointer in canvas CSS px (the space penEdit's hit test works in).
+  const penScreenPoint = (event) => {
+    const rect = displayCanvasRef.current.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
 
-  const cancelPenPath = () => {
+  const penToScreen = (x, y) => worldToScreen(viewRef.current, x, y);
+
+  // Where the canvas history stands: a note is valid while both tops are
+  // still these same objects.
+  const penHistoryMark = () => ({
+    historyTop: historyRef.current[historyRef.current.length - 1],
+    redoTop: redoRef.current[redoRef.current.length - 1],
+  });
+  const penMemoValid = (memo) =>
+    Boolean(memo) &&
+    historyRef.current[historyRef.current.length - 1] === memo.historyTop &&
+    redoRef.current[redoRef.current.length - 1] === memo.redoTop;
+  // Would Undo use the note now? A thrown-away path anywhere; an inked line
+  // only in a drawing that never leaves the device, with pen mode on.
+  const penMemoUsable = () => {
+    const memo = penMemoRef.current;
+    if (!penMemoValid(memo)) {
+      return false;
+    }
+    return memo.kind === "cancelled" || (memo.kind === "inked" && initialLocal && penModeRef.current);
+  };
+  const penPathCopy = (pen) => ({ nodes: pen.nodes.map((node) => ({ ...node })), closed: pen.closed });
+
+  // A reopened line can come back only while its undo is still on top of the
+  // redo stack. Anything that pushes history (a layer action, Clear, an
+  // import, a coloring page, a draft restore) or swaps the stack (a frame
+  // switch) takes that away: say so, and keep the path as an ordinary one.
+  const penReEditLost = () => {
+    const pen = penRef.current;
+    if (!pen.reEdit || pen.inking || redoRef.current[redoRef.current.length - 1] === pen.reEdit.redoTop) {
+      return false;
+    }
+    pen.reEdit = null;
+    showToast("The old line can't come back now. Done inks this path.");
+    return true;
+  };
+
+  const penTouched = () => {
+    const pen = penRef.current;
+    pen.dirty = true;
+    penReEditLost();
+    const chosen = pen.selected != null ? pen.nodes[pen.selected] : null;
+    const next = {
+      count: pen.nodes.length,
+      chosenKind: chosen ? chosen.kind : null,
+      closed: pen.closed,
+      reEdit: Boolean(pen.reEdit),
+      canUndo: pen.past.length > 0,
+      canRedo: pen.future.length > 0,
+      memo: penMemoUsable() ? penMemoRef.current.kind : false,
+      curved: pen.curved,
+      inking: Boolean(pen.inking),
+    };
+    setPenUi((prev) => (Object.keys(next).every((key) => prev[key] === next[key]) ? prev : next));
+  };
+
+  // Before a path change: push the current path onto its own history.
+  const penRemember = () => {
+    const pen = penRef.current;
+    pen.past.push(penSnapshot(pen));
+    if (pen.past.length > PEN_PAST_MAX) {
+      pen.past.shift();
+    }
+    pen.future = [];
+  };
+
+  const penRestore = (snap) => {
+    const pen = penRef.current;
+    pen.nodes = snap.nodes.map((node) => ({ ...node }));
+    pen.closed = snap.closed;
+    pen.selected = snap.selected != null && snap.selected < pen.nodes.length ? snap.selected : null;
+  };
+
+  const penMarkCurved = () => {
+    if (!penRef.current.curved) {
+      penRef.current.curved = true;
+      penTouched();
+    }
+  };
+
+  // The tips (inputPrefs.penTips): 0 = three steps until the first ink, which
+  // fades them out; 1 = one line about editing, gone once a point is chosen,
+  // a point is added on the line or the next path is inked; 2 = none.
+  const penTipsAdvance = (from) => {
+    if (inputPrefsRef.current.penTips !== from) {
+      return;
+    }
+    if (from === 0) {
+      window.clearTimeout(penHintTimerRef.current);
+      setPenHintFading(true);
+      const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      penHintTimerRef.current = window.setTimeout(() => {
+        setPenHintFading(false);
+        updateInputPrefs({ penTips: 1 });
+      }, still ? 0 : 400);
+    } else if (from === 1) {
+      updateInputPrefs({ penTips: 2 });
+    }
+  };
+
+  // A new sharp point at the end of the path (Shift: at a straight angle
+  // from the newest point).
+  const penPlacePoint = (point, shift) => {
+    const pen = penRef.current;
+    penRemember();
+    const last = pen.nodes[pen.nodes.length - 1];
+    addAnchor(pen, shift && last ? constrainAngle(last, point) : point);
+  };
+
+  // Drop the path (no note, no toast).
+  const penClear = () => {
     const pen = penRef.current;
     pen.nodes = [];
-    pen.drag = null;
     pen.closed = false;
-    pen.hover = null;
-    pen.hoverClient = null;
-    penTouched();
-  };
-
-  const removeLastPenNode = () => {
-    const pen = penRef.current;
-    pen.nodes.pop();
+    pen.selected = null;
     pen.drag = null;
+    pen.lastDown = null;
+    pen.hover = { type: "none" };
+    pen.past = [];
+    pen.future = [];
+    pen.reEdit = null;
+    pen.chipAt = null;
     penTouched();
   };
 
-  const commitPenPath = () => {
+  // Throw the path away (Cancel, Esc, P, another tool). A path of 2+ points
+  // leaves a note so Undo can bring it back, every time, also when Undo had
+  // brought it back before (the toast promises it). Only Undo stepping back
+  // past a path's first change drops it with no note (penAwareUndo). A
+  // reopened line closes with the line left off (its undo stands; Redo
+  // brings the line back), with no note.
+  const cancelPenPath = () => {
     const pen = penRef.current;
-    if (pen.nodes.length < 2 || activePointerRef.current != null) {
-      return false;
+    if (pen.inking) {
+      return; // already on its way to the layer
     }
-    // A pen path is only ever inked as a brush stroke. (The replay below goes
-    // through startStroke, which would otherwise treat it as a fill, a text
-    // prompt or a shape if another tool were selected.)
-    if ((settingsRef.current?.tool || "brush") !== "brush") {
-      return false;
+    if (!pen.reEdit && pen.nodes.length >= 2) {
+      penMemoRef.current = { kind: "cancelled", path: penPathCopy(pen), taper: penTaperRef.current, ...penHistoryMark() };
+      showToast("Path thrown away. Undo brings it back.");
     }
-    const points = samplePenPath(pen.nodes, { closed: pen.closed, taper: penTaperRef.current });
-    if (points.length < 2) {
-      return false;
+    penClear();
+  };
+
+  const penModeOff = () => {
+    penModeRef.current = false;
+    setPenMode(false);
+  };
+
+  const penModeOn = () => {
+    penModeRef.current = true;
+    setPenMode(true);
+    penRef.current.curved = false;
+    handToolRef.current = false;
+    setHandTool(false);
+    setSelectedTool("brush");
+    hideBrushCursor();
+    // A reactions menu left open (it opens above the 😀 button) was drawn
+    // over the tips' first steps until the first point hid the picker
+    // (PFV1-3). The 😀 button stays; a tap opens the menu again.
+    setReactionPickerOpen(false);
+    // Hand the keyboard back to the canvas: a focused toolbar button would
+    // swallow Enter / Space meant for the path.
+    if (document.activeElement?.classList?.contains("zoom-pen")) {
+      document.activeElement.blur();
     }
+  };
+
+  // Open `path` again as the path being edited (nothing chosen, a fresh edit
+  // history), with the taper it was made with.
+  const penOpen = (path, taper, { reEdit = null } = {}) => {
+    const pen = penRef.current;
+    pen.nodes = path.nodes.map((node) => ({ ...node }));
+    pen.closed = path.closed;
+    pen.selected = null;
+    pen.drag = null;
+    pen.lastDown = null;
+    pen.hover = { type: "none" };
+    pen.past = [];
+    pen.future = [];
+    pen.reEdit = reEdit;
+    pen.chipAt = null;
+    penTaperRef.current = taper;
+    setPenTaper(taper);
+  };
+
+  // A replayed pointer event carrying document-space points (getPoint reads
+  // `world`), so the pixels do not depend on the view or on batch timing.
+  const penReplayEvent = (batch) => {
     const overlay = overlayCanvasRef.current;
     const target = {
       getBoundingClientRect: () => overlay.getBoundingClientRect(),
       setPointerCapture() {},
       releasePointerCapture() {},
     };
-    const replayEvent = (batch) => ({
+    return {
       pointerId: PEN_PATH_POINTER_ID,
       pointerType: "mouse",
       button: 0,
@@ -5402,17 +5762,174 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         world: batch[batch.length - 1],
         getCoalescedEvents: () => batch.map((world) => ({ pointerType: "mouse", world })),
       },
-    });
-    startStroke(replayEvent([points[0]]));
+    };
+  };
+
+  // Each inking slice is a task of its own (a message to ourselves, no timer
+  // clamping), so the browser paints the stroke and handles input between
+  // slices, as it does between the pointer moves of a freehand line. (A slice
+  // run inside an animation frame shares that task with the stroke's
+  // composite, which made one task longer than any of a freehand line's.)
+  const penScheduleInk = () => {
+    if (!penRef.current.inking) {
+      return;
+    }
+    if (!penInkPortRef.current) {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => penActionsRef.current.inkStep?.();
+      penInkPortRef.current = channel;
+    }
+    penInkPortRef.current.port2.postMessage(0);
+  };
+
+  // The ink is down (finished), or something else ended the stroke part way.
+  // A finished ink in a drawing that never leaves the device leaves an
+  // "inked" note bound to the stroke's own history entry, so Undo straight
+  // after it can reopen the path (rooms: Undo only hides a line on this
+  // screen, so it is never reopened there).
+  const penInkDone = (finished) => {
+    const pen = penRef.current;
+    const inking = pen.inking;
+    pen.inking = null;
+    if (finished && inking) {
+      penMemoRef.current = initialLocal
+        ? { kind: "inked", path: inking.path, taper: inking.taper, ...inking.mark }
+        : null;
+    }
+    penClear();
+    if (finished) {
+      penTipsAdvance(inputPrefsRef.current.penTips); // 0 -> 1 (fading), 1 -> 2
+    }
+    inking?.afterInk?.();
+  };
+
+  // One slice of inking: continueStroke batches until about PEN_INK_SLICE_MS
+  // is used (at least one batch), each batch sized from the average cost of
+  // every point fed so far (1 to PEN_INK_BATCH points, at most twice the last
+  // batch), so a slow brush never makes one long task. The cost is per dab,
+  // not per point: a spaced brush paints on some points only, so a few cheap
+  // points say little about the next hundred.
+  // finishStroke gets a slice of its own once every point is in (the commit
+  // is the heaviest step). Each point carries its own document position and
+  // pressure, so where the batches split never changes a pixel.
+  // The brush settings fixed at Done are swapped in around the slice:
+  // continueStroke reads the live tool and the direct brushes read live size
+  // and colour, while the wire carries the settings fixed at startStroke, so
+  // a tap on a colour mid-ink would otherwise make this screen differ from
+  // friends'.
+  const penInkStep = () => {
+    const pen = penRef.current;
+    const inking = pen.inking;
+    if (!inking) {
+      return;
+    }
     if (activePointerRef.current !== PEN_PATH_POINTER_ID) {
-      return false; // refused (locked room or layer): keep the path, the status line says why
+      // Something else ended the stroke (a frame or scene switch, a scrub,
+      // painting permission taken away); what was painted stays.
+      penInkDone(false);
+      showToast("Inking stopped part way.");
+      return;
     }
-    for (let i = 1; i < points.length; i += 128) {
-      continueStroke(replayEvent(points.slice(i, i + 128)));
+    const { points } = inking;
+    const live = settingsRef.current;
+    settingsRef.current = inking.settings;
+    let finished = false;
+    try {
+      if (inking.next >= points.length) {
+        finishStroke(penReplayEvent([points[points.length - 1]]));
+        finished = true;
+      } else {
+        const started = performance.now();
+        do {
+          const from = inking.next;
+          const to = Math.min(points.length, from + inking.batch);
+          const batchStart = performance.now();
+          continueStroke(penReplayEvent(points.slice(from, to)));
+          inking.spent += performance.now() - batchStart;
+          inking.fed += to - from;
+          const perPoint = Math.max(0.001, inking.spent / inking.fed);
+          inking.next = to;
+          inking.batch = Math.max(1, Math.min(PEN_INK_BATCH, inking.batch * 2, Math.floor(PEN_INK_SLICE_MS / perPoint)));
+        } while (
+          inking.next < points.length &&
+          activePointerRef.current === PEN_PATH_POINTER_ID &&
+          performance.now() - started < PEN_INK_SLICE_MS
+        );
+      }
+    } finally {
+      settingsRef.current = live;
     }
-    finishStroke(replayEvent([points[points.length - 1]]));
-    cancelPenPath();
+    if (finished) {
+      penInkDone(true);
+      return;
+    }
+    penScheduleInk(); // the next slice checks the stroke is still ours
+  };
+
+  const commitPenPath = () => {
+    const pen = penRef.current;
+    if (pen.inking || pen.nodes.length < 2 || activePointerRef.current != null) {
+      return false;
+    }
+    // A pen path is only ever inked as a brush stroke. (The replay below goes
+    // through startStroke, which would otherwise treat it as a fill, a text
+    // prompt or a shape if another tool were selected.)
+    if ((settingsRef.current?.tool || "brush") !== "brush") {
+      return false;
+    }
+    const points = samplePenPath(pen.nodes, { closed: pen.closed, taper: penTaperRef.current });
+    if (points.length > PEN_MAX_SAMPLES) {
+      showToast("This path is too long to ink in one go. Delete some points or make it shorter.");
+      return false;
+    }
+    if (points.length < 2) {
+      return false;
+    }
+    startStroke(penReplayEvent([points[0]]));
+    if (activePointerRef.current !== PEN_PATH_POINTER_ID) {
+      // Refused (a locked room or layer, a finished story page): keep the
+      // path; the status line says why.
+      showToast("Can't ink here right now. Your path is kept.");
+      return false;
+    }
+    pen.drag = null;
+    pen.lastDown = null;
+    pen.hover = { type: "none" };
+    // The stroke's own history entry (startStroke pushed it just now) and the
+    // path it came from, for the "inked" note. A reopened line is replaced
+    // by this ink.
+    pen.reEdit = null;
+    pen.inking = {
+      points,
+      next: 1,
+      batch: PEN_INK_FIRST_BATCH,
+      spent: 0, // ms spent in continueStroke so far
+      fed: 0, // points fed so far
+      settings: settingsRef.current,
+      afterInk: null,
+      path: penPathCopy(pen),
+      taper: penTaperRef.current,
+      mark: penHistoryMark(),
+    };
+    penTouched();
+    penScheduleInk();
     return true;
+  };
+
+  // A tap on a handle that never became a drag is a tap on the canvas there:
+  // the newest point's outgoing knob sits where the next tap usually goes.
+  const penTapCanvas = (drag) => {
+    const pen = penRef.current;
+    if (pen.selected != null || pen.closed) {
+      pen.selected = null;
+    } else if (pen.nodes.length >= PEN_MAX_ANCHORS) {
+      showToast("That's the most points one path can hold. Press Done.");
+    } else {
+      penPlacePoint(drag.startWorld, drag.shift);
+    }
+    if (pen.lastDown && pen.lastDown === drag.down) {
+      pen.lastDown.finishable = true;
+    }
   };
 
   const penPointerDown = (event) => {
@@ -5420,84 +5937,456 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       return;
     }
     event.preventDefault();
+    // A preventDefault-ed press does not move focus: blur the last control
+    // pressed so Enter, Esc, Delete and the arrows reach the path again.
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && isInteractiveElement(focused)) {
+      focused.blur?.();
+    }
     const pen = penRef.current;
-    const scale = viewRef.current.scale || 1;
-    const reach = (event.pointerType === "touch" ? 20 : 10) / scale;
-    let point = penWorldPoint(event);
-    const near = (node) => Math.hypot(node.x - point.x, node.y - point.y) <= reach;
-    const last = pen.nodes[pen.nodes.length - 1];
-    if (pen.nodes.length > 2 && near(pen.nodes[0])) {
-      pen.closed = true;
-      if (!commitPenPath()) {
-        pen.closed = false;
-      }
+    if (pen.inking) {
       return;
     }
-    if (last && near(last)) {
-      // A second click on the newest point (a double-click) ends the path.
-      if (pen.nodes.length > 1) {
-        commitPenPath();
-      }
+    // The chrome may have changed since the last measure without a state
+    // change A11 watches (a note that came or went): measure it again
+    // before this press moves the chip.
+    penMeasureRef.current?.();
+    const sp = penScreenPoint(event);
+    const pointerType = event.pointerType || "mouse";
+    const down = { t: event.timeStamp || performance.now(), x: sp.x, y: sp.y, pointerType, finishable: false };
+    // Double-click / double-tap finishes, when the first press placed the
+    // newest point, landed on it, or landed on empty canvas without placing
+    // one (a closed shape, or letting go of a chosen point).
+    if (pen.lastDown?.finishable && pen.nodes.length >= 2 && isDoubleDown(pen.lastDown, down)) {
+      pen.lastDown = null;
+      commitPenPath();
       return;
     }
-    if (last && event.shiftKey) {
-      point = constrainAngle(last, point);
+    const hit = hitTest(pen, sp, penToScreen, { pointerType, selected: pen.selected });
+    const last = pen.nodes.length - 1;
+    const base = {
+      pointerId: event.pointerId,
+      pointerType,
+      start: sp,
+      startWorld: penWorldPoint(event),
+      moved: false,
+      alt: event.altKey,
+      shift: event.shiftKey,
+      before: penSnapshot(pen),
+      future: pen.future,
+      pushed: false,
+      down,
+    };
+    if (hit.type === "point") {
+      const node = pen.nodes[hit.index];
+      pen.drag = { ...base, kind: "point", index: hit.index, close: hit.close, anchorStart: { x: node.x, y: node.y } };
+      down.finishable = hit.index === last && !pen.closed;
+    } else if (hit.type === "handle") {
+      pen.drag = {
+        ...base,
+        kind: "handle",
+        index: hit.index,
+        which: hit.which,
+        breakLink: event.altKey || hit.ghost,
+      };
+    } else if (hit.type === "line") {
+      penRemember();
+      const index = insertAnchor(pen, hit.seg, hit.t);
+      const node = pen.nodes[index];
+      pen.selected = index;
+      penTipsAdvance(1);
+      pen.drag = { ...base, kind: "point", index, inserted: true, pushed: true, anchorStart: { x: node.x, y: node.y } };
+    } else if (pen.closed || pen.selected != null) {
+      pen.selected = null; // empty canvas: let go of the chosen point
+      down.finishable = true;
+    } else if (pen.nodes.length >= PEN_MAX_ANCHORS) {
+      showToast("That's the most points one path can hold. Press Done.");
+      down.finishable = true;
+    } else {
+      penPlacePoint(base.startWorld, event.shiftKey);
+      pen.drag = { ...base, kind: "new", index: pen.nodes.length - 1, pushed: true };
+      down.finishable = true;
     }
-    pen.nodes.push({ x: point.x, y: point.y, ox: 0, oy: 0 });
-    pen.drag = { pointerId: event.pointerId, index: pen.nodes.length - 1 };
-    pen.hover = null;
-    pen.hoverClient = null;
+    pen.lastDown = down;
+    pen.hover = { type: "none" };
     penTouched();
   };
 
   const penPointerMove = (event) => {
     const pen = penRef.current;
-    let point = penWorldPoint(event);
-    if (pen.drag?.pointerId === event.pointerId) {
-      const node = pen.nodes[pen.drag.index];
+    const drag = pen.drag;
+    if (drag && drag.pointerId === event.pointerId) {
+      if (!drag.moved) {
+        const sp = penScreenPoint(event);
+        // Nothing moves until the press travels the slop, so a tap never
+        // nudges a point.
+        if (Math.hypot(sp.x - drag.start.x, sp.y - drag.start.y) < reachFor(drag.pointerType).slop) {
+          return;
+        }
+        drag.moved = true;
+        setPenHoverAttr(overlayCanvasRef.current, "busy");
+        if (!drag.pushed) {
+          penRemember();
+          drag.pushed = true;
+        }
+      }
+      const node = pen.nodes[drag.index];
       if (!node) {
         return;
       }
-      if (event.shiftKey) {
-        point = constrainAngle(node, point);
+      let point = penWorldPoint(event);
+      if (drag.kind === "new" || (drag.kind === "point" && drag.alt && !drag.inserted)) {
+        // Pull handles out of the point; a pull of PEN_PULL_PX screen px or
+        // less stays a sharp corner. Alt while adding bends only the
+        // outgoing side.
+        if (event.shiftKey) {
+          point = constrainAngle(node, point);
+        }
+        const pull = Math.hypot(point.x - node.x, point.y - node.y) * (viewRef.current.scale || 1);
+        const pulled = pull > PEN_PULL_PX;
+        pullHandles(node, pulled ? { x: point.x - node.x, y: point.y - node.y } : { x: 0, y: 0 }, {
+          breakLink: drag.kind === "new" && event.altKey,
+        });
+        if (pulled) {
+          penMarkCurved();
+        }
+      } else if (drag.kind === "point") {
+        if (event.shiftKey) {
+          point = constrainAngle(drag.anchorStart, point);
+        }
+        moveAnchor(node, point);
+      } else {
+        if (event.shiftKey) {
+          point = constrainAngle(node, point);
+        }
+        dragHandle(node, drag.which, { x: point.x - node.x, y: point.y - node.y }, {
+          breakLink: drag.breakLink || event.altKey,
+        });
+        penMarkCurved();
       }
-      const pull = Math.hypot(point.x - node.x, point.y - node.y) * (viewRef.current.scale || 1);
-      // A few pixels of slop so a plain click stays a sharp corner.
-      node.ox = pull > 5 ? point.x - node.x : 0;
-      node.oy = pull > 5 ? point.y - node.y : 0;
       pen.dirty = true;
       return;
     }
-    if (pen.nodes.length && event.pointerType !== "touch") {
-      // Kept in screen space: the guide loop maps it through the view each
-      // time it paints, so the rubber band stays on the pointer when the page
-      // is scrolled or zoomed under it.
-      pen.hoverClient = { x: event.clientX, y: event.clientY, shift: event.shiftKey };
+    if (event.pointerType !== "touch") {
+      // Kept in client px: the guide loop maps it through the view and runs
+      // the hit test each time it paints, so the highlight, the label and
+      // the rubber band stay on the pointer when the page moves under it.
+      pen.hoverClient = {
+        x: event.clientX,
+        y: event.clientY,
+        shift: event.shiftKey,
+        pointerType: event.pointerType || "mouse",
+      };
       pen.dirty = true;
     }
   };
 
-  const togglePenMode = () => {
-    const next = !penModeRef.current;
-    penModeRef.current = next;
-    setPenMode(next);
-    if (next) {
-      handToolRef.current = false;
-      setHandTool(false);
-      setSelectedTool("brush");
-      hideBrushCursor();
-      // Hand the keyboard back to the canvas: a focused toolbar button would
-      // swallow Enter / Space meant for the path.
-      if (document.activeElement?.classList?.contains("zoom-pen")) {
-        document.activeElement.blur();
+  const penPointerUp = (event) => {
+    const pen = penRef.current;
+    const drag = pen.drag;
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return;
+    }
+    pen.drag = null;
+    if (drag.moved) {
+      if (drag.kind !== "new") {
+        pen.lastDown = null; // a drag is never half of a double-click
       }
+    } else if (event.type !== "pointercancel") {
+      if (drag.kind === "point" && drag.alt && !drag.inserted) {
+        penRemember();
+        toggleKind(pen, drag.index); // Alt/Option-click switches sharp / smooth
+      } else if (drag.kind === "point" && drag.close) {
+        penRemember();
+        closePath(pen); // closed, and still editable until Done
+        pen.selected = null;
+      } else if (drag.kind === "point") {
+        pen.selected = drag.index;
+        // Choosing ends the editing line only once it has been on show (it
+        // appears at 2 points): a lone point chosen leaves it for later.
+        if (pen.nodes.length >= 2) {
+          penTipsAdvance(1);
+        }
+      } else if (drag.kind === "handle") {
+        penTapCanvas(drag);
+      }
+    }
+    if (event.pointerType === "touch") {
+      setPenHoverAttr(overlayCanvasRef.current, null);
     } else {
+      pen.hoverClient = {
+        x: event.clientX,
+        y: event.clientY,
+        shift: event.shiftKey,
+        pointerType: event.pointerType || "mouse",
+      };
+    }
+    penTouched();
+  };
+
+  // A second finger landed during a press: it was the start of a pinch, not
+  // an edit. Put the path back exactly as it was before the press.
+  const revertPenDrag = () => {
+    const pen = penRef.current;
+    const drag = pen.drag;
+    if (!drag) {
+      return;
+    }
+    penRestore(drag.before);
+    if (drag.pushed) {
+      pen.past.pop();
+    }
+    pen.future = drag.future;
+    pen.drag = null;
+    pen.lastDown = null;
+    setPenHoverAttr(overlayCanvasRef.current, null);
+    penTouched();
+  };
+
+  // Undo straight after inking, in a local drawing: take the line off and
+  // reopen its path. Only if undo() really took it off (it does nothing
+  // during a video export, a history replay or a paint gate); the line's
+  // undo, now on top of the redo stack, is what Put back / Redo restore.
+  const penReopen = (memo) => {
+    const redoBefore = redoRef.current[redoRef.current.length - 1];
+    undo();
+    const redoTop = redoRef.current[redoRef.current.length - 1];
+    if (historyRef.current.includes(memo.historyTop) || !redoTop || redoTop === redoBefore) {
+      return;
+    }
+    penMemoRef.current = null;
+    penOpen(memo.path, memo.taper, { reEdit: { redoTop, path: memo.path, taper: memo.taper } });
+    showToast("Path back. Change it, then press Done.");
+    penTouched();
+  };
+
+  // Put back (the chip, or Redo with no path redo left): close the reopened
+  // path and redo the line as it was, then renew the note so Undo can
+  // reopen it again.
+  const penPutBack = () => {
+    const pen = penRef.current;
+    if (pen.inking || pen.drag || !pen.reEdit) {
+      return;
+    }
+    if (penReEditLost()) {
+      penTouched();
+      return;
+    }
+    const { redoTop, path, taper } = pen.reEdit;
+    redo();
+    if (redoRef.current[redoRef.current.length - 1] === redoTop) {
+      return; // redo() refused: the path stays open
+    }
+    penMemoRef.current = { kind: "inked", path, taper, ...penHistoryMark() };
+    penClear();
+    showToast("Line put back.");
+  };
+
+  // Undo / Redo with a path open step through the path's own changes; with
+  // no path open, a valid note comes first (the thrown-away path comes back;
+  // in a local drawing the line just inked is reopened), else the canvas
+  // undo / redo.
+  const penAwareUndo = () => {
+    const pen = penRef.current;
+    if (pen.inking || pen.drag) {
+      return;
+    }
+    if (pen.nodes.length) {
+      const snap = pen.past.pop();
+      if (!snap) {
+        // Nothing left to step back: the path goes away, with no note (a
+        // brought-back path goes again; a reopened line stays off).
+        penClear();
+        return;
+      }
+      pen.future.push(penSnapshot(pen));
+      penRestore(snap);
+      pen.lastDown = null;
+      if (!pen.nodes.length) {
+        penClear(); // stepped back past the first point
+        return;
+      }
+      penTouched();
+      return;
+    }
+    const memo = penMemoRef.current;
+    if (penMemoValid(memo)) {
+      if (memo.kind === "cancelled") {
+        // The thrown-away path comes back (pen mode too, if the throw-away
+        // was P or another tool).
+        penMemoRef.current = null;
+        if (!penModeRef.current) {
+          penModeOn();
+        }
+        penOpen(memo.path, memo.taper);
+        penTouched();
+        return;
+      }
+      if (memo.kind === "inked" && initialLocal && penModeRef.current) {
+        penReopen(memo);
+        return;
+      }
+    }
+    undo();
+  };
+
+  const penAwareRedo = () => {
+    const pen = penRef.current;
+    if (pen.inking || pen.drag) {
+      return;
+    }
+    if (pen.nodes.length && pen.future.length) {
+      pen.past.push(penSnapshot(pen));
+      penRestore(pen.future.pop());
+      pen.lastDown = null;
+      penTouched();
+      return;
+    }
+    if (pen.nodes.length && pen.reEdit) {
+      penPutBack(); // a reopened line with no path redo left: Put back
+      return;
+    }
+    redo();
+  };
+
+  // Delete the chosen point; with none chosen, the last one.
+  const penDeleteChosen = () => {
+    const pen = penRef.current;
+    if (pen.inking || pen.drag || !pen.nodes.length) {
+      return;
+    }
+    penRemember();
+    if (pen.selected != null) {
+      deleteAnchor(pen, pen.selected);
+      pen.selected = null;
+    } else {
+      pen.nodes.pop();
+      if (pen.closed && pen.nodes.length < 3) {
+        pen.closed = false;
+      }
+    }
+    pen.lastDown = null;
+    if (!pen.nodes.length) {
+      penClear();
+      return;
+    }
+    penTouched();
+  };
+
+  // Let go of the chosen point. False when none was chosen.
+  const penDeselect = () => {
+    const pen = penRef.current;
+    if (pen.inking) {
+      return true; // swallowed: Esc does nothing while inking
+    }
+    if (pen.selected == null || pen.drag) {
+      return false;
+    }
+    pen.selected = null;
+    penTouched();
+    return true;
+  };
+
+  const penSetKind = (kind) => {
+    const pen = penRef.current;
+    if (pen.inking || pen.drag || pen.selected == null) {
+      return;
+    }
+    const node = pen.nodes[pen.selected];
+    if (!node || node.kind === kind) {
+      return;
+    }
+    penRemember();
+    toggleKind(pen, pen.selected);
+    penTouched();
+  };
+
+  // Nudge the chosen point by (dx, dy) SCREEN px, so Right moves right on
+  // screen even in a rotated or zoomed view.
+  const penNudge = (dx, dy) => {
+    const pen = penRef.current;
+    if (pen.inking || pen.drag || pen.selected == null) {
+      return;
+    }
+    const node = pen.nodes[pen.selected];
+    if (!node) {
+      return;
+    }
+    const v = viewRef.current;
+    const a = screenToWorld(v, 0, 0);
+    const b = screenToWorld(v, dx, dy);
+    penRemember();
+    moveAnchor(node, { x: node.x + (b.x - a.x), y: node.y + (b.y - a.y) });
+    penTouched();
+  };
+
+  const togglePenMode = () => {
+    const inking = penRef.current.inking;
+    if (inking) {
+      // Pen mode goes off once the line is down; P again keeps it on.
+      inking.afterInk = inking.afterInk ? null : penModeOff;
+      return;
+    }
+    if (!penModeRef.current) {
+      penModeOn();
+      penTouched(); // an inked note is usable again with pen mode on
+    } else {
+      penModeOff();
       cancelPenPath();
     }
   };
 
   penTaperRef.current = penTaper;
-  penActionsRef.current = { commit: commitPenPath, cancel: cancelPenPath, removeLast: removeLastPenNode, toggle: togglePenMode };
+  penActionsRef.current = {
+    commit: commitPenPath,
+    cancel: cancelPenPath,
+    toggle: togglePenMode,
+    undo: penAwareUndo,
+    redo: penAwareRedo,
+    putBack: penPutBack,
+    touched: penTouched,
+    checkReEdit: () => {
+      if (penReEditLost()) {
+        penTouched();
+      }
+    },
+    deleteChosen: penDeleteChosen,
+    deselect: penDeselect,
+    nudge: penNudge,
+    setKind: penSetKind,
+    inkStep: penInkStep,
+    afterInk: (fn) => {
+      if (penRef.current.inking) {
+        penRef.current.inking.afterInk = fn;
+        return true;
+      }
+      return false;
+    },
+    // The studio is going away: stop the inking slices (what is painted
+    // stays, and peers get the stroke's end marker) and the tips' timer.
+    unmount: () => {
+      window.clearTimeout(penHintTimerRef.current);
+      const pen = penRef.current;
+      if (pen.inking) {
+        pen.inking = null;
+        if (activePointerRef.current === PEN_PATH_POINTER_ID) {
+          try {
+            abortActiveStroke();
+          } catch {
+            /* the canvas is already torn down */
+          }
+        }
+      }
+      const channel = penInkPortRef.current;
+      penInkPortRef.current = null;
+      if (channel) {
+        channel.port1.onmessage = null;
+        channel.port1.close();
+        channel.port2.close();
+      }
+    },
+  };
+  useEffect(() => () => penActionsRef.current.unmount?.(), []);
 
   const handleCanvasPointerDown = (event) => {
     if (isExportingVideoRef.current || historyReplayActiveRef.current) {
@@ -5580,15 +6469,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // The first finger's stroke is still tentative: it was this pinch's
       // first finger, not paint. Wipe it (nothing of it ever left this
       // screen). A stroke already under way is kept, as before.
-      if (!(strokeNetRef.current?.tentative && discardTouchStroke())) {
+      // A pen path inking in slices owns the active stroke (it is not this
+      // finger's): the pinch moves the view and the ink carries on.
+      if (
+        activePointerRef.current !== PEN_PATH_POINTER_ID &&
+        !(strokeNetRef.current?.tentative && discardTouchStroke())
+      ) {
         abortActiveStroke();
       }
       if (penRef.current.drag) {
-        // The first finger of this pinch had just placed a pen point: take it
-        // back, the person is moving the page, not drawing.
-        penRef.current.nodes.splice(penRef.current.drag.index, 1);
-        penRef.current.drag = null;
-        penTouched();
+        // The first finger of this pinch was editing the pen path: put the
+        // path back as it was, the person is moving the page, not drawing.
+        revertPenDrag();
       }
       hideBrushCursor();
       const m = gestureMetrics([...pointersRef.current.values()]);
@@ -5626,6 +6518,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // Pen session: hold the stroke briefly in case this is the hand landing
       // ahead of the pen tip. (penAt 0 = no pen yet this page load.)
       if (penAt > 0 && now - penAt < PEN_SESSION_MS) {
+        // Pen path mode with a stylus in hand: a lone finger is inert, as in
+        // Pen only (no hold, so releaseHeldTouch can never paint a freehand
+        // dab mid-path; two fingers still pinch, the chip still takes taps).
+        if (penToolLive()) {
+          return;
+        }
         event.preventDefault();
         holdTouch(event);
         return;
@@ -5638,6 +6536,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         idleTouchRef.current = { pointerId: event.pointerId, tap };
       }
     };
+
+    // A pen path is inking in slices: it owns the stroke until it is down.
+    if (penRef.current.inking) {
+      event.preventDefault();
+      idleFinger();
+      return;
+    }
 
     // A LOCKED layer refuses local ink (the server drops it too, belt and
     // braces for a stale/hacked client). Tell the artist why nothing happens.
@@ -5820,8 +6725,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       hideBrushCursor();
     }
     if (penRef.current.drag?.pointerId === event.pointerId) {
-      penRef.current.drag = null;
-      penRef.current.dirty = true;
+      penPointerUp(event);
       return;
     }
     finishStroke(event);
@@ -5850,6 +6754,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
     if (panPointerRef.current === event.pointerId) {
       panPointerRef.current = null;
+    }
+    if (penRef.current.drag?.pointerId === event.pointerId) {
+      // Capture lost without a pointerup: end the pen press as a cancel (what
+      // it changed stays; it is never read as a click).
+      penPointerUp({
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+        type: "pointercancel",
+        clientX: event.clientX,
+        clientY: event.clientY,
+        shiftKey: event.shiftKey,
+      });
     }
   };
 
@@ -11530,7 +12446,19 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // listener can be installed once. Tab only acts when focus isn't on a control,
   // so keyboard focus-navigation through the tool rail still works.
   useEffect(() => {
+    // Alt / Option on its own while a pen path is open: it breaks handles and
+    // switches points, so Firefox's menu bar and Windows' menu focus must not
+    // take it (they would steal the next key).
+    const onAlt = (event) => {
+      if (event.key === "Alt" && penRef.current.nodes.length) {
+        event.preventDefault();
+      }
+    };
     const onKeyDown = (event) => {
+      if (event.key === "Alt") {
+        onAlt(event);
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) {
         return; // leave modifier combos to the undo/redo/save handler
       }
@@ -11539,6 +12467,9 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
         return;
       }
+      // The pen path keys act only with focus on the page or the canvas:
+      // Enter on a focused button presses that button and nothing else.
+      const penKeys = penRef.current.nodes.length > 0 && !isInteractiveElement(target);
       switch (event.key) {
         case "[":
           event.preventDefault();
@@ -11549,11 +12480,14 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           setBrushSize((s) => Math.min(120, Math.max(s + 1, Math.round(s * 1.18))));
           break;
         case "Backspace":
-          event.preventDefault();
           if (penRef.current.nodes.length) {
-            penActionsRef.current.removeLast(); // mid-path: step back one point
+            if (penKeys) {
+              event.preventDefault();
+              penActionsRef.current.deleteChosen(); // the chosen point, else the last one
+            }
             break;
           }
+          event.preventDefault();
           if (roomFingerPaintRef.current) break; // toddler room: no eraser
           handToolRef.current = false;
           setHandTool(false);
@@ -11593,20 +12527,33 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
         case "Escape":
           setQuickMenu(null); // the brush / color popover off the bottom bar
-          if (penRef.current.nodes.length) {
-            penActionsRef.current.cancel();
+          if (penKeys && !penActionsRef.current.deselect()) {
+            penActionsRef.current.cancel(); // nothing chosen: throw the path away
           }
           break;
         case "Delete":
-          if (penRef.current.nodes.length) {
+          if (penKeys) {
             event.preventDefault();
-            penActionsRef.current.removeLast();
+            penActionsRef.current.deleteChosen();
           }
           break;
         case "Enter":
-          if (penRef.current.nodes.length) {
+          if (penKeys) {
             event.preventDefault();
             penActionsRef.current.commit();
+          }
+          break;
+        case "ArrowLeft":
+        case "ArrowRight":
+        case "ArrowUp":
+        case "ArrowDown":
+          // Nudge the chosen point 1 screen px (Shift: 10) the arrow's way.
+          if (penKeys && penRef.current.selected != null) {
+            event.preventDefault();
+            const step = event.shiftKey ? 10 : 1;
+            const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+            const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+            penActionsRef.current.nudge(dx, dy);
           }
           break;
         case "p":
@@ -11620,14 +12567,28 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onAlt);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onAlt);
+    };
   }, []);
 
   // Pen paths are brush strokes. Choosing any other tool puts the pen away and
   // drops an unfinished path, so Enter can never ink it as something else and
-  // no orphaned guide is left on screen.
+  // no orphaned guide is left on screen. While a path is inking, pen mode goes
+  // off once the line is down (if the tool is still not the brush then).
   useEffect(() => {
     if (selectedTool !== "brush" && penModeRef.current) {
+      const deferred = penActionsRef.current.afterInk?.(() => {
+        if ((settingsRef.current?.tool || "brush") !== "brush") {
+          penModeRef.current = false;
+          setPenMode(false);
+        }
+      });
+      if (deferred) {
+        return;
+      }
       penModeRef.current = false;
       setPenMode(false);
       penActionsRef.current.cancel?.();
@@ -11653,8 +12614,24 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       return undefined;
     }
     const ctx = canvas.getContext("2d");
+    const overlay = overlayCanvasRef.current;
     let frame = 0;
     let lastView = "";
+    // The chip as last written: its element, rounded position, and the view
+    // and layout it was placed for (a change of either places it afresh).
+    let chipEl = null;
+    let trayEl = null;
+    let chipKey = "";
+    let chipView = "";
+    let chipLayout = "";
+    let chipType = "";
+    // Where Done last stood (the chip's right edge and middle: Done is its
+    // last button, a fixed inset from that edge, centred on the chip's
+    // height, which differs by 2 px between the chip's states) and since
+    // when.
+    let doneSpot = "";
+    let doneSince = 0;
+    const settle = penSettleRef.current;
     const paint = () => {
       frame = window.requestAnimationFrame(paint);
       const pen = penRef.current;
@@ -11663,6 +12640,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       const viewSig = `${v.tx}|${v.ty}|${v.scale}|${v.rot || 0}|${w}|${h}|${dpr}`;
+      if (penMode && (penObstaclesRef.current.boxW !== w || penObstaclesRef.current.boxH !== h)) {
+        penMeasureRef.current?.(); // the canvas changed size: the chrome moved
+      }
+      if (penMode) {
+        penActionsRef.current.checkReEdit?.(); // can a reopened line still come back?
+      }
       if (!pen.dirty && viewSig === lastView) {
         return;
       }
@@ -11675,26 +12658,302 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
       const toScreen = (x, y) => worldToScreen(v, x, y);
-      if (pen.hoverClient && pen.nodes.length) {
-        const box = canvas.getBoundingClientRect();
-        const under = screenToWorld(v, pen.hoverClient.x - box.left, pen.hoverClient.y - box.top);
-        pen.hover = pen.hoverClient.shift ? constrainAngle(pen.nodes[pen.nodes.length - 1], under) : under;
-      }
       if (showAxes) {
         drawSymmetryGuide(ctx, { mode: symmetryMode, copies: symmetryCopies }, CANVAS_WIDTH, CANVAS_HEIGHT, toScreen);
       }
-      if (penMode) {
-        drawPenGuide(ctx, pen, toScreen);
+      if (!penMode) {
+        return;
       }
+      const touchUi = layoutTierRef.current !== "desktop";
+      let hoverPoint = null;
+      let rubber = null;
+      let label = null;
+      if (pen.hoverClient && !pen.drag && !pen.inking) {
+        // What is under the hovering pointer, re-run on every paint, so an
+        // edit or a wheel zoom under a still cursor never leaves a stale
+        // highlight. The cursor follows data-pen-hover.
+        const box = canvas.getBoundingClientRect();
+        hoverPoint = { x: pen.hoverClient.x - box.left, y: pen.hoverClient.y - box.top };
+        const hit = pen.nodes.length
+          ? hitTest(pen, hoverPoint, toScreen, { pointerType: pen.hoverClient.pointerType, selected: pen.selected })
+          : { type: "none" };
+        pen.hover = hit;
+        setPenHoverAttr(overlay, penHoverName(hit));
+        if (hit.type === "none" && pen.nodes.length && !pen.closed && pen.selected == null) {
+          const under = screenToWorld(v, hoverPoint.x, hoverPoint.y);
+          rubber = pen.hoverClient.shift ? constrainAngle(pen.nodes[pen.nodes.length - 1], under) : under;
+        }
+        if (!touchUi) {
+          label = hit.type === "line" ? "Add a point" : hit.type === "point" && hit.close ? "Close shape" : null;
+        }
+      } else if (!pen.drag) {
+        pen.hover = { type: "none" };
+      }
+      drawPenGuide(ctx, pen, toScreen, {
+        touchUi,
+        hover: pen.drag || pen.inking ? null : pen.hover,
+        hoverPoint,
+        label,
+        rubber,
+      });
+      // The tips pill sits over the canvas and lets taps through, so a point
+      // can land under it: while a point or the rubber band's end lies under
+      // it, it fades right down (data-under) so the point shows through.
+      const tips = canvas.parentElement?.querySelector(".pen-hint");
+      if (tips) {
+        const box = canvas.getBoundingClientRect();
+        const r = tips.getBoundingClientRect();
+        const pad = 6;
+        const under = (p) => p.x >= r.left - box.left - pad && p.x <= r.right - box.left + pad && p.y >= r.top - box.top - pad && p.y <= r.bottom - box.top + pad;
+        const hidden = pen.nodes.some((n) => under(toScreen(n.x, n.y))) || (rubber && under(toScreen(rubber.x, rubber.y)));
+        if (hidden) {
+          tips.dataset.under = "";
+        } else {
+          delete tips.dataset.under;
+        }
+      }
+      // The chip: beside the path, clear of every point, of the focus point
+      // and of where the next point is likely to go, and of the studio
+      // chrome; it stays put after an edit while that spot is still allowed.
+      // On the phone tier it has one fixed place in the bottom chrome row
+      // (measured.dock), left only while a point lies under it: then along
+      // the row, never over a point; a chosen-point chip with no room there
+      // splits (✕ and Done in the row, the point tray over the quick bar's
+      // left end, clear of Chat and Undo).
+      const el = penChipRef.current;
+      const tray = penTrayRef.current;
+      if (el !== chipEl) {
+        chipEl = el;
+        chipKey = "";
+        doneSpot = "";
+      }
+      // The point tray comes and goes with a chosen point: write the
+      // placement again (a new tray starts hidden), but Done has not moved
+      // for that, so it keeps its spot and its quick taps (N4).
+      if (tray !== trayEl) {
+        trayEl = tray;
+        chipKey = "";
+      }
+      const measured = penObstaclesRef.current;
+      if (!el || !pen.nodes.length || !measured.chip) {
+        return;
+      }
+      const fresh = viewSig !== chipView || measured.layout !== chipLayout;
+      chipView = viewSig;
+      chipLayout = measured.layout;
+      chipType = pen.drag?.pointerType || pen.lastDown?.pointerType || pen.hoverClient?.pointerType || chipType || (touchUi ? "touch" : "mouse");
+      // Below the path: 14 + 36 px on the touch tiers (clear of the finger),
+      // 14 + 18 px with a mouse, so a lone first point (whose 30 px focus
+      // circle a 14 px gap would touch) still gets the chip beside it rather
+      // than docked at the bottom, where a sticky dock would then stay.
+      const at = placeChip({
+        bounds: screenBounds(pen, toScreen),
+        chip: measured.chip,
+        box: { w, h },
+        gap: 14,
+        below: touchUi ? 36 : 18,
+        keep: keepClearZones(pen, toScreen, { pointerType: chipType, selected: pen.selected }),
+        obstacles: measured.obstacles,
+        previous: fresh ? null : pen.chipAt,
+        dock: measured.dock,
+      });
+      const x = Math.round(at.x);
+      const y = Math.round(at.y);
+      const parted = Boolean(at.tray && tray && measured.split);
+      const size = parted ? measured.split.main : measured.chip;
+      const trayAt = parted ? `${Math.round(at.tray.x)},${Math.round(at.tray.y)}` : "";
+      // Done in the spot it has held for a whole settle already (the phone
+      // dock keeps it there while the chip grows, shrinks or enables it):
+      // it keeps taking taps while the rest of the chip settles.
+      const now = performance.now();
+      const spot = el.querySelector(".pen-chip-done") ? `${x + size.w},${Math.round(y + size.h / 2)}` : "";
+      if (spot !== doneSpot) {
+        doneSpot = spot;
+        doneSince = now;
+      }
+      const doneStays = Boolean(spot) && now - doneSince >= PEN_CHIP_SETTLE_MS;
+      const key = `${x},${y}|${trayAt}`;
+      if (key === chipKey) {
+        pen.chipAt = { ...at, movedAt: pen.chipAt?.movedAt || 0 };
+        if (doneStays) {
+          el.classList.remove("done-settling"); // its content changed in place (A11 settled it)
+        }
+        return;
+      }
+      chipKey = key;
+      el.style.transform = `translate(${x}px, ${y}px)`;
+      el.dataset.where = at.where;
+      if (parted) {
+        el.dataset.split = "";
+        tray.style.transform = `translate(${Math.round(at.tray.x)}px, ${Math.round(at.tray.y)}px)`;
+        tray.dataset.where = "bar";
+      } else {
+        delete el.dataset.split;
+        if (tray) {
+          tray.dataset.where = "";
+        }
+      }
+      pen.chipAt = { ...at, movedAt: now };
+      // Settling: for 300 ms after it arrives or moves, taps fall through it
+      // to the canvas (a tap aimed at the canvas must not press a button that
+      // has just slid under the finger), Done too unless it kept its spot.
+      settlePenChip(el, settle, { doneStays });
     };
     penRef.current.dirty = true;
     frame = window.requestAnimationFrame(paint);
     return () => {
       window.cancelAnimationFrame(frame);
+      window.clearTimeout(settle.timer);
+      window.clearTimeout(settle.doneTimer);
+      chipEl?.classList.remove("is-settling", "done-settling");
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      setPenHoverAttr(overlay, null);
     };
   }, [penMode, symmetryMode, symmetryCopies]);
+
+  // The canvas history moved (a stroke, an undo, a layer action ...): the
+  // Undo / Redo buttons' pen state and a reopened line's Put back follow.
+  useEffect(() => {
+    penActionsRef.current.touched?.();
+  }, [historyCount, redoCount]);
+
+  // A11: measure the chip and the chrome it keeps clear of (the elements
+  // marked data-pen-avoid, the chat pill, the room notes at the top of the
+  // canvas and a room's floating theme vote card) in pen canvas px, whenever
+  // the chip's content or the layout changes, a room note or a vote comes or
+  // goes, any of them changes size (a note opened to show all its words), or
+  // a pen press starts; then let the guide loop place it. The notes are also
+  // found by their class, which a note component that does not pass
+  // data-pen-avoid through still renders. The vote card (z-index 40) used to
+  // sit over a tablet's chip, and a press on Done cast a vote (pen focus fix
+  // round 1, FV2-2); on phones the dock keeps clear of it anyway (the card
+  // is lifted above the row).
+  useLayoutEffect(() => {
+    if (!penMode) {
+      penMeasureRef.current = null;
+      return undefined;
+    }
+    let resized = null;
+    const measure = () => {
+      const canvas = penCanvasRef.current;
+      if (!canvas) {
+        return;
+      }
+      const box = canvas.getBoundingClientRect();
+      const chip = penChipRef.current;
+      const obstacles = [];
+      for (const el of document.querySelectorAll("[data-pen-avoid], .cc-pill, .room-prompt-chip, .cc-vote-floating")) {
+        resized?.observe(el);
+        if (!el.getClientRects().length) {
+          continue; // not rendered (display: none on this tier)
+        }
+        const r = el.getBoundingClientRect();
+        if (r.width && r.height) {
+          obstacles.push({ l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top });
+        }
+      }
+      // The chip's size in both its forms (whole; split: only ✕ and Done)
+      // and the point tray's, rounded up (offsetWidth rounds a 144.4 px chip
+      // down to 144, and a chip placed by it ran 0.4 px past the 8 px
+      // margin). data-measure shows each form for one read, and the chip is
+      // back as it was before anything paints.
+      const sizeOf = (el) => {
+        const r = el.getBoundingClientRect();
+        return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
+      };
+      const tray = penTrayRef.current;
+      let chipSize = null;
+      let split = null;
+      if (chip) {
+        chip.dataset.measure = "full";
+        chipSize = sizeOf(chip);
+        if (tray) {
+          chip.dataset.measure = "split";
+          const main = sizeOf(chip);
+          tray.dataset.measure = "";
+          split = { main, tray: sizeOf(tray) };
+          delete tray.dataset.measure;
+        }
+        delete chip.dataset.measure;
+      }
+      // The phone tier: the chip's one fixed place, in the bottom chrome
+      // row (penEdit phoneDock), from the row's own chrome only (the 😀
+      // button and the zoom pill, which the CSS hides while the chip is
+      // docked: .canvas-paper[data-pen-dock]), never from the tips, so it
+      // does not move as they come and go, and never from the reactions
+      // menu that opens above the 😀 button (left open, it moved the dock
+      // 50 px up into the canvas for every path: FV2-3). While points in the row
+      // leave the chosen-point chip no room there, its point buttons go to
+      // the tray over the quick bar's left end (pen focus fix round 1),
+      // clear of the bar buttons marked data-pen-keep (Chat, Undo).
+      let dock = null;
+      if (chip && layoutTier === "phone") {
+        resized?.observe(chip); // its size sets where its right edge goes
+        const rel = (el) => {
+          const r = el.getBoundingClientRect();
+          return { l: r.left - box.left, t: r.top - box.top, r: r.right - box.left, b: r.bottom - box.top };
+        };
+        const row = [];
+        for (const el of canvas.parentElement?.querySelectorAll(".reaction-toggle, .zoom-controls") || []) {
+          if (el.getClientRects().length) {
+            row.push(rel(el));
+          }
+        }
+        const quickBar = document.querySelector(".mobile-quickbar");
+        const bar = quickBar && quickBar.getClientRects().length ? rel(quickBar) : null;
+        const keep = bar ? [...quickBar.querySelectorAll("[data-pen-keep]")].filter((el) => el.getClientRects().length).map(rel) : [];
+        dock = phoneDock({ box: { w: canvas.clientWidth, h: canvas.clientHeight }, chip: chipSize, row, bar, split, keep });
+      }
+      // The tips on the phone tier: a room's ambient chat lines start above
+      // them while they show (.studio-shell[data-pen-tips] and this height
+      // from the bottom of the screen, pen-path.css). They were drawn over
+      // the tips (z-index 26 over 20), most of all on a landscape phone,
+      // where the tips sit in the bottom row (FV2-5).
+      // A room's vote card stays above them too (PFV1-2). With no tips there
+      // is no height: a stale one (another stage, another orientation) would
+      // hold the card too high.
+      const shell = canvas.closest(".studio-shell");
+      const tips = canvas.parentElement?.querySelector(".pen-hint");
+      if (shell && tips && layoutTier === "phone") {
+        shell.style.setProperty("--pen-tips-top", `${Math.max(0, Math.round(window.innerHeight - tips.getBoundingClientRect().top))}px`);
+      } else if (shell) {
+        shell.style.removeProperty("--pen-tips-top");
+      }
+      // The chip changed its buttons or its size in place (a point chosen,
+      // Done enabled, Inking…): settle it now, in this commit, before the
+      // tap that caused it delivers its click. The guide loop only settles
+      // it a frame later and only when it moves, which is too late for a
+      // touch tap: its click hit-tests after pointerup, so it pressed
+      // whatever button the grown chip had put under the finger.
+      const chipSig = chip
+        ? `${chipSize.w}x${chipSize.h}|${chip.textContent}|${chip.querySelectorAll("button:disabled").length}`
+        : "";
+      const before = penObstaclesRef.current;
+      if (chip && chipSig !== before.chipSig) {
+        settlePenChip(chip, penSettleRef.current);
+      }
+      penObstaclesRef.current = {
+        chip: chipSize,
+        split,
+        chipSig,
+        obstacles,
+        dock,
+        layout: `${layoutTier}|${toolsOpen}|${showChat}|${window.innerWidth}x${window.innerHeight}`,
+        boxW: canvas.clientWidth,
+        boxH: canvas.clientHeight,
+      };
+      penRef.current.dirty = true;
+    };
+    penMeasureRef.current = measure;
+    resized = typeof ResizeObserver === "function" ? new ResizeObserver(() => measure()) : null;
+    measure();
+    window.addEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      resized?.disconnect();
+    };
+  }, [penMode, penUi, layoutTier, toolsOpen, showChat, inputPrefs.penTips, penHintFading, promptDismissed, privateNoticeDismissed, roomVote?.options]);
 
   useEffect(() => {
     // The overlay only ever shows the shape / line being dragged, and sizes its
@@ -12005,20 +13264,27 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         return;
       }
 
-      if (event.key.toLowerCase() === "z" && event.shiftKey) {
+      const key = event.key.toLowerCase();
+      // Undo / Redo in a text field (chat, a name, a prompt) are the field's
+      // own: they never undo the canvas or bring a pen path back.
+      if ((key === "z" || key === "y") && isTextEntry(event.target)) {
+        return;
+      }
+      // Undo / Redo go through the pen path first: with a path open they step
+      // through its own changes (and leave a focused control alone).
+      if ((key === "z" || key === "y") && penRef.current.nodes.length && isInteractiveElement(event.target)) {
+        return;
+      }
+      if (key === "z" && event.shiftKey) {
         event.preventDefault();
-        redo();
-      } else if (event.key.toLowerCase() === "z") {
+        penActionsRef.current.redo();
+      } else if (key === "z") {
         event.preventDefault();
-        if (penRef.current.nodes.length) {
-          penActionsRef.current.removeLast(); // mid-path: undo steps back one point
-          return;
-        }
-        undo();
-      } else if (event.key.toLowerCase() === "y") {
+        penActionsRef.current.undo();
+      } else if (key === "y") {
         event.preventDefault();
-        redo();
-      } else if (event.key.toLowerCase() === "s") {
+        penActionsRef.current.redo();
+      } else if (key === "s") {
         event.preventDefault();
         saveToGallery();
       }
@@ -12026,7 +13292,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [redo, saveToGallery, undo]);
+  }, [saveToGallery]);
 
   // Economy action handlers. Each applies a pure helper to the current economy
   // state, persists to IndexedDB, and surfaces an honest status. All flows are
@@ -12145,6 +13411,19 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   };
 
   const penToolOn = penMode && !handTool && selectedTool === "brush";
+  const penHintStage = inputPrefs.penTips; // 0 three steps, 1 one editing line, 2 none
+  // The phone tier docks the pen chip in the bottom chrome row from the first
+  // point until the path ends (inked, thrown away or pen mode off).
+  const penDocked = penMode && layoutTier === "phone" && penUi.count > 0;
+  // The pen tips are up on the phone tier (a room's ambient chat lines start
+  // above them meanwhile: pen-path.css).
+  const penTipsUp = penMode && layoutTier === "phone" && penHintStage < 2 && (penHintStage === 0 || penUi.count >= 2) && !penHintFading;
+  // The tips' place on the phone tier: pen mode on and this device still
+  // shows tips (three steps, or the one editing line that comes at the
+  // second point), up yet or not. A room's vote card stays above it from
+  // pen-on (pen-path.css), so it neither covers the tips (a tap on their
+  // close button cast a vote: PFV1-2) nor moves as they come.
+  const penTipsPlace = penMode && layoutTier === "phone" && penHintStage < 2;
   const isPaintActive = !handTool && selectedTool === "brush" && selectedBrush !== "eraser";
   const isEraserActive = !handTool && selectedTool === "brush" && selectedBrush === "eraser";
   // What the paint bots hook may do to the studio, refreshed every render so
@@ -12228,6 +13507,34 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             closeQuickMenu();
           }}
           onClose={closeQuickMenu}
+          penPath={
+            roomFingerPaint
+              ? null
+              : {
+                  on: penToolOn,
+                  taper: penTaper,
+                  // Pen path: turn pen mode on (or, already on under another
+                  // tool or the hand, back to the brush); on the compact tiers
+                  // the menu closes so the canvas is free for the first tap.
+                  // Freehand: pen mode off, as P does (while a path inks, once
+                  // the line is down).
+                  onMode: (on) => {
+                    const inking = penRef.current.inking;
+                    if (on) {
+                      if (inking) inking.afterInk = null;
+                      if (!penModeRef.current) togglePenMode();
+                      else if (!penToolOn) penModeOn();
+                      if (layoutTier !== "desktop") closeQuickMenu();
+                    } else if (penModeRef.current && !inking?.afterInk) {
+                      togglePenMode();
+                    }
+                  },
+                  onTaper: (checked) => {
+                    penTaperRef.current = checked;
+                    setPenTaper(checked);
+                  },
+                }
+          }
         />
       </div>
     ) : quickMenu === "color" ? (
@@ -12418,6 +13725,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       data-local={initialLocal ? "true" : undefined}
       data-layout={layoutTier}
       data-hand={inputPrefs.hand}
+      data-pen-dock={penDocked ? "row" : undefined}
+      data-pen-on={penMode && layoutTier === "phone" ? "" : undefined}
+      data-pen-tips={penTipsUp ? "" : undefined}
+      data-pen-tips-place={penTipsPlace ? "" : undefined}
       translate="no"
     >
       <NaturalBreakAds enabled={adSupportedRoom} />
@@ -12446,7 +13757,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           <div className="topbar-actions">
             {/* Undo is not here: it is the floating ↶ over the canvas
                 top-right (.undo-fab), within reach of the drawing hand. */}
-            <button type="button" onClick={redo} disabled={redoCount === 0}>
+            <button type="button" onClick={penAwareRedo} disabled={redoCount === 0 && !penUi.canRedo && !penUi.reEdit}>
               Redo
             </button>
             <button type="button" onClick={openStepBackPreview} disabled={isPreparingStepBack}>
@@ -12513,7 +13824,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
         {/* Always visible on mobile (the desktop room bar is hidden there): one
             tap to leave to the front page or open the room switcher. */}
-        <div className="studio-rooms-fab">
+        <div className="studio-rooms-fab" data-pen-avoid="">
           <button
             type="button"
             onClick={() => { window.location.href = "/"; }}
@@ -12852,7 +14163,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
         {showRoomBanner && <RoomSponsorSlot />}
         <div className="canvas-stage">
-          <div className="canvas-paper">
+          {/* data-pen-dock: on the phone tier the pen chip sits in the bottom
+              chrome row while a path is open, and the zoom pill and the
+              reactions button there step aside until the path ends
+              (pen-path.css). */}
+          <div className="canvas-paper" data-pen-dock={penDocked ? "row" : undefined}>
             <canvas ref={displayCanvasRef} className="drawing-canvas display-canvas" aria-label="Drawing canvas" />
             <canvas
               ref={overlayCanvasRef}
@@ -12869,39 +14184,35 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               onContextMenu={handleCanvasContextMenu}
             />
             <canvas ref={penCanvasRef} className="pen-path-canvas" aria-hidden="true" />
-            {penToolOn ? (
-              <div className="pen-path-bar" role="group" aria-label="Pen path">
-                <p className="pen-path-hint">
-                  {penNodeCount === 0
-                    ? "Click to place points. Drag to bend the line."
-                    : penNodeCount === 1
-                      ? "Add another point. Hold Shift for straight angles."
-                      : "Enter inks it with your brush. Click the first point to close the shape."}
-                </p>
-                <label className="pen-path-taper">
-                  <input type="checkbox" checked={penTaper} onChange={(event) => setPenTaper(event.target.checked)} />
-                  <span>Taper ends</span>
-                </label>
-                {penNodeCount > 0 ? (
-                  <>
-                    <button type="button" onClick={() => penActionsRef.current.removeLast()} title="Remove the last point (Backspace)">
-                      Undo point
-                    </button>
-                    <button type="button" onClick={() => penActionsRef.current.cancel()} title="Throw the path away (Esc)">
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="pen-path-done"
-                      disabled={penNodeCount < 2}
-                      onClick={() => penActionsRef.current.commit()}
-                      title="Ink the path with the current brush (Enter)"
-                    >
-                      Ink it
-                    </button>
-                  </>
-                ) : null}
-              </div>
+            {/* Pen path: Done / Cancel beside the path (placed by the guide
+                loop; on the phone tier docked in the bottom chrome row), and
+                the tips at the bottom until they are learnt. Both stay while
+                the hand tool is on, so Done is there after a pan. */}
+            {penMode ? (
+              <PenPathChip
+                chipRef={penChipRef}
+                trayRef={penTrayRef}
+                ui={penUi}
+                mac={isMac}
+                onDone={() => penActionsRef.current.commit()}
+                onCancel={() => penActionsRef.current.cancel()}
+                onPutBack={() => penActionsRef.current.putBack()}
+                onKind={(kind) => penActionsRef.current.setKind(kind)}
+                onDelete={() => penActionsRef.current.deleteChosen()}
+              />
+            ) : null}
+            {penMode && penHintStage < 2 && (penHintStage === 0 || penUi.count >= 2) ? (
+              <PenPathHint
+                stage={penHintStage}
+                steps={{ placed: penUi.count > 0 || penHintFading, curved: penUi.curved, inked: penHintFading }}
+                touchUi={layoutTier !== "desktop"}
+                gone={penHintFading}
+                onHide={() => {
+                  window.clearTimeout(penHintTimerRef.current);
+                  setPenHintFading(false);
+                  updateInputPrefs({ penTips: penHintStage === 0 ? 1 : 2 });
+                }}
+              />
             ) : null}
             {/* Brush-size preview ring, sized to brushSize x zoom, tinted with the
                 color, following the pointer (and flashed when size/brush changes). */}
@@ -12973,7 +14284,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                 quickbar (z 70) covered this button; qb-clear lifts it above
                 the bar. Animation rooms keep bottom:12, the film strip
                 already holds the canvas clear of the bar. */}
-            <div className={`reaction-picker${roomAnimation ? "" : " qb-clear"}`}>
+            <div className={`reaction-picker${roomAnimation ? "" : " qb-clear"}`} data-pen-avoid="">
               <button
                 type="button"
                 className="reaction-toggle"
@@ -13004,6 +14315,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               className={`zoom-controls${layoutTier === "desktop" && quickMenu ? " has-pop" : ""}`}
               role="group"
               aria-label="Zoom, pan and quick tools"
+              data-pen-avoid=""
             >
               <button type="button" onClick={() => zoomByButton(1 / 1.25)} aria-label="Zoom out">
                 −
@@ -13046,7 +14358,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
                   className={penToolOn ? "zoom-tool zoom-pen is-active" : "zoom-tool zoom-pen"}
                   onClick={togglePenMode}
                   aria-pressed={penToolOn}
-                  title="Pen path (P): click points, drag to bend, Enter inks it with your brush"
+                  title="Pen path (P)"
                   aria-label="Pen path"
                 >
                   <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
@@ -13106,10 +14418,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               <button
                 type="button"
                 className="undo-fab"
-                onClick={undo}
-                disabled={historyCount === 0}
-                title="Undo my last stroke (Ctrl+Z), nobody else's"
-                aria-label="Undo my last stroke"
+                data-pen-avoid=""
+                onClick={penAwareUndo}
+                disabled={historyCount === 0 && penUi.count === 0 && !penUi.memo}
+                title={penUndoLabel ? `${penUndoLabel} (Ctrl+Z)` : "Undo my last stroke (Ctrl+Z), nobody else's"}
+                aria-label={penUndoLabel || "Undo my last stroke"}
               >
                 <span className="undo-fab-ico" aria-hidden="true">↶</span>
                 <span className="undo-fab-label">Undo</span>
@@ -13843,7 +15156,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
               🚪 Rooms
             </button>
             {/* Undo is not here: it has its own ↶ button on the quick bar. */}
-            <button type="button" onClick={redo} disabled={redoCount === 0}>
+            <button type="button" onClick={penAwareRedo} disabled={redoCount === 0 && !penUi.canRedo && !penUi.reEdit}>
               ↷ Redo
             </button>
             <button type="button" onClick={openStepBackPreview} disabled={isPreparingStepBack}>
@@ -14558,7 +15871,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       {layoutTier !== "desktop" && quickMenu ? (
         <div className="qs-backdrop" onPointerDown={closeQuickMenu} aria-hidden="true" />
       ) : null}
-      <div className="mobile-quickbar" role="toolbar" aria-label="Quick tools">
+      <div className="mobile-quickbar" role="toolbar" aria-label="Quick tools" data-pen-avoid="">
         {/* Tablet: zoom lives here, at the head of the bottom bar, the way the
             desktop cluster pairs zoom with the quick tools. */}
         {layoutTier === "tablet" ? (
@@ -14580,9 +15893,21 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           className={isPaintActive ? "qb-btn is-active" : "qb-btn"}
           onClick={onPaintButton}
           aria-pressed={isPaintActive}
+          aria-label={penToolOn ? "Paint with the pen path" : undefined}
         >
-          <span className="qb-ico" aria-hidden="true">✏️</span>
-          <span className="qb-label">Paint</span>
+          {penToolOn ? (
+            <span className="qb-ico qb-ico-pen" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
+                <path d="M12 3 6.5 13.5 9 18h6l2.5-4.5L12 3Z" />
+                <path d="M12 3v8.5" />
+                <circle cx="12" cy="13" r="1.4" />
+                <path d="M8.5 21h7" />
+              </svg>
+            </span>
+          ) : (
+            <span className="qb-ico" aria-hidden="true">✏️</span>
+          )}
+          <span className="qb-label">{penToolOn ? "Pen" : "Paint"}</span>
         </button>
         {roomFingerPaint ? null : (
           <button
@@ -14639,6 +15964,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             className={showChat ? "qb-btn is-active" : "qb-btn"}
             onClick={() => setShowChat((open) => !open)}
             aria-pressed={showChat}
+            data-pen-keep=""
           >
             <span className="qb-ico" aria-hidden="true">💬</span>
             <span className="qb-label">Chat</span>
@@ -14646,15 +15972,17 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         )}
         {/* Undo on its own at the end of the bar, behind a hairline: it is an
             action, not a tool, and the far end is the easiest thumb reach.
-            Takes back YOUR last stroke only, never a friend's. */}
+            Takes back YOUR last stroke only, never a friend's. data-pen-keep
+            (here and on Chat): the pen chip's point tray never covers it. */}
         <span className="qb-sep" aria-hidden="true" />
         <button
           type="button"
+          data-pen-keep=""
           className="qb-btn qb-undo"
-          onClick={undo}
-          disabled={historyCount === 0}
-          title="Undo my last stroke, nobody else's"
-          aria-label="Undo my last stroke"
+          onClick={penAwareUndo}
+          disabled={historyCount === 0 && penUi.count === 0 && !penUi.memo}
+          title={penUndoLabel || "Undo my last stroke, nobody else's"}
+          aria-label={penUndoLabel || "Undo my last stroke"}
         >
           <span className="qb-ico" aria-hidden="true">↶</span>
           <span className="qb-label">Undo</span>

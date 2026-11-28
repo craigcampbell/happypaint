@@ -18,6 +18,10 @@
 //          Until then the studio is finger-first: the pen-only settings
 //          (Pressure, Fingers: Pen only) stay hidden, and a saved touch "pen"
 //          is ignored so fingers always paint.
+//   penTips  how far through the pen path tips this device is: 0 = the
+//          three-step hint ("Click to add points · Drag to curve · Done to
+//          ink it"), 1 = one editing tip left, 2 = no tips. Any other value
+//          reads as 0.
 //
 // Stored in ONE localStorage key so the account-deletion wipe list stays
 // short (utils/accountDeletion lists it).
@@ -35,7 +39,11 @@ export const DEFAULT_INPUT_PREFS = Object.freeze({
   penSeen: false,
   // One-shot hint: set once the "ignored a palm, try Pen only" toast has shown.
   palmTipShown: false,
+  // Pen path tips stage (0 three steps, 1 editing tip, 2 done).
+  penTips: 0,
 });
+
+export const PEN_TIPS_STAGES = [0, 1, 2];
 
 export function normalizeInputPrefs(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -45,6 +53,7 @@ export function normalizeInputPrefs(raw) {
     pressure: PRESSURE_OPTIONS.includes(src.pressure) ? src.pressure : DEFAULT_INPUT_PREFS.pressure,
     penSeen: Boolean(src.penSeen),
     palmTipShown: Boolean(src.palmTipShown),
+    penTips: PEN_TIPS_STAGES.includes(src.penTips) ? src.penTips : DEFAULT_INPUT_PREFS.penTips,
   };
 }
 

@@ -1,0 +1,291 @@
+/* Pen path: the Done / Cancel chip beside the path, the tips pill, and the
+   cursors over the canvas while the pen path is on. The chip is positioned by
+   App's guide loop (transform + data-where); these rules never place it. The
+   hint's bottom offsets per tier live in studio-layout.css, next to the tier
+   rules. */
+
+/* ---- Cursors: the overlay's data-pen-hover says what is under the pointer */
+.overlay-canvas.is-pen[data-pen-hover="add"] { cursor: crosshair; }
+.overlay-canvas.is-pen[data-pen-hover="point"] { cursor: move; }
+.overlay-canvas.is-pen[data-pen-hover="close"],
+.overlay-canvas.is-pen[data-pen-hover="handle"] { cursor: pointer; }
+.overlay-canvas.is-pen[data-pen-hover="line"] { cursor: copy; }
+.overlay-canvas.is-pen[data-pen-hover="busy"] { cursor: grabbing; }
+
+/* ---- The chip -------------------------------------------------------------- */
+/* z-index 27: above the passive layers that float over the canvas and take
+   no taps (the reactions 24, a room's ambient chat lines 26), which used to
+   draw over the docked chip's buttons; level with the brief hype bursts
+   (27, later in the page, so still over it for a moment) and under the room
+   notes (28 and up). */
+.canvas-paper .pen-chip,
+.canvas-paper .pen-chip-tray {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 27;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid #dbe3ec;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 8px 24px rgba(32, 47, 58, 0.22);
+  color: #223041;
+  white-space: nowrap;
+  transition: opacity 120ms;
+}
+/* Not placed yet (the guide loop writes data-where on its first pass). */
+.canvas-paper .pen-chip[data-where=""] { visibility: hidden; }
+/* Just arrived or moved: a tap aimed at the canvas falls through to it
+   instead of pressing a button that has just slid under the finger. The
+   point tray (below) settles with the chip. */
+.canvas-paper .pen-chip.is-settling,
+.canvas-paper .pen-chip.is-settling ~ .pen-chip-tray { pointer-events: none; }
+/* ... except Done when it has not moved: the chip grew, shrank or enabled
+   Done around it while Done kept its spot (the phone dock keeps Done in one
+   place), so a tap there is meant for Done ("done-settling" is on whenever
+   Done itself just arrived or moved). Never while a point is dragged. */
+.canvas-paper .overlay-canvas:not([data-pen-hover="busy"]) ~ .pen-chip.is-settling:not(.done-settling) .pen-chip-done { pointer-events: auto; }
+/* Out of the way while a point or handle is being dragged. */
+.canvas-paper .overlay-canvas[data-pen-hover="busy"] ~ .pen-chip,
+.canvas-paper .overlay-canvas[data-pen-hover="busy"] ~ .pen-chip-tray { opacity: 0; pointer-events: none; }
+
+.canvas-paper .pen-chip button,
+.canvas-paper .pen-chip-tray button {
+  min-height: 36px;
+  min-width: 36px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid #c9d4e0;
+  border-radius: 999px;
+  background: #fff;
+  color: #223041;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: none;
+  cursor: pointer;
+}
+.canvas-paper .pen-chip button:hover:not(:disabled),
+.canvas-paper .pen-chip-tray button:hover:not(:disabled) { background: #eef3fb; }
+.canvas-paper .pen-chip button:disabled,
+.canvas-paper .pen-chip-tray button:disabled { opacity: 0.45; cursor: default; }
+.canvas-paper .pen-chip .pen-chip-seg,
+.canvas-paper .pen-chip-tray .pen-chip-seg {
+  display: inline-flex;
+  border: 1px solid #c9d4e0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.canvas-paper .pen-chip .pen-chip-seg button,
+.canvas-paper .pen-chip-tray .pen-chip-seg button { border: 0; border-radius: 0; }
+.canvas-paper .pen-chip .pen-chip-seg button[aria-pressed="true"],
+.canvas-paper .pen-chip-tray .pen-chip-seg button[aria-pressed="true"] { background: #e6efff; color: #1d4fb8; }
+.canvas-paper .pen-chip .pen-chip-icon,
+.canvas-paper .pen-chip-tray .pen-chip-icon { width: 36px; padding: 0; font-size: 15px; }
+.canvas-paper .pen-chip .pen-chip-done,
+.canvas-paper .pen-chip-tray .pen-chip-done { border-color: #1d6bf3; background: #1d6bf3; color: #fff; }
+.canvas-paper .pen-chip .pen-chip-done:hover:not(:disabled),
+.canvas-paper .pen-chip-tray .pen-chip-done:hover:not(:disabled) { background: #1558cf; }
+.canvas-paper .pen-chip .pen-chip-sep,
+.canvas-paper .pen-chip-tray .pen-chip-sep { width: 1px; height: 22px; background: #dbe3ec; }
+
+/* Phone and tablet: 44px targets. */
+.studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) button,
+.studio-shell[data-layout="tablet"] .canvas-paper :is(.pen-chip, .pen-chip-tray) button { min-height: 44px; min-width: 44px; }
+.studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-icon,
+.studio-shell[data-layout="tablet"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-icon { width: 44px; }
+
+/* Sharp and Smooth: words, except on phones up to 430 px wide (below). */
+.canvas-paper .pen-chip-glyph { display: none; }
+/* The chosen-point chip's Sharp | Smooth and bin: in line with the rest
+   (the wrapper adds no box), except while the chip is split (below). */
+.canvas-paper .pen-chip .pen-chip-edit { display: contents; }
+
+@media (max-width: 380px) {
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) { gap: 4px; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) button { padding: 0 9px; }
+}
+/* 320px phones: the chosen-point chip ran past the 8px margin. */
+@media (max-width: 340px) {
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) { gap: 3px; padding: 4px; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) button { padding: 0 7px; }
+  .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-icon { padding: 0; }
+  .canvas-paper .pen-chip .pen-chip-sep { display: none; }
+}
+/* Phones up to 430 px wide (pen focus fix round 1, the orchestrator's
+   decision): the chosen-point chip's Sharp and Smooth are icon buttons (a
+   corner with a square point, a curve with a round one, as the guide draws
+   them; names "Sharp" and "Smooth", titles as before), and there is no
+   separator, so the chip fits the bottom row more often. Done keeps its
+   words. */
+@media (max-width: 430px) {
+  .studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-kind { width: 44px; padding: 0; }
+  .studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-word { display: none; }
+  .studio-shell[data-layout="phone"] .canvas-paper :is(.pen-chip, .pen-chip-tray) .pen-chip-glyph { display: inline-grid; place-items: center; }
+  .studio-shell[data-layout="phone"] .canvas-paper .pen-chip .pen-chip-sep { display: none; }
+}
+
+/* The phone tier (fix round 3): the chip has one fixed place, the bottom
+   chrome row above the quick bar (App's guide loop puts it there, right-
+   aligned, so Done stays in one spot), from the first point until the path
+   ends. The reactions button and, on a portrait phone, the zoom pill live in
+   that row: they step aside while the chip is docked and come back when the
+   path ends. (Pinch still zooms meanwhile.) */
+.studio-shell[data-layout="phone"] .canvas-paper[data-pen-dock] .reaction-picker { visibility: hidden; }
+@media (max-width: 430px) {
+  .studio-shell[data-layout="phone"] .canvas-paper[data-pen-dock] .zoom-controls { visibility: hidden; }
+}
+/* A room's floating theme vote card sits in that corner too (right: 8px,
+   84px up on the compact tiers; App.css lifts it above the zoom pill only up
+   to 430px wide): while pen mode is on it goes above the row at every phone
+   width, so it never covers Cancel or Done (a tap there cast a vote). It
+   moves when pen mode turns on, before the first point (data-pen-on): moved
+   when the first point landed, it could land under the next tap (FV2-4). */
+.studio-shell[data-layout="phone"][data-pen-on] .cc-vote-floating {
+  bottom: calc(150px + env(safe-area-inset-bottom));
+  max-height: calc(100vh - 166px - env(safe-area-inset-bottom));
+  max-height: calc(100dvh - 166px - env(safe-area-inset-bottom));
+  overflow-y: auto;
+}
+/* The tips (pen focus fix round 2, PFV1-2): on a portrait phone they sit
+   148 px up, 40 to 52 px tall, so the card's 150 px put it over their steps
+   and close button (z-index 40 over 20), and a tap on the tips' close button
+   cast a vote. While this device still shows tips (data-pen-tips-place: the
+   three steps from pen-on, or the editing line that comes at the second
+   point) the card sits above their place from pen-on: 208 px up on a
+   portrait phone (148 + 52 + an 8 px gap), never lower than 8 px above the
+   tips' measured top (--pen-tips-top, set by App's A11 while they show) and
+   never lower than 150 px. So it neither covers the tips nor moves as they
+   come. (On a landscape phone the tips sit in the bottom row, under 150 px.) */
+.studio-shell[data-layout="phone"][data-pen-on][data-pen-tips-place] {
+  --pen-card-bottom: max(calc(150px + env(safe-area-inset-bottom)), calc(var(--pen-tips-top, 0px) + 8px));
+}
+@media (orientation: portrait) {
+  .studio-shell[data-layout="phone"][data-pen-on][data-pen-tips-place] {
+    --pen-card-bottom: max(calc(208px + env(safe-area-inset-bottom)), calc(var(--pen-tips-top, 0px) + 8px));
+  }
+}
+.studio-shell[data-layout="phone"][data-pen-on][data-pen-tips-place] .cc-vote-floating {
+  bottom: var(--pen-card-bottom);
+  max-height: calc(100vh - 16px - var(--pen-card-bottom));
+  max-height: calc(100dvh - 16px - var(--pen-card-bottom));
+}
+/* Points the person put in that row leave the chosen-point chip no room
+   there: the studio splits it (data-split). ✕ and ✓ Done stay in the row
+   (or, failing that, beside the path), and Sharp, Smooth and the bin move to
+   the point tray over the quick bar's left end, drawn above the bar (fixed,
+   z-index 70) and never over its Chat or Undo. So nothing that inks or
+   throws the path away is ever over a quick-bar button, and the bar's
+   buttons under the tray come back when the point is let go. The chip itself
+   keeps z-index 27, under the phone tools sheet (60). data-measure lets the
+   studio's measure read both forms of the chip and the tray's size in one
+   pass. */
+.canvas-paper .pen-chip[data-split]:not([data-measure="full"]) .pen-chip-edit,
+.canvas-paper .pen-chip[data-measure="split"] .pen-chip-edit { display: none; }
+.canvas-paper .pen-chip-tray { display: none; z-index: 71; }
+.canvas-paper .pen-chip-tray[data-where="bar"],
+.canvas-paper .pen-chip-tray[data-measure] { display: flex; }
+.canvas-paper .pen-chip-tray[data-measure]:not([data-where="bar"]) { visibility: hidden; }
+
+
+/* The tips on the phone tier: a room's ambient chat lines (z-index 26, over
+   the tips' 20) were drawn over them, most of all on a landscape phone,
+   where the tips sit in the bottom row and the lines start (FV2-5). While
+   the tips show, the lines start 8 px above them (--pen-tips-top: the tips'
+   top, measured from the bottom of the screen by App's A11). */
+.studio-shell[data-layout="phone"][data-pen-tips] .cc-ambient {
+  bottom: calc(var(--pen-tips-top, 200px) + 8px);
+}
+
+/* ---- The tips -------------------------------------------------------------- */
+/* Centred with left/right + auto margins (left: 50% would cap the
+   shrink-to-fit width at half the box and force an overflow on phones). */
+.canvas-paper .pen-hint {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 70px; /* desktop: just above the zoom / quick-tool pill */
+  z-index: 20;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 18px;
+  background: rgba(34, 48, 65, 0.92);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  transition: opacity 400ms;
+  /* Taps on the words reach the canvas under them (a point goes there);
+     only the close button takes presses. */
+  pointer-events: none;
+}
+.canvas-paper .pen-hint ol {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.canvas-paper .pen-hint li { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.canvas-paper .pen-hint li b {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e9f35a;
+  color: #181916;
+  font-size: 11px;
+}
+.canvas-paper .pen-hint li.is-done { opacity: 0.6; }
+.canvas-paper .pen-hint li.is-done b { background: #7ed957; }
+.canvas-paper .pen-hint p { margin: 0; text-align: center; }
+.canvas-paper .pen-hint button {
+  position: relative;
+  pointer-events: auto;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  box-shadow: none;
+  cursor: pointer;
+}
+.canvas-paper .pen-hint button:hover { background: rgba(255, 255, 255, 0.14); }
+/* Phone and tablet: a 44px target around the 28px button. */
+.studio-shell[data-layout="phone"] .canvas-paper .pen-hint button::after,
+.studio-shell[data-layout="tablet"] .canvas-paper .pen-hint button::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+/* A point (or the rubber band's end) under the tips: fade them right down so
+   it shows through (the guide loop sets data-under). */
+.canvas-paper .pen-hint[data-under] { opacity: 0.25; transition-duration: 120ms; }
+.canvas-paper .pen-hint.is-gone { opacity: 0; }
+.canvas-paper .pen-hint.is-gone button { pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-paper .pen-chip,
+  .canvas-paper .pen-chip-tray,
+  .canvas-paper .pen-hint { transition: none; }
+}

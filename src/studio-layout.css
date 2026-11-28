@@ -217,20 +217,41 @@
   display: none;
 }
 
-/* Pen path bar on the compact tiers. It floats 70px up the canvas by default
-   (App.css), which on a portrait phone (max-width 430px) is exactly where the
-   zoom pill sits, bottom-right above the quick bar (App.css: bottom 84px,
-   54px tall), so it covered "Zoom out" and the % readout. It goes above the
-   pill there; elsewhere on phones and tablets it sits just clear of the quick
-   bar (about 62px tall, 10px up), whose top edge it used to overlap. */
-.studio-shell[data-layout="phone"] .pen-path-bar,
-.studio-shell[data-layout="tablet"] .pen-path-bar {
+/* Pen path tips on the compact tiers. They float 70px up the canvas by
+   default (components/pen-path.css). On a tablet they sit just clear of the
+   quick bar (about 62px tall, 10px up). On the phone tier the row above the
+   quick bar is taken: on a portrait phone (max-width 430px) the zoom pill sits
+   there (App.css: bottom 84px, 54px tall) and 70px would cover "Zoom out" and
+   the % readout, and on every phone the Done / Cancel chip docks there, right-
+   aligned, while a path is open (pen-path.css). So on the phone tier the tips
+   sit above that row at every width, from the start, and never move when the
+   first point lands (moving up then put their close button under the next
+   tap on a landscape phone). */
+.studio-shell[data-layout="tablet"] .canvas-paper .pen-hint {
   bottom: calc(80px + env(safe-area-inset-bottom));
 }
-@media (max-width: 430px) {
-  .studio-shell[data-layout="phone"] .pen-path-bar {
-    bottom: calc(148px + env(safe-area-inset-bottom));
+.studio-shell[data-layout="phone"] .canvas-paper .pen-hint {
+  bottom: calc(148px + env(safe-area-inset-bottom));
+}
+/* A landscape phone: the drawing band is only 60 to 110px tall, and 148px up
+   put the tips (and their close button's 44px hit area) in its middle, where
+   a first-time painter's taps go. There the zoom pill sits top right, so the
+   bottom row holds only the reactions button: the tips sit in that row (their
+   bottom on the button's), left-aligned just right of it, and end clear of
+   the docked plain chip (right-aligned: 159px + the 8px margin + an 8px gap),
+   so they never move when the first point lands. (The wider chosen-point
+   chip, drawn above them, may cover their end while a point is chosen.) */
+@media (orientation: landscape) {
+  .studio-shell[data-layout="phone"] .canvas-paper .pen-hint {
+    bottom: calc(84px + env(safe-area-inset-bottom));
+    left: 64px;
+    right: auto;
+    margin-inline: 0;
+    max-width: calc(100% - 64px - 175px);
   }
+  /* Narrower ones (640px) wrap the tips onto two lines: the close button
+     stays at their foot, in the row. */
+  .studio-shell[data-layout="phone"] .canvas-paper .pen-hint button { align-self: flex-end; }
 }
 
 /* ---- Tablet: right-hand side sheet --------------------------------------- */
