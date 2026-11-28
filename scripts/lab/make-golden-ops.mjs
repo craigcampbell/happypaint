@@ -55,6 +55,11 @@ const VIVID_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-2026-11-vi
 // after pickup): frozen literals for the v4-wetover group, captured before any
 // preset wrote the field. Never refresh this file.
 const WETOVER_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-wetover-dabs.json"), "utf8"));
+// wclook: the Watercolor and Wet Wash dabs of the washSoft preset switch
+// (sprite "washSoft", the retuned jitters / flow / spacing, and B2's wetBlend
+// "over"), normalized: frozen literals for the v4-wclook group, captured
+// before any preset wrote the sprite field. Never refresh this file.
+const WCLOOK_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-wclook-dabs.json"), "utf8"));
 
 const FIXTURE_SEED = 0x5eed0001;
 // The shared world canvas (layers.js CANVAS_WIDTH/HEIGHT). Hard-coded rather
@@ -817,6 +822,48 @@ const v4WetoverGroup = () => {
   return ops;
 };
 
+// ---- wclook group --------------------------------------------------------------
+// The rimless washSoft wash sprite, every dab from the frozen WCLOOK_DABS
+// literals. For each wash: dry blue S-curves with a red @0.7 crossing at sizes
+// 12 / 40 / 90; a straight pink line (the owner's ring case); a light-touch
+// line at pressure 0.35 (drybrush tooth variants); a long line that runs the
+// reservoir dry; and wet: yellow over a fill-rect navy patch (wet-over commit,
+// diffuse blooms of the washSoft cell) and a red / blue wet crossing.
+const v4WclookGroup = () => {
+  const ops = [];
+  const cell = grid(4, 4, 24);
+  const wash = (brush, extra) => v3Settings(brush, { frozen: WCLOOK_DABS, ...extra });
+  const rect = (x0, y0, x1, y1, color) => ({ kind: "shape", tool: "rect", start: { x: Math.round(x0), y: Math.round(y0) }, end: { x: Math.round(x1), y: Math.round(y1) }, opts: { color, size: 8, opacity: 1, fillShape: true } });
+  ["watercolor", "watercolor-wet"].forEach((brush, b) => {
+    const at = (i) => cell(b * 8 + i);
+    const tag = b ? "Wash" : "Water";
+    SIZES.forEach((size, k) => {
+      const box = at(k);
+      ops.push(...strokeOps(`wc${tag}Blue${size}`, wash(brush, { color: COLORS.blue, size }), sCurve(box)));
+      ops.push(...strokeOps(`wc${tag}Red${size}`, wash(brush, { color: COLORS.red, size, opacity: 0.7 }), sCurve(box, { flip: true })));
+    });
+    const lines = at(3);
+    ops.push(...strokeOps(`wc${tag}Pink`, wash(brush, { color: "#e8a0a8", size: 30 }), flatLine(lines, lines.y0 + lines.h * 0.3, { count: 90, pressure: 0.75 })));
+    ops.push(...strokeOps(`wc${tag}Light`, wash(brush, { color: "#d4901c", size: 40 }), flatLine(lines, lines.y0 + lines.h * 0.7, { count: 90, pressure: 0.35 })));
+    const long = at(4);
+    const longLine = [];
+    for (let i = 0; i < 160; i += 1) {
+      const t = i / 159;
+      const u = (t * 4) % 2;
+      longLine.push({ x: long.x0 + long.w * (0.06 + 0.88 * (u < 1 ? u : 2 - u)), y: long.y0 + long.h * (0.15 + 0.7 * t), pressure: 0.8 });
+    }
+    ops.push(...strokeOps(`wc${tag}Long`, wash(brush, { color: "#d9b98c", size: 24 }), longLine));
+    const patch = at(5);
+    const py = patch.y0 + patch.h / 2;
+    ops.push(rect(patch.x0 + patch.w * 0.25, py - 80, patch.x0 + patch.w * 0.75, py + 80, "#1b2a49"));
+    ops.push(...strokeOps(`wc${tag}Patch`, wash(brush, { color: COLORS.yellow, size: 40, wet: true }), flatLine(patch, py, { count: 70, pressure: 0.8 })));
+    const wet = at(6);
+    ops.push(...strokeOps(`wc${tag}WetRed`, wash(brush, { color: COLORS.red, size: 40, wet: true }), sCurve(wet)));
+    ops.push(...strokeOps(`wc${tag}WetBlue`, wash(brush, { color: COLORS.mixBlue, size: 40, wet: true }), sCurve(wet, { flip: true })));
+  });
+  return ops;
+};
+
 // ---- Assemble ------------------------------------------------------------------------
 // Group notes are fixture text: golden-ops.json embeds them and golden.json
 // pins that file's hash, so a note is frozen once its group is recorded. Two
@@ -859,6 +906,8 @@ const groups = [
   { name: "v3-vivid", deterministic: true, note: "brushmix: mixModel vivid (frozen November 2026 dabs of paint/gouache/watercolor/Wet Wash/oil/knife/acrylic): dry and wet red over a v3 gouache blue under-layer, a wet red carry-recovery through a fill-rect blue patch onto blank paper, and an oil scrub of six alternating red and blue strokes", ops: v3VividGroup() },
   // wetfix (appended).
   { name: "v4-wetover", deterministic: true, note: "wetfix: wetBlend over (frozen deploy-B Watercolor and Wet Wash dabs with the field): wet 16 strokes of 8 colors, a 10-stroke red/blue scrub, yellow over a fill-rect navy patch, a 3 px fill-rect black line under two yellow passes, a 0.3 navy under-wash under a yellow wash at 0.86; and the many and scrub cases dry", ops: v4WetoverGroup() },
+  // wclook (appended).
+  { name: "v4-wclook", deterministic: true, note: "wclook: the washSoft wash sprite (frozen Watercolor and Wet Wash dabs of the preset switch, with wetBlend over): dry blue + red @0.7 S-curves at 12/40/90, a straight pink line, a light-touch line, a long stroke running dry, wet yellow over a fill-rect navy patch and a wet red / blue crossing", ops: v4WclookGroup() },
 ];
 
 const fixture = {

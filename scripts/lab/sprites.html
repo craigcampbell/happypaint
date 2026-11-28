@@ -612,7 +612,7 @@
           maxPieceMs: sorted[0] ?? 0,
           top3PieceMs: sorted.slice(0, 3),
           sumPieceMs: +pieces.reduce((n, v) => n + v, 0).toFixed(2),
-          onePiecePerForcedSlot: pieces.length === 43 + 2, // every variant, the paper tile, the ring
+          onePiecePerForcedSlot: pieces.length === FAMILIES.reduce((n, f) => n + f.variants, 0) + 2, // every variant, the paper tile, the ring
           cachedCallNoop: cachedCall,
           forcedHash,
           slicedSlots: slotMs.length,

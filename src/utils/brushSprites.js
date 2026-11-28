@@ -1,5 +1,5 @@
 // Brush sprites (Brush Engine revamp, spec section 3): fixed-seed texture
-// atlases for the sprite dab shapes (wash / graphite / wax / softOval / matte /
+// atlases for the sprite dab shapes (wash / washSoft / graphite / wax / softOval / matte /
 // loaded / halo) plus the smudge feather mask, the granulation paper tile, the
 // per-color tint cache and the two 256^2 scratch canvases.
 //
@@ -60,6 +60,9 @@ export const FAMILIES = Object.freeze([
   Object.freeze({ id: "loaded", variants: 6, seed: 0x3a9c51d7, aspect: 2 }),
   Object.freeze({ id: "halo", variants: 2, seed: 0x0b5d3c9e, aspect: 1 }),
   Object.freeze({ id: "softMask", variants: 1, seed: 0x5f3759df, aspect: 1 }),
+  // wclook (2026-11): appended, so every earlier family keeps its index (the
+  // tint-cache key) and its bytes.
+  Object.freeze({ id: "washSoft", variants: 8, seed: 0x3c6ef372, aspect: 1 }),
 ]);
 
 const FAMILY_INDEX = Object.create(null);
@@ -234,6 +237,7 @@ const KIND_LOADED = 5;
 const KIND_HALO = 6;
 const KIND_HALO_CORE = 7;
 const KIND_SOFT_MASK = 8;
+const KIND_WASH_SOFT = 9;
 
 // Per-variant kernel inputs (set by the family setup right before runKernel).
 let pSalt = 0; // white-noise salt
@@ -334,6 +338,14 @@ function runKernel(kind, rows = SPRITE_PX) {
         case KIND_HALO_CORE:
           a = 1 - smooth(0.6, 1, rho);
           break;
+        case KIND_WASH_SOFT: {
+          const r = rho / (1 + 0.07 * (fieldA[i] - pMean) + 0.03 * (fieldB[i] - 0.5));
+          a = (1 - smooth(0.72, 1.1, r)) * (1 + 0.12 * (fieldC[i] - 0.5));
+          if (pTooth) {
+            a *= 0.75 + 0.25 * smooth(0.15, 0.85, fieldE[i]);
+          }
+          break;
+        }
         default:
           a = 1 - smooth(0.55, 1.0, rho); // KIND_SOFT_MASK
       }
@@ -354,8 +366,8 @@ function warmUp() {
     return;
   }
   warmed = true;
-  for (let kind = KIND_WASH; kind <= KIND_SOFT_MASK; kind += 1) {
-    pTooth = kind === KIND_WASH;
+  for (let kind = KIND_WASH; kind <= KIND_WASH_SOFT; kind += 1) {
+    pTooth = kind === KIND_WASH || kind === KIND_WASH_SOFT;
     fillProfile(kind, 2);
     runKernel(kind, 2);
   }
@@ -663,6 +675,46 @@ function buildSoftMask(data, rowWidth, family, from, to) {
   }
 }
 
+// washSoft (seed 0x3c6ef372, 8 variants; wclook 2026-11): the wash for a
+// stroke that reads as ONE film. The wash family's pooled lateral rim and its
+// 0.62 -> 0.72 fore/aft ring land on every dab, and a stroke stacks ~8 of
+// them per pixel, so each dab's outline survives as an arc: the "chain of
+// circles". Here a dab is a soft, rimless, flat-topped blotch whose alpha
+// falls off smoothly from 0.72 to 1.1 radii (no step, no pool), so dabs stacked
+// along the stroke sum to an even film (no step where one dab's edge ends);
+// a barely wobbling outline (+-4%) and a faint interior mottle keep it from
+// reading as airbrush. The paper texture comes from the commit-time
+// granulation (world-aligned, so it stays put under the stroke) rather than
+// from the dab, whose own texture would rotate and average into blotches.
+//   phase (ox, oy) = roll k0 (2 rolls); m3 = mean of n3 over the cell
+//   r = rho / (1 + 0.07 * (n3 - m3) + 0.03 * (n7 - 0.5))
+//   a = (1 - S(0.72, 1.1, r)) * (1 + 0.12 * (n9 - 0.5))      half alpha at ~0.91 radii,
+//                                                             0 by 1.1 (inside the guard's 1.13)
+//   variants 4-7 (drybrush): a *= 0.75 + 0.25 * S(0.15, 0.85, n5)   a soft, shallow tooth
+// Octaves: n3 = 1, n7 = 2, n9 = 3, n5 = 5 (k = 4 unused, kept free).
+function buildWashSoft(data, rowWidth, family, from, to) {
+  for (let v = from; v < to; v += 1) {
+    const roll = mulberry32(latticeSeed(family.seed, v, 0));
+    const ox = roll();
+    const oy = roll();
+    noiseField(fieldA, SPRITE_PX, 3, latticeSeed(family.seed, v, 1), ox, oy, false);
+    noiseField(fieldB, SPRITE_PX, 7, latticeSeed(family.seed, v, 2), oy, ox, false);
+    noiseField(fieldC, SPRITE_PX, 9, latticeSeed(family.seed, v, 3), ox, oy, false);
+    let sum = 0;
+    for (let i = 0; i < CELL; i += 1) {
+      sum += fieldA[i];
+    }
+    pMean = sum / CELL;
+    pTooth = v >= 4;
+    if (pTooth) {
+      noiseField(fieldE, SPRITE_PX, 5, latticeSeed(family.seed, v, 5), oy, ox, false);
+    }
+    runKernel(KIND_WASH_SOFT);
+    pTooth = false;
+    blitVariant(data, rowWidth, v);
+  }
+}
+
 const BUILDERS = {
   wash: buildWash,
   graphite: buildGraphite,
@@ -672,6 +724,7 @@ const BUILDERS = {
   loaded: buildLoaded,
   halo: buildHalo,
   softMask: buildSoftMask,
+  washSoft: buildWashSoft,
 };
 
 // Pure pixel build for one family: { width, height, data } RGBA (white RGB,
