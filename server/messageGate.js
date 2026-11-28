@@ -138,7 +138,17 @@ const CAPITAL_I = /(?<=\p{Ll})I/gu;
 // and phrase rules read "my \u{1F173}\u{1F178}\u{1F182}\u{1F172}\u{1F17E}\u{1F181}\u{1F173} is sam", "my (i)(n)(s)(t)(a) is sam", "my dίscord is sam" (a Greek
 // vowel with its accent, folded only once the accent is gone) and "tel·egram" (what NFKC makes of "teŀegram") as the
 // words a reader sees (focus round 8, FV7V-1). Folding before the marks were dropped read none of those.
+// The last text's readings are kept (frozen: every caller only spreads or searches them): room chat reads one line more than
+// once (gateMessage, then the bare @word check's contactDetail in server/chatGateWorker.js), and these readings are the
+// costliest part of a reading (focus round 8, FV7V-4).
+let lastDeep = { text: null, readings: null };
 function deepReadings(text) {
+  if (lastDeep.text === text) return lastDeep.readings;
+  const readings = Object.freeze(readDeep(text));
+  lastDeep = { text, readings };
+  return readings;
+}
+function readDeep(text) {
   const bases = [text];
   if (/\p{Ll}I/u.test(text)) bases.push(text.replace(CAPITAL_I, 'l').replace(CAPITAL_I, 'l'));
   const out = new Set();
@@ -722,7 +732,10 @@ const COUNT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seve
 const COUNT_DIGITS = /(?<![\p{N}.,:/-])\d{1,2}(?:[ ,]+\d{1,2}){4,}(?![\p{N}.,:/-])/gu;
 const COUNT_SPOKEN = new RegExp(`\\b(?:${COUNT_WORDS.join('|')})(?:[ ,]+(?:${COUNT_WORDS.join('|')})){4,}\\b`, 'giu');
 const counting = (values) => values.every((n, i) => i === 0 || n === values[i - 1] - 1) || (values[0] <= 1 && values.every((n, i) => i === 0 || n === values[i - 1] + 1));
-const numberTokens = (text) => text
+const countSpoken = (text) => text.replace(COUNT_SPOKEN, (run) => (counting(run.toLowerCase().split(/[ ,]+/).map((w) => COUNT_WORDS.indexOf(w))) ? ' t ' : run));
+// Every token but the spoken count needs an ASCII digit, and no replacement adds one, so a text without a digit only has
+// its spoken counts read: the same text, without some twenty scans of every reading (focus round 8, FV7V-4).
+const numberTokens = (text) => (!/\d/.test(text) ? countSpoken(text) : text
   .replace(SUM_TOKEN, sumToken)
   .replace(SUM_QUESTION, ' t ')
   .replace(SUM_ASKED, ' t ')
@@ -744,7 +757,7 @@ const numberTokens = (text) => text
   .replace(SCORE_TOKEN, ' t ')
   .replace(COUNT_DIGITS, (run) => (counting(run.split(/[ ,]+/).map(Number)) ? ' t ' : run))
   .replace(COUNT_SPOKEN, (run) => (counting(run.toLowerCase().split(/[ ,]+/).map((w) => COUNT_WORDS.indexOf(w))) ? ' t ' : run))
-  .replace(ROUND_TOKEN, ' t ');
+  .replace(ROUND_TOKEN, ' t '));
 // Number words said another way: "triple five" is "five five five", "fivefivefive" is "five five five", "forty five"
 // is "4 5" (two digits), and digits typed as letters inside a number word ("f1ve", "thr33") are read as the word.
 const NUMBER_WORD = '(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)';
