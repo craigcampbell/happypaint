@@ -240,7 +240,11 @@ const IDN_TLDS = new Set(IANA_TLDS.filter((t) => t.startsWith('xn--'))
 // Spanish and German everyday words, units ("cm", "kg"), and the everyday words among the dictionary-word endings that were
 // left out ("power.ups", "lets go.shopping", "see you on.wed", "the best.company": chat focus round 6, FV5-9). A glued full
 // stop before one of these is a typo far more often than a site. Not here (they count bare): gg, tv, app, cc and fm (ALWAYS
-// below), adult-site words ("porn", "webcam", "dating", "sex" aside), "contact" and the trade words.
+// below), adult-site words ("porn", "webcam", "dating", "sex" aside), "contact" and the trade words. The internationalised
+// endings in their printed form that are everyday words, places or peoples ("\u0434\u0435\u0442\u0438" children, "\u0441\u0430\u0439\u0442" site,
+// "\u0645\u0648\u0642\u0639" site, "\u05E7\u05D5\u05DD" get up, "\u092D\u093E\u0930\u0924" India, "\u0928\u0947\u091F" net, "\u03B5\u03BB" Greece): a glued full stop in a sentence in that script is a typo
+// ("\u043F\u0440\u0438\u0432\u0435\u0442.\u0434\u0435\u0442\u0438", "\u092E\u0947\u0930\u093E \u0926\u0947\u0936.\u092D\u093E\u0930\u0924": focus round 7, FV6-5, FV6-6). The ones that spell com or org, and the country codes, still count bare
+// ("\u043A\u043E\u043C", "\u0440\u0444"); Chinese, Japanese and Korean endings never count after a name in those scripts (realEnding).
 const WORDY = new Set(`
   am as at be by do id in is it me my no so to us ad ai aw bb bf bs ca co cu de er es et eu fi fr gf gl gm gn hm hr jp
   la ly ma mm mo ms na om pa pm pr ps pt re ru sc se sh sm st th tm tt ug ye cm kg km lb mg ml
@@ -271,6 +275,9 @@ const WORDY = new Set(`
   ping pioneer post productions property protection recipes restaurant reviews rodeo rugby salon secure seek services sew
   sharp shell shopping silk sling solar solutions storage stream supplies supply systems tab target technology tires trading
   university ups vacations ventures villas voting voyage watches wed winners yachts
+  москва католик онлайн сайт дети рус ישראל קום موقع عرب شبكة بيتك همراه بازار ارامكو العليان كاثوليك الجزائر عمان ایران امارات
+  موريتانيا پاکستان الاردن بھارت ڀارت بارت المغرب ابوظبي البحرين السعودية سودان عراق مليسيا سورية تونس مصر قطر فلسطين भारत
+  भारतम् भारोत नेट संगठन ভাৰত ভারত বাংলা ಭಾರತ ଭାରତ ไทย భారత్ ભારત ഭാരതം ਭਾਰਤ சிங்கப்பூர் இலங்கை இந்தியா ලංකා ລາວ հայ ευ ελ
 `.split(/\s+/).filter(Boolean));
 // Endings that make a bare name an address whatever follows ("lilyart.com is my site"). gg, tv, app, cc and fm count as they
 // did before focus round 5 ("join lilyart.gg", "watch me on lilyart.tv": chat focus round 6, FV5-4), so "good game.gg"
@@ -501,8 +508,9 @@ const spelledAt = (m, text) => {
 const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
 const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
 const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
-const spelledDot = (m) => {
+const spelledDot = (m, text) => {
   const e = m[1].toLowerCase();
+  if (meNot(e, restOf(m, text))) return false; // "see you at lunch dot me too" (focus round 7, FV6-5)
   const letters = /^[a-z]*/.exec(e)[0];
   if (letters.length >= 2 && (DOT_WORD_ENDINGS.has(letters) || (TLDS.has(letters) && !WORDY.has(letters)))) return true;
   return /\d/.test(e) && DOT_WORD_ENDINGS.has(e.replace(/\d/g, (d) => LETTER_FOR_DIGIT[d] || d));
@@ -582,7 +590,9 @@ const despaceBefore = (text) => text.replace(/(?<!\s)\s+\.\s*/g, '.')
 // ("980 8|O 7380"); a "|" at the edge of a digit group is 1 ("555 |23 4567", "51l.1I|.9O|2"; between two groups,
 // "555|123", it stays a separator); a group of three or four of those letters alone between a group of three or more
 // digits and one of four or more is digits too ("555 OOO 1234", "555 lll 4567", "88| lol 3654": chat focus round 6,
-// FV5-6; "we got 10 lol 20" is no phone number); and a number word glued to digits is its digit ("555 one23 4567").
+// FV5-6; "we got 10 lol 20" is no phone number), except a laugh, "lol" or "lool", between two groups of plain digits in a
+// line with no phone word ("i got 100 lol 2000 is the max": focus round 7, FV6-5; "call me 739 lol 5935" and "82o-lol-1IOO"
+// stay phone numbers); and a number word glued to digits is its digit ("555 one23 4567").
 const DIGIT_WORDS = { zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
 const GLUED_NUMBER_WORD = /(?<=\p{N})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?!\p{L})|(?<!\p{L})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?=\p{N})/giu;
 // Three or four of l, I, o, O (and "|") between digit groups. By the time it runs, the step before has made every digit
@@ -592,7 +602,11 @@ const GLUED_NUMBER_WORD = /(?<=\p{N})(?:zero|one|two|three|four|five|six|seven|e
 // re-read a run of "|" from every position): the two-letter test comes first, so the look-behind runs only at a group of
 // those letters, and no repeated part holds a look-around.
 const PHONE_LETTER_GROUP = /(?=[lIoO|]{0,2}[lIoO][lIoO|]{0,2}[lIoO])(?<=(?<![\p{L}\p{N}|])\p{N}[\p{N}|]+\p{N}[^\p{L}\p{N}]{1,4})[lIoO|]{3,4}(?=[^\p{L}\p{N}]{1,4}\p{N}[\p{N}|]{2,}\p{N}(?![\p{L}\p{N}|]))/gu;
-const letterDigits = (text) => text
+// The laugh exception: "lol" or "lool" between two groups of plain digits (no look-alike letter and no "|" in either), read
+// as letters ("lal") unless the line names a phone.
+const LAUGH_BETWEEN_NUMBERS = /(?=lo{1,2}l[^\p{L}\p{N}])(?<=(?<![\p{L}\p{N}|])\p{N}+[^\p{L}\p{N}|][^\p{L}\p{N}]{0,3})lo{1,2}l(?=[^\p{L}\p{N}]{0,3}[^\p{L}\p{N}|]\p{N}+(?![\p{L}\p{N}|]))/gu;
+const PHONE_WORD = /\b(?:call|calling|ring|text|txt|phone|fone|number|numbr|num|cell|mobile|whats\s?app|dial|digits|contact)\b/iu;
+const letterDigits = (text) => (PHONE_WORD.test(text) ? text : text.replace(LAUGH_BETWEEN_NUMBERS, (laugh) => laugh.replace(/o/g, 'a')))
   .replace(GLUED_NUMBER_WORD, (word) => DIGIT_WORDS[word.toLowerCase()])
   .replace(/(?<![\p{L}\p{N}|])(?=[lIoO|]*\p{N})[\p{N}lIoO|]+(?![\p{L}\p{N}|])/gu, (group) => (/[lIoO]/.test(group) ? group.replace(/\|/g, '1') : group.replace(/^\|+|\|+$/g, (pipes) => '1'.repeat(pipes.length)))
     .replace(/[lI]/g, '1').replace(/[oO]/g, '0'))

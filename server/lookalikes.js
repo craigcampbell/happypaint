@@ -159,8 +159,10 @@ const BRACKETED_GLUED = /(?<=\p{L})\(((?![aAdD])\p{L})\)|\(((?![aAdD])\p{L})\)(?
 const unbracket = (text) => text.replace(BRACKETED_RUN, (run) => run.replace(/[()]/g, '')).replace(BRACKETED_GLUED, (_, a, b) => a || b);
 // A full stop in brackets: "lilyart[.]com", "lilyart (.) com" (FV5-6).
 const BRACKETED_DOT = / ?[([{<] ?\. ?[)\]}>] ?/gu;
-// "d o t", "d.o.t", "d-o-t", "d_o_t", "d*o*t", "D O T", "period" and "[d]", "(d)" spelled for "dot" (FV5-6).
-const SPELLED_DOT = /(?<![\p{L}\p{N}])(?:d[\s._*-]{1,3}o[\s._*-]{1,3}t|period)(?![\p{L}\p{N}])|[([{<]\s*d\s*[)\]}>]/gu;
+// "d o t", "d.o.t", "d-o-t", "d_o_t", "d*o*t", "D O T", "period" and "[d]", "(d)" spelled for "dot" (FV5-6). Not "period"
+// after an ordinal or a word that makes it a school period ("my 3rd period com sci class", "first period", "after lunch
+// period": focus round 7, FV6-5).
+const SPELLED_DOT = /(?<![\p{L}\p{N}])(?:d[\s._*-]{1,3}o[\s._*-]{1,3}t|(?<!(?:\d(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|last|next|this|that|my|your|ur|the|a|each|every|free|lunch|class|study)\s)period)(?![\p{L}\p{N}])|[([{<]\s*d\s*[)\]}>]/gu;
 // An ending spelled letter by letter after " dot ": "dot c o m", "dot n e t" (FV5-6), also with "-", ".", "_" or "*" between
 // the letters ("dot c-o-m", "dot c.o.m": focus round 7, FV6-4). Only an ending of this short list is joined, so "polka dot
 // a b c" stays letters (FV6-5); server/messageGate.js counts these endings after a spelled dot (DOT_WORD_ENDINGS).

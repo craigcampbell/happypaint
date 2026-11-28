@@ -816,3 +816,16 @@ test('chat focus round 7 (FV6-4): "at" in symbols, a negative circled A, punto a
     assert.equal(gate(text).ok, true, text);
   }
 });
+
+test('chat focus round 7 (FV6-5, FV6-6): a laugh between plain numbers, everyday internationalised endings, a school period and a spelled ".me too" are ordinary; their address forms still count', () => {
+  for (const text of ['i got 100 lol 2000 is the max', 'i have 100 lol 2000 coins', 'my 3rd period com sci class', 'first period com puter class', 'see you at lunch dot me too',
+    'मेरा देश.भारत', 'नमस्ते.भारत', 'मेरा नेट.नेट',
+    'привет.дети', 'мой рисунок.сайт', 'مرحبا.موقع',
+    'Γεια.ελ', 'שלום.קום']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  for (const text of ['call me 739 lol 5935', 'call me 88| lol 3654', 'text 477.lol.6|22 lol', '82o-lol-1IOO pls', 'write to sam at lilyart period com',
+    'visit lilyart.भारत', 'write to sam @ lilyart.дети', 'lilyart.рф', 'visit сайт.ком', 'lilyart dot me']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+});
