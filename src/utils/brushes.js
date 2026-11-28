@@ -42,6 +42,9 @@ export { prebuildBrushSprites, releaseBrushSprites } from "./brushSprites";
 //   wetBlend  : "over": when the stroke is wet and would multiply, commit
 //                source-over, thin-only granulation, and the lightness floor
 //                at commit (wet Watercolor and Wet Wash; isWetOverStroke)
+//   sprite    : "washSoft" (wash only, wclook): stamp the rimless washSoft
+//                atlas instead of the wash one, so the dabs sum to one film;
+//                absent = the wash atlas (every op before it)
 //   aspect, sprite stretch along the tangent (x:y); aspectJitter adds a
 //                per-dab roll on top
 //   sizeJitter / flowJitter, per-dab size / alpha rolls (wash: stop cells tiling)
@@ -569,6 +572,13 @@ export function normalizeInlineDab(dab) {
   // that value, so no other dab and no stored op changes shape.
   if (dab.wetBlend === "over") {
     out.wetBlend = "over";
+  }
+  // sprite "washSoft" (wclook): a wash dab stamps the rimless washSoft atlas
+  // instead of the wash one; every wash physics field still applies (the shape
+  // stays "wash"). Copied only for a wash dab carrying exactly that value, so
+  // no stored op changes shape.
+  if (shape === "wash" && dab.sprite === "washSoft") {
+    out.sprite = "washSoft";
   }
   if (shape === "stamp") {
     const stampId = typeof dab.stampId === "string" && dab.stampId.length <= 48
@@ -1379,7 +1389,10 @@ export function makeStrokeRenderer(settings, getMix) {
   const loadedPaint = shape === "bristle" && dab.loaded > 0;
 
   // --- Sprite shapes (Stage 2) ---
-  const spriteIndex = SPRITE_SHAPES.has(shape) ? spriteFamilyIndex(shape) : -1;
+  // The atlas family: the shape's own, except a wash dab may name the
+  // rimless washSoft family (normalizeInlineDab admits only that).
+  const spriteId = shape === "wash" && dab.sprite === "washSoft" ? "washSoft" : shape;
+  const spriteIndex = SPRITE_SHAPES.has(shape) ? spriteFamilyIndex(spriteId) : -1;
   const spriteShape = spriteIndex >= 0;
   const isHalo = shape === "halo";
   const isLoaded = shape === "loaded";
@@ -1662,8 +1675,8 @@ export function makeStrokeRenderer(settings, getMix) {
   let wetG = 0;
   let wetB = 0;
   const tintedSlot = (variant) => (dabExact
-    ? getTintedSprite(shape, variant, dryR, dryG, dryB, true)
-    : getTintedSprite(shape, variant, wetR, wetG, wetB));
+    ? getTintedSprite(spriteId, variant, dryR, dryG, dryB, true)
+    : getTintedSprite(spriteId, variant, wetR, wetG, wetB));
 
   // The vivid dab color (mixModel "vivid", paintMix.js). The SAME three K-M
   // steps with the same t as kmSample, so a vivid stroke samples and mixes

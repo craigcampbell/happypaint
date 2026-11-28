@@ -348,7 +348,7 @@ for (const [label, p] of [["paced", a.paced], ["paced-B", report.pageB.paced]]) 
     failures.push({ scenario: label, error: "a busy slice built or allocated something instead of deferring" });
   }
   if (!p.onePiecePerForcedSlot) {
-    failures.push({ scenario: label, error: `${p.pieces} forced slots for 45 pieces, a timed-out slot must build exactly one piece` });
+    failures.push({ scenario: label, error: `${p.pieces} forced slots for every variant + 2 pieces, a timed-out slot must build exactly one piece` });
   }
   if (!p.cachedCallNoop) {
     failures.push({ scenario: label, error: "a prebuild call after completion did work or re-scheduled" });

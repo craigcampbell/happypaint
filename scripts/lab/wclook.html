@@ -1,0 +1,295 @@
+<!doctype html>
+<!--
+  Watercolor look lab (wip/wclook-sprite): renders the two washes BEFORE (the
+  dab main ships today, hardcoded below) vs AFTER (the current authoring dab)
+  through the engine's real path (makeStrokeEntryCore -> addPoints ->
+  prepareStrokeCommit -> buf.commit), and measures the ring metric and dab /
+  pen-up cost. Driven by scripts/wclook-lab.mjs.
+-->
+<html lang="en">
+<head><meta charset="utf-8" /><title>wclook</title></head>
+<body>
+<script type="module">
+  const brushes = await import("/src/utils/brushes.js");
+  const { getAuthoringDab, makeStrokeEntryCore, prepareStrokeCommit, createMixMap } = brushes;
+  const mixMod = await import("/src/utils/mixMap.js");
+
+  // main @ a8162eb NATURAL_DABS, verbatim.
+  const BEFORE = {
+    watercolor: { spacing: 0.13, minSize: 0.34, flow: 0.17, shape: "wash", scatter: 0.09, rotJitter: 0.55, sizeJitter: 0.22, flowJitter: 0.35, spacingJitter: 0.3, bloom: 0.33, dry: 0.6, startFlow: 1.3, bleed: 0.24, granulation: 0.3, wetEdge: 0, blend: "multiply", mixModel: "vivid", mix: 0, pickup: 0.48, drag: 0.15, charge: 34, diffuse: 0.3, pool: 0.5 },
+    "watercolor-wet": { spacing: 0.12, minSize: 0.36, flow: 0.22, shape: "wash", scatter: 0.08, rotJitter: 0.5, sizeJitter: 0.22, flowJitter: 0.3, spacingJitter: 0.25, bloom: 0.3, dry: 0.4, startFlow: 1.5, bleed: 0.3, granulation: 0.32, wetEdge: 0, blend: "multiply", mixModel: "vivid", mix: 0, pickup: 0.55, drag: 0.2, charge: 60, diffuse: 0.45, pool: 0.65 },
+  };
+  const q4 = (v) => Math.round(v * 4) / 4;
+
+  const dabFor = (brush, which, extra) => {
+    const base = which === "before" ? BEFORE[brush] : getAuthoringDab(brush).dab;
+    return extra ? { ...base, ...extra } : base;
+  };
+
+  let seedCounter = 0x51a7;
+  // Paint one stroke onto ctx (layer canvas), the App way. Returns timings.
+  const paint = (ctx, brush, which, points, { color, size, wet = false, mix = null, extra = null, seed = null }) => {
+    const settings = { brush, color, size, opacity: 1, variation: 0, seed: seed ?? (seedCounter = (seedCounter * 1103515245 + 12345) >>> 0), v: 3, dab: dabFor(brush, which, extra) };
+    if (wet) settings.wet = true;
+    const { buf, renderer, fx, pad } = makeStrokeEntryCore(settings, mix ? mix.sample : undefined);
+    const t0 = performance.now();
+    let dabs = 0;
+    for (const p of points) {
+      if (buf.ensure(p.x, p.y, pad).overflow) {
+        prepareStrokeCommit(buf, renderer, fx, false);
+        buf.commit(ctx, 1);
+        if (mix) mix.markDirty(buf.bounds());
+        buf.reset();
+        buf.ensure(p.x, p.y, pad);
+      }
+      renderer.addPoints(buf.getCtx(), [p], buf.base());
+    }
+    buf.getCtx().getImageData(0, 0, 1, 1);
+    const t1 = performance.now();
+    prepareStrokeCommit(buf, renderer, fx);
+    buf.commit(ctx, 1);
+    ctx.getImageData(0, 0, 1, 1);
+    const t2 = performance.now();
+    if (mix) mix.markDirty(buf.bounds());
+    buf.dispose();
+    return { addMs: t1 - t0, commitMs: t2 - t1 };
+  };
+
+  const line = (x0, y0, x1, y1, step, pressure) => {
+    const n = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0) / step));
+    const pts = [];
+    for (let i = 0; i <= n; i += 1) {
+      const t = i / n;
+      pts.push({ x: q4(x0 + (x1 - x0) * t), y: q4(y0 + (y1 - y0) * t), pressure: typeof pressure === "function" ? Math.round(pressure(t) * 1000) / 1000 : pressure });
+    }
+    return pts;
+  };
+  const wave = (x0, x1, y, amp, waves, step, pressure) => {
+    const pts = [];
+    const n = Math.round((x1 - x0) / step);
+    for (let i = 0; i <= n; i += 1) {
+      const t = i / n;
+      pts.push({ x: q4(x0 + (x1 - x0) * t), y: q4(y + amp * Math.sin(t * Math.PI * 2 * waves)), pressure });
+    }
+    return pts;
+  };
+  const zigzag = (x0, x1, y, amp, teeth, step, pressure) => {
+    const pts = [];
+    const corners = [];
+    for (let k = 0; k <= teeth; k += 1) corners.push([x0 + ((x1 - x0) * k) / teeth, y + (k % 2 ? amp : -amp)]);
+    for (let k = 0; k < corners.length - 1; k += 1) {
+      const seg = line(corners[k][0], corners[k][1], corners[k + 1][0], corners[k + 1][1], step, pressure);
+      pts.push(...(k ? seg.slice(1) : seg));
+    }
+    return pts;
+  };
+
+  const CELL_W = 560;
+  const CELL_H = 430;
+  const cell = (brush, which, { wet = false } = {}) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = CELL_W;
+    canvas.height = CELL_H;
+    const ctx = canvas.getContext("2d");
+    const opt = { wet };
+    paint(ctx, brush, which, line(40, 60, 520, 60, 2, 0.75), { ...opt, color: "#e8a0a8", size: 30, seed: 11 });
+    paint(ctx, brush, which, wave(40, 520, 150, 32, 1.5, 3, 0.8), { ...opt, color: "#d4901c", size: 40, seed: 12 });
+    paint(ctx, brush, which, zigzag(40, 520, 250, 26, 8, 14, 0.7), { ...opt, color: "#d9b98c", size: 20, seed: 13 });
+    // crossing stroke of a second color over the first (the pink line)
+    paint(ctx, brush, which, line(150, 15, 330, 115, 2.5, 0.75), { ...opt, color: "#6b9bd1", size: 30, seed: 14 });
+    paint(ctx, brush, which, line(40, 350, 520, 350, 2.5, (t) => 0.08 + 0.92 * t), { ...opt, color: "#c0504d", size: 44, seed: 15 });
+    return canvas;
+  };
+
+  const onWhite = (src) => {
+    const c = document.createElement("canvas");
+    c.width = src.width;
+    c.height = src.height;
+    const x = c.getContext("2d");
+    x.fillStyle = "#fff";
+    x.fillRect(0, 0, c.width, c.height);
+    x.drawImage(src, 0, 0);
+    return c;
+  };
+
+  // Ring metric on a lone straight stroke: luminance (on white) along lines
+  // parallel to the stroke at offsets d (fraction of the stroke half-width);
+  // the scallop is the detrended energy at the dab period (spacing x size).
+  // We report, per offset row, the std of the high-passed luminance (window
+  // 2 x dabStep) relative to the row's mean darkness, and the ring index =
+  // the share of that energy in the dab-period band [0.5, 2] x step.
+  const ringStats = (brush, which, { size = 30, color = "#e8a0a8", seed = 21, wet = false } = {}) => {
+    const W = 900;
+    const H = 160;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const y = 80;
+    paint(ctx, brush, which, line(40, y, 860, y, 2, 0.75), { color, size, seed, wet });
+    const img = onWhite(canvas).getContext("2d").getImageData(0, 0, W, H).data;
+    const lum = (x, yy) => {
+      const i = (yy * W + x) * 4;
+      return (0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]) / 255;
+    };
+    // stroke half-width from the column profile (dark > 2% over white)
+    const dab = dabFor(brush, which);
+    const dabSize = size * (dab.minSize + (1 - dab.minSize) * Math.pow(0.75, 1.35));
+    const dabStep = dab.spacing * dabSize;
+    const rows = {};
+    const x0 = 200;
+    const x1 = 840; // skip the startFlow load
+    for (const frac of [0, 0.5, 0.8]) {
+      const yy = Math.round(y + frac * dabSize * 0.5);
+      const s = [];
+      for (let x = x0; x < x1; x += 1) s.push(1 - lum(x, yy));
+      const mean = s.reduce((a, b) => a + b, 0) / s.length;
+      // band-pass: subtract a moving mean over 3 dab steps (kills the slow
+      // drift: charge, mottle) then a 2px box (pixel noise / grain)
+      const win = Math.max(3, Math.round(dabSize * 1.0));
+      const hp = s.map((v, i) => {
+        let a = 0;
+        let n = 0;
+        for (let k = i - win; k <= i + win; k += 1) if (k >= 0 && k < s.length) { a += s[k]; n += 1; }
+        return v - a / n;
+      });
+      const bp = hp.map((v, i) => (hp[i - 1] ?? v) * 0.25 + v * 0.5 + (hp[i + 1] ?? v) * 0.25);
+      const rms = Math.sqrt(bp.reduce((a, b) => a + b * b, 0) / bp.length);
+      // spectral share in the dab-scale band (periods 0.5..2 dab diameters),
+      // computed with a direct DFT over the band-passed signal
+      const N = bp.length;
+      let band = 0;
+      let total = 0;
+      for (let k = 1; k < N / 4; k += 1) {
+        let re = 0;
+        let im = 0;
+        for (let n = 0; n < N; n += 1) {
+          const a = (2 * Math.PI * k * n) / N;
+          re += bp[n] * Math.cos(a);
+          im -= bp[n] * Math.sin(a);
+        }
+        const p = re * re + im * im;
+        const period = N / k;
+        total += p;
+        if (period >= dabSize * 0.25 && period <= dabSize * 1.5) band += p;
+      }
+      rows[`d${frac}`] = { meanDark: +mean.toFixed(4), rms: +rms.toFixed(4), relRms: +(rms / Math.max(mean, 1e-6)).toFixed(4), bandShare: +(band / Math.max(total, 1e-12)).toFixed(3) };
+    }
+    // Edge scallop: the top edge (where darkness crosses half the
+    // centre-line mean) per column, detrended over 2 dab sizes; rms in px.
+    const centre = rows.d0.meanDark;
+    const edge = [];
+    for (let x = x0; x < x1; x += 1) {
+      let prev = 1 - lum(x, y);
+      let e = y;
+      for (let yy = y - 1; yy > 2; yy -= 1) {
+        const v = 1 - lum(x, yy);
+        if (v < centre * 0.5) {
+          e = yy + (centre * 0.5 - v) / Math.max(prev - v, 1e-6);
+          break;
+        }
+        prev = v;
+      }
+      edge.push(e);
+    }
+    const ew = Math.round(dabSize);
+    const ehp = edge.map((v, i) => {
+      let a = 0;
+      let n = 0;
+      for (let k = i - ew; k <= i + ew; k += 1) if (k >= 0 && k < edge.length) { a += edge[k]; n += 1; }
+      return v - a / n;
+    });
+    const edgeRms = Math.sqrt(ehp.reduce((a, b) => a + b * b, 0) / ehp.length);
+    return { dabSize: +dabSize.toFixed(1), dabStep: +dabStep.toFixed(2), rows, edge: { rmsPx: +edgeRms.toFixed(3), relToDab: +(edgeRms / dabSize).toFixed(4), meanHalfWidth: +(y - edge.reduce((a, b) => a + b, 0) / edge.length).toFixed(2) }, png: onWhite(canvas).toDataURL() };
+  };
+
+  // Timing: a long wavy stroke per variant, N reps, median.
+  const timing = (brush, which, reps = 9, size = 40) => {
+    const adds = [];
+    const commits = [];
+    let dabCount = 0;
+    for (let r = 0; r < reps; r += 1) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1400;
+      canvas.height = 500;
+      const ctx = canvas.getContext("2d");
+      const pts = wave(60, 1340, 250, 120, 2, 3, 0.8);
+      const t = paint(ctx, brush, which, pts, { color: "#d4901c", size, seed: 100 + r });
+      adds.push(t.addMs);
+      commits.push(t.commitMs);
+    }
+    // dab count estimate: path length / mean step
+    const dab = dabFor(brush, which);
+    const dabSize = size * (dab.minSize + (1 - dab.minSize) * Math.pow(0.8, 1.35));
+    let len = 0;
+    const pts = wave(60, 1340, 250, 120, 2, 3, 0.8);
+    for (let i = 1; i < pts.length; i += 1) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    dabCount = len / (dab.spacing * dabSize);
+    const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    return { addMs: +med(adds).toFixed(2), commitMs: +med(commits).toFixed(2), dabs: Math.round(dabCount), perDabUs: +((med(adds) / dabCount) * 1000).toFixed(2) };
+  };
+
+  const loadImg = (url) => new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.src = url; });
+  // Labeled grid: rows x cols of data-URL images.
+  const grid = async (rowLabels, colLabels, urls, scale = 1) => {
+    const imgs = await Promise.all(urls.map((r) => Promise.all(r.map(loadImg))));
+    const cw = imgs[0][0].width * scale;
+    const ch = imgs[0][0].height * scale;
+    const L = 130;
+    const T = 34;
+    const c = document.createElement("canvas");
+    c.width = L + colLabels.length * (cw + 8);
+    c.height = T + rowLabels.length * (ch + 8);
+    const x = c.getContext("2d");
+    x.fillStyle = "#ddd";
+    x.fillRect(0, 0, c.width, c.height);
+    x.imageSmoothingEnabled = false;
+    x.fillStyle = "#111";
+    x.font = "bold 18px sans-serif";
+    colLabels.forEach((t, j) => x.fillText(t, L + j * (cw + 8) + 8, 24));
+    rowLabels.forEach((t, i) => {
+      x.fillText(t, 8, T + i * (ch + 8) + 24);
+      imgs[i].forEach((im, j) => x.drawImage(im, L + j * (cw + 8), T + i * (ch + 8), cw, ch));
+    });
+    return c.toDataURL();
+  };
+  const crop = async (url, sx, sy, sw, sh, scale) => {
+    const im = await loadImg(url);
+    const c = document.createElement("canvas");
+    c.width = sw * scale;
+    c.height = sh * scale;
+    const x = c.getContext("2d");
+    x.imageSmoothingEnabled = false;
+    x.drawImage(im, sx, sy, sw, sh, 0, 0, sw * scale, sh * scale);
+    return c.toDataURL();
+  };
+
+  // The lab's standard S-curve (pressure 0.15 -> 1 at 55% -> 0.3) at size 90:
+  // the light ends are where the drybrush tooth variants and the fade live.
+  const rampPng = (brush, which, size = 90, color = "#2f6fd6") => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1000;
+    canvas.height = 380;
+    const pts = [];
+    for (let i = 0; i < 400; i += 1) {
+      const t = i / 399;
+      const p = t < 0.55 ? 0.15 + 0.85 * (t / 0.55) : 1 - 0.7 * ((t - 0.55) / 0.45);
+      pts.push({ x: q4(80 + 840 * t), y: q4(190 + 100 * Math.sin(t * Math.PI * 2)), pressure: Math.round(p * 1000) / 1000 });
+    }
+    paint(canvas.getContext("2d"), brush, which, pts, { color, size, seed: 77 });
+    return onWhite(canvas).toDataURL();
+  };
+
+  window.wc = {
+    rampPng,
+    grid,
+    crop,
+    ready: true,
+    cellPng: (brush, which, opts) => onWhite(cell(brush, which, opts)).toDataURL(),
+    ringStats,
+    timing,
+    dab: (brush, which) => dabFor(brush, which),
+  };
+</script>
+</body>
+</html>

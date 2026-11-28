@@ -144,7 +144,11 @@ test("isWetOverStroke fails closed on missing or odd input", () => {
 // main's regions since deploy A). wetfix changes the pen-up only, so these
 // bytes must not move. A later feature that edits the dab path on purpose
 // re-pins this.
-const DAB_PATH_SHA256 = "dc361870505c4d8b9fc2a7b52a6943d31e25f06fe039787a8b1e4c6f9197b9b6";
+// Re-pinned by wclook (wip/wclook-sprite): tintedSlot stamps `spriteId` (the
+// washSoft atlas for a wash dab carrying sprite "washSoft", the shape's own
+// family otherwise) instead of `shape`; every other byte is unchanged.
+// Was dc361870505c4d8b9fc2a7b52a6943d31e25f06fe039787a8b1e4c6f9197b9b6.
+const DAB_PATH_SHA256 = "3e93e94f194cea8942b9dad5c1afd6854e955242dcb84c1bf920121acfa338c1";
 const dabPathText = () => {
   let text = "";
   for (const rel of ["src/utils/brushes.js", "src/utils/paintMix.js"]) {
