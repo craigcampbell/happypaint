@@ -445,7 +445,10 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
 
 - refuses contact details and account swaps (`contact_details`; the text is not
   kept) and blocked words (`language`), and delivers its alert phrases with an
-  urgent report, as section 11 describes;
+  urgent report, as section 11 describes; an app or provider word reads the same
+  in fancy-text letters, parenthesized letters, Greek accented vowels or split by a
+  space ("my \u{1F173}\u{1F178}\u{1F182}\u{1F172}\u{1F17E}\u{1F181}\u{1F173} is sam", "my d\u03AFscord is sam",
+  "my dis cord is sam");
 - judges exactly the text the room receives: the line is cleaned first (every
   character that prints as nothing is removed, letter symbols such as circled letters
   become letters), and every rule reads that clean line;
@@ -482,8 +485,11 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   with any real ending of the IANA list ("kid at pm.me", "sam @ lilyart.art",
   "write to sam at lilyart.club"), also with the dot spelled out ("write to sam at
   lilyart dot club", "lily.parker @ samdraws (dot) club", "go to lilyart dot club",
-  "visit lilyart punto com"), an email provider after either ("lily @ proton",
-  also "gma1l", "sam at out look"), a bare site whose ending is no everyday word ("lilyart.co.uk",
+  "visit lilyart punto com", "sam at lilyart dawt com", "sam at lilyart full stop
+  com", "sam at lilyartdotcom", "sam at lilyart dot dot") or as an emoji circle or
+  square with a space beside it before a final ".com" ("sam at lilyart \u{1F534} com"),
+  an email provider after either ("lily @ proton",
+  also "gma1l", "sam at out look", "sam at gee mail"), a bare site whose ending is no everyday word ("lilyart.co.uk",
   "lilyart.uk"), a site with an everyday-word ending after a site word, before
   "is my site" or on a free host ("go to lilyart.live", "lilyart.carrd.co"), bare
   .gg, .tv, .app, .cc and .fm links ("join lilyart.gg"), a spelled dot ("lilyart d o
@@ -498,7 +504,9 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   everyday word in a sentence stays delivered ("meet at school.it was fun", "yay so
   fun.uk is where i live", "lets go.shopping", "\u043F\u0440\u0438\u0432\u0435\u0442.\u0434\u0435\u0442\u0438"), and so does a bare "lilyart.art"
   with no site word; "look at Aoi's drawing" and "we are at 401 points" are no "aol",
-  "look at the dot art" and "i got 100 lol 2000 is the max" are ordinary.
+  "look at the dot art" and "i got 100 lol 2000 is the max" are ordinary, and so
+  are "see you at lunch \u{1F535} com on", "good point com on", "tell me an anecdote",
+  "this dis cord is broken" and "can we chat".
   Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
@@ -515,8 +523,9 @@ A gate worker that hangs on one line is restarted at once; the line is refused
 failed starts switch the gate to inline mode for the rest of the process. One worker
 serves every room, so every pattern it runs takes time linear in the line (focus
 round 7): a committed test keeps each 300-character line of any one character, or of
-any two alternating, under 10 ms, and another checks that sockets flooding other rooms
-with the slowest lines do not slow a child's line in a quiet room.
+any two alternating, under 10 ms, as a plain line and as a mention line (focus round 8),
+and another checks that sockets flooding other rooms with the slowest lines do not
+slow a child's line in a quiet room.
 
 **The AI check** (`checked` only) holds the line, sends it to the model with up to
 12 earlier lines from the last 30 minutes (letters for people, a host flag,
@@ -664,9 +673,12 @@ everyday word when the line reads as a sentence around it ("meet at
 lilyart.club so fun"); the AI check reads those lines when it runs. They also miss a
 phone number typed with two letter-only groups ("lo| lol 9973"), a look-alike letter
 that no table knows inside a word of its own script, "see oh em" for "com", a circled
-A (cleaned into a plain "A") for an at sign, and turned letters or symbols with
-everyday uses (box-drawing bars, check marks, "$", "\u20AC") used as letters; they refuse
-"good game.gg" as a link and a Russian "\u0440\u044B\u0431\u0443.\u0441\u043E\u043C" (it folds to ".com").
+A (cleaned into a plain "A") for an at sign, turned letters or symbols with
+everyday uses (box-drawing bars, check marks, "$", "\u20AC") used as letters, an app name
+followed by a plain word with no request ("discord samdraws"), and an emoji dot with
+a space beside it before "com" when more words follow ("lilyart \u{1F534} com for art");
+they refuse "good game.gg" as a link, a Russian "\u0440\u044B\u0431\u0443.\u0441\u043E\u043C" (it folds to ".com") and
+"my tele gram arrived" (as "my telegram arrived").
 Guest limits rely on a device key that can be reset and on addresses schools share;
 the monthly cap and the daily share are the hard stops. Report review depends on
 people: nothing promises a response time.
