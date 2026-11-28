@@ -743,3 +743,25 @@ test('chat focus round 6 (FV5-6, FV5-7): spelled dots and at signs, phone groups
     }
   }
 });
+
+test('chat focus round 7 (FV6-2): a dot spelled out after "at", an @ or a site word counts with any real ending; determiners and sentences stay delivered', () => {
+  const cases = {
+    'write to sam at lilyart dot club': 'spelled', 'lily.parker @ samdraws dot club': 'at', 'sam @ lilyart dot art': 'at',
+    'sam (at) lilyart (dot) club': 'spelled', 'sam at lilyart d o t club': 'spelled', 'lily.parker at samdraws dot online': 'spelled',
+    'write to sam at lilyart dot store': 'spelled', 'go to lilyart dot club': 'domain', 'sam at lilyart [dot] live': 'spelled',
+    'sam at lilyart d0t fun': 'spelled', 'write to sam at lilyart period club': 'spelled', 'lily @samdraws dot club': 'at',
+    'visit lilyart dot page': 'domain', 'my site is lilyart dot art': 'domain', 'sam at lilyart dot co dot uk': 'spelled',
+    'www dot lilyart dot club': 'domain', 'kid (at) samdraws d-o-t kids': 'spelled',
+  };
+  for (const [text, rule] of Object.entries(cases)) {
+    assert.equal(gate(text).error, 'contact_details', text);
+    assert.equal(contactDetail(cleanMessage(text)), rule, text);
+    // Room chat reads a line with mentions with every rule but the bare @handle one: the spelled address is refused there too.
+    assert.ok(contactDetail(cleanMessage(text), undefined, { atHandles: false }), `${text} (atHandles: false)`);
+  }
+  for (const text of ['look at the dot art', 'look at this dot art', 'check out my dot art', 'meet at school dot it was fun', 'we are at a polka dot party',
+    'go to the dot art page', 'look at lily dot dot dot', 'im mad at lily dot dot dot', 'i was at camp dot fun times', 'connect the dots game',
+    'im good at dot art', 'i love dot art its fun', 'look at my dot to dot', 'the dot is red', 'version dot 10']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});

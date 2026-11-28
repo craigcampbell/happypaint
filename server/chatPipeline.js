@@ -91,6 +91,15 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
     const first = whole.split(/\s+/)[0];
     if (first && first !== whole) names.add(first);
   }
+  // The first word of a name the room has seen (someone who left) only when it is no mention at all, a word an @ turns into
+  // an address or an email provider ("Gmail Pal", "Hotmail Kid"): chatGateInput never reads it, so it only keeps "@Gmail come
+  // look" from counting after that friend left, as it does not count while they are here (focus round 7, FV6-6: a provider
+  // after a bare @ counts when nobody of that name was here).
+  for (const name of seen) {
+    const whole = tidy(name);
+    const first = whole.split(/\s+/)[0];
+    if (first && first !== whole && !mentionable(first)) names.add(first);
+  }
   return [...names];
 }
 

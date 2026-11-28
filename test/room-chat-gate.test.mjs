@@ -92,12 +92,15 @@ test('an email address is refused even when a name in the room is its provider (
     }
   }
   // Focus round 3 (F2-1): the delivered text is gated too, so a provider's name after an @ is refused like any
-  // "sam @hotmail" ("@Hotmail come look" names an email provider after an @). It counts as the same line counts with
-  // nobody of that name here: a bare @word, so not toward the pause. Other names are still mentionable.
+  // "sam @hotmail" ("@Hotmail come look" names an email provider after an @). With a "Hotmail Kid" here it does not count
+  // (focus round 5); with nobody of that name here it counts, as "@gmail" always did (focus round 7, FV6-6), unless such a
+  // friend was here and left. Other names are still mentionable.
   assert.deepEqual(await roomSays('@Hotmail come look', { names: rosters[0] }), { refused: 'contact_details' });
-  assert.equal(chatRefusalCategory(lastRefusal), null, 'counted as with nobody named Hotmail here');
+  assert.equal(chatRefusalCategory(lastRefusal), null, 'not counted with a Hotmail Kid here');
   assert.deepEqual(await roomSays('@Hotmail come look', { names: [] }), { refused: 'contact_details' });
-  assert.equal(chatRefusalCategory(lastRefusal), null);
+  assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', 'counted with nobody of that name here');
+  assert.deepEqual(await roomSays('@Hotmail come look', { names: chatMentionNames({ present: ['Velvet Lynx'], seen: ['Hotmail Kid'] }) }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), null, 'not counted after a Hotmail Kid left');
   assert.deepEqual(await roomSays('@Velvet Lynx come look', { names: rosters[0] }), { delivered: '@Velvet Lynx come look' });
 });
 
@@ -526,6 +529,40 @@ test('Aoi, 401 and a CJK full stop after a mention are delivered; gg, tv and app
   assert.equal(chatGateInput('@Sakura・hi', ['Sakura']), 'Sakura・hi');
   for (const line of ['join lilyart.gg', 'watch me on lilyart.tv', 'get my app lilyart.app', 'lilyart.gg is my server', 'samdraws.gg']) {
     for (const publicRoom of [true, false]) assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'], publicRoom }), { refused: 'contact_details' }, line);
+  }
+});
+
+test('a dot spelled out after "at", an @ or a site word is refused and counted in every room and state; a provider after a bare @ counts (focus round 7, FV6-2, FV6-6)', async () => {
+  const nobody = ['Velvet Lynx'];
+  for (const line of ['write to sam at lilyart dot club', 'lily.parker @ samdraws dot club', 'sam @ lilyart dot art', 'sam (at) lilyart (dot) club',
+    'sam at lilyart d o t club', 'lily.parker at samdraws dot online', 'write to sam at lilyart dot store', 'go to lilyart dot club', 'lily @samdraws dot club']) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+      }
+    }
+  }
+  // A friend's name never excuses an address spelled after it with an @ (only the bare @handle rule).
+  for (const state of [FILTERS, CHECKED]) {
+    assert.deepEqual(await roomSays('lily @samdraws dot club', { names: chatMentionNames({ present: ['Velvet Lynx', 'Samdraws'] }), state }), { refused: 'contact_details' });
+  }
+  // An email provider after a bare @ counts, as "@gmail" always did; a bare @name with nothing else contact-like does not.
+  for (const line of ['write to sam @hotmail', 'write to sam @yahoo', 'write to sam @outlook', 'write to sam @icloud', 'write to sam @proton', 'write to sam @aol', 'sam @aoI com', 'write to sam @gmail']) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+  }
+  for (const [present, line] of [[[], '@Aoi come look'], [[], 'hi @bob'], [['Gmail Pal'], '@Gmail come look'], [['lily.art'], 'write to sam @lily.art']]) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', ...present] }) }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), null, `${line} with ${present}: not counted`);
+  }
+  // A friend with a provider-shaped name who was here and left: mentioning them still never counts.
+  for (const [seen, line] of [['Gmail Pal', '@Gmail come look'], ['Hotmail Kid', 'thanks @Hotmail!']]) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx'], seen: [seen] }) }), { refused: 'contact_details' }, line);
+    assert.equal(chatRefusalCategory(lastRefusal), null, `${line} after ${seen} left: not counted`);
+  }
+  for (const line of ['look at the dot art', 'check out my dot art', 'meet at school dot it was fun', 'we are at a polka dot party']) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { delivered: line }, line);
   }
 });
 

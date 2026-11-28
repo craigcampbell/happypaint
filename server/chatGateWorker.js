@@ -21,7 +21,7 @@
 // after first posting { ready: true }. A gate error answers verdict { ok: false, error: 'gate_failed' }.
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { foldedOf } from './lookalikes.js';
-import { AT_GLUE, AT_SYMBOL, addressShapedName, cleanMessage, gateMessage } from './messageGate.js';
+import { AT_GLUE, AT_SYMBOL, addressShapedName, cleanMessage, contactDetail, gateMessage } from './messageGate.js';
 import { scan } from './moderation/textFilter.js';
 
 // The room-chat mask: a copy of maskMessage in server.js, which a worker cannot import (test/chat-gate.test.mjs
@@ -60,12 +60,16 @@ const TAG_IS_AT = /\b(?:my|ur|your)\s+tag\s*(?:(?:is|=|:)\s*)?@/iu;
 // name, the line asks nobody to add, follow or message anyone and names no app, and the line read without those @
 // signs is no contact detail and raises no alert and no flag (neither contact nor concern: "how old are you" stays a
 // signal). Such a line is still refused (the room does not know the name); the pipeline counts it toward neither the
-// cool-off nor the signals report. Anything else stays counted, as before.
+// cool-off nor the signals report. Anything else stays counted, as before. Nor is it a bare @word when the line with its
+// @ signs, read by every rule but the bare @handle one, is a contact detail: an email provider after the @ ("write to sam
+// @hotmail", "sam @aoI com", as "@gmail" always counted) or an address spelled with the @ ("lily @samdraws dot club":
+// focus round 7, FV6-2 and FV6-6).
 function atRuleOnly(gated, verdict) {
   if (verdict.ok || verdict.error !== 'contact_details' || verdict.rule !== 'at' || verdict.alert) return false;
   const line = cleanMessage(gated);
   const names = [...line.matchAll(AT_NAME)].map((m) => m[1]);
   if (!names.length || names.some((name) => HANDLE_SHAPED.test(name))) return false;
+  if (contactDetail(line, undefined, { atHandles: false })) return false;
   return quietWithoutAts(line.replace(AT_WORD, ''), line);
 }
 // The rest of a line, its @ signs before words dropped, is no contact talk: no glued @ left (an email shape), none of the

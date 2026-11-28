@@ -471,13 +471,27 @@ const spelledDot = (m) => {
   if (letters.length >= 2 && (DOT_WORD_ENDINGS.has(letters) || (TLDS.has(letters) && !WORDY.has(letters)))) return true;
   return /\d/.test(e) && DOT_WORD_ENDINGS.has(e.replace(/\d/g, (d) => LETTER_FOR_DIGIT[d] || d));
 };
+// A dot spelled out between two labels, read as the "." it stands for: " dot ", "(dot)", "[dot]", "d0t", and on the folded
+// reading "d o t", "d-o-t", "period" and "[d]" (server/lookalikes.js reads those as " dot "). Only the address rules that
+// need "at", an @ or a site word around the domain read this reading ("write to sam at lilyart dot club", "lily.parker @
+// samdraws dot club", "go to lilyart dot club"), so any real ending counts there, everyday words included, with the same
+// sentence readings as the dotted form ("meet at school dot it was fun"); a bare "lilyart dot club" stays with SPELLED_DOT
+// (focus round 7, FV6-2). Not a label before such a dot: an article or a determiner ("look at the dot art", "check out my
+// dot art") or "polka" ("we are at a polka dot party"); and "dot" is no ending ("lily dot dot dot").
+const NOT_A_LABEL = new Set('a an the this that these those my your ur yur his her its our their some any no every each one polka'.split(' '));
+const DOT_SPELLED = /(?<![\p{L}\p{N}\p{M}-])([\p{L}\p{N}\p{M}-]+)(?:\s*[([{<]\s*d[o0]t\s*[)\]}>]\s*|\s+d[o0]t\s+)(?=[\p{L}\p{N}])(?!d[o0]t(?![\p{L}\p{N}]))/giu;
+const DOT_HINT = /d[o0]t/i;
+const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label) => (NOT_A_LABEL.has(label.toLowerCase()) ? all : `${label}.`));
+const URL_START = /(?:https?:\/\/|www\.)/i;
+const SITE_RULE = rule((text) => anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1])));
+const SPELLED_AT_RULE = rule((text) => anyMatch(SPELLED_AT, text, spelledAt));
 const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
   ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
-  ['url', /(?:https?:\/\/|www\.)/i],
+  ['url', URL_START],
   ['domain', rule((text) => { for (const m of bareDomains(text)) if (bareDomain(m, text)) return true; return false; })],
-  ['domain', rule((text) => anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1])))],
-  ['spelled', rule((text) => anyMatch(SPELLED_AT, text, spelledAt))],
+  ['domain', SITE_RULE],
+  ['spelled', SPELLED_AT_RULE],
   ['domain', /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i],
   ['path', /(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+\.[a-z]{2,}\/[^\s]/iu],
   ['spelled', rule((text) => anyMatch(SPELLED_DOT_RE, text, spelledDot))],
@@ -512,7 +526,6 @@ const despace = (text) => text.replace(/(?:(?<!\s)\s+)?@\s*/g, '@').replace(/(?<
 // io"), which no sentence starts with.
 const despaceBefore = (text) => text.replace(/(?<!\s)\s+\.\s*/g, '.')
   .replace(/\.\s+([\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)(?![\p{L}\p{N}])/gu, (all, word) => (realEnding(word) && !WORDY.has(word.toLowerCase()) ? `.${word}` : all));
-const spelledAtRule = HARD.find(([name, test]) => name === 'spelled' && test !== PROVIDER)[1];
 // Letters typed for digits between digit groups, for the phone shape: in a group with a digit in it, l and I are 1 and o
 // and O are 0 ("555 l23 4567", "555-I23-4567"), and so is a "|" inside such a group when one of those letters is in it
 // ("980 8|O 7380"); a "|" at the edge of a digit group is 1 ("555 |23 4567", "51l.1I|.9O|2"; between two groups,
@@ -1256,8 +1269,17 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   }
   const spaced = [...new Set([despace(bare), despace(skeleton), despace(folded)])];
   if (spaced.some((shape) => spacedEmail.test(shape))) return 'at';
-  if ([...new Set([despaceBefore(bare), despaceBefore(folded)])].some((shape) => spelledAtRule.test(shape))) return 'spelled';
+  if ([...new Set([despaceBefore(bare), despaceBefore(folded)])].some((shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
   if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
+  // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
+  // on the reading with that dot as "." (focus round 7, FV6-2).
+  const dotted = [...new Set([bare, folded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled))].filter((v) => !variants.includes(v));
+  if (dotted.length) {
+    if (dotted.some((v) => AT_GLUED.test(v))) return 'at';
+    if (dotted.some((v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
+    if (dotted.some((v) => SPELLED_AT_RULE.test(v) || SPELLED_AT_RULE.test(despaceBefore(v)))) return 'spelled';
+    if (dotted.some((v) => spacedEmail.test(despace(v)))) return 'at';
+  }
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
   if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providerReadings(bare, folded).some((reading) => PROVIDER_FOLDED.test(reading))) return 'spelled';
   const plain = new Set([text.toLowerCase(), ...deep]);
