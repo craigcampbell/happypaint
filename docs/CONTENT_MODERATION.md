@@ -480,7 +480,8 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   "mail me @\u5C0F\u660E\u3002\u4E2D\u56FD" are refused and counted with a \u5C0F\u660E here or seen, while
   "@\u5C0F\u660E\u3002\u6211\u7231\u4F60" and "hi @\u5C0F\u660E\u3002\u4E2D\u56FD" are mentions (focus round 9); "sam \u{1F642}\u{1F642}\u{1F642} @\u5C0F\u660E\u3002\u4E2D\u56FD" and "hit me up
   @\u5C0F\u660E\u3002\u4E2D\u56FD" are refused too, while "@\u5C0F\u660E\u3002\u4E2D\u56FD send me the picture" is a mention and a request for a picture (focus
-  round 10). Any other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
+  round 10), and so is a name part behind any number of symbols ("sam \u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642} @\u5C0F\u660E\u3002\u4E2D\u56FD":
+  focus round 11). Any other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
   account-shaped name, no "add me", no app name, no contact words in a contact
   sense such as "@x follow me", "@x dms open", "@x ping me", "my tag is @x", no
   other contact detail, alert or flag) is refused but does not count toward a
@@ -520,10 +521,19 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   "look at the dot art" and "i got 100 lol 2000 is the max" are ordinary, and so
   are "see you at lunch \u{1F535} com on", "good point com on", "tell me an anecdote",
   "this dis cord is broken" and "can we chat", "look at this \u{1F534} com" and "the
-  full stop com on" ("com" for "come": focus round 9), and "look at this... com on",
-  "im at home... com play", "look at this \u26AA com on", "look at the moon \u26AA com see"
-  and "the-dot-com bubble" (focus round 10; "sam at lilyart... com" and "sam at me...
-  com" are addresses).
+  full stop com on" ("com" for "come": focus round 9), and "the-dot-com bubble" (focus
+  round 10). A line that could be an address or "come" after an ellipsis or a round
+  full-stop look-alike ("look at this... com on", "im at home... com play", "look at
+  this \u26AA com on", "look at the moon \u26AA com see", "lily \u2022 com see", delivered in round
+  10) is refused but marked `ambiguous`: it counts toward neither a cool-off nor the
+  signals report, and its audit line says `ambiguous`; so is "com" after "at me" or
+  "at my" with any dot ("look at me \u{1F7E5} com"), and a bare "the dot com bubble". An
+  address at me.com or my.com is never delivered, whatever the dot and whatever follows
+  "com": "sam at me \u2022 com email me", "sam at me... com email me", "sam at my *dot* com
+  email me" and "sam at me \u{1F534} com email me" are refused and counted (with an address
+  word or at the end of the line; "sam at me \u25CF com add me" is refused, not counted),
+  and a round mark before an internationalised ending reads as the ideographic full stop
+  ("email sam @\u041C\u0438\u0448\u0430 \u00B7 \u0440\u0444" with a \u041C\u0438\u0448\u0430 here is refused and counted) (focus round 11).
   Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
@@ -693,8 +703,9 @@ that no table knows inside a word of its own script, "see oh em" for "com", a ci
 A (cleaned into a plain "A") for an at sign, turned letters or symbols with
 everyday uses (box-drawing bars, check marks, "$", "\u20AC") used as letters, an app name
 followed by a plain word with no request ("discord samdraws"), an emoji dot with
-a space beside it before "com" when more words follow ("lilyart \u{1F534} com for art", and
-so with a round full-stop look-alike: "lilyart \u26AA com for art"), "dot" between spaced
+a space beside it before "com" when more words follow, after any name but "me" or "my"
+("lilyart \u{1F534} com for art", "sam at lilyart \u{1F534} com email me"; with a round full-stop
+look-alike the line is refused without counting since focus round 11), "dot" between spaced
 symbols ("- - dot - -") or in a chain of glued ones ("lilyart -dot-co-dot-uk"), a bare glued
 "dot" before an everyday-word ending ("lilyart-dot-club"),
 dot words the filters do not know ("doot", "dotte", "dot komm", "nokta", "\u0442\u043E\u0447\u043A\u0430",
@@ -703,10 +714,14 @@ than com, net, org, edu, gov, info or biz ("sam at lilyart \u{1F534} club"), and
 Chinese, Japanese or Korean friend here, "sam... @\u5C0F\u660E\u3002\u4E2D\u56FD", "i am @\u5C0F\u660E\u3002\u4E2D\u56FD" and "go to
 @\u5C0F\u660E\u3002\u4E2D\u56FD" ("go to @\u5C0F\u660E\u3002\u6211\u7231\u4F60" is a mention and ".\u6211\u7231\u4F60" is an ending too);
 they refuse "good game.gg" as a link, a Russian "\u0440\u044B\u0431\u0443.\u0441\u043E\u043C" (it folds to ".com"),
-"my tele gram arrived" (as "my telegram arrived"), "look at this. com on" (a plain full
-stop with a space after it, as production) and "go to the park \u26AA com on" (a site
+"my tele gram arrived" (as "my telegram arrived"), "look at this. com on", "nice. com
+look" and "look at me . com see" (a plain full stop with a space after it, as
+production), "my brother says dot com a lot" and "go to the park \u26AA com on" (a site
 word before "park.com"), and refuse without counting "@\u5C0F\u660E\u3002\u4E2D\u56FD write a story with
-me" with a \u5C0F\u660E here (an address word anywhere beside a CJK name and ending).
+me" with a \u5C0F\u660E here (an address word anywhere beside a CJK name and ending) and every
+line that could be an address or "come" after an ellipsis or a round mark ("look at
+this... com on": focus round 11, so a child is never paused for it, but it is not
+delivered either).
 Guest limits rely on a device key that can be reset and on addresses schools share;
 the monthly cap and the daily share are the hard stops. Report review depends on
 people: nothing promises a response time.
