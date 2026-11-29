@@ -46,6 +46,25 @@ function errorCode(error) {
   return String(error?.code || error?.type || error?.message || error?.name || 'stripe_error').slice(0, 80);
 }
 
+// The address that failed code attempts are counted against (section 8). An IPv6
+// address counts by its /64, the block one home, school or phone network hands
+// its devices, so stepping through addresses inside it never starts the count
+// again. An IPv4 address (also written as IPv4-mapped IPv6) counts whole.
+export function attemptIpKey(ip) {
+  const text = String(ip || '').trim().toLowerCase().split('%')[0];
+  if (!text.includes(':')) return text || 'anon';
+  const mapped = /^(?:0{0,4}:){0,5}:?ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text) || /^::(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
+  if (mapped) return mapped[1];
+  // A dotted IPv4 tail holds the last two groups.
+  const groupsOf = (part) => (part ? part.split(':').flatMap((g) => (g.includes('.') ? ['0', '0'] : [g])) : []);
+  const [head, tail] = text.includes('::') ? text.split('::') : [text, null];
+  const front = groupsOf(head);
+  const back = tail == null ? [] : groupsOf(tail);
+  const groups = tail == null ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill('0'), ...back];
+  if (groups.length !== 8 || !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return text;
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
+
 // Failed code attempts (section 8): a short window and a day window per key,
 // a few thousand keys at most (least recently used go first).
 function attemptLimiter({ now, shortMax, longMax, longFromFirst, maxKeys = 10000 }) {
@@ -660,7 +679,7 @@ export function createGiftPass({
       const profileId = await profileOf(req);
       if (!profileId) return res.status(401).json({ error: 'sign_in_required' });
       if (!store.available()) return res.status(503).json({ error: 'unavailable' });
-      const fields = ['id', 'plan', 'label', 'status', 'voidReason', 'test', 'createdAt', 'redeemedAt', 'voidedAt', 'hasNote'];
+      const fields = ['id', 'plan', 'label', 'status', 'voidReason', 'test', 'createdAt', 'redeemedAt', 'voidedAt', 'hasNote', 'to'];
       const gifts = store.list(profileId).map((gift) => Object.fromEntries(fields.map((field) => [field, gift[field]])));
       return res.json({ gifts });
     }));
@@ -726,7 +745,7 @@ export function createGiftPass({
     }));
 
     app.post('/api/gifts/preview', gate(async (req, res) => {
-      const ip = clientIp(req);
+      const ip = attemptIpKey(clientIp(req));
       if (!ctx.rateOk(`gift-code-ip:${ip}`, 30, MIN)) return res.status(429).json({ error: 'slow_down' });
       const locked = ipAttempts.retryAfterSec(ip);
       if (locked) return res.status(423).json({ error: 'too_many_attempts', retryAfterSec: locked });
@@ -749,7 +768,7 @@ export function createGiftPass({
     app.post('/api/gifts/redeem', gate(async (req, res) => {
       const profileId = await profileOf(req);
       if (!profileId) return res.status(401).json({ error: 'sign_in_required' });
-      const ip = clientIp(req);
+      const ip = attemptIpKey(clientIp(req));
       if (!ctx.rateOk(`gift-code-ip:${ip}`, 30, MIN)) return res.status(429).json({ error: 'slow_down' });
       const locked = lockedFor(ip, profileId);
       if (locked) return res.status(423).json({ error: 'too_many_attempts', retryAfterSec: locked });
@@ -796,9 +815,12 @@ export function createGiftPass({
     }));
   }
 
-  // POST /api/admin/gifts/lookup (7.10): registered whenever the module exists, switch or no switch.
+  // POST /api/admin/gifts/lookup (7.10): answers while the switch is on or the store holds any gift or gift
+  // time (sold before the switch went off, refunds can still arrive). Otherwise, as before gifts, it falls
+  // through to the app's own 404 before the admin check (12.2).
   function registerAdmin(app, adminGuard) {
-    app.post('/api/admin/gifts/lookup', (req, res) => {
+    app.post('/api/admin/gifts/lookup', (req, res, next) => {
+      if (!enabled && !store.hasRows()) return next();
       if (!adminGuard(req, res)) return undefined;
       res.set('Cache-Control', 'private, no-store');
       if (ctx?.rateOk && !ctx.rateOk('gift-admin-lookup', 30, MIN)) return res.status(429).json({ error: 'slow_down' });

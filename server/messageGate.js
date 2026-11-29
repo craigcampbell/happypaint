@@ -1852,14 +1852,77 @@ const FRIEND_CODE_IN_TEXT = /(?<![A-Za-z0-9])(?=[A-Za-z2-9]{0,11}[2-9])(?=[A-Za-
 export function maskFriendCodes(text) {
   return String(text).replace(FRIEND_CODE_IN_TEXT, (code) => '*'.repeat(code.length));
 }
-// A Jam Pass gift code (docs/specs/gift.md 7.11): runs of the gift alphabet (no vowels, no 0 1 L S Y Z), groups of two
-// or more joined by spaces, hyphens, dots or underscores, 12 or more symbols in all with a letter and a digit (a whole
-// code, or three of its groups). Each symbol becomes '*'; the separators stay.
-const GIFT_SYMBOLS = '[2-9BCDFGHJKMNPQRTVWXbcdfghjkmnpqrtvwx]';
-const GIFT_CODE_RUN = new RegExp(`(?<![A-Za-z0-9])${GIFT_SYMBOLS}{2,}(?:[\\s._-]{1,3}${GIFT_SYMBOLS}{2,})*(?![A-Za-z0-9])`, 'g');
-export function maskGiftCodes(text) {
-  return String(text).replace(GIFT_CODE_RUN, (run) => {
-    const symbols = run.replace(/[\s._-]/g, '');
-    return symbols.length >= 12 && /[0-9]/.test(symbols) && /[A-Za-z]/.test(symbols) ? run.replace(/[^\s._-]/g, '*') : run;
+// A Jam Pass gift code (docs/specs/gift.md 7.11) in public chat and public text. The text is read code point by code
+// point, more widely than the unwrap box reads a code: accents and other marks, zero-width and other format characters
+// dropped, then NFKC (fullwidth, circled and styled forms), look-alike letters as Latin (server/lookalikes.js), upper
+// case. In that reading a word of the gift alphabet only (no vowels, no 0 1 L S Y Z) is a group. Groups with at most 8
+// characters between them that are neither letters nor digits (spaces, punctuation, symbols, emoji) are one stretch,
+// so "89BB/HKMD", "89BB + HKMD" and "8 9 B B" join. Stretches of 4 or more symbols with at most 24 characters of
+// anything between them are one run ("89BB then HKMD", "89BB-HKMD and then VDQ8"). A run of 12 or more symbols with a
+// letter and a digit (a whole code, or three of its groups) is masked: each of its symbols becomes '*' and everything
+// else stays. Never a group: ordinals and clock times ("23rd", "25th", "9pm") and a hex colour after '#' ("#ff8822"),
+// which a code's random groups match only by chance, so dates and palettes in a title are not read as a code.
+const GIFT_GROUP = /^[2-9BCDFGHJKMNPQRTVWX]+$/;
+const GIFT_NOT_A_GROUP = /^\d{1,2}(?:ND|RD|TH|PM)$/;
+const GIFT_HEX_COLOUR = /^(?:[0-9A-F]{3}|[0-9A-F]{6})$/;
+const GIFT_DROPPED = /[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const GIFT_WORD_CHAR = /[\p{L}\p{N}]/u;
+const GIFT_JOIN_MAX = 8;
+const GIFT_GAP_MAX = 24;
+const GIFT_STRETCH_MIN = 4;
+const GIFT_RUN_MIN = 12;
+// One code point's reading (ASCII is only upper-cased), remembered for the few thousand other code points seen most.
+const giftReadCache = new Map();
+function giftReadPoint(point) {
+  if (point.charCodeAt(0) < 0x80) return point.toUpperCase();
+  let read = giftReadCache.get(point);
+  if (read === undefined) {
+    read = [...point.normalize('NFKD').replace(GIFT_DROPPED, '').normalize('NFKC')].map((ch) => foldLetters(ch).toUpperCase()).join('');
+    if (giftReadCache.size >= 4096) giftReadCache.delete(giftReadCache.keys().next().value);
+    giftReadCache.set(point, read);
+  }
+  return read;
+}
+// The reading, one character per entry, and for each the index of the code point of `text` it came from.
+function giftReading(text) {
+  const points = [...text];
+  const chars = [];
+  const owner = [];
+  points.forEach((point, i) => {
+    for (const ch of giftReadPoint(point)) { chars.push(ch); owner.push(i); }
   });
+  return { points, chars, owner };
+}
+export function maskGiftCodes(text) {
+  const source = String(text);
+  const { points, chars, owner } = giftReading(source);
+  const stretches = [];
+  let stretch = null;
+  for (let i = 0; i < chars.length;) {
+    if (!GIFT_WORD_CHAR.test(chars[i])) { i += 1; continue; }
+    let end = i;
+    while (end < chars.length && GIFT_WORD_CHAR.test(chars[end])) end += 1;
+    const word = chars.slice(i, end).join('');
+    const group = GIFT_GROUP.test(word) && !GIFT_NOT_A_GROUP.test(word) && !(chars[i - 1] === '#' && GIFT_HEX_COLOUR.test(word));
+    if (!group) stretch = null;
+    else if (stretch && i - stretch.end <= GIFT_JOIN_MAX) { stretch.end = end; stretch.spans.push([i, end]); stretch.symbols += word; }
+    else { stretch = { start: i, end, spans: [[i, end]], symbols: word }; stretches.push(stretch); }
+    i = end;
+  }
+  const masked = new Set();
+  let run = [];
+  const finish = () => {
+    const symbols = run.map((s) => s.symbols).join('');
+    if (symbols.length >= GIFT_RUN_MIN && /[0-9]/.test(symbols) && /[A-Z]/.test(symbols)) {
+      for (const s of run) for (const [from, to] of s.spans) for (let k = from; k < to; k += 1) masked.add(owner[k]);
+    }
+    run = [];
+  };
+  for (const s of stretches) {
+    if (s.symbols.length < GIFT_STRETCH_MIN) continue;
+    if (run.length && s.start - run[run.length - 1].end > GIFT_GAP_MAX) finish();
+    run.push(s);
+  }
+  finish();
+  return masked.size ? points.map((point, i) => (masked.has(i) ? '*' : point)).join('') : source;
 }

@@ -191,6 +191,11 @@ test('switch off, nothing sold: every gift route and page answers exactly as bef
         assert.equal(res.text, '', `${path}: the app's own 404 for a non-GET`);
       }
     }
+    // The admin lookup too, with and without the admin key (SEC1-4).
+    for (const admin of [false, true]) {
+      const res = await api(off, 'POST', '/api/admin/gifts/lookup', { admin, body: { paymentIntent: 'pi_0123456789abcdef' } });
+      assert.deepEqual([res.status, res.text], [404, ''], `admin lookup, admin key ${admin}`);
+    }
     const config = await api(off, 'GET', '/api/billing/config');
     assert.equal('gifts' in config.body, false);
     const me = await api(off, 'GET', '/api/billing/me', { id: 'a' });
@@ -224,6 +229,7 @@ test('switch off, nothing sold: every gift route and page answers exactly as bef
       await compare('GET', '/api/admin/billing', { admin: true });
       await compare('GET', '/robots.txt');
       for (const [method, path, body] of GIFT_ROUTES) await compare(method, path, { id: 'a', body });
+      for (const admin of [false, true]) await compare('POST', '/api/admin/gifts/lookup', { admin, body: { paymentIntent: 'pi_0123456789abcdef' } });
       for (const page of PAGES) await compare('GET', page);
     } finally {
       await before.stop();
@@ -316,7 +322,7 @@ test('race: 20 parallel unwraps of one code from two accounts, exactly one wins 
 
 // ---- 4. lockout
 
-test('lockout: 10 bad codes lock an IP (even for a valid code), other IPs still work; 5 failures lock an account', async () => {
+test('lockout: 10 bad codes lock an IP (even for a valid code), other IPs still work; 5 failures lock an account; IPv6 counts by /64', async () => {
   let gifts;
   const on = await startServer({ GIFT_PASS_ENABLED: 'true' }, { seed: (dir) => { gifts = seedGifts(dir, [{}, {}, {}]); } });
   try {
@@ -337,6 +343,16 @@ test('lockout: 10 bad codes lock an IP (even for a valid code), other IPs still 
     const accountLocked = await redeem(on, 'guesser', gifts[1].code, { ip: '192.0.2.99' });
     assert.equal(accountLocked.status, 423, 'the account is locked whatever the IP');
     assert.equal((await redeem(on, 'fresh', gifts[1].code, { ip: '192.0.2.98' })).status, 200);
+
+    // IPv6 counts by the /64: stepping through addresses inside one network never starts the count again (SEC1-3).
+    for (let i = 0; i < 10; i += 1) {
+      const res = await api(on, 'POST', '/api/gifts/preview', { ip: `2001:db8:7:9::${(i + 1).toString(16)}`, body: { code: '4'.repeat(20) } });
+      assert.equal(res.status, 404);
+    }
+    const sameNetwork = await api(on, 'POST', '/api/gifts/preview', { ip: '2001:db8:7:9:abcd:ef01:2345:6789', body: { code: gifts[2].code } });
+    assert.equal(sameNetwork.status, 423, 'another address in the same /64 is locked too');
+    const nextNetwork = await api(on, 'POST', '/api/gifts/preview', { ip: '2001:db8:7:a::1', body: { code: gifts[2].code } });
+    assert.equal(nextNetwork.status, 200, 'the next /64 is not');
   } finally {
     await on.stop();
   }
@@ -469,6 +485,12 @@ test('public chat: while gifts are live a gift code is starred out in public roo
   const on = await startServer({ GIFT_PASS_ENABLED: 'true' });
   try {
     assert.equal(await chatLineSeen(on, 'MAIN', line), 'a present ****-****-****-****-****');
+    // Other punctuation or words between the groups make no difference (SEC1-1).
+    for (const [typed, seen] of [['a present 89BB/HKMD/VDQ8/829T/97Q2', 'a present ****/****/****/****/****'],
+      ['a present 89BB, HKMD, VDQ8, 829T, 97Q2', 'a present ****, ****, ****, ****, ****'],
+      ['a present 89BB then HKMD then VDQ8 then 829T then 97Q2', 'a present **** then **** then **** then **** then ****']]) {
+      assert.equal(await chatLineSeen(on, 'MAIN', typed), seen, typed);
+    }
     assert.equal(await chatLineSeen(on, `GP${Date.now().toString(36).slice(-5).toUpperCase()}`, line, ['tok_mum', 'tok_kid']), line);
   } finally {
     await on.stop();

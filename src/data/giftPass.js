@@ -28,9 +28,11 @@ export const GIFT_CODE_LENGTH = 20;
 const CODE_SHAPE = /^[23456789BCDFGHJKMNPQRTVWX]{20}$/;
 
 // What a person typed or pasted: a code in any grouping or case, or a whole
-// gift link (only what follows '#' counts). null when it cannot be a code.
+// gift link (only what follows '#' counts). null when it cannot be a code,
+// and for anything that is not a string (a request body can hold any JSON).
 export function normalizeGiftCode(input) {
-  let text = String(input ?? '').normalize('NFKC');
+  if (typeof input !== 'string') return null;
+  let text = input.normalize('NFKC');
   const hash = text.lastIndexOf('#');
   if (hash >= 0) text = text.slice(hash + 1);
   text = text.toUpperCase().replace(/[\s\-‐-―.·_]/g, '');

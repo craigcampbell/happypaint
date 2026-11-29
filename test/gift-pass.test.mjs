@@ -20,7 +20,7 @@ import { createBilling } from '../server/billing.js';
 import { createColoringCreditsStore } from '../server/coloringCredits.js';
 import { createCreditPacks } from '../server/creditPacks.js';
 import { checkEventText, setGiftCodesLive } from '../server/eventText.js';
-import { createGiftPass } from '../server/giftPass.js';
+import { attemptIpKey, createGiftPass } from '../server/giftPass.js';
 import { createGiftStore, giftPaymentKey, giftSessionKey } from '../server/giftStore.js';
 import { GIFT_CHECKOUT_NOTE, normalizeGiftCode } from '../src/data/giftPass.js';
 
@@ -522,7 +522,11 @@ test('grant via webhook: one gift, the code on the buyer card, listed in /mine; 
   assert.equal(g.card.status, 'unredeemed');
   assert.equal(g.card.editable, true);
   const mine = await s.call('GET', '/api/gifts/mine', 'buyer');
-  assert.deepEqual(Object.keys(mine.body.gifts[0]).sort(), ['createdAt', 'hasNote', 'id', 'label', 'plan', 'redeemedAt', 'status', 'test', 'voidReason', 'voidedAt']);
+  assert.deepEqual(Object.keys(mine.body.gifts[0]).sort(), ['createdAt', 'hasNote', 'id', 'label', 'plan', 'redeemedAt', 'status', 'test', 'to', 'voidReason', 'voidedAt']);
+  assert.equal(mine.body.gifts[0].to, '', 'no note yet');
+  // The buyer's own To name tells gifts apart in the list (UX1-GIFT-LIST-NO-RECIPIENT); it goes with the note.
+  await s.call('PUT', `/api/gifts/mine/${g.giftId}/note`, 'buyer', { to: 'Maya', from: 'Grandma Jo' });
+  assert.equal((await s.call('GET', '/api/gifts/mine', 'buyer')).body.gifts[0].to, 'Maya');
   assert.equal((await s.readBilling()).records.buyer.giftCheckout, undefined, 'the open checkout is cleared');
   assert.equal((await s.call('GET', `/api/gifts/mine/${g.giftId}`, 'someone_else')).status, 404, 'another account sees nothing');
   assert.equal((await s.call('GET', '/api/gifts/mine/gft_nothex', 'buyer')).status, 404);
@@ -975,6 +979,14 @@ test('admin lookup by PaymentIntent: admin only, status without code, note or id
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': 'admin' }, body: JSON.stringify({ paymentIntent: g.pi }),
   });
   assert.equal((await offLookup.json()).found, true);
+  // Switched off with nothing ever sold: the route is not there, admin key or not (SEC1-4).
+  const never = await start(t, { giftEnv: { GIFT_PASS_ENABLED: '' } });
+  for (const key of [null, 'admin']) {
+    const res = await fetch(never.origin + '/api/admin/gifts/lookup', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { 'x-admin-key': key } : {}) }, body: JSON.stringify({ paymentIntent: g.pi }),
+    });
+    assert.deepEqual([res.status, await res.json()], [404, { error: 'not found' }], `admin key ${key}`);
+  }
 });
 
 // ---- notes (7.5) and 22
@@ -1022,6 +1034,16 @@ test('notes: checked field by field and joined, editable until unwrapped, refusa
   assert.equal((await put({ to: 'late' })).status, 409);
 });
 
+test('attempt limits count an IPv6 address by its /64 and an IPv4 address whole (SEC1-3)', () => {
+  for (const [ip, key] of [
+    ['203.0.113.7', '203.0.113.7'], ['::ffff:203.0.113.7', '203.0.113.7'],
+    ['2001:db8:1:2::1', '2001:db8:1:2::/64'], ['2001:db8:1:2:ffff:ffff:ffff:ffff', '2001:db8:1:2::/64'],
+    ['2001:0DB8:0001:0002:0000:0000:0000:0009', '2001:db8:1:2::/64'], ['2001:db8:1:2:3:4:192.0.2.1', '2001:db8:1:2::/64'],
+    ['2001:db8::', '2001:db8:0:0::/64'], ['fe80::1%eth0', 'fe80:0:0:0::/64'], ['', 'anon'], [null, 'anon'],
+  ]) assert.equal(attemptIpKey(ip), key, String(ip));
+  assert.notEqual(attemptIpKey('2001:db8:1:2::1'), attemptIpKey('2001:db8:1:3::1'));
+});
+
 test('preview and unwrap: shapes, the note before sign-in, already and someone else, adult gate, the saved case', async (t) => {
   const s = await start(t);
   const g = await s.purchase('buyer', 'year');
@@ -1032,6 +1054,13 @@ test('preview and unwrap: shapes, the note before sign-in, already and someone e
   assert.equal(preview.headers.get('cache-control'), 'private, no-store');
   assert.equal((await s.call('POST', '/api/gifts/preview', null, { code: 'AEIOU' })).body.error, 'invalid_code');
   assert.equal((await s.call('POST', '/api/gifts/preview', null, { code: '2'.repeat(20) })).body.error, 'gift_not_found');
+  // A code that is not a string is a bad code, never a crash (SEC1-2).
+  for (const code of [{ toString: 1 }, [g.code], 42]) {
+    const bad = await s.call('POST', '/api/gifts/preview', null, { code });
+    assert.deepEqual([bad.status, bad.body], [400, { error: 'invalid_code' }], JSON.stringify(code));
+    const badRedeem = await s.call('POST', '/api/gifts/redeem', 'probe', { code, adultConfirmed: true, termsVersion: TERMS });
+    assert.deepEqual([badRedeem.status, badRedeem.body], [400, { error: 'invalid_code' }], JSON.stringify(code));
+  }
   assert.equal((await s.call('POST', '/api/gifts/redeem', null, { code: g.code, adultConfirmed: true, termsVersion: TERMS })).status, 401);
   assert.equal((await s.call('POST', '/api/gifts/redeem', 'maya', { code: g.code, adultConfirmed: false, termsVersion: TERMS })).body.error, 'adult_confirmation_required');
   const out = await s.redeem('maya', g.code);
@@ -1051,6 +1080,7 @@ test('preview and unwrap: shapes, the note before sign-in, already and someone e
   assert.equal(card.status, 'redeemed');
   assert.equal(card.code, null);
   assert.equal(JSON.stringify(card).includes('maya'), false, 'the buyer never sees who unwrapped it');
+  assert.equal((await s.call('GET', '/api/gifts/mine', 'buyer')).body.gifts[0].to, '', 'the To name went with the note at unwrapping');
   const me = (await s.call('GET', '/api/billing/me', 'maya')).body;
   assert.equal(me.active, true);
   assert.equal(me.source, 'gift');

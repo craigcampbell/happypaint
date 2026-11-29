@@ -75,6 +75,10 @@ test('normalizeGiftCode: spaced, hyphenated, lowercase and pasted links; refuses
     '#', '', null, undefined, 'https://drawesome.art/gift#']) {
     assert.equal(normalizeGiftCode(bad), null, String(bad));
   }
+  // A request body can carry anything JSON can: only a string can be a code, and nothing here may throw (SEC1-2).
+  for (const bad of [{ toString: 1 }, { toString: () => '89BBHKMDVDQ8829T97Q2' }, ['89BBHKMDVDQ8829T97Q2'], 89, true, Object.create(null)]) {
+    assert.equal(normalizeGiftCode(bad), null, typeof bad);
+  }
 });
 
 test('formatGiftCode and the hash prefix are stable', () => {
@@ -486,4 +490,49 @@ test('maskGiftCodes: whole codes in any grouping and three groups are masked; tw
     setGiftCodesLive(null);
   }
   assert.deepEqual(checkEventText('Our tree 89BB HKMD VDQ8', { max: 200 }), off, 'off: the answer is as before gifts');
+});
+
+test('maskGiftCodes: any punctuation, symbols, words or look-alike writing between the groups is still a code (SEC1-1)', async () => {
+  const { maskGiftCodes } = await import('../server/messageGate.js');
+  const { checkEventText, setGiftCodesLive } = await import('../server/eventText.js');
+  const c = '89BBHKMDVDQ8829T97Q2';
+  const g = c.match(/.{4}/g);
+  const fullwidth = [...c].map((ch) => String.fromCharCode(ch.charCodeAt(0) + 0xfee0)).join('');
+  const cyrillic = '89\u0412\u0412-\u041D\u041A\u041CD-VDQ8-829\u0422-97Q2';
+  for (const [text, masked] of [
+    ['a present ' + g.join('/'), 'a present ****/****/****/****/****'],
+    ['a present ' + g.join(','), 'a present ****,****,****,****,****'],
+    ['a present ' + g.join(' + '), 'a present **** + **** + **** + **** + ****'],
+    ['a present ' + g.join('|'), 'a present ****|****|****|****|****'],
+    ['a present ' + g.join(':'), 'a present ****:****:****:****:****'],
+    ['a present ' + g.join('\u{1F381}'), 'a present ****\u{1F381}****\u{1F381}****\u{1F381}****\u{1F381}****'],
+    ['a present ' + g.join('    '), 'a present ****    ****    ****    ****    ****'],
+    ['a present ' + g.join(' then '), 'a present **** then **** then **** then **** then ****'],
+    ['a present ' + g.slice(0, 2).join('-') + ' and then ' + g.slice(2).join('-'), 'a present ****-**** and then ****-****-****'],
+    ['a present ' + [...c].join(' '), 'a present ' + Array(20).fill('*').join(' ')],
+    ['a present ' + fullwidth, 'a present ' + '*'.repeat(20)],
+    ['a present ' + [...c].join('\u200B'), 'a present ' + Array(20).fill('*').join('\u200B')],
+    ['a present ' + cyrillic, 'a present ****-****-****-****-****'],
+    ['drawesome.art/gift#' + g.join('-'), 'drawesome.art/gift#****-****-****-****-****'],
+    ['first ' + g.slice(0, 3).join(' / '), 'first **** / **** / ****'],
+  ]) {
+    assert.equal(maskGiftCodes(text), masked, JSON.stringify(text));
+  }
+  // Ordinary lines and titles stay as typed: dates, times, a palette, scores, text-speak.
+  for (const text of ['Art jam on the 23rd, 24th & 25th at 7pm', 'Dec 23rd 7pm to Dec 25th 9pm', 'Palette: #ff8822, #22ccdd and #ddff99',
+    'Draw 3 cats & 2 dogs', 'Room 4B, seat 7C', 'brb gtg 2 c my mom', 'k thx 4 the gg wp', 'Meet me at 8:45 on the 2nd',
+    'Level 99 boss: 3 hp left!', 'TV, DVD, 4K', '89BB/HKMD', 'join room K7QF2D, ok?', 'Merry Christmas, Maya \u{1F381}\u{1F384}']) {
+    assert.equal(maskGiftCodes(text), text, text);
+  }
+  // Public text refuses the same shapes while gifts are live, and only then.
+  setGiftCodesLive(() => true);
+  try {
+    for (const text of ['Our tree ' + g.slice(0, 3).join('/'), 'Our tree ' + g.join(' then '), 'Our tree ' + fullwidth]) {
+      assert.deepEqual(checkEventText(text, { max: 200 }), { ok: false, reason: 'contact_details', report: false }, text);
+    }
+    assert.equal(checkEventText('Art jam on the 23rd, 24th & 25th at 7pm', { max: 200 }).ok, true);
+  } finally {
+    setGiftCodesLive(null);
+  }
+  assert.equal(checkEventText('Our tree ' + g.slice(0, 3).join('/'), { max: 200 }).ok, true, 'off: as before gifts');
 });

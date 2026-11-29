@@ -549,7 +549,9 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
     list(buyer) {
       if (!buyer) return [];
       return Object.values(state.gifts).filter((row) => row.buyer === buyer)
-        .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1)).slice(0, 100).map(buyerView);
+        .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1)).slice(0, 100)
+        // The buyer's own To name tells their gifts apart; it goes with the note at unwrapping.
+        .map((row) => ({ ...buyerView(row), to: row.note?.to || '' }));
     },
 
     holder: (profileId) => (state.holders[profileId] ? clone(state.holders[profileId]) : null),
