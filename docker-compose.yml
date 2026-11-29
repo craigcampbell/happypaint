@@ -164,11 +164,26 @@ services:
       - SKETCHBOOK_CHECK_SECOND_MODEL=${SKETCHBOOK_CHECK_SECOND_MODEL-anthropic/claude-haiku-5.5}
       - SKETCHBOOK_CHECK_MONTHLY_USD=${SKETCHBOOK_CHECK_MONTHLY_USD:-}
       - SKETCHBOOK_CHECK_PER_ACCOUNT_DAY=${SKETCHBOOK_CHECK_PER_ACCOUNT_DAY:-}
+      - SKETCHBOOK_CHECK_RESERVE_MICRO_USD=${SKETCHBOOK_CHECK_RESERVE_MICRO_USD:-}
       - SKETCHBOOK_CHECK_SEND_JPEG=${SKETCHBOOK_CHECK_SEND_JPEG:-}
       - SKETCHBOOK_MAX_PAGES=${SKETCHBOOK_MAX_PAGES:-}
       - SKETCHBOOK_MAX_ACCOUNT_MB=${SKETCHBOOK_MAX_ACCOUNT_MB:-}
       - SKETCHBOOK_STORE_MB=${SKETCHBOOK_STORE_MB:-}
       - SKETCHBOOK_UPLOADS_PER_DAY=${SKETCHBOOK_UPLOADS_PER_DAY:-}
+      # Email through Resend (docs/EMAIL_SETUP.md): one welcome email per new account and the /admin Email
+      # card. Off unless EMAIL_ENABLED=true and RESEND_API_KEY (a sending-only key) is set. EMAIL_FROM (the
+      # welcome email) empty means "Drawesome <hello@drawesome.art>"; EMAIL_FROM_ADMIN (/admin sends, the test,
+      # account notices) empty means "Drawesome <admin@drawesome.art>". Both must be at drawesome.art or a domain
+      # in EMAIL_SENDER_DOMAINS. EMAIL_REPLY_TO empty means CONTACT_EMAIL. The limits are Resend's free plan;
+      # raise them only after changing plan.
+      - EMAIL_ENABLED=${EMAIL_ENABLED:-false}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - EMAIL_FROM=${EMAIL_FROM:-}
+      - EMAIL_FROM_ADMIN=${EMAIL_FROM_ADMIN:-}
+      - EMAIL_SENDER_DOMAINS=${EMAIL_SENDER_DOMAINS:-}
+      - EMAIL_REPLY_TO=${EMAIL_REPLY_TO:-}
+      - EMAIL_DAILY_LIMIT=${EMAIL_DAILY_LIMIT:-100}
+      - EMAIL_MONTHLY_LIMIT=${EMAIL_MONTHLY_LIMIT:-3000}
       # Google publisher ID for /ads.txt (pub- followed by 16 digits).
       # Empty = /ads.txt serves 404 and no inventory is claimed.
       - GAM_ADS_TXT_PUBLISHER_ID=${GAM_ADS_TXT_PUBLISHER_ID:-}

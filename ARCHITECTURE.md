@@ -502,6 +502,13 @@ everything:
   permanent), `check-ledger.json` (the image check's spend, per-account rows hashed),
   `secret` (the reporter-hash HMAC key). Account erasure removes the book, every file,
   the ledger row and the report evidence of its pages, and quarantines the handle.
+- `email/` (0700; files 0600, `server/email.js`, only once `EMAIL_ENABLED` and
+  `RESEND_API_KEY` are set): `log.json`, day and month counts by kind, the sends of
+  the last 90 days (500 at most: recipient, subject, Resend id, status), welcome
+  marks for 7 days and when email was first switched on; `accounts.json`, accounts
+  that signed in while email was on (address and name, for the /admin composer),
+  dropped after 180 days without a sign-in. Erasure removes the account's rows.
+  See [docs/specs/email.md](docs/specs/email.md).
 - `.chatlog/<CODE>.jsonl`, the moderation audit log of room chat, now trimmed to
   the last 90 days per line in every room. A line refused for personal
   information or contact details is written with `message: null`.
@@ -531,6 +538,8 @@ routes under `/me`, public `/u/:handle`, `/u/:handle/pages`, `/img/:imageId/:var
 live on every request; 404 except `/config` unless `SKETCHBOOK_ENABLED=true`) +
 `/api/admin/sketchbook/...` + `/sketchbook-card/<handle>.jpg` (link preview). The Inktober
 books keep `/api/sketchbooks` (plural);
+`/api/admin/email` (+ `/accounts`, `/preview`, `/send`, `/test`, `/refresh-status`;
+Resend sends and limits, `server/email.js`, 503 `email_disabled` when off);
 `/coloring-sheets/full|thumbs/*` (static). SPA fallback 404s on `/api/` +
 `/coloring-sheets/` misses.
 

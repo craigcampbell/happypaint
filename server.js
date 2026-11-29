@@ -24,9 +24,10 @@ import { buildGzippedHistoryFrame } from './server/historyFrame.js';
 import { createCatchup } from './server/catchup.js';
 import { createPresence, KIND_PAGE, KIND_PAINT, KIND_WATCH, F_VIEWS, F_JOINS, F_STROKES, F_CHATS } from './server/presence.js';
 import { createContactInbox } from './server/contactInbox.js';
+import { createEmail } from './server/email.js';
 import { createAdminAuth } from './server/adminAuth.js';
 import { createCheckpointService } from './server/checkpoints.js';
-import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens } from './server/pocketbaseAuth.js';
+import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens, onVerifiedRecord, lookupSignInProviders } from './server/pocketbaseAuth.js';
 import { createBilling } from './server/billing.js';
 import { createCreditPacks } from './server/creditPacks.js';
 import { createGiftStore } from './server/giftStore.js';
@@ -8442,6 +8443,24 @@ featuredRooms = createFeaturedRooms({ dataDir: DATA_DIR, getRoomEligibility: fea
 featuredRooms.registerRoutes(app, adminGuard);
 const contactInbox = createContactInbox(DATA_DIR);
 contactInbox.registerRoutes(app, { adminGuard, clientIp, rateOk, contactEmail: process.env.CONTACT_EMAIL });
+// Email through Resend (server/email.js, docs/specs/email.md): the welcome email for new accounts and the
+// /admin Email card. Off unless EMAIL_ENABLED=true and RESEND_API_KEY is set; off, nothing is sent or
+// recorded and the welcome listener is never installed. Its admin routes carry their own small JSON parser.
+const emailService = createEmail({
+  dataDir: DATA_DIR,
+  env: process.env,
+  accountsConfigured: ACCOUNTS_CONFIGURED,
+  origin: process.env.PUBLIC_ORIGIN || 'https://drawesome.art',
+  boardLimits: () => (boards.enforced() ? { free: FREE_BOARD_LIMIT, pass: JAM_PASS_BOARD_LIMIT } : null),
+  signInProviders: lookupSignInProviders,
+});
+emailService.registerRoutes(app, { adminGuard, rateOk });
+if (emailService.enabled) {
+  onVerifiedRecord((record, token, profile) => emailService.noteAccount(record, token, profile));
+  console.log(`[email] on: welcome emails${ACCOUNTS_CONFIGURED ? '' : ' (no accounts configured, so none to send)'} and /admin sends through Resend`);
+} else if (/^(1|true|yes|on)$/i.test(String(process.env.EMAIL_ENABLED || '').trim())) {
+  console.warn(`[email] EMAIL_ENABLED is set but email stays off: ${emailService.reason}`);
+}
 // Friend messages: their own store and routes, small JSON bodies, above the 16 MB parser.
 const messageStore = createMessages(DATA_DIR); // 100 messages a thread, 90 days, 2,000 threads: constants in the module
 const messageRoutes = registerMessages(app, {
@@ -10213,6 +10232,10 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   }
   try { contactInbox.scrubEmail(identity.verifiedEmail); }
   catch { return res.status(503).json({ error: 'contact_erasure_failed' }); }
+  // Email: the account's sends, its welcome mark and its row in the known accounts (server/email.js).
+  let emailScrubbed;
+  try { emailScrubbed = emailService.scrub(pid, identity.verifiedEmail); }
+  catch { return res.status(503).json({ error: 'email_erasure_failed' }); }
   // Friend messages: every thread this account is in, and its name and account
   // key in any reported-conversation snapshot. Before the friends row goes, so a
   // failure leaves the friendship exactly as it was.
@@ -10467,7 +10490,7 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   try { sketchbookScrubbed = mySketchbookRoutes.scrub(pid); }
   catch { return res.status(503).json({ error: 'sketchbook_erasure_failed' }); }
   forgetProfileTokens(pid); // the account is gone, its cached sign-in must not outlive it
-  res.json({ ok: true, featuredScrubbed, scrubbed, analyticsScrubbed, artScrubbed, wallScrubbed, billingScrubbed, artistRoomsScrubbed, sketchbooksScrubbed, evidenceScrubbed, sketchbookScrubbed });
+  res.json({ ok: true, featuredScrubbed, scrubbed, analyticsScrubbed, artScrubbed, wallScrubbed, billingScrubbed, artistRoomsScrubbed, sketchbooksScrubbed, evidenceScrubbed, sketchbookScrubbed, emailScrubbed });
 });
 
 // Public: does signing in need an authenticator code? (Reveals only that 2FA
