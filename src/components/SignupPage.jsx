@@ -64,7 +64,7 @@ export default function SignupPage({ onNavigate }) {
   // A planned event's page is always a full page load, so the analytics tag never sees
   // its link (spec D18); everything else stays in the app.
   // A gift link with its code is a full page load too.
-  const go = (path) => (path.startsWith("/plan/") || path.startsWith("/gift#") ? window.location.assign(path) : onNavigate(path));
+  const go = (path) => (path.startsWith("/gift#") || path.startsWith("/plan/") ? window.location.assign(path) : onNavigate(path));
   // A guest can't enter a private room (the door asks for an account), so the
   // guest exit goes to the open studio rather than a random private code.
   // From a gift, the way out goes back to the gift (its code still in the fragment), never to a room.
