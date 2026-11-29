@@ -144,6 +144,9 @@ export function createBilling({
   aiColoringEnabled = false,
   aiBuddyEnabled = false,
   creditPacks = null,
+  // Jam Pass gifts (server/giftPass.js): attached like credit packs. Null leaves
+  // every billing answer exactly as it was before gifts.
+  gifts = null,
   // Saved-board limits for /api/billing/config: () => ({ free, pass }) while
   // the free-plan board limit is on, else null (server.js, server/boards.js).
   boardLimits = () => null,
@@ -363,7 +366,7 @@ export function createBilling({
     return true;
   }
 
-  function aiColoringPaidUntil(profileId) {
+  function subscriptionAiPaidUntil(profileId) {
     const record = profileId && state.records[profileId];
     if (!record?.subscriptionId || !record.customerId || record.familyProductValid !== true || record.quantity !== 1 ||
         (record.status !== 'active' && record.status !== 'past_due') || state.pendingCancellations[profileId]) return 0;
@@ -371,7 +374,14 @@ export function createBilling({
     return Number.isSafeInteger(end) && end > now() ? end : 0;
   }
 
-  function publicStatus(profileId) {
+  // Gift time that pays for the AI features counts too (docs/specs/gift.md 5.6).
+  function aiColoringPaidUntil(profileId) {
+    return Math.max(subscriptionAiPaidUntil(profileId), gifts && profileId ? gifts.aiPaidUntil(profileId) : 0);
+  }
+
+  // The Jam Pass subscription alone. Admin counts use this, so gift holders
+  // never inflate the subscriber numbers.
+  function subscriptionStatus(profileId) {
     const record = state.records[profileId];
     if (!record) return { active: false, aiColoringPaid: false, status: 'none', interval: null, renewsAt: null, cancelAtPeriodEnd: false, manageable: false };
     const at = now();
@@ -384,7 +394,7 @@ export function createBilling({
     const interval = record.familyProductValid ? (record.interval || configuredInterval || null) : null;
     return {
       active,
-      aiColoringPaid: Boolean(aiColoringPaidUntil(profileId)),
+      aiColoringPaid: Boolean(subscriptionAiPaidUntil(profileId)),
       status: record.status || 'none',
       interval,
       renewsAt: paidThroughMs || null,
@@ -393,8 +403,33 @@ export function createBilling({
     };
   }
 
+  // The subscription merged with gift time. Unchanged for an account with no gift time.
+  function publicStatus(profileId) {
+    const subscription = subscriptionStatus(profileId);
+    const gift = gifts ? gifts.statusFor(profileId, subscription) : null;
+    return gift ? { ...subscription, ...gift } : subscription;
+  }
+
+  // What gift time needs from the subscription (gift spec 5.2): does it cover the
+  // account now, and when does (or did) its paid time end.
+  function subscriptionCoverage(profileId) {
+    const record = state.records[profileId];
+    if (!record) return { covers: false, endMs: null };
+    const paidThroughMs = (Number(record.paidThrough) || 0) * 1000;
+    const endMs = record.status === 'past_due' && paidThroughMs ? paidThroughMs + pastDueGraceMs : paidThroughMs;
+    return { covers: subscriptionStatus(profileId).active, endMs: endMs || null };
+  }
+
+  let settlingGifts = false;
   function notifyEntitlementChange(profileId) {
-    if (!profileId || typeof onEntitlementChange !== 'function') return;
+    if (!profileId) return;
+    // Gift time takes over (or pauses) as the subscription changes; settle first so
+    // the push below and the stored stack agree. The guard stops re-entry.
+    if (gifts && !settlingGifts) {
+      settlingGifts = true;
+      try { gifts.settle(profileId); } finally { settlingGifts = false; }
+    }
+    if (typeof onEntitlementChange !== 'function') return;
     try {
       onEntitlementChange(profileId, publicStatus(profileId).active);
     } catch (error) {
@@ -477,7 +512,7 @@ export function createBilling({
       prices.monthly || prices.yearly,
     );
     const profiles = Object.keys(state.records);
-    const statuses = profiles.map((profileId) => publicStatus(profileId));
+    const statuses = profiles.map((profileId) => subscriptionStatus(profileId));
     const processedAt = Object.values(state.processedEvents)
       .map((value) => Number(value) || 0)
       .filter(Boolean);
@@ -495,7 +530,13 @@ export function createBilling({
       processedEvents: processedAt.length,
       lastStripeEventAt: processedAt.length ? Math.max(...processedAt) * 1000 : null,
       ...(creditPacks ? { credits: await creditPacks.operationalStatus() } : {}),
+      ...(await giftsOperationalStatus()),
     };
+  }
+
+  async function giftsOperationalStatus() {
+    const status = gifts ? await gifts.operationalStatus() : null;
+    return status ? { gifts: status } : {};
   }
 
   async function includePaidFamilyLine(subscription, invoice) {
@@ -573,13 +614,18 @@ export function createBilling({
     if (state.processedEvents[event.id]) return res.json({ received: true, duplicate: true });
 
     try {
-      // Credit pack events (server/creditPacks.js). A throw falls to the catch
-      // below: 500 and not marked processed, so Stripe retries.
-      if (creditPacks?.claims(event)) {
-        await creditPacks.handleEvent(event);
+      // Credit pack and gift events (server/creditPacks.js, server/giftPass.js).
+      // A charge event can belong to either, so each claiming handler runs; each
+      // re-reads the PaymentIntent and ignores other kinds. A throw falls to the
+      // catch below: 500 and not marked processed, so Stripe retries, and the
+      // handler that already ran converges again.
+      const creditClaims = Boolean(creditPacks?.claims(event));
+      const handlers = [creditClaims ? creditPacks : null, gifts?.claims(event) ? gifts : null].filter(Boolean);
+      if (handlers.length) {
+        for (const handler of handlers) await handler.handleEvent(event);
         commit((draft) => {
           markProcessed(draft, event);
-          draft.lastCreditEventAt = now();
+          if (creditClaims) draft.lastCreditEventAt = now();
         });
         return res.json({ received: true });
       }
@@ -744,6 +790,48 @@ export function createBilling({
     BillingHttpError,
   });
 
+  // Gifts reuse the same pieces, plus what gift time needs from the subscription.
+  gifts?.attach({
+    stripe,
+    now,
+    publicOrigin,
+    termsVersion,
+    automaticTax,
+    checkoutEnabled,
+    displayName: checkoutDisplayName,
+    webhookReady: Boolean(stripe && webhookSecret),
+    ensureBillingCatalog: () => ensureCatalogValidated(),
+    rateOk,
+    identityFrom,
+    cleanProfileId,
+    withProfileLock,
+    getOrCreateCustomer,
+    recordTermsAcceptance,
+    getGiftCheckout: (profileId) => state.records[profileId]?.giftCheckout || null,
+    setGiftCheckout(profileId, value) {
+      if (!state.records[profileId]) return;
+      commit((draft) => {
+        if (!draft.records[profileId]) return;
+        if (value) draft.records[profileId].giftCheckout = { ...value, updatedAt: now() };
+        else delete draft.records[profileId].giftCheckout;
+      });
+    },
+    profileGate: (profileId) => ({
+      erased: Boolean(state.deletedProfileHashes[profileHash(profileId)]),
+      deletionPending: Boolean(state.pendingCancellations[profileId]),
+      customerId: state.records[profileId]?.customerId || null,
+    }),
+    coverage: subscriptionCoverage,
+    notify: (profileId) => notifyEntitlementChange(profileId),
+    BillingHttpError,
+  });
+
+  // The `gifts` key appears only while gifts are live (gift spec 7.8).
+  async function giftsConfig() {
+    const config = gifts ? await gifts.publicConfig() : null;
+    return config ? { gifts: config } : {};
+  }
+
   function registerRoutes(app) {
     app.get('/api/billing/config', async (_req, res) => {
       res.set('Cache-Control', 'no-store');
@@ -764,6 +852,7 @@ export function createBilling({
         termsVersion,
         ...(creditPacks ? { coloringCredits: await creditPacks.publicConfig() } : {}),
         boards: currentBoardLimits(),
+        ...(await giftsConfig()),
       });
     });
 
@@ -975,6 +1064,7 @@ export function createBilling({
     });
 
     creditPacks?.registerRoutes(app);
+    gifts?.registerRoutes(app);
   }
 
   async function retryCancellation(profileId, pending) {
@@ -1007,6 +1097,15 @@ export function createBilling({
           if (error?.code !== 'resource_missing') throw error;
         }
         current.creditCheckoutSessionId = null;
+      }
+      if (current.giftCheckoutSessionId) {
+        try {
+          const session = await stripe.checkout.sessions.retrieve(current.giftCheckoutSessionId);
+          if (session.status === 'open') await stripe.checkout.sessions.expire(session.id);
+        } catch (error) {
+          if (error?.code !== 'resource_missing') throw error;
+        }
+        current.giftCheckoutSessionId = null;
       }
 
       // Search by the server-authenticated profile metadata as well as the
@@ -1087,7 +1186,9 @@ export function createBilling({
       }
       const checkoutSessionId = record.pendingCheckout?.sessionId || null;
       const creditCheckoutSessionId = record.creditCheckout?.sessionId || null;
-      if ((!record.subscriptionId || record.status === 'canceled') && !checkoutSessionId && !creditCheckoutSessionId) {
+      const giftCheckoutSessionId = record.giftCheckout?.sessionId || null;
+      if ((!record.subscriptionId || record.status === 'canceled') && !checkoutSessionId && !creditCheckoutSessionId &&
+          !giftCheckoutSessionId) {
         commit((draft) => {
           markProfileDeleted(draft, profileId);
         });
@@ -1101,6 +1202,7 @@ export function createBilling({
         subscriptionIds: record.status === 'canceled' || !record.subscriptionId ? [] : [record.subscriptionId],
         checkoutSessionId,
         ...(creditCheckoutSessionId ? { creditCheckoutSessionId } : {}),
+        ...(giftCheckoutSessionId ? { giftCheckoutSessionId } : {}),
         requestedAt: now(),
         attempts: 0,
       };
@@ -1133,6 +1235,8 @@ export function createBilling({
     for (const [profileId, pending] of Object.entries(clone(state.pendingCancellations))) {
       await withProfileLock(profileId, () => retryCancellation(profileId, pending));
     }
+    // Gift time ends without any Stripe event; settle every holder (gift spec 5.4).
+    try { gifts?.sweep(); } catch { /* logged inside */ }
     if (!stripe || !(await ensureCatalogValidated())) return;
     for (const [profileId, record] of Object.entries(clone(state.records))) {
       if (!record.subscriptionId || state.pendingCancellations[profileId]) continue;
