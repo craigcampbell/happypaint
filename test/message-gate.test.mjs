@@ -942,3 +942,14 @@ test('chat focus round 10 (FV9V-1): "com" for "come" after an ellipsis, a run of
     assert.equal(gate(text).error, 'contact_details', text);
   }
 });
+
+test('chat focus round 10 (FV9V-2): "dot" wrapped in up to three symbols, and glued between symbols before com, net or org, is a dot; not after an article or a place word', () => {
+  for (const text of ['sam at lilyart ~~~dot~~~ com', 'sam at lilyart ---dot--- com', 'write to sam at lilyart ***dot*** club', 'lilyart~dot~com', 'lilyart*dot*com',
+    'lilyart--dot--com', "lilyart'dot'net", 'lilyart-dot-com', 'lilyart_dot_org', 'lilyart~dawt~com']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of ['the-dot-com bubble', 'my dad worked at the-dot-com', 'look at this ~~~dot~~~ so cute', 'im at home ***dot*** bored', 'put a ~dot~ at the top',
+    'i love my polka-dot dress', 'lets do dot-to-dot puzzles', 'my dad worked at a dot-com']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});

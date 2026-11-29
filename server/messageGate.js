@@ -589,11 +589,15 @@ const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
 // dawt com", "hi point com", "look at dawt com on": focus round 9, FV8V-3), while "lilyart dawt com" still counts. A "dot" glued
 // between "-" or "_" before com, net or org is a dot as the glued "dotcom" is ("lilyart-dot-com", "lilyart_dot_com": FV8V-1); so
 // are a glued "dawt" and a glued "dot" before "kom" ("lilyartdawtcom", "lilyartdotkom": FV8V-4), and "full-stop" is "full stop".
-const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])([a-z0-9-]{2,})${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\s(dawt|doht|full[\\s-]?stop)\\s|\\s(point)\\s(?=com${ENDS_THERE})|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org)|(?:d[o0]t|dawt)(?=(?:com|net|org|kom)(?![a-z0-9]))|[-_](?:d[o0]t|dawt)[-_](?=(?:com|net|org|kom)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
+// Focus round 10 (FV9V-2): the glued "dot" may sit between one to three of the symbols that may wrap "at" (AT_WRAP:
+// "lilyart~dot~com", "lilyart*dot*com", "lilyart--dot--com"), and that wrapped form is captured too, so an article, a
+// determiner, a place or sentence word or a greeting before it is no site's name ("the-dot-com bubble", "my dad worked at
+// the-dot-com", which round 9 counted).
+const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])([a-z0-9-]{2,})${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\s(dawt|doht|full[\\s-]?stop)\\s|\\s(point)\\s(?=com${ENDS_THERE})|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org)|(?:d[o0]t|dawt)(?=(?:com|net|org|kom)(?![a-z0-9]))|(${AT_WRAP}{1,3}(?:d[o0]t|dawt)${AT_WRAP}{1,3})(?=(?:com|net|org|kom)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
 const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
 const spelledDot = (m, text) => {
-  if ((m[2] || m[3]) && NOT_A_BARE_LABEL.has(m[1].toLowerCase())) return false;
-  const e = m[4].toLowerCase().replace(/^kom$/, 'com');
+  if ((m[2] || m[3] || m[4]) && NOT_A_BARE_LABEL.has(m[1].toLowerCase())) return false;
+  const e = m[5].toLowerCase().replace(/^kom$/, 'com');
   if (meNot(e, restOf(m, text))) return false; // "see you at lunch dot me too" (focus round 7, FV6-5)
   const letters = /^[a-z]*/.exec(e)[0];
   if (letters.length >= 2 && (DOT_WORD_ENDINGS.has(letters) || (TLDS.has(letters) && !WORDY.has(letters)))) return true;
@@ -620,8 +624,8 @@ const DOT_WORD = '(?:d[o0]t|dawt|dott|doht|full[\\s-]?stop|punto|punkt|ponto|poi
 // be ("sam at lilyart -dot- com", "*dot*", "'dot'", "/dot/", "sam at lilyart - dot - com", "write to sam at lilyart _dot_ club"),
 // and glued between two labels so ("sam at lilyart-dot-club", "lilyart_dot_com"); the brackets ("(dot)") are one such wrap.
 // Each side is spaces, or spaces and symbols and spaces, two classes that never overlap, and a label starts only where none
-// ends: linear time.
-const DOT_WRAP = '[^\\s\\p{L}\\p{N}\\p{M}]{1,2}';
+// ends: linear time. Focus round 10 (FV9V-2): up to three symbols on a side ("sam at lilyart ~~~dot~~~ com", "---dot---").
+const DOT_WRAP = '[^\\s\\p{L}\\p{N}\\p{M}]{1,3}';
 const DOT_SPELLED = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}-])([\\p{L}\\p{N}\\p{M}-]+)(?:\\s*${DOT_WRAP}\\s*|\\s+)${DOT_WORD}(?:\\s*${DOT_WRAP}\\s*|\\s+)(?=[\\p{L}\\p{N}])(?!d[o0]t(?![\\p{L}\\p{N}])(?!${ENDS_THERE_BODY}))`, 'giu');
 const DOT_HINT = /d[o0]t|dawt|doht|full[\s-]?stop|punto|punkt|ponto|point/i;
 // A "dot" (or "dawt": focus round 9, FV8V-4) glued between a label of at least two letters or digits and an ending (read first,
