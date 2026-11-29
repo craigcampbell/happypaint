@@ -1116,3 +1116,21 @@ test('with a Chinese, Japanese or Korean friend here or seen, "hit me up" or a n
     }
   }
 });
+
+test('with the friend here or seen, an email to an internationalised ending written with a round mark is refused and counted in every room and state (focus round 11, FV10V-2)', async () => {
+  const friends = ['Миша', '小明', 'Νίκος', 'lily', '민수'];
+  const rosters = [chatMentionNames({ present: ['Velvet Lynx', ...friends] }), chatMentionNames({ present: ['Velvet Lynx'], seen: friends })];
+  for (const names of rosters) {
+    for (const name of friends) {
+      for (const [mark, ending] of [['·', 'рф'], ['•', 'ελ'], ['●', 'рф'], ['⚪', 'ελ']]) {
+        const line = `email sam @${name} ${mark} ${ending}`;
+        for (const state of [FILTERS, CHECKED]) {
+          for (const publicRoom of [true, false]) {
+            assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+            assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+          }
+        }
+      }
+    }
+  }
+});

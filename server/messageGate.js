@@ -1544,12 +1544,15 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
     if (dotted.some((v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
     if (dotted.some((v) => spacedEmail.test(despace(v)))) return 'at';
   }
-  // Those round marks as dots (ROUND_CLASS above), on the folded reading.
+  // Those round marks as dots (ROUND_CLASS above), on the folded reading and on the skeleton: the fold reads an
+  // internationalised ending as other letters ("\u0440\u0444" is no ending once folded), and an ideographic full stop is read on the
+  // skeleton, so a round mark there is read the same way ("email sam @\u041C\u0438\u0448\u0430 \u00B7 \u0440\u0444" with a \u041C\u0438\u0448\u0430 here is an address, as
+  // "email sam @\u041C\u0438\u0448\u0430\u3002\u0440\u0444" is: focus round 11, FV10V-2).
   if (loose !== bare) {
-    const round = looseFolded.replace(ROUND_GLUED, '.');
-    if (SPELLED_AT_SPELLED_RULE.test(round) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(round))) return 'spelled';
-    if (SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round))) return 'domain';
-    if (spacedEmail.test(despace(round))) return 'at';
+    const rounds = [...new Set([looseFolded, looseSkeleton].map((v) => v.replace(ROUND_GLUED, '.')))];
+    if (rounds.some((round) => SPELLED_AT_SPELLED_RULE.test(round) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(round)))) return 'spelled';
+    if (rounds.some((round) => SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round)))) return 'domain';
+    if (rounds.some((round) => spacedEmail.test(despace(round)))) return 'at';
     if (roundBare(looseFolded)) return 'domain';
   }
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];

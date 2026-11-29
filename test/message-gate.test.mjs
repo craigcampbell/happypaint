@@ -973,3 +973,19 @@ test('chat focus round 10 (FV9V-1): every full-stop look-alike that is no Termin
     }
   }
 });
+
+test('chat focus round 11 (FV10V-2): a round mark between an @name and an internationalised ending reads as the ideographic full stop does, on the skeleton', () => {
+  const marks = ['·', '•', '●', '⚪'];
+  for (const name of ['Миша', '小明', 'Νίκος', 'lily', '민수']) {
+    for (const mark of marks) {
+      for (const ending of ['рф', 'ελ']) {
+        // What room chat's second reading of a mention line reads (the delivered text, every rule but the bare @handle one).
+        for (const text of [`email sam @${name} ${mark} ${ending}`, `sam at ${name} ${mark} ${ending} email me`]) {
+          const g = gateMessage(text, { maskMessage, atHandles: false });
+          assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text}: refused and counted, ${JSON.stringify(g)}`);
+        }
+      }
+    }
+    assert.equal(gateMessage(`email sam @${name}。рф`, { maskMessage, atHandles: false }).error, 'contact_details');
+  }
+});
