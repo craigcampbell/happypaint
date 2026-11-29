@@ -54,7 +54,8 @@ Switching the presets to `vivid` (deploy B) does **not** fix every wet brush:
 This spec is **part 1**, a fix for wet Watercolor and Wet Wash [ran]:
 
 - Over the same 10 layouts, the median is 6.5 % gray for Watercolor and 1 % for Wet Wash. The worst layout is 16 %
-  and 8 % (vivid: 72 % and 96 %).
+  and 8 % (vivid: 72 % and 96 %). Correction (2026-11-28): a wider re-run found a worst tested layout of 44.7 % gray
+  (median 4.1 %); the 16 % / 8 % figures are the worst of these 10 layouts only.
 - Every wet scrub stays colored (0 % gray). Scrubbing red and blue back and forth makes plum after about 10 strokes.
 - Lines, outlines and fine patterns under the wash stay visible, as they do today.
 
@@ -84,7 +85,7 @@ G3 was one layout in v1 of this spec. Over 10 layouts that single number (8 %) w
 | Smudge, best candidate | <= 1 % (mixed pixels) | rainbow4 Drag after 2 strokes 16 % (today 16 %); every other set and checkpoint <= 2 % | Drag 12 % (today 54 %, one layout) | not run | not run | not run | **misses G2 and G3, follow-up** |
 
 In 2 of the 10 layouts, wet Watercolor is still 16 % and 18 % gray after 16 strokes (vivid: 58 % to 72 % in those
-same layouts). That is the honest edge of this fix.
+same layouts). That is the honest edge of this fix. (Correction, 2026-11-28: across a wider set of layouts the worst is 44.7 % gray, median 4.1 %.)
 
 ### 1.3 What is wrong today with the washes (measured)
 
@@ -530,6 +531,11 @@ has no floor; not measured as a pop number].
 3. **B2, the presets**: `wetBlend: "over"` on `watercolor` and `watercolor-wet`. Merge no earlier than 48 hours after
    A2 is live **and** after deploy B is live. If A2 deploys right after deploy B, the earliest B2 is 2026-11-30 12:13 UTC.
 
+Note (2026-11-28, `wclook`, `docs/specs/wclook.md`): once wclook's preset switch ships (rebased onto B2, ideally in
+the same preset deploy), B2's Watercolor and Wet Wash dabs also carry `sprite: "washSoft"`, along with wclook's jitter,
+flow, spacing, grain and granulation values. Golden group `v4-wclook` freezes exactly those dabs with `wetBlend: "over"`;
+`v4-wetover` stays frozen to the deploy-B dabs.
+
 ### 6.2 Stale tabs and old images
 
 | Who renders a B2 wash stroke | What they show |
@@ -749,7 +755,7 @@ checks. Until step 6 the app behaves exactly as at `main` plus deploy B.
    Check: a fresh wet Watercolor stroke carries `"wetBlend":"over"`.
 7. **Docs, then deploy B2.** `ARCHITECTURE.md`, `ROADMAP.md` (section 12).
 
-Step 1 must land before step 2. Step 6 must not merge before A2 has been live for the agreed wait and deploy B is live.
+Step 1 must land before step 2. Step 6 must not merge before A2 has been live for the agreed wait and deploy B is live. (2026-11-29: with no users yet, the owner waived the wait; B2 shipped with the wclook presets about 36 h after A2.)
 
 ### Files this feature owns (new)
 

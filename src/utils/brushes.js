@@ -312,36 +312,38 @@ const NATURAL_DABS = {
     pickup: 0.2,
   },
   watercolor: {
-    spacing: 0.13,
+    spacing: 0.11,
     minSize: 0.34,
-    flow: 0.17,
+    flow: 0.12,
     shape: "wash",
-    // Rims that land on a fixed period braid into a scallop down the stroke
-    // (Stage 2's look): throw each dab sideways, vary its size and its step,
-    // and let it turn, the wash sprite's rim is firmest across the stroke,
-    // so the turn stays under half a right angle.
-    scatter: 0.09,
+    // wclook (2026-11): the rimless washSoft atlas. The wash sprite's pooled
+    // rim and ring landed on every dab, ~8 dabs a pixel, and the stroke read
+    // as a chain of circles (the owner's tablet report). With a soft, even
+    // dab the stroke sums to one film, so the jitters that were there to
+    // break the rims' period are turned down to what keeps the edge alive;
+    // the bloom (a second, larger stamp) is what drew the big circles.
+    sprite: "washSoft",
+    scatter: 0.015,
     rotJitter: 0.55,
-    sizeJitter: 0.22,
-    flowJitter: 0.35,
-    spacingJitter: 0.3,
-    bloom: 0.33,
+    sizeJitter: 0.03,
+    flowJitter: 0.1,
+    spacingJitter: 0.2,
+    bloom: 0,
     dry: 0.6,
     startFlow: 1.3,
-    // The commit passes are what the live preview can't show (pen-up pop):
-    // bleed + granulation are kept modest so that pop stays subtle (the old
-    // 0.2 / 0.27 sat just under the lab's 0.024 stroke-mean cap; the slight
-    // bump trades a touch more edge character for a touch more pop). No
-    // wetEdge: the wash sprite's own lateral rim pools 1.14-1.89x its core
-    // (sprite-lab, 7 of 8 variants >= 1.15, the spec's condition for
-    // dropping the filter pass), and that pass was the one commit-time
-    // ctx.filter blit left on a v3 watercolor, ~half its pen-up cost on a
-    // CPU-raster canvas (iPad Safari). Higher pickup = wet strokes drag more
-    // of the under-paint's color with them (the wet-on-wet feel).
+    // The texture is the paper's, world-aligned at commit, not the dab's:
+    // granulation (soft mottle) plus a light paper tooth (grain), so the
+    // grain reads inside the even film. bleed softens the outline into a wet
+    // edge. Pen-up pop with these (lab stroke-mean): 0.016 at size 32, 0.020
+    // at 80, under the 0.024 cap (grain's thinning offsets granulation's
+    // darkening, so the two together pop less than granulation alone).
     bleed: 0.24,
-    granulation: 0.3,
+    granulation: 0.45,
+    grain: 0.15,
     wetEdge: 0,
     blend: "multiply",
+    // wetfix B2: a wet stroke commits source-over (isWetOverStroke), so wet washes stay colored.
+    wetBlend: "over",
     mixModel: "vivid",
     mix: 0,
     pickup: 0.48,
@@ -358,30 +360,41 @@ const NATURAL_DABS = {
   // stronger granulation, and the highest pickup of the family, a wet stroke
   // visibly drags and pools the color already on the canvas.
   "watercolor-wet": {
-    spacing: 0.12,
+    spacing: 0.11,
     minSize: 0.36,
-    flow: 0.22,
+    // 0.16 -> 0.11 (wwedge, owner: "more translucent"): the body is ~22%
+    // thinner, about main's pre-wclook Wet Wash. No live field gives the
+    // darker outer edge band the owner also asked for (wetEdge is a one-sided
+    // offset shadow that darkens the whole body), so that needs an engine pass.
+    flow: 0.11,
     shape: "wash",
-    scatter: 0.08,
+    sprite: "washSoft",
+    scatter: 0.015,
     rotJitter: 0.5,
-    sizeJitter: 0.22,
-    flowJitter: 0.3,
-    spacingJitter: 0.25,
-    bloom: 0.3,
+    sizeJitter: 0.03,
+    flowJitter: 0.1,
+    spacingJitter: 0.2,
+    bloom: 0,
     dry: 0.4,
     startFlow: 1.5,
     bleed: 0.3,
-    granulation: 0.32,
+    granulation: 0.45,
+    grain: 0.15,
     wetEdge: 0,
     blend: "multiply",
+    // wetfix B2: a wet stroke commits source-over (isWetOverStroke), so wet washes stay colored.
+    wetBlend: "over",
     mixModel: "vivid",
     mix: 0,
     pickup: 0.55,
     drag: 0.2,
     // Stage 5: the mop holds much more water (a long juicy stroke) and dives
-    // harder into damp paint.
+    // harder into damp paint. diffuse 0.45 -> 0.35 with wclook: without the
+    // base bloom, a stroke over blank paper is thinner than one swelling and
+    // blooming over damp paint, and at 0.45 a yellow glaze over blue read
+    // yellow, not green (the lab's mixing gate, hue 69).
     charge: 60,
-    diffuse: 0.45,
+    diffuse: 0.35,
     // Stage 6: pools even more when leaned (it's the wetter mop).
     pool: 0.65,
   },

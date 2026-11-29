@@ -26,6 +26,9 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const readJson = (rel) => JSON.parse(fs.readFileSync(new URL(rel, import.meta.url), "utf8"));
 const NOV_DABS = readJson("../scripts/lab/golden-2026-11-dabs.json");
 const VIVID_DABS = readJson("../scripts/lab/golden-2026-11-vivid-dabs.json");
+// wclook: the washSoft Watercolor / Wet Wash presets (frozen with B2's wetBlend "over").
+const WCLOOK_DABS = readJson("../scripts/lab/golden-wclook-dabs.json");
+const WCLOOK_PRESETS = ["watercolor", "watercolor-wet"];
 const TABLES_FILE = fileURLToPath(new URL("../src/utils/srgbTables.js", import.meta.url));
 // SHA-256 of src/utils/srgbTables.js (LF line ends), pinned when the file was
 // written (Node 22.17). The file is FROZEN data: if this fails, the tables
@@ -451,15 +454,23 @@ test("presets: the seven mixing presets write \"vivid\", every other preset no m
     assert.ok(!authoring.dab.mixModel, `${id} must not mix (mixModel ${JSON.stringify(authoring.dab.mixModel)})`);
   }
   assert.ok(v3Others >= 4, `expected marker, pencil, crayon, glow among the v3 presets (got ${v3Others})`);
-  // The only change against the frozen pre-switch dabs is mixModel.
+  // The only change against the frozen pre-switch dabs is mixModel (the two
+  // washes moved on again with wclook: their own frozen literal below).
   for (const id of VIVID_PRESETS) {
     const frozen = NOV_DABS[id];
-    if (!frozen) continue; // NOV_DABS has no paint (it was never a "current" fixture brush)
+    if (!frozen || WCLOOK_PRESETS.includes(id)) continue; // NOV_DABS has no paint (it was never a "current" fixture brush)
     assert.deepEqual({ ...getAuthoringDab(id).dab, mixModel: "km" }, frozen, `${id}: only mixModel changed`);
   }
   // Every frozen vivid literal of the v3-vivid golden group equals the live preset.
   for (const id of VIVID_PRESETS) {
+    if (WCLOOK_PRESETS.includes(id)) continue;
     assert.deepEqual(getAuthoringDab(id).dab, VIVID_DABS[id], `${id}: live preset vs golden-2026-11-vivid-dabs.json`);
+  }
+  // wclook: the washes are the v4-wclook literals, which carry B2's wetBlend
+  // "over" (adding it to a live preset that already has it changes nothing).
+  for (const id of WCLOOK_PRESETS) {
+    assert.equal(getAuthoringDab(id).dab.mixModel, "vivid", id);
+    assert.deepEqual(normalizeInlineDab({ ...getAuthoringDab(id).dab, wetBlend: "over" }), WCLOOK_DABS[id], `${id}: live preset vs golden-wclook-dabs.json`);
   }
 });
 

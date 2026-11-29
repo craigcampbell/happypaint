@@ -40,7 +40,9 @@ const settingsFor = (brushId, { color = DARK, wet = false, dab = null } = {}) =>
 
 test("normalizeInlineDab keeps wetBlend \"over\" and drops every other value without a key", () => {
   for (const id of ["watercolor", "watercolor-wet", "paint", "oil"]) {
-    const base = getAuthoringDab(id).dab;
+    // B2: the wash presets carry the field; test the dab without it.
+    const base = { ...getAuthoringDab(id).dab };
+    delete base.wetBlend;
     assert.equal(normalizeInlineDab({ ...base, wetBlend: "over" }).wetBlend, "over", id);
     for (const bad of ["OVER", "source-over", true, 1, "", null, 0, "over ", ["over"], { over: true }]) {
       const out = normalizeInlineDab({ ...base, wetBlend: bad });
@@ -52,7 +54,8 @@ test("normalizeInlineDab keeps wetBlend \"over\" and drops every other value wit
 
 test("the field changes no other key of the normalized dab", () => {
   for (const id of ["watercolor", "watercolor-wet"]) {
-    const base = getAuthoringDab(id).dab;
+    const base = { ...getAuthoringDab(id).dab };
+    delete base.wetBlend;
     const without = normalizeInlineDab({ ...base });
     const withField = normalizeInlineDab({ ...base, wetBlend: "over" });
     const { wetBlend, ...rest } = withField;
@@ -64,15 +67,20 @@ test("the field changes no other key of the normalized dab", () => {
   }
 });
 
-// --- 2. (A2 half) no preset writes the field yet --------------------------------
+// --- 2. (B2) exactly the two washes write the field -----------------------------
 
-test("deploy A2: no preset's authoring dab carries wetBlend (step 6, B2, replaces this test)", () => {
+test("deploy B2: exactly Watercolor and Wet Wash carry wetBlend \"over\" (step 6)", () => {
+  const washes = new Set(["watercolor", "watercolor-wet"]);
   for (const { id } of brushCatalog) {
     const authoring = getAuthoringDab(id);
     if (!authoring || !authoring.dab) continue;
-    assert.equal("wetBlend" in authoring.dab, false, id);
-    // ...and so no fresh studio stroke built from it carries the field either.
-    assert.equal("wetBlend" in (getStrokeDab(settingsFor(id, { wet: true })) || {}), false, id);
+    if (washes.has(id)) {
+      assert.equal(authoring.dab.wetBlend, "over", id);
+      assert.equal(getStrokeDab(settingsFor(id, { wet: true })).wetBlend, "over", id);
+    } else {
+      assert.equal("wetBlend" in authoring.dab, false, id);
+      assert.equal("wetBlend" in (getStrokeDab(settingsFor(id, { wet: true })) || {}), false, id);
+    }
   }
 });
 
@@ -81,11 +89,19 @@ test("deploy A2: no preset's authoring dab carries wetBlend (step 6, B2, replace
 // field added (normalizeInlineDab puts it after pickup). If a wash preset
 // changes before B2, this fails: the literal stays frozen (never refresh it),
 // so a new preset then needs its own appended golden group.
-test("golden-wetover-dabs.json = the normalized wash authoring dabs + wetBlend \"over\"", () => {
+// wclook moved the wash presets on (the washSoft sprite, golden group
+// v4-wclook, its own frozen literal), so the v4-wetover literal is now pinned
+// to the deploy-B vivid literal it was captured from, and the live presets to
+// golden-wclook-dabs.json (which already carries the field).
+test("golden-wetover-dabs.json = the deploy-B wash dabs + wetBlend \"over\"; the live washes = golden-wclook-dabs.json", () => {
   const frozen = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-wetover-dabs.json", import.meta.url), "utf8"));
+  const vivid = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-2026-11-vivid-dabs.json", import.meta.url), "utf8"));
+  const wclook = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-wclook-dabs.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.keys(frozen), ["watercolor", "watercolor-wet"]);
   for (const id of Object.keys(frozen)) {
-    const expected = normalizeInlineDab({ ...getAuthoringDab(id).dab, wetBlend: "over" });
+    const live = normalizeInlineDab({ ...getAuthoringDab(id).dab, wetBlend: "over" });
+    assert.equal(JSON.stringify(live), JSON.stringify(wclook[id]), `${id}: live vs wclook`);
+    const expected = normalizeInlineDab({ ...vivid[id], wetBlend: "over" });
     assert.equal(JSON.stringify(frozen[id]), JSON.stringify(expected), id);
     assert.equal(frozen[id].mixModel, "vivid", id);
     assert.equal(frozen[id].blend, "multiply", id);
@@ -103,7 +119,9 @@ test("only a wet, dark stroke of a multiply dab with the field is wet-over, and 
           const settings = settingsFor(brushId, { color, wet, dab: field ? { wetBlend: "over" } : null });
           const dab = getStrokeDab(settings);
           const multiplyDab = dab.blend === "multiply";
-          const expectOver = multiplyDab && color === DARK && wet && field;
+          // B2: the two wash presets carry the field themselves.
+          const hasField = field || brushId === "watercolor" || brushId === "watercolor-wet";
+          const expectOver = multiplyDab && color === DARK && wet && hasField;
           assert.equal(isWetOverStroke(settings, dab), expectOver, `${brushId} ${color} wet=${wet} field=${field}`);
           // Without the field the composite is today's: multiply for a dark
           // color on a multiply dab, source-over otherwise.
@@ -117,8 +135,8 @@ test("only a wet, dark stroke of a multiply dab with the field is wet-over, and 
       }
     }
   }
-  // Exactly the two wash brushes' (dark, wet, field) rows flip.
-  assert.equal(rows.filter(Boolean).length, 2);
+  // B2: the two wash brushes' (dark, wet) rows flip, with or without an explicit field (2 x 2).
+  assert.equal(rows.filter(Boolean).length, 4);
   assert.notEqual(getAuthoringDab("paint").dab.blend, "multiply"); // Paint: no multiply blend
 });
 
