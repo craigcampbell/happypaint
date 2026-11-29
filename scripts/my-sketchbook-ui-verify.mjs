@@ -491,6 +491,39 @@ async function pageBarInView(size) {
   }
 }
 
+// Focus round 2, FV1-F1a: a phone on its side (667 x 375) and a wide phone on its side (844 x 390,
+// the tablet-landscape tier): the sticky page bar is on screen and never covers the bottom of a
+// tall, square or wide page, for visitors and for the owner (whose banner pushes the book down).
+// The shapes are dana's three live pages: portrait 900 x 1300, square 1000 x 1000, wide 1600 x 900.
+const SHORT_LANDSCAPE = [
+  { name: '667x375', viewport: { width: 667, height: 375 }, isMobile: true, hasTouch: true },
+  { name: '844x390', viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true },
+];
+async function pageBarShortLandscape() {
+  for (const size of SHORT_LANDSCAPE) for (const who of [null, 'dana']) {
+    const tag = `page bar ${size.name} ${who ? 'owner' : 'visitor'}`;
+    const { page, errors } = await newPage(size, { id: who });
+    for (const [n, shape] of [[1, 'tall'], [2, 'square'], [3, 'wide']]) {
+      await page.goto(`${server.base}/ist?=tidy_maple_31&p=${n}`);
+      if (who) await page.waitForSelector('.msb-owner-banner');
+      await page.waitForSelector('.msb-page-img');
+      await sleep(400);
+      const m = await page.evaluate(() => {
+        const box = (sel) => { const r = document.querySelector(sel)?.getBoundingClientRect(); return r ? [Math.round(r.top), Math.round(r.bottom), Math.round(r.width)] : null; };
+        return { bar: box('.msb-pagebar'), sheet: box('.msb-sheet'), img: box('.msb-page-img'), vh: window.innerHeight, scrolled: Math.round(window.scrollY),
+          side: document.documentElement.scrollWidth - window.innerWidth };
+      });
+      check(`${tag} ${shape}: the bar is on screen without scrolling`, m.scrolled === 0 && Boolean(m.bar) && m.bar[0] >= 0 && m.bar[1] <= m.vh, JSON.stringify(m));
+      check(`${tag} ${shape}: the bar covers neither the page nor the picture`, Boolean(m.sheet && m.img && m.bar) && m.sheet[1] <= m.bar[0] && m.img[1] <= m.bar[0], JSON.stringify(m));
+      check(`${tag} ${shape}: the picture is not shrunk to a stamp`, Boolean(m.img) && m.img[1] - m.img[0] >= 120 && m.img[2] >= 100, JSON.stringify(m.img));
+      check(`${tag} ${shape}: no sideways scroll`, m.side <= 0, String(m.side));
+      await shot(page, `pagebar-${shape}-${who ? 'owner' : 'visitor'}-${size.name}`);
+    }
+    check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+    await page.context().close();
+  }
+}
+
 // Focus fixer V2-S1: on a dense screen the viewer still loads only the 1024 px copy the image
 // check saw (the 2048 px copy is never public), and the owner's Share takes the full copy from
 // the owner's own route, never from /api/sketchbook/img/.../full.
@@ -671,6 +704,10 @@ try {
       // A phone photo of paper is usually portrait (fixer D1).
       { state: 'private', title: 'Tall tree', w: 900, h: 1300 },
     ]),
+    // Three page shapes for the short landscape page bar check (focus round 2, FV1-F1a).
+    dana: await seedBook(dataDir, 'dana', 'tidy_maple_31', [
+      { state: 'live', title: 'Tall', w: 900, h: 1300 }, { state: 'live', title: 'Square', w: 1000, h: 1000 }, { state: 'live', title: 'Wide', w: 1600, h: 900 },
+    ]),
   };
   const runtime = await buildRuntime(pbUrl);
   server = await startServer(runtime, dataDir, { PB_URL: pbUrl, OPENROUTER_TEST_ORIGIN: `http://127.0.0.1:${openrouter.address().port}` });
@@ -687,6 +724,7 @@ try {
     await anonymousOwnerPage(size);
   }
   const phone = SIZES.find((s) => s.name === '375') || SIZES[0];
+  await pageBarShortLandscape();
   await lowMemory(phone);
   await reducedMotionTurn(phone);
   check('the browser console has no errors', consoleErrors.length === 0, consoleErrors.slice(0, 5).join(' | '));

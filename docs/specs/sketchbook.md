@@ -923,7 +923,11 @@ cannot learn how many private pages exist or where they sit.
   desktop) over 280 ms; `prefers-reduced-motion: reduce` → instant swap.
 - 375 x 667: sheet width `calc(100vw - 32px)`, controls in a bottom bar (Prev · "Page 3 of 57" ·
   Next), 44 px targets. 768 x 1024: sheet up to 640 px wide, controls under the sheet. 1280 x 800:
-  sheet up to 720 px tall, arrows beside the sheet.
+  sheet up to 720 px tall, arrows beside the sheet. The page bar is sticky at every size (focus
+  fixer V2-F1). Short landscape screens (`orientation: landscape` and `max-height: 500px`, a phone
+  on its side): the top bar and page bar are slimmer, the owner's banner is one line, and a page's
+  sheet is sized to fit between the top bar and the page bar, so the bar never covers a tall or
+  square picture (focus round 2, FV1-F1a; the cover keeps its size).
 
 ### 10.3 Controls and accessibility
 

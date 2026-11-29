@@ -321,6 +321,33 @@
   .msb-turn-next { animation-name: msb-flip-next; }
   .msb-turn-prev { animation-name: msb-flip-prev; }
 }
+/* Phones on their side and other short landscape screens (focus round 2, FV1-F1a): the page fits
+   between the top bar and the sticky page bar, so the bar never covers the bottom of a tall or
+   square picture. The top bar and the page bar are a little slimmer here (their buttons keep their
+   44 px), and the book is as tall as the screen less what sits above it (top bar, the owner's
+   banner on one line, the stage's top padding) and below it (the bar, its float and safe area, and
+   a small gap for the sheet edges). The cover keeps its size. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .msb-viewer { --msb-above: 70px; --msb-below: 68px; --msb-banner: 0px; }
+  .msb-viewer:has(.msb-owner-banner) { --msb-banner: 30px; }
+  .msb-viewer .msb-topbar { min-height: 0; padding-block: 3px; }
+  .msb-owner-banner { padding-block: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msb-stage { padding-top: 18px; }
+  .msb-pagebar { padding-top: 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+  .msb-book:not(:has(.msb-cover)) {
+    min-width: 0;
+    width: min(calc(100vw - 40px), calc((100svh - var(--msb-above) - var(--msb-banner) - var(--msb-below) - env(safe-area-inset-bottom)) * var(--msb-ratio)));
+  }
+}
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 768px) {
+  .msb-viewer { --msb-above: 66px; --msb-below: 82px; }
+  .msb-stage { padding-top: 14px; }
+  .msb-pagebar { padding-block: 6px; }
+  .msb-sheet { padding: 12px 14px 12px 38px; }
+  .msb-book:not(:has(.msb-cover)) {
+    width: min(calc(100vw - 220px), calc((100svh - var(--msb-above) - var(--msb-banner) - var(--msb-below) - env(safe-area-inset-bottom)) * var(--msb-ratio)));
+  }
+}
 @keyframes msb-flip-next { from { transform: rotateY(-28deg) translateX(10%); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes msb-flip-prev { from { transform: rotateY(18deg) translateX(-10%); opacity: 0; } to { transform: none; opacity: 1; } }
 
