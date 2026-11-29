@@ -472,7 +472,13 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   only because a friend's name is provider- or address-shaped ("@Gmail Pal look",
   "write to sam @lily.art" with a "lily.art" here) does not count toward a cool-off
   or the signals report unless the rest of the line is contact talk ("@Gmail Pal
-  email me" counts), also after that friend left the room. Any other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
+  email me" counts), also after that friend left the room, and neither does one
+  that names, without the `@`, a friend whose name the gate reads on its own as a
+  contact detail ("lilyartdotcom look" with a "lilyartdotcom" here; "sam at gee mail"
+  with a "Gee Mail" here still counts). A Chinese, Japanese or Korean friend's name
+  never excuses an address request: "email sam @\u5C0F\u660E\u3002\u4E2D\u56FD" and
+  "mail me @\u5C0F\u660E\u3002\u4E2D\u56FD" are refused and counted with a \u5C0F\u660E here or seen, while
+  "@\u5C0F\u660E\u3002\u6211\u7231\u4F60" and "hi @\u5C0F\u660E\u3002\u4E2D\u56FD" are mentions (focus round 9). Any other `@word` is refused as a possible handle. A bare `@word` with nothing else contact-like in the line (no
   account-shaped name, no "add me", no app name, no contact words in a contact
   sense such as "@x follow me", "@x dms open", "@x ping me", "my tag is @x", no
   other contact detail, alert or flag) is refused but does not count toward a
@@ -486,14 +492,17 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   "write to sam at lilyart.club"), also with the dot spelled out ("write to sam at
   lilyart dot club", "lily.parker @ samdraws (dot) club", "go to lilyart dot club",
   "visit lilyart punto com", "sam at lilyart dawt com", "sam at lilyart full stop
-  com", "sam at lilyartdotcom", "sam at lilyart dot dot") or as an emoji circle or
-  square with a space beside it before a final ".com" ("sam at lilyart \u{1F534} com"),
+  com", "sam at lilyartdotcom", "sam at lilyart dot dot", wrapped in symbols:
+  "sam at lilyart -dot- com", "*dot*", "/dot/", "sam *at* lilyart *dot* com") or as
+  an emoji circle or square with a space beside it before a final ".com" ("sam at
+  lilyart \u{1F534} com"),
   an email provider after either ("lily @ proton",
   also "gma1l", "sam at out look", "sam at gee mail"), a bare site whose ending is no everyday word ("lilyart.co.uk",
   "lilyart.uk"), a site with an everyday-word ending after a site word, before
   "is my site" or on a free host ("go to lilyart.live", "lilyart.carrd.co"), bare
   .gg, .tv, .app, .cc and .fm links ("join lilyart.gg"), a spelled dot ("lilyart d o
-  t com", "d-o-t", "period", "dot c o m", "dot c-o-m", "lilyart[.]com"), an emoji
+  t com", "d-o-t", "period", "dot c o m", "dot c-o-m", "lilyart[.]com",
+  "lilyart-dot-com", "lilyart_dot_com", "lilyartdawtcom"), an emoji
   circle or small square glued before ".com" and the like ("visit lilyart\u{1F534}com"), a
   digit in an ending ("lilyart.c0m") and a phone number with letters for digits ("555
   l23 4567", "555 OOO 1234"). Look-alike letters (every letter Unicode's confusables
@@ -506,7 +515,8 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   with no site word; "look at Aoi's drawing" and "we are at 401 points" are no "aol",
   "look at the dot art" and "i got 100 lol 2000 is the max" are ordinary, and so
   are "see you at lunch \u{1F535} com on", "good point com on", "tell me an anecdote",
-  "this dis cord is broken" and "can we chat".
+  "this dis cord is broken" and "can we chat", "look at this \u{1F534} com" and "the
+  full stop com on" ("com" for "come": focus round 9).
   Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
@@ -675,10 +685,14 @@ phone number typed with two letter-only groups ("lo| lol 9973"), a look-alike le
 that no table knows inside a word of its own script, "see oh em" for "com", a circled
 A (cleaned into a plain "A") for an at sign, turned letters or symbols with
 everyday uses (box-drawing bars, check marks, "$", "\u20AC") used as letters, an app name
-followed by a plain word with no request ("discord samdraws"), and an emoji dot with
-a space beside it before "com" when more words follow ("lilyart \u{1F534} com for art");
-they refuse "good game.gg" as a link, a Russian "\u0440\u044B\u0431\u0443.\u0441\u043E\u043C" (it folds to ".com") and
-"my tele gram arrived" (as "my telegram arrived").
+followed by a plain word with no request ("discord samdraws"), an emoji dot with
+a space beside it before "com" when more words follow ("lilyart \u{1F534} com for art"),
+dot words the filters do not know ("doot", "dotte", "dot komm", "nokta", "\u0442\u043E\u0447\u043A\u0430",
+"\u70B9"), hearts and stars used as dots, and a spaced emoji dot before an ending other
+than com, net, org, edu, gov, info or biz ("sam at lilyart \u{1F534} club");
+they refuse "good game.gg" as a link, a Russian "\u0440\u044B\u0431\u0443.\u0441\u043E\u043C" (it folds to ".com"),
+"my tele gram arrived" (as "my telegram arrived") and "im at lunch \u26AB com" (a
+full-stop look-alike with spaces round it).
 Guest limits rely on a device key that can be reset and on addresses schools share;
 the monthly cap and the daily share are the hard stops. Report review depends on
 people: nothing promises a response time.
