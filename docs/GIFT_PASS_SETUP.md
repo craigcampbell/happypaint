@@ -15,10 +15,13 @@ test environment, then repeat in live mode. (How it works: `docs/specs/gift.md`.
 3. Add a price: **One-off**, **$2.99**, **USD**. Optional nickname: `1 month of Jam Pass (gift)`.
 4. Add a second price on the same product: **One-off**, **$15.00**, **USD**. Nickname: `1 year of Jam Pass (gift)`.
 5. Save. Copy three ids: the product (`prod_…`) and the two prices (`price_…`).
-6. Don't add other currencies to these prices. If **Settings → Payments → Adaptive Pricing** (local-currency
-   pricing) is on for your account, turn it off: gifts must be charged in US dollars. (Drawesome also asks Stripe
-   for US dollars on every gift checkout; if your Stripe account refuses that request, the admin card says
-   "keep Adaptive Pricing off in Stripe".)
+6. Don't add other currencies to these prices. Gifts must be charged in US dollars, and Drawesome asks Stripe for
+   US dollars on every gift checkout. **Settings → Payments → Adaptive Pricing** (local-currency pricing) is a
+   setting for your whole Stripe account: it also changes your Jam Pass subscription and page-credit checkouts, so
+   leave it as it is. Turn it off only if the admin page's Jam Pass gifts card says "Stripe refused the US-dollar
+   setting" (your Stripe account turned down that request), knowing that it then changes those other checkouts
+   too. Until then a gift paid in another currency never becomes a gift; it shows under "Need a refund in Stripe"
+   as unmatched.
 
 The server checks these at startup: each price must be active, one-off (not recurring), USD only, exactly $2.99 or
 $15.00, and on that product. If anything is off, gifts stay unavailable and the admin page says why. The Jam Pass
@@ -32,6 +35,9 @@ Your existing webhook (`https://drawesome.art/api/billing/webhook`) needs these 
 - `checkout.session.expired`
 - `charge.refunded`
 - `charge.refund.updated`
+- `refund.created`
+- `refund.updated`
+- `refund.failed`
 - `charge.dispute.created`
 - `charge.dispute.updated`
 - `charge.dispute.closed`
@@ -40,6 +46,12 @@ Your existing webhook (`https://drawesome.art/api/billing/webhook`) needs these 
 
 `checkout.session.completed`, `checkout.session.async_payment_succeeded` and
 `checkout.session.async_payment_failed` are already on the list.
+
+Stripe's documentation says `charge.refund.updated` is sent for some payment methods only, while the three
+`refund.*` events cover every refund. Drawesome reads all of them, so a refund that fails days later (the money
+goes back to your Stripe balance instead of to the buyer) is noticed whatever the buyer paid with. This has not been
+checked against real Stripe yet; step 7 of "Check it" below tries it in test mode. If your Dashboard doesn't offer
+one of the `refund.*` events, add the ones it does.
 
 If you use a restricted secret key, it also needs **read** access to PaymentIntents, Charges, Disputes and Radar
 early fraud warnings (and the Checkout Sessions and Customers access Jam Pass already uses). Without Radar read,
@@ -80,10 +92,17 @@ Then restart the app container.
 5. Your own My studio page should list the gift as **Unwrapped on** that day.
 6. Buy another gift, then refund it in Stripe (Payments → the payment → Refund). Its card should change to
    **Canceled: refunded** and the code should be refused.
+7. A refund that fails later is the one case that could not be tried without real Stripe. Buy one more gift with
+   Stripe's test card whose refunds fail after a while (Stripe's testing page lists it under Refunds; at the time
+   of writing it is `4000 0000 0000 5126`), then refund it. The card changes to **Canceled: refunded** at once.
+   Once Stripe shows the refund as failed, the admin card should show **failed refunds 1** and "Check a payment
+   before refunding" should say "Its refund failed in Stripe". If it stays at 0, failed refunds aren't being
+   noticed: keep an eye on failed refunds in Stripe yourself until that is fixed.
 
 Once buying is open, the "Give Jam Pass as a gift" links appear by themselves on the homepage Jam Pass card and the
-Jam Pass page, and buyers see "Gifts you've given" in My studio. The FAQ and Privacy pages show their gift paragraphs
-whenever `GIFT_PASS_ENABLED` is on.
+Jam Pass page, and buyers see "Gifts you've given" in My studio. The Privacy page shows its gift paragraph whenever
+`GIFT_PASS_ENABLED` is on, and so does the FAQ: while buying is open its answer says how to buy a gift; while sales
+are paused (or the gift prices don't check out) it says gifts aren't on sale right now and how to unwrap a code.
 
 ## Pausing and turning off
 
@@ -114,7 +133,9 @@ whenever `GIFT_PASS_ENABLED` is on.
   payment before refunding" (it should say "No gift was made from this payment"), and refund it.
 - If it shows a failed refund, a refund you made in Stripe failed after it had already canceled the gift's code
   (the code stays canceled). Refund the payment again in Stripe, or contact the buyer. The payment check says
-  "Its refund failed in Stripe" for that payment.
+  "Its refund failed in Stripe" for that payment. Once the new refund goes through in full, the count goes down
+  (the card notes it as "refunded again") and the check stops saying it failed. If a refund fails again, it is
+  counted again.
 
 ## What the gift says it is
 

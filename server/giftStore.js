@@ -157,6 +157,11 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
   const bySessionKey = new Map();
   // Sold codes that can still be unwrapped (D16), counted once per write: live() asks on every public chat line.
   let heldCount = 0;
+  // Payment reads (6.7): a reconcile takes a ticket before it reads Stripe, and a sync whose read began
+  // before the read last applied to that payment is older news, so it changes nothing (SEC3-1). Kept in
+  // memory only: every read in this process began after every read of an earlier one.
+  let readTickets = 0;
+  const appliedRead = new Map();
 
   if (existsSync(file)) {
     let text = null;
@@ -291,12 +296,19 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
     const before = JSON.stringify(row);
     // `refunded` is what Stripe reports now (null when unknown). Less than a refund already
     // recorded means a refund failed or was canceled: the gift stays as it is (only a dispute
-    // void is ever undone, invariant 2), and the owner is told once to refund it again (SEC2-5).
+    // void is ever undone, invariant 2), and the owner is told to refund it again (SEC2-5).
+    // Each failure is one alert; once Stripe reports the recorded amount again (the owner
+    // refunded it again) the flag clears, and a later failure is a new alert (SEC3-3).
     const reported = refunded == null ? null : Number(refunded) || 0;
-    if (reported != null && reported < (Number(row.refunded) || 0) && !row.refundFailedAt) {
-      row.refundFailedAt = at;
-      bumpAlert(draft, 'refundsFailed', giftAlertKey('refund-failed:' + id));
-      outcome.refundFailed = true;
+    if (reported != null && reported < (Number(row.refunded) || 0)) {
+      if (!row.refundFailedAt) {
+        row.refundFailedAt = at;
+        row.refundFailures = (Number(row.refundFailures) || 0) + 1;
+        bumpAlert(draft, 'refundsFailed', giftAlertKey(`refund-failed:${id}:${row.refundFailures}`));
+        outcome.refundFailed = true;
+      }
+    } else if (reported != null && row.refundFailedAt) {
+      row.refundFailedAt = null;
     }
     row.refunded = Math.max(Number(row.refunded) || 0, reported || 0);
     if (disputeStatus) row.disputeStatus = disputeStatus;
@@ -427,20 +439,35 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
       return { gift: clone(row), created: true };
     },
 
+    // A ticket for one Stripe read of a payment, taken just before the read (SEC3-1).
+    beginPaymentRead() {
+      readTickets += 1;
+      return readTickets;
+    },
+
     // Bring a gift in line with its charge as Stripe reports it now (6.7).
-    // Cumulative and order-safe: every caller passes Stripe's current numbers.
-    syncPayment(paymentKey, { refunded = null, disputeStatus = null, fraudWarning = false } = {}) {
+    // Cumulative and order-safe: every caller passes Stripe's current numbers, and
+    // `read` (a beginPaymentRead ticket) when it has one: a read older than the
+    // one already applied to this payment is ignored.
+    syncPayment(paymentKey, { refunded = null, disputeStatus = null, fraudWarning = false, read = null } = {}) {
       const id = byPaymentKey.get(paymentKey);
       if (!id || unreadable) return { changed: false, missing: !id };
+      const ticket = Number.isSafeInteger(read) ? read : null;
+      const unchanged = { voided: false, restored: false, locked: false, refundFailed: false };
+      if (ticket != null && ticket < (appliedRead.get(paymentKey) || 0)) {
+        return { changed: false, stale: true, ...unchanged, gift: clone(state.gifts[id]) };
+      }
       const facts = { refunded, disputeStatus, fraudWarning };
       const trial = clone(state);
       const before = JSON.stringify(trial.gifts[id]);
-      syncDraft(trial, id, facts, { voided: false, restored: false, locked: false, refundFailed: false });
+      syncDraft(trial, id, facts, { ...unchanged });
       if (JSON.stringify(trial.gifts[id]) === before && JSON.stringify(trial.buyers) === JSON.stringify(state.buyers)) {
-        return { changed: false, voided: false, restored: false, locked: false, refundFailed: false, gift: clone(state.gifts[id]) };
+        if (ticket != null) appliedRead.set(paymentKey, ticket);
+        return { changed: false, ...unchanged, gift: clone(state.gifts[id]) };
       }
-      const outcome = { voided: false, restored: false, locked: false, refundFailed: false };
+      const outcome = { ...unchanged };
       commit((draft) => syncDraft(draft, id, facts, outcome));
+      if (ticket != null) appliedRead.set(paymentKey, ticket);
       return { changed: true, ...outcome, gift: clone(state.gifts[id]) };
     },
 
@@ -640,6 +667,8 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
         redeemed: rows.filter((row) => row.status === 'redeemed').length,
         voided: rows.filter((row) => row.status === 'void').length,
         rows: rows.length,
+        // Failed refunds the owner has not yet refunded again in Stripe (SEC3-3).
+        refundsFailedOpen: rows.filter((row) => row.refundFailedAt).length,
       };
     },
 

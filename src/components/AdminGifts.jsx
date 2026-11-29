@@ -16,8 +16,11 @@ export default function AdminGifts({ status, adminKey, onUnauthorized }) {
   const [payment, setPayment] = useState("");
   const [answer, setAnswer] = useState(null);
   const [busy, setBusy] = useState(false);
+  // Failed refunds count while they wait to be refunded again (refundsFailedOpen); the rest are every alert so far.
+  const failedOpen = Number(status.refundsFailedOpen ?? status.refundsFailed) || 0;
+  const failedRedone = Math.max(0, (Number(status.refundsFailed) || 0) - failedOpen);
   const refunds = (Number(status.unmatchedPayments) || 0) + (Number(status.erasedAccountPayments) || 0) + (Number(status.fraudWarnings) || 0) +
-    (Number(status.refundsFailed) || 0);
+    failedOpen;
   const lookup = async (event) => {
     event.preventDefault();
     setBusy(true);
@@ -48,7 +51,7 @@ export default function AdminGifts({ status, adminKey, onUnauthorized }) {
         <div className="metric">
           <span className={`metric-num ${status.mode === "misconfigured" || status.mode === "store_unreadable" ? "is-bad" : "is-ok"}`}>{status.mode === "ready" ? "On sale" : MODES[status.mode] || status.mode}</span>
           <span className="metric-label">Gifts</span>
-          <span className="metric-sub">{status.reason ? status.reason.replace(/_/g, " ") : status.catalogValidated ? "catalog verified" : "nothing to sell"}{status.adaptivePricingParam === false ? " · keep Adaptive Pricing off in Stripe" : ""}</span>
+          <span className="metric-sub">{status.reason ? status.reason.replace(/_/g, " ") : status.catalogValidated ? "catalog verified" : "nothing to sell"}{status.adaptivePricingParam === false ? " · Stripe refused the US-dollar setting: see setup step 1" : ""}</span>
         </div>
         <div className="metric">
           <span className="metric-num">{count(status.sold)}</span>
@@ -63,7 +66,7 @@ export default function AdminGifts({ status, adminKey, onUnauthorized }) {
         <div className="metric">
           <span className={`metric-num ${refunds ? "is-bad" : "is-ok"}`}>{count(refunds)}</span>
           <span className="metric-label">Need a refund in Stripe</span>
-          <span className="metric-sub">unmatched {count(status.unmatchedPayments)} · erased accounts {count(status.erasedAccountPayments)} · fraud warnings {count(status.fraudWarnings)} · failed refunds {count(status.refundsFailed)}</span>
+          <span className="metric-sub">unmatched {count(status.unmatchedPayments)} · erased accounts {count(status.erasedAccountPayments)} · fraud warnings {count(status.fraudWarnings)} · failed refunds {count(failedOpen)}{failedRedone ? ` (${count(failedRedone)} refunded again)` : ""}</span>
         </div>
         <div className="metric">
           <span className={`metric-num ${status.refundedAfterRedeem || status.disputedAfterRedeem ? "is-warn" : "is-ok"}`}>{count((Number(status.refundedAfterRedeem) || 0) + (Number(status.disputedAfterRedeem) || 0))}</span>

@@ -1197,3 +1197,129 @@ test('a refund that fails after it canceled a gift: the gift stays canceled and 
   });
   assert.equal((await lookup.json()).refundFailed, true);
 });
+
+// ---- focused round 1: round-3 review findings (late completions after deletion, failed refunds, refund events)
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(condition, label) {
+  for (let i = 0; i < 200 && !condition(); i += 1) await pause(5);
+  assert.ok(condition(), label);
+}
+// The next call of `object[name]` reads Stripe at once but answers only after `release()`.
+function holdNext(object, name) {
+  const real = object[name];
+  const hold = { started: false, release: null };
+  const gate = new Promise((resolve) => { hold.release = resolve; });
+  object[name] = async (...args) => {
+    const answer = await real.apply(object, args);
+    if (!hold.started) { hold.started = true; await gate; }
+    return answer;
+  };
+  return hold;
+}
+
+test('after the buyer deleted their account, a late completion and a won dispute for one payment wait for each other: the gift stays restored (SEC3-1)', async (t) => {
+  const s = await start(t);
+  const g = await s.purchase('leaver', 'year');
+  s.world.charge(g.pi).disputed = true;
+  s.world.disputes.set(g.pi, 'needs_response');
+  await s.send('charge.dispute.created', { id: 'dp_x', payment_intent: g.pi });
+  assert.equal(s.store.preview(g.code).status, 'void');
+  await s.billing.cancelAndDeleteProfile('leaver');
+  s.gifts.scrub('leaver');
+  // Stripe redelivers the completion; its dispute read sees "needs_response" and answers late.
+  const hold = holdNext(s.stripe.disputes, 'list');
+  const late = s.send('checkout.session.completed', s.world.view(g.sessionId, false));
+  await until(() => hold.started, 'the late completion read the dispute');
+  // Meanwhile the dispute is won.
+  s.world.disputes.set(g.pi, 'won');
+  const closed = s.send('charge.dispute.closed', { id: 'dp_x', payment_intent: g.pi });
+  await pause(60);
+  hold.release();
+  assert.equal((await late).status, 200);
+  assert.equal((await closed).status, 200);
+  assert.equal(s.store.preview(g.code).status, 'unredeemed', 'a stale dispute read never cancels a gift whose dispute was won');
+  const out = await s.redeem('friend', g.code);
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+});
+
+test('after the buyer deleted their account, a late completion that read the payment before a refund never reports the refund as failed (SEC3-2)', async (t) => {
+  const s = await start(t);
+  const g = await s.purchase('leaver', 'month');
+  await s.billing.cancelAndDeleteProfile('leaver');
+  s.gifts.scrub('leaver');
+  const hold = holdNext(s.stripe.paymentIntents, 'retrieve');
+  const late = s.send('checkout.session.completed', s.world.view(g.sessionId, false));
+  await until(() => hold.started, 'the late completion read the payment');
+  s.world.charge(g.pi).amount_refunded = 299;
+  const refunded = s.send('charge.refunded', s.world.charge(g.pi));
+  await pause(60);
+  hold.release();
+  assert.equal((await late).status, 200);
+  assert.equal((await refunded).status, 200);
+  const lookup = s.store.lookupPayment(giftPaymentKey(g.pi));
+  assert.equal(lookup.status, 'void');
+  assert.equal(lookup.voidReason, 'refunded');
+  assert.equal(lookup.refundFailed, false, JSON.stringify(lookup));
+  assert.equal((await s.billing.getOperationalStatus()).gifts.refundsFailed, 0);
+});
+
+test('a refund redone after it failed clears the flag; a second failure is a second alert; the admin card counts open ones (SEC3-3)', async (t) => {
+  const s = await start(t);
+  const g = await s.purchase('buyer', 'month');
+  const ch = s.world.charge(g.pi);
+  const step = async (amount) => {
+    ch.amount_refunded = amount;
+    assert.equal((await s.send('charge.refund.updated', { id: 're_1', object: 'refund', charge: ch.id, payment_intent: g.pi })).status, 200);
+    return s.store.lookupPayment(giftPaymentKey(g.pi)).refundFailed;
+  };
+  assert.deepEqual([await step(299), await step(0), await step(299), await step(0)], [false, true, false, true]);
+  const status = (await s.billing.getOperationalStatus()).gifts;
+  assert.equal(status.refundsFailed, 2, 'each failure counted');
+  assert.equal(status.refundsFailedOpen, 1, 'one still to refund again');
+  await step(299);
+  assert.equal((await s.billing.getOperationalStatus()).gifts.refundsFailedOpen, 0);
+});
+
+test('refund.updated and refund.failed events are read like charge refunds: a failed refund raises the alert, a refund cancels the code (SEC3-4)', async (t) => {
+  const s = await start(t);
+  for (const type of ['refund.created', 'refund.updated', 'refund.failed']) {
+    assert.equal(s.gifts.claims({ type, data: { object: { object: 'refund' } } }), true, type);
+  }
+  const g = await s.purchase('buyer', 'month');
+  const ch = s.world.charge(g.pi);
+  // A payment method that sends no charge.refunded: the refund object alone names the charge and the payment.
+  ch.amount_refunded = 299;
+  assert.equal((await s.send('refund.updated', { id: 're_2', object: 'refund', status: 'pending', charge: ch.id, payment_intent: g.pi })).status, 200);
+  assert.equal(s.store.preview(g.code).status, 'void');
+  ch.amount_refunded = 0;
+  assert.equal((await s.send('refund.failed', { id: 're_2', object: 'refund', status: 'failed', charge: ch.id })).status, 200);
+  assert.equal(s.store.lookupPayment(giftPaymentKey(g.pi)).refundFailed, true);
+  assert.equal((await s.billing.getOperationalStatus()).gifts.refundsFailed, 1);
+  // A deployment that never sold a gift leaves refund events to billing, as before gifts.
+  const bare = { GIFT_PASS_ENABLED: '', STRIPE_PRODUCT_GIFT: '', STRIPE_GIFT_PRICE_MONTH: '', STRIPE_GIFT_PRICE_YEAR: '' };
+  const never = await start(t, { giftEnv: bare });
+  for (const type of ['refund.created', 'refund.updated', 'refund.failed']) {
+    assert.equal(never.gifts.claims({ type, data: { object: { object: 'refund' } } }), false, type);
+  }
+  const ignored = await (await never.send('refund.failed', { id: 're_3', object: 'refund', charge: 'ch_x' })).json();
+  assert.deepEqual(ignored, { received: true, ignored: true });
+});
+
+test('the setup doc lists every webhook event gifts read and leaves account-wide Adaptive Pricing alone unless the admin card reports the refusal (SEC3-4, UX3-3)', async () => {
+  const { GIFT_WEBHOOK_EVENT_TYPES } = await import('../server/giftPass.js');
+  assert.ok(Array.isArray(GIFT_WEBHOOK_EVENT_TYPES) && GIFT_WEBHOOK_EVENT_TYPES.includes('refund.failed'), 'the event list is exported');
+  const doc = await readFile(new URL('../docs/GIFT_PASS_SETUP.md', import.meta.url), 'utf8');
+  const events = doc.split('## 2. Webhook events')[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  for (const type of GIFT_WEBHOOK_EVENT_TYPES) assert.ok(events.includes('`' + type + '`'), `${type} in the setup doc`);
+  assert.match(events, /not (?:been )?checked against real Stripe/i, 'the refund-event reading is marked unverified');
+  const step = doc.split('## 1. ')[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  assert.doesNotMatch(step, /is on for your account, turn it off/, 'no unconditional instruction to turn it off');
+  assert.match(step, /Adaptive Pricing[^.]*whole Stripe account/, 'it says the setting is account-wide');
+  assert.match(step, /Jam Pass subscription/);
+  assert.match(step, /page.credit/);
+  const card = await readFile(new URL('../src/components/AdminGifts.jsx', import.meta.url), 'utf8');
+  const phrase = 'Stripe refused the US-dollar setting';
+  assert.ok(card.includes(phrase), 'the admin card says when Stripe refused it');
+  assert.ok(step.includes(phrase), 'the doc quotes the card');
+});

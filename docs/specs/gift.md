@@ -183,8 +183,8 @@ expiry) lives on the buyer's billing record as `giftCheckout`, beside `creditChe
    dispute that ended `lost` is final too (`disputeLostAt`). The restore does not need `codeBox`: the code hash
    alone unwraps a gift, so a gift whose buyer deleted their account during the dispute comes back for the
    recipient (fixer round 2, SEC2-1); only the buyer's re-show copy is gone. A refund void stays void even if the
-   refund later fails (Stripe lowers `amount_refunded`): that counts one `refundsFailed` alert so the owner refunds
-   again (SEC2-5, Q22).
+   refund later fails (Stripe lowers `amount_refunded`): that counts one `refundsFailed` alert per failure so the
+   owner refunds again, and the flag clears once Stripe reports the full refund again (SEC2-5, SEC3-3, Q22).
 3. `codeBox` exists only while `buyer !== null` and either `status === 'unredeemed'` or `status === 'void'` with
    `voidReason === 'disputed'` (kept hidden so a won dispute restores a showable code). It is deleted on
    unwrapping, on a refund void, on a fraud-warning void, when a dispute ends `lost`, and on buyer deletion. It is
@@ -447,7 +447,9 @@ Order, all inside `withProfileLock(profileId)`:
 a foreign buyer in their own currency, and the session's `currency`/`amount_subtotal` then fail the USD check in
 6.5, so a paid buyer would get no code. If Stripe refuses the parameter (older API version), the session is
 created without it (same refused-param retry as `branding_settings`), the admin status shows
-`adaptivePricingParam: false`, and the setup doc (Appendix B step 1) tells the owner to keep Adaptive Pricing off.
+`adaptivePricingParam: false`, the admin card says "Stripe refused the US-dollar setting", and only then does the
+setup doc (step 1.6) tell the owner to turn Adaptive Pricing off. That setting is account-wide (it also changes the
+Jam Pass subscription and page-credit checkouts), so the doc no longer asks for it otherwise (focused round 1, UX3-3).
 A paid session that still arrives in another currency is an `unmatched` alert for a manual refund, never a gift
 whose amount was not checked. (Credit packs have the same exposure today; see Review notes.)
 
@@ -473,9 +475,13 @@ A throw from either handler answers 500 and leaves the event unprocessed, so Str
 idempotent, so the one that already ran converges again.
 
 `gifts.claims(event)`: a `checkout.session.*` event whose object has `mode === 'payment'` and
-`metadata.kind === 'jam_pass_gift'`; or a `charge.refunded`, `charge.refund.updated`, `charge.dispute.created`,
-`charge.dispute.updated`, `charge.dispute.closed`, `radar.early_fraud_warning.created` or
-`radar.early_fraud_warning.updated` event while `STRIPE_PRODUCT_GIFT` and both gift prices are set, or while the
+`metadata.kind === 'jam_pass_gift'`; or a `charge.refunded`, `charge.refund.updated`, `refund.created`,
+`refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
+`radar.early_fraud_warning.created` or `radar.early_fraud_warning.updated` event (focused round 1, SEC3-4:
+Stripe's event docs say `charge.refund.updated` is sent for some payment methods only, and Refund objects carry
+`charge` and `payment_intent` for every refund; read from the docs, not yet checked against real Stripe; the setup
+doc's step 5.7 tries a failing refund in test mode. `GIFT_WEBHOOK_EVENT_TYPES` in `server/giftPass.js` is the list,
+and a test checks the setup doc names each one) while `STRIPE_PRODUCT_GIFT` and both gift prices are set, or while the
 store holds any gift or gift time (`store.hasRows()`, fixer round 2, SEC2-4: a refund must still cancel a sold code
 after the owner took the gift prices out). A deployment that never sold a gift never reads PaymentIntents for
 gifts: today's behavior. A gift-kind charge event while the store is unreadable answers 500 (not processed), so
@@ -504,8 +510,8 @@ and ignored, and the payment would be lost silently. The switch only decides rou
 5. `store.mint({ paymentKey, sessionKey, plan, cents, live: session.livemode === true, buyer })`: if a row exists
    for `paymentKey` or `sessionKey`, return it (replay, confirm racing webhook); else generate the code, write the
    row with `codeBox`, persist.
-6. `reconcile(paymentIntent)` at once (6.7): a refund or dispute Stripe processed before this grant voids the new
-   row immediately.
+6. reconcile at once (6.7), under the payment's own lock with a fresh read of the PaymentIntent: a refund or
+   dispute Stripe processed before this grant voids the new row immediately.
 7. clear the buyer's `giftCheckout` if it names this session.
 
 Returns `{ giftId, test }` or `{ problem }`.
@@ -517,11 +523,20 @@ names that session. `checkout.session.completed` and `async_payment_succeeded`: 
 
 ### 6.7 Refunds and disputes (`reconcile`, cumulative, order-safe)
 
-For a `charge.*` event: retrieve the PaymentIntent named by the object (to find the kind and buyer), then inside
-the buyer's lock (or the lock key `gift:<paymentKey>` when the buyer was erased) retrieve it **again** with
-`latest_charge`, read `charge.amount_refunded` and, when `charge.disputed`, the latest dispute's status
-(`stripe.disputes.list({ payment_intent, limit: 1 })`, as `creditPacks.js:197-201`). Then the synchronous
-`store.syncPayment(paymentKey, { refunded, disputeStatus })`:
+For a charge, refund or fraud-warning event: find the PaymentIntent named by the object (or by its `charge`), then
+inside the payment's own lock, `gift:<paymentKey>`, retrieve it with `latest_charge`, read `charge.amount_refunded`
+and, when `charge.disputed`, the latest dispute's status (`stripe.disputes.list({ payment_intent, limit: 1 })`, as
+`creditPacks.js:197-201`). Every reconcile of one payment takes that same lock and reads Stripe inside it: charge,
+refund and fraud-warning events, and the grant (which holds the buyer's lock first; nothing takes the two the other
+way round), whoever bought it and whether or not they have deleted their account since. Before focused round 1 the
+events took the buyer's lock, or `gift:<paymentKey>` once the buyer was erased, while the grant held the buyer's
+lock, so after an erasure a late completion and a dispute close never waited for each other and a stale read could
+cancel again a gift whose dispute was won (SEC3-1), or flag a refund that went through as failed (SEC3-2). Each read
+also takes a store ticket (`store.beginPaymentRead()`) just before it starts, and `syncPayment` ignores a read that
+began before the one already applied to that payment (`{ changed: false, stale: true }`; in memory only, since
+every read in a process began after every read of an earlier one). That is read order, not a ranking of statuses:
+a newer read that sees a dispute open again still applies. Then the synchronous
+`store.syncPayment(paymentKey, { refunded, disputeStatus, fraudWarning, read })`:
 
 - `unredeemed` and (`refunded > 0` or dispute status in `warning_needs_response, warning_under_review,
   needs_response, under_review, lost`, or a fraud warning) → `void`, `voidReason` = `refunded` if refunded,
@@ -535,9 +550,11 @@ the buyer's lock (or the lock key `gift:<paymentKey>` when the buyer was erased)
 - dispute `lost` → buyer `purchaseLock = { reason: 'dispute_lost' }` (whatever the gift's status).
 - no row for `paymentKey` yet (refund before the grant) → nothing; the grant's step 6 applies it.
 - `amount_refunded` now lower than the refund already recorded (a refund that failed or was canceled) → the gift
-  stays as it is and one `refundsFailed` alert is counted (once per gift); the admin card lists it under "Need a
-  refund in Stripe" and the lookup says the refund failed (fixer round 2, SEC2-5). An unknown amount is never
-  read as 0.
+  stays as it is and one `refundsFailed` alert is counted (once per failure: `refundFailures` numbers them); the
+  admin card lists it under "Need a refund in Stripe" and the lookup says the refund failed (fixer round 2,
+  SEC2-5). When Stripe reports the recorded amount again (the owner refunded it again in full) the flag clears; a
+  later failure is a new alert. The admin status' `refundsFailedOpen` counts the failures not yet refunded again,
+  and the card's "Need a refund in Stripe" uses it (focused round 1, SEC3-3). An unknown amount is never read as 0.
 
 The grant (6.5) first looks for a gift already made from the payment or the session and, if there is one, answers
 with it (after reconciling) before any other check, so a late or repeated `checkout.session.completed` after the
@@ -710,8 +727,8 @@ Errors: 401 `sign_in_required`; 400 `adult_confirmation_required`; 400 `invalid_
 - `GET /api/admin/billing` (`getOperationalStatus`, `billing.js:473-501`): adds `gifts: { mode: 'off'|'paused'|
   'ready'|'redeem_only'|'misconfigured'|'store_unreadable', reason, catalogValidated, salesPaused,
   adaptivePricingParam, sold, unredeemed, redeemed, voided, holdersRunning, holdersSaved, unmatchedPayments,
-  erasedAccountPayments, fraudWarnings, refundsFailed, refundedAfterRedeem, disputedAfterRedeem, selfRedeemedDisputes,
-  notesRefused, notesSevere, lastAlertAt, lastGiftEventAt, rows }` only when the gift module is configured
+  erasedAccountPayments, fraudWarnings, refundsFailed, refundsFailedOpen, refundedAfterRedeem, disputedAfterRedeem,
+  selfRedeemedDisputes, notesRefused, notesSevere, lastAlertAt, lastGiftEventAt, rows }` only when the gift module is configured
   or holds rows. `LiveAdmin.jsx` (around `874-905`) shows one "Jam Pass gifts" card when `billing.gifts` exists.
 
 ### 7.9 Page shell and headers (`server.js`)
@@ -1583,6 +1600,10 @@ ten years: 4.01 × 10⁻¹⁰; Jan 31 + 1 month = Feb 28 2027; Feb 29 2028 + 12 
 
 ## Appendix B: `docs/GIFT_PASS_SETUP.md` (the builder writes this file; adjust only if the build differs)
 
+The shipped `docs/GIFT_PASS_SETUP.md` is the text to follow: it has grown through the review rounds (refund events,
+failed refunds, Adaptive Pricing only when the admin card reports Stripe refused US dollars). The draft below is
+kept as the designer wrote it, with step 1.6 and the event list brought in line.
+
 ```markdown
 # Turning on Jam Pass gifts
 
@@ -1600,9 +1621,9 @@ test environment, then repeat in live mode.
 3. Add a price: **One-off**, **$2.99**, **USD**. Optional nickname: `1 month of Jam Pass (gift)`.
 4. Add a second price on the same product: **One-off**, **$15.00**, **USD**. Nickname: `1 year of Jam Pass (gift)`.
 5. Save. Copy three ids: the product (`prod_…`) and the two prices (`price_…`).
-6. Don't add other currencies to these prices. If **Settings → Payments → Adaptive Pricing** (local-currency
-   pricing) is on for your account, turn it off, or check the admin page shows no adaptive pricing warning: gifts
-   must be charged in US dollars.
+6. Don't add other currencies to these prices. **Settings → Payments → Adaptive Pricing** is account-wide (it
+   also changes the Jam Pass subscription and page-credit checkouts): leave it as it is, and turn it off only if
+   the admin card says "Stripe refused the US-dollar setting".
 
 The server checks these at startup: each price must be active, one-off (not recurring), USD only, exactly $2.99 or
 $15.00, and on that product. If anything is off, gifts stay unavailable and the admin page says why.
@@ -1615,6 +1636,9 @@ Your existing webhook (`https://drawesome.art/api/billing/webhook`) needs these 
 - `checkout.session.expired`
 - `charge.refunded`
 - `charge.refund.updated`
+- `refund.created`
+- `refund.updated`
+- `refund.failed`
 - `charge.dispute.created`
 - `charge.dispute.updated`
 - `charge.dispute.closed`

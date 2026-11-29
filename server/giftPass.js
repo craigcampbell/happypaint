@@ -25,13 +25,23 @@ import { GIFT_ID, giftPaymentKey, giftSessionKey } from './giftStore.js';
 
 export const GIFT_KIND = 'jam_pass_gift';
 export const GIFT_CHECKOUT_TTL_SECONDS = 3600;
-const CHARGE_EVENT_TYPES = new Set([
+// Charge and refund events: each names a PaymentIntent (or a charge that does), which is read again
+// for its current refund and dispute numbers (6.7). Stripe documents charge.refund.updated as sent
+// for some payment methods only; refund.created, refund.updated and refund.failed carry Refund objects
+// (with `charge` and `payment_intent`) for every refund, so a refund that fails later is seen whatever
+// the payment method (SEC3-4; taken from Stripe's event docs, not yet checked against real Stripe).
+const PAYMENT_EVENT_TYPES = new Set([
   'charge.refunded', 'charge.refund.updated',
+  'refund.created', 'refund.updated', 'refund.failed',
   'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed',
 ]);
 const FRAUD_EVENT_TYPES = new Set(['radar.early_fraud_warning.created', 'radar.early_fraud_warning.updated']);
 const SESSION_PAID_TYPES = new Set(['checkout.session.completed', 'checkout.session.async_payment_succeeded']);
 const SESSION_CLOSED_TYPES = new Set(['checkout.session.async_payment_failed', 'checkout.session.expired']);
+// Every webhook event the gift side reads: docs/GIFT_PASS_SETUP.md section 2 lists each one (a test checks).
+export const GIFT_WEBHOOK_EVENT_TYPES = Object.freeze([
+  ...SESSION_PAID_TYPES, ...SESSION_CLOSED_TYPES, ...PAYMENT_EVENT_TYPES, ...FRAUD_EVENT_TYPES,
+]);
 const MIN = 60000;
 const DAY = 86400000;
 const MAX_DELAY = 2 ** 31 - 1;
@@ -337,10 +347,10 @@ export function createGiftPass({
       const object = event.data?.object;
       return object?.mode === 'payment' && object?.metadata?.kind === GIFT_KIND;
     }
-    // Charge and fraud-warning events are read where gift prices exist or any gift was
-    // ever made, so a deployment that never sold one keeps today's routing (6.4), and a
+    // Charge, refund and fraud-warning events are read where gift prices exist or any gift
+    // was ever made, so a deployment that never sold one keeps today's routing (6.4), and a
     // refund still cancels a sold code after the gift prices were taken out (SEC2-4).
-    return (CHARGE_EVENT_TYPES.has(type) || FRAUD_EVENT_TYPES.has(type)) &&
+    return (PAYMENT_EVENT_TYPES.has(type) || FRAUD_EVENT_TYPES.has(type)) &&
       Boolean((productId && priceIds.month && priceIds.year) || store.hasRows());
   }
 
@@ -368,8 +378,9 @@ export function createGiftPass({
     }
   }
 
-  // Apply Stripe's current refund, dispute and fraud-warning numbers (6.7).
-  async function reconcile(paymentIntent, { warned = false } = {}) {
+  // Apply Stripe's current refund, dispute and fraud-warning numbers (6.7). `read` is the
+  // store ticket taken before the PaymentIntent was read.
+  async function reconcile(paymentIntent, { warned = false, read = null } = {}) {
     const charge = await chargeOf(paymentIntent);
     if (!charge) return { changed: false };
     let disputeStatus = null;
@@ -379,7 +390,25 @@ export function createGiftPass({
     }
     const fraudWarning = warned || await warnedAbout(paymentIntent.id);
     return store.syncPayment(giftPaymentKey(paymentIntent.id), {
-      refunded: Number.isSafeInteger(charge.amount_refunded) ? charge.amount_refunded : null, disputeStatus, fraudWarning,
+      refunded: Number.isSafeInteger(charge.amount_refunded) ? charge.amount_refunded : null, disputeStatus, fraudWarning, read,
+    });
+  }
+
+  // Every reconcile of one payment, from a charge, refund or fraud-warning event or from the grant,
+  // runs under one lock, `gift:<paymentKey>`, and reads Stripe inside it, so each holder sees a state
+  // at least as new as the one before; the store's read ticket also drops a read that began before
+  // the one already applied (SEC3-1). The grant calls this while holding the buyer's lock (always in
+  // that order, buyer then payment; nothing takes them the other way round). Resolves { gift: false }
+  // for a PaymentIntent of another kind.
+  async function syncFromStripe(paymentIntentId, { warned = false, requireStore = false } = {}) {
+    return ctx.withProfileLock(`gift:${giftPaymentKey(paymentIntentId)}`, async () => {
+      const read = store.beginPaymentRead();
+      const paymentIntent = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
+      if (paymentIntent?.metadata?.kind !== GIFT_KIND) return { gift: false };
+      // An unreadable store cannot cancel a code: answer 500 so Stripe sends the event again.
+      if (requireStore && !store.available()) throw new Error('gift_store_unavailable');
+      await reconcile(paymentIntent, { warned, read });
+      return { gift: true };
     });
   }
 
@@ -413,10 +442,7 @@ export function createGiftPass({
     // prices were changed) is never a payment that "needs a manual refund" (SEC2-2).
     const made = store.findPaid(paymentKeyValue, giftSessionKey(String(session?.id || '')));
     if (made) {
-      if (paymentIntentId) {
-        const paymentIntent = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
-        if (paymentIntent?.metadata?.kind === GIFT_KIND) await reconcile(paymentIntent);
-      }
+      if (paymentIntentId) await syncFromStripe(paymentIntentId);
       if (made.buyer) closeCheckout(made.buyer, session.id);
       return { giftId: made.id, test: made.live !== true, created: false };
     }
@@ -455,8 +481,9 @@ export function createGiftPass({
       return { problem: 'code_key_missing' };
     }
     if (minted.error) throw Object.assign(new Error('gift_store_unavailable'), { code: minted.error });
-    // A refund, dispute or fraud warning Stripe recorded before this grant applies now.
-    await reconcile(paymentIntent);
+    // A refund, dispute or fraud warning Stripe recorded before this grant applies now, read
+    // again under the payment's lock (a charge event may have come in since the read above).
+    await syncFromStripe(paymentIntentId);
     closeCheckout(profileId, session.id);
     return { giftId: minted.gift.id, test: minted.gift.live !== true, created: minted.created };
   }
@@ -484,7 +511,7 @@ export function createGiftPass({
       store.noteEvent();
       return;
     }
-    if (!CHARGE_EVENT_TYPES.has(type) && !FRAUD_EVENT_TYPES.has(type)) return;
+    if (!PAYMENT_EVENT_TYPES.has(type) && !FRAUD_EVENT_TYPES.has(type)) return;
     const warned = FRAUD_EVENT_TYPES.has(type);
     let paymentIntentId = idOf(object.payment_intent);
     if (!paymentIntentId && object.charge) {
@@ -492,21 +519,10 @@ export function createGiftPass({
       paymentIntentId = idOf(charge?.payment_intent);
     }
     if (!paymentIntentId) return;
-    // The first read only finds the buyer. The charge is read again inside the
-    // lock, so each later holder sees a state at least as new as the one before.
-    const found = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
-    if (found?.metadata?.kind !== GIFT_KIND) return;
-    // An unreadable store cannot cancel a code: answer 500 so Stripe sends the event again.
-    if (!store.available()) throw new Error('gift_store_unavailable');
-    const buyer = ctx.cleanProfileId(found.metadata.profile_id);
-    const paymentKeyValue = giftPaymentKey(paymentIntentId);
-    const lockKey = buyer && !ctx.profileGate(buyer).erased ? buyer : `gift:${paymentKeyValue}`;
-    await ctx.withProfileLock(lockKey, async () => {
-      const paymentIntent = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
-      if (paymentIntent?.metadata?.kind !== GIFT_KIND) return;
-      await reconcile(paymentIntent, { warned });
-    });
-    store.noteEvent();
+    // The payment's own lock, whoever bought it and whether or not they deleted their
+    // account since: the grant takes the same one (SEC3-1).
+    const { gift } = await syncFromStripe(paymentIntentId, { warned, requireStore: true });
+    if (gift) store.noteEvent();
   }
 
   // ---- routes (registered by billing after the JSON parser)

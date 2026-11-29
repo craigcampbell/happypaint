@@ -621,3 +621,66 @@ test('a refund that fails after it canceled a gift is counted once for the owner
   s.store.syncPayment(other.paymentKey, { refunded: null });
   assert.equal(s.store.alerts().refundsFailed, 1);
 });
+
+// ---- focused round 1: round-3 review findings
+
+test('a payment read that began before the one already applied changes nothing: a stale read never re-voids a won gift or flags a good refund (SEC3-1, SEC3-2)', () => {
+  const s = setup();
+  const g = s.mint('buyer', 'year');
+  s.store.syncPayment(g.paymentKey, { refunded: 0, disputeStatus: 'needs_response', read: s.store.beginPaymentRead() });
+  assert.equal(s.store.preview(g.code).status, 'void');
+  // Two reads of one payment: the first saw the open dispute, the second the won one; the first answers last.
+  const stale = s.store.beginPaymentRead();
+  const fresh = s.store.beginPaymentRead();
+  assert.ok(fresh > stale, 'tickets only go up');
+  assert.equal(s.store.syncPayment(g.paymentKey, { refunded: 0, disputeStatus: 'won', read: fresh }).restored, true);
+  const late = s.store.syncPayment(g.paymentKey, { refunded: 0, disputeStatus: 'needs_response', read: stale });
+  assert.equal(late.changed, false);
+  assert.equal(late.stale, true);
+  assert.equal(s.store.preview(g.code).status, 'unredeemed', 'the older read is ignored');
+  // Read order, not a ranking of statuses: a newer read that sees the dispute open again still voids.
+  s.store.syncPayment(g.paymentKey, { refunded: 0, disputeStatus: 'needs_response', read: s.store.beginPaymentRead() });
+  assert.equal(s.store.preview(g.code).status, 'void');
+
+  const r = s.mint('buyer', 'month');
+  const before = s.store.beginPaymentRead();
+  const after = s.store.beginPaymentRead();
+  assert.equal(s.store.syncPayment(r.paymentKey, { refunded: 299, read: after }).voided, true);
+  const old = s.store.syncPayment(r.paymentKey, { refunded: 0, read: before });
+  assert.equal(old.stale, true);
+  assert.equal(old.refundFailed, false);
+  assert.equal(s.store.lookupPayment(r.paymentKey).refundFailed, false, 'a refund that went through is never reported as failed');
+  assert.equal(s.store.alerts().refundsFailed, 0);
+  // A caller without a ticket (tests, tools) is applied as before.
+  assert.equal(s.store.syncPayment(r.paymentKey, { refunded: 0 }).refundFailed, true);
+});
+
+test('a failed refund clears once the payment is refunded again, and every new failure is a new alert (SEC3-3)', () => {
+  const s = setup();
+  const g = s.mint('buyer', 'month');
+  const step = (refunded) => { s.store.syncPayment(g.paymentKey, { refunded }); return s.store.lookupPayment(g.paymentKey); };
+  assert.equal(step(299).refundFailed, false);
+  assert.equal(step(0).refundFailed, true);
+  assert.equal(s.store.alerts().refundsFailed, 1);
+  assert.equal(s.store.counts().refundsFailedOpen, 1);
+  assert.equal(step(0).refundFailed, true, 'the same failure read again');
+  assert.equal(s.store.alerts().refundsFailed, 1, 'is not counted again');
+  assert.equal(step(150).refundFailed, true, 'part of it refunded again is still short');
+  const redone = step(299);
+  assert.equal(redone.refundFailed, false, 'refunded again in full: no longer failed');
+  assert.equal(redone.status, 'void');
+  assert.equal(redone.voidReason, 'refunded');
+  assert.equal(redone.refunded, 299);
+  assert.equal(s.store.counts().refundsFailedOpen, 0);
+  assert.equal(step(0).refundFailed, true, 'the second refund failed too');
+  assert.equal(s.store.alerts().refundsFailed, 2, 'a new failure is a new alert');
+  assert.equal(s.store.counts().refundsFailedOpen, 1);
+  // It survives a restart.
+  const again = createGiftStore(s.folder, { now: () => s.clock.at, codeKey: KEY });
+  assert.equal(again.lookupPayment(g.paymentKey).refundFailed, true);
+  assert.equal(again.counts().refundsFailedOpen, 1);
+  // Unknown numbers never clear or raise it.
+  s.store.syncPayment(g.paymentKey, { refunded: null, disputeStatus: 'needs_response' });
+  assert.equal(s.store.lookupPayment(g.paymentKey).refundFailed, true);
+  assert.equal(s.store.alerts().refundsFailed, 2);
+});
