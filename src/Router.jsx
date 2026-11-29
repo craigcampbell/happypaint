@@ -9,7 +9,7 @@ import { getPageSeo } from "./data/discoverySeo";
 import { posterSheetId } from "./data/posterPictures";
 import { adventSheetId, parseAdventDay } from "./data/advent";
 import inktober from "./data/inktober2026.json";
-import { GA_DISABLE_KEY, GIFT_PATH } from "./data/giftPass";
+import { GA_DISABLE_KEY, GIFT_PATH } from "./data/giftRoute";
 import { useGiftConfig } from "./utils/giftConfig";
 
 // Visiting a guide or the homepage should not download the drawing studio,

@@ -41,10 +41,9 @@ export function normalizeGiftCode(input) {
 
 export const formatGiftCode = (code) => String(code).match(/.{1,4}/g).join('-');
 
-// Google Analytics never runs on a gift page (spec D12). The router sets this
-// flag before it renders one reached in the app; index.html covers a full load.
-export const GA_DISABLE_KEY = 'ga-disable-G-9TG5C3N1YP';
-export const GIFT_PATH = /^\/gifts?(?:\/|$)/;
+// Google Analytics never runs on a gift page (spec D12); GIFT_PATH is what the
+// router matches. Both live in giftRoute.js so the homepage entry stays small.
+export { GA_DISABLE_KEY, GIFT_PATH } from './giftRoute.js';
 
 export const GIFT_TERMS = 'A Jam Pass gift gives the grown-up account that unwraps it Jam Pass for 1 month or 1 year. ' +
   'It doesn’t renew, and nothing is charged when it ends. Gift codes don’t expire, have no cash value, can’t be ' +
