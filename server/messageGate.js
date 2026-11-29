@@ -1598,6 +1598,19 @@ function readContact(readings, atHandles, lenient, from = 0) {
 // FV11V-2): "sam at me \u22EF com" is "sam at me ... com", an address, and "look at this \u22EF com on" is refused without counting,
 // as the same lines with "..." are.
 const ELLIPSIS_LIKE = /[\u1801\u205D\u205E\u2234\u2235\u2237\u22EE-\u22F1]/gu;
+// com, net or org spelled letter by letter ("c o m", "n-e-t", "o_r_g"), with a digit for a letter ("c0m", "n3t", "0rg"), and "kom"
+// right after a full stop, a full-stop look-alike or another dot mark (and a space), read as the word in every contact reading
+// (focus round 12, FV11V-3): "sam at lilyart \u2022 c o m", "sam at me \u2022 c0m", "sam at me... kom hi" and "sam at lilyart
+// \u{1F534} c o m" are read as the same lines with "com", as "lilyart dot c o m" and "lilyart.c0m" already were. Not before another
+// letter spelled on its own: "c o m e on" spells "come". A line with none of these (STRONG_SPELLED_ANY) is not rewritten. Each
+// match is a few characters at a word start: linear time.
+const STRONG_SPELLED_SOURCE = `(?=[cnok0])(?:(?<![\\p{L}\\p{N}])|(?<=d[o0]t|dawt|period))(?:c[\\s\\-_*]{0,2}[o0][\\s\\-_*]{0,2}m|n[\\s\\-_*]{0,2}[e3][\\s\\-_*]{0,2}[t7]|[o0][\\s\\-_*]{0,2}r[\\s\\-_*]{0,2}[g9]`
+  + `|(?<=[.${DOT_CLASS}${OTHER_DOT_MARKS}]\\s?)k[\\s\\-_*]{0,2}[o0][\\s\\-_*]{0,2}m)(?![\\p{L}\\p{N}]|[\\s\\-_*]{1,2}[\\p{L}\\p{N}](?![\\p{L}\\p{N}]))`;
+const STRONG_SPELLED = new RegExp(STRONG_SPELLED_SOURCE, 'giu');
+const STRONG_SPELLED_ANY = new RegExp(STRONG_SPELLED_SOURCE, 'iu');
+const STRONG_OF = { c: 'com', k: 'com', n: 'net', o: 'org', 0: 'org' };
+const strongSpelled = (text) => (STRONG_SPELLED_ANY.test(text)
+  ? text.replace(STRONG_SPELLED, (e) => (/^(?:com|net|org)$/i.test(e) ? e : STRONG_OF[e[0].toLowerCase()])) : text);
 // The readings contactRule tests, each built on first use, so the strict and the lenient reading share them (neither changes
 // a reading, only what the checks accept).
 // A round full-stop look-alike with a space beside it is no full stop in the readings with their spaces out and in the dotted
@@ -1611,12 +1624,12 @@ const ELLIPSIS_LIKE = /[\u1801\u205D\u205E\u2234\u2235\u2237\u22EE-\u22F1]/gu;
 // taken out (`before`) read the skeleton too (focus round 12): the fold reads an internationalised ending as other letters, so
 // "sam at lilyart \u3002 \u0440\u0444" is read as "sam at lilyart . \u0440\u0444" is. A line whose skeleton is the line itself adds none.
 function contactReadings(text, deep) {
-  const bare = text.replace(KEYCAP, '').replace(ELLIPSIS_LIKE, '...');
+  const bare = strongSpelled(text.replace(KEYCAP, '').replace(ELLIPSIS_LIKE, '...'));
   const skeleton = skeletonOf(bare);
-  const folded = foldedOf(bare);
+  const folded = strongSpelled(foldedOf(bare));
   const loose = ROUND_ANY.test(bare) ? bare.replace(LOOSE_ROUND, ROUND_KEPT) : bare;
   const looseSkeleton = loose === bare ? skeleton : skeletonOf(loose);
-  const looseFolded = loose === bare ? folded : foldedOf(loose);
+  const looseFolded = loose === bare ? folded : strongSpelled(foldedOf(loose));
   const r = { text, deep, bare, skeleton, folded, rounded: loose !== bare, looseSkeleton, looseFolded };
   r.variants = once(() => [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])]);
   r.digits = once(() => digitReadings(r.variants()));
