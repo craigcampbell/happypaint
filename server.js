@@ -55,6 +55,11 @@ import { createCurator } from './server/curator.js';
 import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
+import { registerMySketchbook } from './server/mySketchbookRoutes.js';
+import { createMySketchbookStore } from './server/mySketchbookStore.js';
+import { createMySketchbookCheck } from './server/mySketchbookCheck.js';
+import { evidenceJpeg, jpegCopy } from './server/mySketchbookImages.js';
+import { istUrl, parseIstQuery } from './src/utils/istUrl.js';
 import { maskFriendCodes } from './server/messageGate.js';
 import { createChatGate } from './server/chatGate.js';
 import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
@@ -204,6 +209,13 @@ const ACCOUNTS_CONFIGURED = pocketbaseConfigured();
 // off unless the deployment sets them to exactly "true" (.env.example).
 const FRIEND_MESSAGES_ENABLED = ACCOUNTS_CONFIGURED && process.env.FRIEND_MESSAGES_ENABLED === 'true';
 const SOCIAL_HANDLES_ENABLED = ACCOUNTS_CONFIGURED && process.env.SOCIAL_HANDLES_ENABLED === 'true';
+// My sketchbook (docs/specs/sketchbook.md): personal books at /ist?=<handle>. Off unless
+// exactly "true"; owning one also needs accounts, and public pages need the check key.
+const MY_SKETCHBOOK_ENABLED = process.env.SKETCHBOOK_ENABLED === 'true';
+const envPositive = (name, fallback) => {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 && process.env[name] !== '' ? n : fallback;
+};
 // The account inbox at /inbox (chat spec 5.10): needs accounts, off unless exactly "true".
 const INBOX_ENABLED = ACCOUNTS_CONFIGURED && process.env.INBOX_ENABLED === 'true';
 // Chat checks (docs/specs/chat.md 5.4). The chat gate runs in every room when
@@ -8410,6 +8422,42 @@ const messageRoutes = registerMessages(app, {
   // Called by the daily sweep, first 60 s after start, so `reports` (declared further down) is ready.
   expireReports: (cutoff) => { if (expireMessageReports(reports, cutoff) > 0) persistReports(); },
 });
+// My sketchbook: its own store, check service and routes, small JSON bodies and a raw
+// image parser, above the 16 MB parser. Inert (every route 404 except /config) unless
+// SKETCHBOOK_ENABLED=true; `reports` and the evidence helpers are declared further down
+// and only used at request time.
+const mySketchbookStore = createMySketchbookStore({ dataDir: DATA_DIR, maxPages: envPositive('SKETCHBOOK_MAX_PAGES', 300) });
+const mySketchbookCheck = createMySketchbookCheck({
+  dataDir: DATA_DIR, store: mySketchbookStore, toJpeg: (bytes) => jpegCopy(bytes),
+  onSevereBlock: ({ page, category }) => {
+    // A person must see the worst blocks (7.4): an urgent report with a server copy.
+    const report = fileReport({ room: '@SKETCHBOOK', reason: `[sketchbook-check:${page.id}] ${category}`, reporterName: 'sketchbook-check', source: 'auto', urgent: true });
+    annotateSketchbookReport(report, { sketchbook: { pageId: page.id }, evidenceBytes: mySketchbookStore.readImage(page.image.id, 'view') })
+      .catch(() => {});
+  },
+});
+const mySketchbookRoutes = registerMySketchbook(app, {
+  enabled: MY_SKETCHBOOK_ENABLED, accountsConfigured: ACCOUNTS_CONFIGURED,
+  identity: (req) => verifyAccessToken(bearerToken(req)), isBlocked: accountBlocked, rateOk, clientIp, adminGuard,
+  fileReport, annotateReport: (report, extra) => annotateSketchbookReport(report, extra),
+  dropEvidenceForPages: (pageIds) => dropSketchbookEvidence(pageIds),
+  loadAccountArt: (profileId) => loadUserArt(`pb_${profileId}`), artImageMaxChars: 16 * 1024 * 1024,
+  inktoberBookFor: (profileId) => {
+    loadSketchbooks();
+    const id = bookByOwnerEvent.get(`${profileId}:${SKETCHBOOK_EVENT}`);
+    const book = id ? sketchbooks.get(id) : null;
+    return book && book.public === true && !book.moderationHidden && !isGuestBook(book) ? { url: `/sketchbook/${book.id}` } : null;
+  },
+  store: mySketchbookStore, check: mySketchbookCheck, siteOrigin: process.env.PUBLIC_ORIGIN || 'https://drawesome.art',
+  limits: {
+    maxPages: envPositive('SKETCHBOOK_MAX_PAGES', 300),
+    maxAccountBytes: Math.round(envPositive('SKETCHBOOK_MAX_ACCOUNT_MB', 300) * 1024 * 1024),
+    storeBytes: Math.round(envPositive('SKETCHBOOK_STORE_MB', 8192) * 1024 * 1024),
+    uploadsPerDay: envPositive('SKETCHBOOK_UPLOADS_PER_DAY', 20),
+  },
+});
+if (MY_SKETCHBOOK_ENABLED) mySketchbookCheck.resumePending();
+console.log(`[sketchbook] enabled=${MY_SKETCHBOOK_ENABLED} check=${mySketchbookCheck.configured ? 'configured' : 'off'}`);
 app.use(express.json({ limit: '16mb' }));
 billing.registerRoutes(app);
 economy.registerRoutes(app);
@@ -8784,6 +8832,45 @@ function attachEvidence(report, decoded, ev, { score, sinceOpId, toOpId, watcher
     trust: 'client-captured',
   };
   enforceEvidenceQuotas(report.room);
+}
+
+// My sketchbook (spec 9.1 step 4, 15.5): a report about a sketchbook page carries a
+// server-made JPEG copy of the page (trust 'server-copy'), so a moderator and a legal
+// hold see exactly what was public. `sketchbook` ({ pageId } or { bookId }) is how the
+// admin console finds the page actions and how account erasure finds the evidence.
+async function annotateSketchbookReport(report, { sketchbook = null, evidenceBytes = null } = {}) {
+  if (!report) return;
+  if (sketchbook) report.sketchbook = sketchbook;
+  if (evidenceBytes) {
+    try {
+      const { buffer, w, h } = await evidenceJpeg(evidenceBytes, { maxDim: WATCH_MAX_DIM, maxBytes: EVIDENCE_MAX_BYTES });
+      if (buffer.length <= EVIDENCE_MAX_BYTES && reports.includes(report)) {
+        const file = evidenceFileName(report.id, 'image/jpeg');
+        writeEvidenceFile(file, buffer);
+        report.evidence = {
+          file, mime: 'image/jpeg', w, h, bytes: buffer.length,
+          sha256: createHash('sha256').update(buffer).digest('hex'),
+          receivedAt: Date.now(), trust: 'server-copy', source: 'sketchbook',
+        };
+        enforceEvidenceQuotas('@SKETCHBOOK');
+      }
+    } catch { /* the report stands without its picture */ }
+  }
+  persistReports();
+}
+// Account erasure: the evidence copies of an account's sketchbook pages (user reports and
+// the check's automatic ones). The text records stay, like every other report.
+function dropSketchbookEvidence(pageIds) {
+  let dropped = 0;
+  for (const r of reports) {
+    if (r.sketchbook?.pageId && pageIds.has(r.sketchbook.pageId) && r.evidence && r.evidence.file) {
+      dropEvidenceFile(r.evidence.file);
+      r.evidence = { ...r.evidence, file: null, sha256: null, dropped: 'erased' };
+      dropped += 1;
+    }
+  }
+  if (dropped && !persistReports()) throw new Error('reports not saved');
+  return dropped;
 }
 
 // Single entry point for the reports store so both human reports (/api/report)
@@ -10290,8 +10377,14 @@ app.post('/api/account/scrub-chat', async (req, res) => {
     }
   }
   if (evidenceScrubbed) persistReports();
+  // 8) MY SKETCHBOOK (spec 15.5): every page file, the book, its index entries, queued
+  //    checks and the ledger row, the evidence copies; the handle is quarantined. Runs
+  //    even with the feature switched off (the data may be on disk from before).
+  let sketchbookScrubbed;
+  try { sketchbookScrubbed = mySketchbookRoutes.scrub(pid); }
+  catch { return res.status(503).json({ error: 'sketchbook_erasure_failed' }); }
   forgetProfileTokens(pid); // the account is gone, its cached sign-in must not outlive it
-  res.json({ ok: true, featuredScrubbed, scrubbed, analyticsScrubbed, artScrubbed, wallScrubbed, billingScrubbed, artistRoomsScrubbed, sketchbooksScrubbed, evidenceScrubbed });
+  res.json({ ok: true, featuredScrubbed, scrubbed, analyticsScrubbed, artScrubbed, wallScrubbed, billingScrubbed, artistRoomsScrubbed, sketchbooksScrubbed, evidenceScrubbed, sketchbookScrubbed });
 });
 
 // Public: does signing in need an authenticator code? (Reveals only that 2FA
@@ -15382,8 +15475,24 @@ const FAQ_JSON_LD = {
 };
 
 // Head overrides for one request path, or null for the untouched default shell.
-function seoOverridesFor(reqPath) {
+// `originalUrl` carries the query for the pages that read it (/ist?=<handle>).
+function seoOverridesFor(reqPath, originalUrl = reqPath) {
   const path = reqPath.replace(/\/+$/, '') || '/';
+  // A personal sketchbook (spec 11.2): its own card only while it has live pages; unknown,
+  // private and hidden books all get the same generic tags (no existence oracle).
+  if (path === '/ist') {
+    let handle = null;
+    try { handle = parseIstQuery(new URL(originalUrl, SITE_ORIGIN).search).handle; } catch { handle = null; }
+    const seo = handle ? mySketchbookRoutes.seoFor(handle) : null;
+    return seo
+      ? {
+        title: `${seo.title} on Drawesome`,
+        description: `A sketchbook of ${seo.pages} drawing${seo.pages === 1 ? '' : 's'} on Drawesome. View only.`,
+        url: istUrl(handle, null, SITE_ORIGIN), image: `${SITE_ORIGIN}/sketchbook-card/${handle}.jpg`, type: 'profile',
+      }
+      : { title: 'A sketchbook on Drawesome', description: 'Drawings and paintings on Drawesome.', url: `${SITE_ORIGIN}/ist` };
+  }
+  if (path === '/me/sketchbook') return { title: 'My sketchbook: Drawesome', description: 'Your own sketchbook on Drawesome.', url: `${SITE_ORIGIN}/me/sketchbook` };
   const discovery = getDiscoverySeo(path);
   if (discovery) return { ...discovery, url: `${SITE_ORIGIN}${discovery.path}` };
   // A public calendar event's page (/events/<id>): published, visible series only.
@@ -15506,11 +15615,17 @@ app.use((req, res, next) => {
   // A planned event's page (/plan/<id>) is a capability URL: never indexed, and the next
   // page's referrer never carries its id (events spec D18).
   const planPage = path.startsWith('/plan/');
-  if (invalidEvent || planPage || path === '/coloring-book' || path === '/me' || path === '/messages' || path === '/inbox' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
+  if (invalidEvent || planPage || path === '/coloring-book' || path === '/me' || path.startsWith('/me/') || path === '/messages' || path === '/inbox' || /^\/(?:admin|watch)(?:\/|$)/.test(path) || /^\/sketchbook\/invite(?:\/|$)/.test(path)) {
     res.set('X-Robots-Tag', 'noindex, nofollow');
     if (planPage) res.set('Referrer-Policy', 'no-referrer');
     if (invalidEvent) res.status(404);
   }
+  next();
+});
+// A personal sketchbook (/ist?=<handle>) is shared by link only: never indexed, nor its
+// pictures (spec 11.5). Links out of it may still be followed.
+app.use((req, res, next) => {
+  if (/^\/ist\/*$/.test(req.path)) res.set('X-Robots-Tag', 'noindex, noimageindex');
   next();
 });
 // The page credits page is an account page, never a landing (its own middleware
@@ -15563,7 +15678,7 @@ if (existsSync(distPath)) {
       return;
     }
     recordPageView(req); // server-side traffic, the number to reconcile GA against
-    const over = seoOverridesFor(req.path);
+    const over = seoOverridesFor(req.path, req.originalUrl);
     let html = over ? renderShell(shellHtml, over) : shellHtml;
     const publishedPosts = [...wallPosts.values()].filter(wallPublished);
     const upcoming = (req.path.replace(/\/+$/, '') || '/') === '/events' ? eventCalendar.upcomingForLanding(12) : [];
