@@ -205,6 +205,9 @@ export function createAdvent({
 
   async function attempt(day, trigger) {
     if (!generationEnabled) throw Object.assign(new Error('generation_disabled'), { code: 'generation_disabled' });
+    // A page may have arrived while this day waited in the queue (a CLI import, an upload):
+    // only an admin's explicit "Generate new" makes another one then.
+    if (trigger !== 'admin' && !needsPage(day)) return;
     const { input, artDirection } = adventRequest(day, content);
     if (checkColoringPrompt(input.prompt)) {
       store.patchDay(day, { lastError: { code: 'content_blocked', stage: 'local' }, status: store.day(day).published ? 'published' : 'failed', lastAttemptAt: now(), ...(trigger === 'tick' ? { autoAttempts: store.day(day).autoAttempts + 1 } : {}) });
