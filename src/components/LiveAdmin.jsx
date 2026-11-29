@@ -11,6 +11,7 @@ import AdminPaintBuddy from "./AdminPaintBuddy";
 import { DmReportActions, DmReportHeader, DmSnapshotNote } from "./AdminDmReport";
 import AdminChatCheck from "./AdminChatCheck";
 import { ChatLineMark, ChatReportActions, ChatReportHeader, ChatSnapshotNote } from "./AdminChatReport";
+import { SketchbookCheckCard, SketchbookEvidenceNote, SketchbookReportPanel } from "./AdminSketchbook";
 import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "../utils/adminAuth";
 
 function currentTab() {
@@ -715,6 +716,7 @@ export default function LiveAdmin({ onNavigate }) {
               <span className="metric-label">Uploaded sheets</span>
               <span className="metric-sub">admin coloring sheets</span>
             </div>
+            <SketchbookCheckCard adminKey={adminKey} />
           </div>
         </section>
       ) : null}
@@ -731,7 +733,7 @@ export default function LiveAdmin({ onNavigate }) {
             {openReports.map((r) => (
               <div key={r.id} className="admin-report">
                 <div className="admin-report-main">
-                  <strong>{r.kind === "dm" ? "Friend messages" : r.kind === "chat" ? `Room ${r.room} · chat` : `Room ${r.room}`}</strong>
+                  <strong>{r.kind === "dm" ? "Friend messages" : r.kind === "chat" ? `Room ${r.room} · chat` : r.room === "@SKETCHBOOK" ? "My sketchbook" : `Room ${r.room}`}</strong>
                   {r.kind === "dm" ? <DmReportHeader report={r} />
                     : r.kind === "chat" ? <ChatReportHeader report={r} />
                     : <span className="admin-muted">· by {r.reporterName} · {timeAgo(r.ts)}</span>}
@@ -744,7 +746,7 @@ export default function LiveAdmin({ onNavigate }) {
                   {r.evidence?.file ? (
                     <div className="admin-evidence" aria-label="Frozen watcher evidence from flag time">
                       <EvidenceThumb reportId={r.id} adminKey={adminKey} />
-                      <EvidenceNote ev={r.evidence} />
+                      {r.evidence.trust === "server-copy" ? <SketchbookEvidenceNote ev={r.evidence} /> : <EvidenceNote ev={r.evidence} />}
                     </div>
                   ) : r.evidence?.refused ? (
                     <span className="admin-muted" style={{ fontSize: 12 }}>
@@ -783,10 +785,12 @@ export default function LiveAdmin({ onNavigate }) {
                     </div>
                   ) : null}
                   {r.kind === "dm" ? <DmSnapshotNote report={r} /> : r.kind === "chat" ? <ChatSnapshotNote report={r} /> : null}
+                  {r.room === "@SKETCHBOOK" ? <SketchbookReportPanel report={r} adminKey={adminKey} /> : null}
                 </div>
                 <div className="admin-actions">
                   {r.kind === "dm" ? <DmReportActions report={r} adminKey={adminKey} onUnauthorized={endSession} onDone={refresh} />
-                    : r.kind === "chat" ? <ChatReportActions report={r} adminKey={adminKey} onUnauthorized={endSession} onWatch={watchRoom} onDone={refresh} /> : <>
+                    : r.kind === "chat" ? <ChatReportActions report={r} adminKey={adminKey} onUnauthorized={endSession} onWatch={watchRoom} onDone={refresh} />
+                    : r.room === "@SKETCHBOOK" ? null : <>
                     <button type="button" onClick={() => watchRoom(r.room)}>🕵️ Watch (invisible)</button>
                     <button type="button" className="admin-danger" onClick={() => clearRoom(r.room)}>Clear room</button>
                   </>}

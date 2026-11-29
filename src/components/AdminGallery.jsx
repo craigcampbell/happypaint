@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import AdminLogin from "./AdminLogin";
 import { adminLogout, getAdminToken } from "../utils/adminAuth";
+import { SketchbookPagesSection } from "./AdminSketchbook";
 
 function timeAgo(ts) {
   if (!ts) return "-";
@@ -278,6 +279,8 @@ export default function AdminGallery({ onNavigate }) {
           this page is the only place they can be reviewed. Expand an owner to see the actual drawings.
         </p>
       </section>
+
+      <SketchbookPagesSection adminKey={adminKey} />
 
       <section className="admin-section">
         <h2>

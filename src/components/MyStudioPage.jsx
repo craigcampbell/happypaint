@@ -27,6 +27,7 @@ import { friendsApi } from "../utils/friendsApi";
 import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import { useInboxCount } from "../hooks/useInboxCount";
 import { createInviteCode } from "../utils/social";
+import { sketchbookApi } from "../utils/mySketchbookApi";
 import "./my-studio.css";
 
 // The share sheet is only fetched when someone taps Share on a saved picture.
@@ -143,6 +144,37 @@ function Plan({ session, onNavigate, billingConfig }) {
     {/* Free plan only, and never while the plan is still loading for a signed-in person. */}
     {!hasPass && (!token || billing !== null) && <SiteSponsorSlot />}
   </>;
+}
+
+// "My sketchbook" (docs/specs/sketchbook.md 14.3): shown only where sketchbooks are on and
+// accounts exist. Signed out it invites a sign-in; signed in it shows the name and how many
+// pages anyone with the link can see.
+function SketchbookCard({ session, onNavigate }) {
+  const token = session?.access_token || "";
+  const [config, setConfig] = useState(null);
+  const [book, setBook] = useState(null);
+  useEffect(() => {
+    if (!isCloudConfigured) return undefined;
+    let active = true;
+    sketchbookApi.config(token).then((res) => { if (active) setConfig(res.ok ? res.json : null); });
+    if (token) sketchbookApi.me(token).then((res) => { if (active && res.ok) setBook(res.json.book); });
+    return () => { active = false; };
+  }, [token]);
+  if (!isCloudConfigured || !config?.enabled || !config.accounts) return null;
+  const go = href => event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    onNavigate(href);
+  };
+  return <section className="studio-section studio-sketchbook" aria-labelledby="studio-sketchbook-title">
+    <div className="studio-heading">
+      <h2 id="studio-sketchbook-title" tabIndex={-1}>My sketchbook</h2>
+      <a className="studio-button" href="/me/sketchbook" onClick={go("/me/sketchbook")}>{book?.handle ? "Open" : "Start your sketchbook"} <span aria-hidden="true">→</span></a>
+    </div>
+    <p className="studio-note">{!token ? "Sign in to keep a sketchbook of your drawings, from Drawesome and from paper."
+      : book?.handle ? <>Your sketchbook <strong>{book.handle}</strong>: {book.pages.length} {book.pages.length === 1 ? "page" : "pages"}, {book.livePages} public.</>
+        : "Keep your drawings in a sketchbook: pictures from Drawesome and photos of drawings on paper. Every page is private until you share it."}</p>
+  </section>;
 }
 
 function SavedArt({ session }) {
@@ -512,6 +544,7 @@ export default function MyStudioPage({ onNavigate }) {
       {!ready ? <p role="status">Checking your account…</p> : <>
         <Plan session={session} onNavigate={onNavigate} billingConfig={billingConfig} />
         <StudioRooms key={session?.access_token || "device"} session={session} billingConfig={billingConfig} onNavigate={onNavigate} />
+        <SketchbookCard key={"sketchbook-" + (session?.user?.id || "device")} session={session} onNavigate={onNavigate} />
         <SavedArt key={"art-" + (session?.user?.id || "device")} session={session} />
         <Invites session={session} onNavigate={onNavigate} />
       </>}

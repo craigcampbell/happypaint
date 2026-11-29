@@ -43,6 +43,12 @@ const SAFETY = [
     body: "Paint bots draw small doodles on empty parts of a page and never paint over anyone's art. They are scripted, with no AI. In the Messy Bots game they scribble a mess for you to rub out; when the round ends the mess is removed and anything rubbed out during the round comes back. Paint bots may also doodle in public rooms when Drawesome turns that on; their doodles can then appear in pictures of that room too.",
   },
   {
+    id: "sketchbook",
+    icon: "📒",
+    title: "Personal sketchbooks, when available",
+    body: "A signed-in artist can keep a sketchbook of drawings, including photos of drawings on paper. Every page starts private. Before a page can be public, a computer check looks at the picture, its title and caption, and the sketchbook's name, and says no to photos of people, personal details like names, schools, addresses and phone numbers, and anything unsafe. Public pages are seen only by people with the link: they are not in search engines and have no comments or followers. Anyone can report a page or a sketchbook, and moderators can hide it. Ask a grown-up before making pages public.",
+  },
+  {
     icon: "⚠️",
     title: "Anyone can report",
     body: "Use the report control in any room to send a concern to the moderation console for review. A report does not guarantee an immediate response. Leave the room and tell a trusted adult if something feels wrong.",

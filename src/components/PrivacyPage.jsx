@@ -24,6 +24,7 @@ export default function PrivacyPage({ onNavigate }) {
           <li><strong>Art postcards.</strong> Your device creates the postcard image and note. You choose the app or email recipient when you share it. Drawesome does not collect a mailing list for postcards.</li>
           <li><strong>Contacting us.</strong> You can write to the team without a Drawesome account. If you use the site inbox, we keep your topic, message, and optional reply address for up to 90 days. If you send from your email app, the team receives your message and sender address by email.</li>
           <li><strong>AI coloring pages.</strong> When a Jam Pass member requests a page, Drawesome sends the scene description through OpenRouter to check it and generate an image. A second check reviews the image before you see it. Leave names, contact details and other personal information out of descriptions. Drawesome stores the outline and any finished versions the owner saves in their private coloring book. The book stays with the account after the room closes. Drawesome tracks the owner’s monthly allowance and saves no copy of the original scene description. Site moderators can inspect private previews. Removing an outline also removes its saved versions and takes the outline off any shared canvases using it. See <a href="https://openrouter.ai/privacy/" target="_blank" rel="noreferrer">OpenRouter’s privacy policy</a> for how it handles requests.</li>
+          <li><strong>My sketchbook, when available.</strong> A signed-in person can keep a sketchbook of pictures: saved Drawesome art and photos of drawings on paper. Every page is private until its owner makes it public. Uploaded photos are re-saved on the phone and again on our server without location, camera or other hidden data, and the original file is never kept. Before a page can be public, its picture, title and caption, and the sketchbook’s name and title, are sent through OpenRouter to an AI service (with no data collection and zero data retention required by the request) to check for people, personal details and unsafe content. A picture the check flags as seriously unsafe is shown to a Drawesome moderator. Pages and their pictures are kept until the owner deletes them or the account is deleted; a report about a public page keeps a small copy of that page for moderators. We also keep a one-way record of check counts per account per day, without the account id, the name or the picture.</li>
           <li><strong>Friends.</strong> If you set up Friends, we store the nickname you choose, your friend code, requests, accepted connections and shared room codes. People you exchange requests with can see your friend nickname and code. Account deletion removes your friend profile and connections.</li>
           <li><strong>Chat and reports.</strong> Room chat history is stored with nicknames and messages; moderation logs also include an account identifier when signed in. Reports may keep the reported reason, reporter nickname and recent chat, including shared doodle images, for moderator review. Moderators can read chat in every room, including private rooms. Chat is checked by automated tools, including an AI service: to check a message, we send it and up to twelve earlier messages from the last half hour, without saying who wrote them and without account details, through OpenRouter to an AI service that is set not to keep them or learn from them. If that service is unavailable, our word filters still check every message. Messages refused for personal information are not stored. Chat logs and reported messages are kept for up to 90 days, or longer when the law requires us to preserve them.</li>
           <li><strong>Usage statistics.</strong> We keep totals and records of drawing sessions: rooms visited, session times, drawing and chat counts, brushes and saves. These can include a guest nickname or account identifier, country when available, language, time zone, device type, input type and approximate screen size. Administrators use these records to understand use and performance. Network addresses are also used for connection security and abuse limits; raw network addresses are not saved in these usage statistics.</li>
@@ -43,6 +44,12 @@ export default function PrivacyPage({ onNavigate }) {
           or Instagram happens in your browser: Drawesome hands the picture or link to the app you
           pick, does not post for you and never receives your social account. Other sites make their
           own preview of a shared Wall link and may keep it after you unpublish.
+        </p>
+        <p>
+          A sketchbook page is seen only by its owner until the owner makes it public. Public
+          pages, the sketchbook name and title can be seen by anyone with the sketchbook link; they
+          are not listed on Drawesome or shown to search engines, and sketchbooks have no comments,
+          followers or messages. Making a page private again takes it down at once.
         </p>
         <p>
           Chat in every room is checked by automated tools, including an AI service, and moderators
@@ -86,7 +93,7 @@ export default function PrivacyPage({ onNavigate }) {
         <p>
           When signed in, the same control also requests cloud account deletion and cleanup of
           account-owned server saves and wall posts, identifiable account-linked chat, and account
-          links in usage records. It also deletes your private coloring book, including saved versions, and cancels your Jam Pass subscription or queues a retry.
+          links in usage records. It also deletes your private coloring book, including saved versions, and your sketchbook with every page and picture (its name cannot be taken by anyone else afterwards), and cancels your Jam Pass subscription or queues a retry.
           If cloud deletion cannot complete, the Account panel asks you to sign in and retry.
         </p>
         <p>

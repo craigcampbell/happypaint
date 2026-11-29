@@ -61,3 +61,8 @@ test('page credits sign-in returns to the credits page with a known pack only', 
     assert.equal(safeSignInReturn(value), '', value);
   }
 });
+
+test('my sketchbook sign-in returns to /me/sketchbook and nowhere under it', () => {
+  assert.equal(safeSignInReturn('/me/sketchbook'), '/me/sketchbook');
+  for (const value of ['/me/sketchbook/x', '/me/sketchbook?x=1', '/me/sketchbook#x', '/me/sketchbookx', '/me/', '/ist?=sunny_fox']) assert.equal(safeSignInReturn(value), '', value);
+});

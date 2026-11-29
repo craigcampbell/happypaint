@@ -98,6 +98,14 @@ export default function FaqPage({ onNavigate }) {
           </p>
         </QA>
 
+        <QA q="How do I share my sketchbook?">
+          <p>Where sketchbooks are available, sign in and open <strong>My studio → My sketchbook</strong>. Make a page public, then tap <strong>Share</strong> to copy your link, use your phone’s share button, or save a QR code. Your link looks like <code>drawesome.art/ist?=your_sketchbook_name</code>. Only public pages show, and you can make a page private again any time.</p>
+        </QA>
+
+        <QA q="Why can’t my page be public?">
+          <p>Before a page is public, a computer check looks at the picture, its title and caption. It says no to photos of people, personal details (a name, school, address or phone number) and anything unsafe, and to pictures that aren’t drawings or paintings. Photograph just the paper, and keep names and places out of titles. If a page was turned down by mistake, ask a grown-up to <a href="/contact">contact us</a>.</p>
+        </QA>
+
         <QA q="What are the rules? (Be kind!)">
           <ul>
             <li>Be friendly, you’re drawing <em>with</em> people, not at them.</li>

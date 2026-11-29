@@ -1,0 +1,64 @@
+/* The Drawesome loader (src/components/Loader.jsx). Prefix dw-loader. */
+.dw-loader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  color: #181916;
+  text-align: center;
+}
+.dw-loader--inline { flex-direction: row; padding: 0; gap: 10px; }
+.dw-loader-art { position: relative; display: inline-flex; flex-direction: column; align-items: center; }
+.dw-loader-mark {
+  width: var(--dw-loader-size, 64px);
+  height: var(--dw-loader-size, 64px);
+  transform-origin: 50% 85%;
+  animation: dw-loader-bob 1.6s ease-in-out infinite;
+  filter: drop-shadow(0 4px 0 rgba(24, 25, 22, 0.16));
+  user-select: none;
+}
+.dw-loader-squiggle {
+  width: calc(var(--dw-loader-size, 64px) * 1.1);
+  height: calc(var(--dw-loader-size, 64px) * 0.22);
+  margin-top: 4px;
+  overflow: visible;
+}
+.dw-loader-squiggle path {
+  fill: none;
+  stroke: #ff587a;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: dw-loader-draw 1.6s ease-in-out infinite;
+}
+.dw-loader--sm { --dw-loader-size: 32px; gap: 6px; }
+.dw-loader--md { --dw-loader-size: 64px; }
+.dw-loader--lg { --dw-loader-size: 96px; gap: 14px; }
+.dw-loader--sm .dw-loader-squiggle path { stroke-width: 4.5; }
+.dw-loader-label {
+  font: 700 0.98rem/1.35 var(--body-font, system-ui, sans-serif);
+  letter-spacing: 0.01em;
+}
+.dw-loader--sm .dw-loader-label { font-size: 0.85rem; }
+.dw-loader--lg .dw-loader-label { font-size: 1.12rem; }
+.dw-loader-sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+@keyframes dw-loader-bob {
+  0%, 100% { transform: translateY(0) rotate(-4deg); }
+  50% { transform: translateY(-3px) rotate(4deg); }
+}
+@keyframes dw-loader-draw {
+  0% { stroke-dashoffset: 100; }
+  55% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -100; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dw-loader-mark, .dw-loader-squiggle path { animation: none; }
+  .dw-loader-squiggle path { stroke-dashoffset: 0; }
+}
