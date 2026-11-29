@@ -9,7 +9,7 @@
 // Everything here works signed out and without accounts: the calendar, the day
 // page, print, download and "Color it" on your own. The room choices ask for
 // sign-in only where the site has accounts, exactly as the studio does.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import AdventDoor from "./AdventDoor";
@@ -22,6 +22,35 @@ import { markDoorOpened, openedDoors } from "../utils/adventLocal";
 import { getSession, isCloudConfigured } from "../utils/auth";
 import { createInviteCode } from "../utils/social";
 import "./advent.css";
+
+// The site ad (docs/ADS_SETUP.md). A first look at the build's AdSense ids
+// (src/utils/adConfig.js checks them properly): without them this is false at
+// build time, and no ad code or ad question is ever fetched on these pages.
+const ADS_BUILD = Boolean(import.meta.env.VITE_ADSENSE_CLIENT && import.meta.env.VITE_ADSENSE_SLOT_SITE);
+const ADS_WAIT_MS = 1500;
+const loadAds = () => import("./adventAds");
+const AdventAdUnit = lazy(() => loadAds().then((module) => ({ default: module.AdventAdUnit })));
+// The last answer in this tab: a hint for whether a day page holds the ad's space while it unwraps.
+let lastAdsAnswer;
+
+// undefined while asking (at most ADS_WAIT_MS), then whether this visitor may see
+// the ad (GET /api/ads/eligibility). Settles once: a late "yes" never adds an ad
+// to a page already on screen.
+function useAdsAllowed() {
+  const [allowed, setAllowed] = useState(ADS_BUILD ? undefined : false);
+  useEffect(() => {
+    if (!ADS_BUILD) return undefined;
+    let live = true;
+    const settle = (value) => {
+      lastAdsAnswer = value;
+      if (live) setAllowed((current) => (current === undefined ? value : current));
+    };
+    const timer = window.setTimeout(() => settle(false), ADS_WAIT_MS);
+    loadAds().then((module) => module.siteAdsAllowed()).then((value) => settle(value === true), () => settle(false));
+    return () => { live = false; window.clearTimeout(timer); };
+  }, []);
+  return allowed;
+}
 
 const DAYS = Array.from({ length: ADVENT_DAYS }, (_, i) => i + 1);
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -173,7 +202,28 @@ function SharedDefs() {
   );
 }
 
-function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
+// One site ad (docs/ADS_SETUP.md): below the doors, or below a ready day page,
+// never between doors, at least 150 px from any door, Print, Download or Color
+// it and 64 px from any other link or button (advent.css). Rendered only when
+// the build has AdSense ids and the server said this visitor may see one. The
+// box is reserved at its final size; it goes away for the rest of the page view
+// if Google has no ad, the ad script is blocked, or something covers it.
+const AD_GONE = new Set(["unfilled", "error", "covered"]);
+function AdSpot({ where }) {
+  const [state, setState] = useState("pending");
+  const report = useCallback((next) => setState((current) => (AD_GONE.has(current) ? current : next)), []);
+  if (AD_GONE.has(state)) return null;
+  return (
+    <aside className={`advent-ad is-${where}`} aria-label="Advertisements" data-ad-state={state}>
+      <p className="advent-ad-label">Advertisements</p>
+      <div className="advent-ad-box">
+        <Suspense fallback={null}><AdventAdUnit onState={report} /></Suspense>
+      </div>
+    </aside>
+  );
+}
+
+function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay, adsOk }) {
   const archive = isArchive(parts);
   const phase = seasonPhase(parts);
   const countdown = useCountdown();
@@ -298,6 +348,7 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
         </ol>
         <p className="advent-live" role="status" aria-live="polite">{message}</p>
       </section>
+      {adsOk === true ? <AdSpot where="grid" /> : null}
     </>
   );
 }
@@ -376,7 +427,7 @@ function ColorChoices({ day, onNavigate }) {
   );
 }
 
-function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
+function DayView({ day, onNavigate, doc, status, retry, load, parts, adsOk }) {
   const archive = isArchive(parts);
   const local = archive ? "past" : localDoorPhase(day, parts);
   const serverDay = doc?.days?.find((d) => d.day === day) || null;
@@ -387,6 +438,9 @@ function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
   const ready = local !== "locked" && serverDay?.released && serverDay.status === "ready";
   const waiting = local !== "locked" && status === "ready" && serverDay && !serverDay.released;
   const comingSoon = local !== "locked" && serverDay?.released && serverDay.status === "coming_soon";
+  const adsPending = adsOk === undefined;
+  // Decided once per page view, so the held space never comes or goes while unwrapping.
+  const [holdAdSpace] = useState(() => ADS_BUILD && lastAdsAnswer !== false);
   useWaitingRefetch(Boolean(waiting), load);
 
   useEffect(() => {
@@ -394,7 +448,7 @@ function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
   }, [ready, day, serverDay?.title]);
   useEffect(() => {
     if (window.history.state?.adventFocus) headingRef.current?.focus({ preventScroll: true });
-  }, [ready, comingSoon, waiting]);
+  }, [ready, comingSoon, waiting, adsPending]);
   useEffect(() => { if (ready) markDoorOpened(day); }, [ready, day]);
 
   const print = async () => {
@@ -448,16 +502,24 @@ function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
       </section>
     );
   }
-  if (!serverDay || status === "loading") {
+  // A ready page waits for the ad answer too (at most ADS_WAIT_MS), so an ad box
+  // never appears under a page already on screen. In a build with ads, the ad's
+  // space is held while unwrapping (unless this tab already heard "no"), so the
+  // page with its ad moves the footer exactly as far as the page alone does in a
+  // build without ads.
+  if (!serverDay || status === "loading" || (ready && adsPending)) {
     return (
-      <section className="advent-day" aria-busy="true">
-        <div className="advent-day-door"><AdventDoor day={day} /></div>
-        <div className="advent-day-panel">
-          <h1 ref={headingRef} tabIndex={-1}>Day {day}</h1>
-          <p className="advent-day-lead" role="status">Unwrapping…</p>
-          {back}
-        </div>
-      </section>
+      <>
+        <section className="advent-day" aria-busy="true">
+          <div className="advent-day-door"><AdventDoor day={day} /></div>
+          <div className="advent-day-panel">
+            <h1 ref={headingRef} tabIndex={-1}>Day {day}</h1>
+            <p className="advent-day-lead" role="status">Unwrapping…</p>
+            {back}
+          </div>
+        </section>
+        {holdAdSpace ? <div className="advent-ad-reserve" aria-hidden="true" /> : null}
+      </>
     );
   }
   const prev = day > 1 ? day - 1 : null;
@@ -479,31 +541,34 @@ function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
   }
   const { images, width, height, title, idea, styleLabel } = serverDay;
   return (
-    <section className="advent-day is-ready">
-      <figure className="advent-picture">
-        <img src={images.view} srcSet={`${images.view} 960w, ${images.page} 1536w`} sizes="(max-width: 760px) calc(100vw - 32px), 720px"
-          width={width} height={height} alt={`Coloring page: ${title}`} decoding="async" />
-      </figure>
-      <div className="advent-day-panel">
-        <p className="advent-day-kicker">Day {day} · December {day}</p>
-        <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
-        {styleLabel ? <p className="advent-chip">{styleLabel}</p> : null}
-        <p className="advent-day-idea">{idea}</p>
-        <div className="advent-actions">
-          <button type="button" className="advent-primary" aria-expanded={colorOpen} aria-controls="advent-color-panel" onClick={() => setColorOpen((v) => !v)}>
-            <span aria-hidden="true">🎨</span> Color it
-          </button>
-          {colorOpen ? <ColorChoices day={day} onNavigate={onNavigate} /> : null}
-          <div className="advent-secondary">
-            <button type="button" onClick={print} disabled={printing}><span aria-hidden="true">🖨️</span> {printing ? "Getting it ready…" : "Print"}</button>
-            <a href={images.download} download={`drawesome-advent-2026-day-${pad2(day)}.png`}><span aria-hidden="true">⬇</span> Download PNG</a>
+    <>
+      <section className="advent-day is-ready">
+        <figure className="advent-picture">
+          <img src={images.view} srcSet={`${images.view} 960w, ${images.page} 1536w`} sizes="(max-width: 760px) calc(100vw - 32px), 720px"
+            width={width} height={height} alt={`Coloring page: ${title}`} decoding="async" />
+        </figure>
+        <div className="advent-day-panel">
+          <p className="advent-day-kicker">Day {day} · December {day}</p>
+          <h1 ref={headingRef} tabIndex={-1}>{title}</h1>
+          {styleLabel ? <p className="advent-chip">{styleLabel}</p> : null}
+          <p className="advent-day-idea">{idea}</p>
+          <div className="advent-actions">
+            <button type="button" className="advent-primary" aria-expanded={colorOpen} aria-controls="advent-color-panel" onClick={() => setColorOpen((v) => !v)}>
+              <span aria-hidden="true">🎨</span> Color it
+            </button>
+            {colorOpen ? <ColorChoices day={day} onNavigate={onNavigate} /> : null}
+            <div className="advent-secondary">
+              <button type="button" onClick={print} disabled={printing}><span aria-hidden="true">🖨️</span> {printing ? "Getting it ready…" : "Print"}</button>
+              <a href={images.download} download={`drawesome-advent-2026-day-${pad2(day)}.png`}><span aria-hidden="true">⬇</span> Download PNG</a>
+            </div>
           </div>
+          <nav className="advent-steps" aria-label="Other days">{prev ? dayLink(prev, "prev") : <span />}{next ? dayLink(next, "next") : null}</nav>
+          {back}
         </div>
-        <nav className="advent-steps" aria-label="Other days">{prev ? dayLink(prev, "prev") : <span />}{next ? dayLink(next, "next") : null}</nav>
-        {back}
-      </div>
-      <PrintSheet src={images.view} footer={`drawesome.art · Advent calendar 2026 · Day ${day}: ${title}`} imgRef={printImgRef} />
-    </section>
+        <PrintSheet src={images.view} footer={`drawesome.art · Advent calendar 2026 · Day ${day}: ${title}`} imgRef={printImgRef} />
+      </section>
+      {adsOk === true ? <AdSpot where="day" /> : null}
+    </>
   );
 }
 
@@ -512,6 +577,8 @@ export default function AdventPage({ onNavigate, day: dayText = "" }) {
   const invalidDay = Boolean(dayText) && !day;
   const { doc, status, load, retry } = useAdventData();
   const parts = useLocalParts();
+  // Asked at once, beside the calendar data; false at once in a build without AdSense ids.
+  const adsOk = useAdsAllowed();
   const navigate = useCallback((path, state) => {
     if (onNavigate) onNavigate(path, state);
     else window.location.assign(path);
@@ -526,8 +593,8 @@ export default function AdventPage({ onNavigate, day: dayText = "" }) {
       <SharedDefs />
       <main className="advent-main" id="main-content">
         {day
-          ? <DayView day={day} onNavigate={navigate} doc={doc} status={status} retry={retry} load={load} parts={parts} />
-          : <Calendar onNavigate={navigate} doc={doc} status={status} retry={retry} load={load} parts={parts} invalidDay={invalidDay} />}
+          ? <DayView day={day} onNavigate={navigate} doc={doc} status={status} retry={retry} load={load} parts={parts} adsOk={adsOk} />
+          : <Calendar onNavigate={navigate} doc={doc} status={status} retry={retry} load={load} parts={parts} invalidDay={invalidDay} adsOk={adsOk} />}
       </main>
       <SiteFooter onNavigate={onNavigate} />
     </div>

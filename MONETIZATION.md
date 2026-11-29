@@ -155,15 +155,22 @@ Drawesome has one responsive Google Ad Manager display placement above the free-
 
 ### AdSense instead of Ad Manager
 
-A plain AdSense account works too, and is the shorter path for a new site. After AdSense approves `drawesome.art`:
+A plain AdSense account works too, and is the shorter path for a new site. The step-by-step for the
+owner is in [docs/ADS_SETUP.md](docs/ADS_SETUP.md). In short:
 
-1. Create two display ad units under **Ads → By ad unit**: a fixed 320×50 unit for the free-room banner and a responsive unit for the free plan's **My studio** page.
-2. Put the publisher id in `VITE_ADSENSE_CLIENT` (`ca-pub-` plus 16 digits) and the two numeric unit ids in `VITE_ADSENSE_SLOT_ROOM` and `VITE_ADSENSE_SLOT_SITE`. Put the same publisher id without the `ca-` prefix in `GAM_ADS_TXT_PUBLISHER_ID` so `/ads.txt` serves Google's seller line.
-3. Rebuild the app. An Ad Manager room unit takes precedence if both are configured.
+1. Create one fixed 300×250 display unit under **Ads → By ad unit**. It is the site unit, shown on the
+   advent calendar pages only (the old **My studio** slot is removed: account pages carry no ads, per
+   `docs/specs/adsready.md`).
+2. Put the publisher id in `VITE_ADSENSE_CLIENT` (`ca-pub-` plus 16 digits) and the unit id in
+   `VITE_ADSENSE_SLOT_SITE`. Put the same publisher id in `GAM_ADS_TXT_PUBLISHER_ID` (`pub-` or `ca-pub-`)
+   so `/ads.txt` serves Google's seller line. Leave `VITE_ADSENSE_SLOT_ROOM` empty: the banner above the
+   canvas fails Google's placement rules (`docs/ads-readiness-2026-11-26.md`, blocker 4).
+3. Rebuild the app.
 
-Every AdSense unit carries `data-tag-for-age-treatment="1"` (Google's child treatment tag) and the page requests non-personalized ads. Unfilled units stay collapsed. Jam Pass holders and their guests get no unit at all. [Age treatment tag](https://support.google.com/adsense/answer/3248194) · [Non-personalized ad code](https://support.google.com/adsense/answer/9042142) · [ads.txt guide](https://support.google.com/adsense/answer/12171612)
-
-Both the room banner and the My studio unit carry a "Paint ad-free with Jam Pass" link, which is the upgrade path from the free plan.
+Every AdSense unit carries `data-tag-for-age-treatment="1"` (Google's child treatment tag) and
+`data-restrict-data-processing="1"`, and the page requests non-personalized ads. The site unit is shown
+only where `GET /api/ads/eligibility` allows it: never to Jam Pass holders, never in the EU, EEA, UK or
+Switzerland, never when the country is unknown. Unfilled units go away. [Age treatment tag](https://support.google.com/adsense/answer/3248194) · [Non-personalized ad code](https://support.google.com/adsense/answer/9042142) · [ads.txt guide](https://support.google.com/adsense/answer/12171612)
 
 The historic `CHAT` setting controls the canvas banner. Finger-paint rooms, sketchbooks, and local drawing skip the banner. Child-directed, under-age-of-consent, non-personalized and restricted-data-processing flags are applied before GPT requests ads. With both unit paths empty, the app does not load GPT. The optional `VITE_GAM_AD_UNIT_INTERSTITIAL` can stay empty for a banner-only launch; it requires Google's limited-access H5 game manual interstitial format.
 

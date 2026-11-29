@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   ADSENSE_CLIENT,
   ADSENSE_SLOT_ROOM,
-  ADSENSE_SLOT_SITE,
   applyChildSafeSettings,
   ensureAdsense,
   BREAK_AD_UNIT,
@@ -10,6 +9,7 @@ import {
   breakSignals,
   ROOM_AD_UNIT,
   ensureGpt,
+  onAdsenseFailure,
 } from "./adRuntime";
 
 // Session-wide rather than per-room: switching rooms must not reset the ten-
@@ -18,27 +18,39 @@ const sessionStartedAt = Date.now();
 const sessionShownAt = [];
 
 // One AdSense unit, tagged for child treatment. `onFilled` reports Google's
-// own data-ad-status so an unfilled slot can stay collapsed.
-function AdSenseUnit({ slot, fixed, onFilled }) {
+// own data-ad-status so an unfilled slot can stay collapsed; `onStatus` reports
+// it as text ("" while waiting, "filled", "unfilled", or "error" when the
+// script is blocked). `sizeClass` sizes the unit from CSS (a fixed box, so
+// nothing moves when it fills) instead of Google's auto size. `name` marks the
+// unit as ours (data-drawesome-slot) for the Auto ads tripwire in adRuntime.js.
+export function AdSenseUnit({ slot, name = "site", fixed, sizeClass, onFilled, onStatus }) {
   const unit = useRef(null);
   useEffect(() => {
     const node = unit.current;
     const queue = ensureAdsense();
-    if (!node || !queue) return undefined;
-    const report = () => onFilled?.(node.dataset.adStatus === "filled");
+    if (!node || !queue) {
+      onStatus?.("error"); // no script in this tab (not configured, or the tripwire switched ads off)
+      return undefined;
+    }
+    const report = () => {
+      onFilled?.(node.dataset.adStatus === "filled");
+      onStatus?.(node.dataset.adStatus || "");
+    };
     const observer = new MutationObserver(report);
     observer.observe(node, { attributes: true, attributeFilter: ["data-ad-status"] });
+    const stopFailure = onStatus ? onAdsenseFailure(() => onStatus("error")) : () => {};
     // A unit may be requested once; a remount in development must not re-push.
     if (!node.dataset.adsbygoogleStatus && !node.dataset.requested) {
       node.dataset.requested = "1";
       try { queue.push({}); } catch { /* blocked or already filled */ }
     }
     report();
-    return () => observer.disconnect();
-  }, [onFilled]);
-  return <ins ref={unit} className="adsbygoogle" data-ad-client={ADSENSE_CLIENT} data-ad-slot={slot} data-tag-for-age-treatment="1"
-    style={fixed ? { display: "inline-block", width: fixed[0], height: fixed[1] } : { display: "block" }}
-    {...(fixed ? {} : { "data-ad-format": "auto", "data-full-width-responsive": "true" })} />;
+    return () => { observer.disconnect(); stopFailure(); };
+  }, [onFilled, onStatus]);
+  const style = fixed ? { display: "inline-block", width: fixed[0], height: fixed[1] } : sizeClass ? undefined : { display: "block" };
+  return <ins ref={unit} className={sizeClass ? `adsbygoogle ${sizeClass}` : "adsbygoogle"} data-ad-client={ADSENSE_CLIENT} data-ad-slot={slot}
+    data-tag-for-age-treatment="1" data-restrict-data-processing="1" data-drawesome-slot={name}
+    style={style} {...(fixed || sizeClass ? {} : { "data-ad-format": "auto", "data-full-width-responsive": "true" })} />;
 }
 
 const passLink = <a href="/jam-pass" target="_blank" rel="noopener">Paint ad-free with Jam Pass</a>;
@@ -48,20 +60,7 @@ function AdSenseRoomSlot() {
   return (
     <aside className={`room-sponsor${filled ? " is-filled" : ""}`} aria-label="Advertisement">
       <span className="room-sponsor-label">Advertisement · {passLink}</span>
-      <AdSenseUnit slot={ADSENSE_SLOT_ROOM} fixed={[320, 50]} onFilled={setFilled} />
-    </aside>
-  );
-}
-
-// The free-plan placement on account pages. Renders nothing until AdSense is
-// configured, and stays collapsed when Google has no ad to show.
-export function SiteSponsorSlot() {
-  const [filled, setFilled] = useState(false);
-  if (!ADSENSE_SLOT_SITE) return null;
-  return (
-    <aside className={`site-sponsor${filled ? " is-filled" : ""}`} aria-label="Advertisement">
-      <span className="site-sponsor-label">Advertisement · {passLink}</span>
-      <AdSenseUnit slot={ADSENSE_SLOT_SITE} onFilled={setFilled} />
+      <AdSenseUnit slot={ADSENSE_SLOT_ROOM} name="room" fixed={[320, 50]} onFilled={setFilled} />
     </aside>
   );
 }

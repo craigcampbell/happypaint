@@ -46,12 +46,6 @@
 .studio-plan.has-pass .studio-link { color: #fffdf0; }
 .studio-plan.has-pass .studio-button { box-shadow: 4px 4px 0 #edf15a; }
 
-.site-sponsor { height: 0; overflow: hidden; margin: 0; }
-.site-sponsor.is-filled { height: auto; margin-top: 26px; padding: 8px 0 10px; border-block: 1px solid #b8b5a5; text-align: center; }
-.site-sponsor-label { display: block; margin-bottom: 6px; font: 600 .72rem/1.4 var(--body-font); color: #545449; }
-.site-sponsor-label a { color: inherit; font-weight: 800; }
-.site-sponsor .adsbygoogle[data-ad-status="unfilled"] { display: none !important; }
-
 .studio-section { margin-top: clamp(44px, 6vw, 72px); }
 .studio-heading {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px;

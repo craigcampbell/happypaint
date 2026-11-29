@@ -21,7 +21,6 @@ import MyRooms from "./MyRooms";
 import GiftsGiven from "./GiftsGiven";
 import useMyRooms from "../hooks/useMyRooms";
 import { fetchBoardQuota, filterRoomsByRoles } from "../utils/boardsApi";
-import { SiteSponsorSlot } from "../utils/ads";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { getDeviceKey } from "../utils/deviceIdentity";
 import { friendsApi } from "../utils/friendsApi";
@@ -158,8 +157,6 @@ function Plan({ session, onNavigate, billingConfig }) {
         {((hasPass && billing.aiColoringPaid === true) || credits?.hasPages === true) && <a className="studio-link" href="/coloring-book" onClick={go("/coloring-book")}>My Coloring Book</a>}
       </div>
     </section>
-    {/* Free plan only, and never while the plan is still loading for a signed-in person. */}
-    {!hasPass && (!token || billing !== null) && <SiteSponsorSlot />}
   </>;
 }
 
