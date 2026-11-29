@@ -601,6 +601,8 @@ try {
     const hasSnow = await page.locator('.season-snow-toggle').count();
     for (let y = Math.max(0, top - viewport.height - 40); y <= top + 320; y += 12) {
       await page.evaluate((v) => window.scrollTo(0, v), y);
+      // The step-aside runs on the frame after the scroll event (as for any scroll handler): let it.
+      await frame(page);
       await frame(page);
       const seen = await page.evaluate(() => {
         const box = document.querySelector('.advent-ad-box').getBoundingClientRect();
@@ -768,8 +770,9 @@ try {
   pocketbase.close();
   // The runtime links to this checkout's server/, src/ and node_modules: unlink those first, never follow them.
   for (const link of ['server', 'src', 'node_modules']) { try { unlinkSync(join(TMP, 'ads', link)); } catch { /* not made */ } }
-  rmSync(join(TMP, 'ads'), { recursive: true, force: true });
-  for (const entry of readdirSync(TMP)) if (entry.startsWith('data-')) rmSync(join(TMP, entry), { recursive: true, force: true });
+  // Everything else in the scratch folder goes too (data, the build's env and cache), except the screenshots.
+  for (const entry of readdirSync(TMP)) if (join(TMP, entry) !== SHOTS) rmSync(join(TMP, entry), { recursive: true, force: true });
+  if (SHOTS.startsWith(`${TMP}/`) === false) rmSync(TMP, { recursive: true, force: true });
 }
 console.log(`\n${passed} passed, ${failures.length} failed. Screenshots: ${SHOTS}`);
 if (failures.length) {
