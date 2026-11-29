@@ -353,7 +353,7 @@ const meNot = (e, rest) => e.toLowerCase() === 'me' && ME_NOT_ENDING.test(rest);
 // "look at this \u{1F534} com", "look at me \u{1F7E5} com", "he is at school dott com" (focus round 9, FV8V-3). "sam at lilyart
 // \u{1F534} com" is an address, as before. Focus round 10 (FV9V-1): an ellipsis or a run of full stops ("look at this... com
 // on", "im at home . . . com play": endingsOf's `dots`) and a round full-stop look-alike with a space beside it ("look at this
-// ⚪ com on": ROUND_MARK) are such dots too. "me.com" is a mail provider's, so after an email's name part "me" and a "com"
+// \u26AA com on": ROUND_MARK) are such dots too. "me.com" is a mail provider's, so after an email's name part "me" and a "com"
 // that ends the line are an address ("sam at me... com"); "look at me ... com" is not.
 function sentenceAfterAt(local, firstLabel, e, rest, more = '', spelled = false) {
   if (meNot(e, rest)) return true;
@@ -677,19 +677,19 @@ const otherDots = (text) => text.replace(OTHER_DOT, '.');
 const OTHER_DOT_ANY = new RegExp(`(?<=[\\p{L}\\p{N}])[${OTHER_DOT_MARKS}](?=[\\p{L}\\p{N}])`, 'gu');
 const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?(?=(?:com|net|org|edu|gov|info|biz)${ENDS_THERE})`, 'giu');
 // A round full-stop look-alike with a space beside it (focus round 10, FV9V-1): a circle, a bullet, a middle dot or any other
-// full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "。",
-// "۔", "።" and the like), with a space on either side: "look at this ⚪ com on", "look at the moon ⚪ com see",
-// "look at that • com on". The skeleton reads it as a full stop, so the readings with their spaces out read "this.com" and
+// full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "\u3002",
+// "\u06D4", "\u1362" and the like), with a space on either side: "look at this \u26AA com on", "look at the moon \u26AA com see",
+// "look at that \u2022 com on". The skeleton reads it as a full stop, so the readings with their spaces out read "this.com" and
 // "moon.com" there and refused those lines. contactDetail keeps such a mark out of the skeleton and folded readings (as
 // ROUND_KEPT, a private-use character: cleanMessage removes those from every text the gate reads, so nobody can type one) and
 // reads it as a dot the way a spelled or emoji dot is read: by the rules that need "at", an @ or a site word around a domain,
-// with "com" also read as "come" ("sam at lilyart ⚪ com", "go to lilyart • club" and "sam @ lilyart ● art" are
-// addresses; "look at this ⚫ com" is not), and after a bare name only before a strong ending that ends there, as an emoji
-// dot (OTHER_DOT_SPACED; the label is no article, place word, sentence word or greeting: "lilyart ⚪ com" is a site, "look
-// at the moon ⚪ com see" is not). Each pattern reads a mark only at itself or at a label's start: linear time.
+// with "com" also read as "come" ("sam at lilyart \u26AA com", "go to lilyart \u2022 club" and "sam @ lilyart \u25CF art" are
+// addresses; "look at this \u26AB com" is not), and after a bare name only before a strong ending that ends there, as an emoji
+// dot (OTHER_DOT_SPACED; the label is no article, place word, sentence word or greeting: "lilyart \u26AA com" is a site, "look
+// at the moon \u26AA com see" is not). Each pattern reads a mark only at itself or at a label's start: linear time.
 const ROUND_MARK = `(?![\\p{Terminal_Punctuation}])[${DOT_CLASS}]`;
 const LOOSE_ROUND = new RegExp(`(?<=\\s)${ROUND_MARK}|${ROUND_MARK}(?=\\s)`, 'gu');
-const ROUND_KEPT = '';
+const ROUND_KEPT = '\uE001';
 const ROUND_GLUED = new RegExp(` ?${ROUND_KEPT} ?`, 'gu');
 const ROUND_BARE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_-])([\\p{L}\\p{N}\\p{M}-]+) ?${ROUND_KEPT} ?(?:com|net|org|edu|gov|info|biz|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})${ENDS_THERE}`, 'giu');
 const roundBare = (text) => anyMatch(ROUND_BARE, text, (m) => !NOT_A_BARE_LABEL.has(m[1].toLowerCase()));
