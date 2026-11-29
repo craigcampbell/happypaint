@@ -710,18 +710,19 @@ const SPELLED_KOM = /(?<=[\p{L}\p{N}]\.)kom(?![\p{L}\p{N}])/giu;
 const MY_COM = /^com(?![\p{L}\p{N}])/iu;
 // Focus round 12 (FV11V-1, FV11V-5): after an email's name part and "at" (or an @), such a word before any spelled dot ("dot",
 // "-dot-", "_dot_", "*dot*", "~dot~", "d0t", "(dot)", and "period", which the folded reading keeps after "my") and com, net, org,
-// edu, gov, info or biz, or a real ending that is no everyday word (NAMED_END: "\u0440\u0444", "uk"), is the domain's label: "sam at
-// my-dot-net email me", "email sam at my -dot-org", "sam at your-dot-com email me", "sam at my period com email me". Bare, it
-// stays no label ("the-dot-com bubble", "my dad worked at the-dot-com"), and so it does before an everyday-word ending ("meet me
-// at the dot it was fun", "lily at the dot party lol"). A match starts only at a word start, and each part is one class or a
-// fixed word: linear time.
+// edu, gov, info or biz, a real ending that is no everyday word ("\u0440\u0444", "uk") or, in a line with an address word, any real
+// ending (namedEnding), is the domain's label: "sam at my-dot-net email me", "email sam at my -dot-org", "sam at your-dot-com
+// email me", "sam at my period com email me", "sam at my dot art email me". Bare, it stays no label ("the-dot-com bubble", "my dad
+// worked at the-dot-com"), and so it does before an everyday-word ending with no address word ("meet me at the dot it was fun",
+// "lily at the dot party lol"). A match starts only at a word start, and each part is one class or a fixed word: linear time.
 const NAMED_END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]*[\\p{L}\\p{N}\\p{M}])?)(?![\\p{L}\\p{N}\\p{M}-])';
 const NAMED_STRONG = new Set(['com', 'net', 'org', 'edu', 'gov', 'info', 'biz']);
-const namedEnding = (e) => NAMED_STRONG.has(e.toLowerCase()) || (realEnding(e) && !WORDY.has(e.toLowerCase()));
+// Any real ending in a line with an address word (ADDRESS_ASK: "sam at my dot art email me", "sam at lilyart \u{1F534} club email me").
+const namedEnding = (e, text) => NAMED_STRONG.has(e.toLowerCase()) || (realEnding(e) && (!WORDY.has(e.toLowerCase()) || ADDRESS_ASK.test(text)));
 const NAMED_LABEL_DOT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)(\\s+${AT_WRAP}?a\\s?t${AT_WRAP}?\\s+|\\s*@${AT_SYMBOL}{0,2}\\s*|\\s*[([{<]\\s*at?\\s*[)\\]}>]\\s*)`
   + `(${[...NOT_A_LABEL].sort((a, b) => b.length - a.length).join('|')})(?:\\s*${DOT_WRAP}\\s*|\\s+)(?:${DOT_WORD}|period)(?:\\s*${DOT_WRAP}\\s*|\\s+)`
   + `(?=${NAMED_END})`, 'giu');
-const namedLabels = (text) => text.replace(NAMED_LABEL_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e) ? `${local}${at}${label}.` : all));
+const namedLabels = (text) => text.replace(NAMED_LABEL_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e, text) ? `${local}${at}${label}.` : all));
 // Focus round 12: "d o t", "d-o-t" and "period" read as " dot " here too, as the folded reading reads them (server/lookalikes.js,
 // with the same school periods left alone: "my 3rd period com sci class"), so an internationalised ending, which the fold reads
 // as other letters, is read after them ("sam at lilyart period \u0440\u0444"); and a "dot", "dawt" or "period" glued to the name
@@ -729,7 +730,7 @@ const namedLabels = (text) => text.replace(NAMED_LABEL_DOT, (all, local, at, lab
 // "sam at polkadot party"). Fixed words and a two-character look-behind: linear time.
 const SPELLED_DOT_WORDS = /(?<![\p{L}\p{N}])(?:d[\s._*-]{1,3}o[\s._*-]{1,3}t|(?<!(?:\d(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|last|next|this|that|my|your|ur|the|a|each|every|free|lunch|class|study)\s)period)(?![\p{L}\p{N}])/giu;
 const GLUED_LEFT_DOT = new RegExp(`(?<=[\\p{L}\\p{N}]{2})(?:d[o0]t|dawt|period)\\s+(?=${NAMED_END})`, 'giu');
-const dotsSpelled = (text) => namedLabels(text).replace(SPELLED_DOT_WORDS, 'dot').replace(GLUED_LEFT_DOT, (dot, e) => (namedEnding(e) ? '.' : dot)).replace(DOT_SPELLED, (all, label, at, whole) => (NOT_A_LABEL.has(label.toLowerCase())
+const dotsSpelled = (text) => namedLabels(text).replace(SPELLED_DOT_WORDS, 'dot').replace(GLUED_LEFT_DOT, (dot, e) => (namedEnding(e, text) ? '.' : dot)).replace(DOT_SPELLED, (all, label, at, whole) => (NOT_A_LABEL.has(label.toLowerCase())
   && !(label.toLowerCase() === 'my' && MY_COM.test(whole.slice(at + all.length))) ? all : `${label}.`))
   .replace(GLUED_DOT, (dot, e) => (gluedEnding(e) ? '.' : dot))
   .replace(SPELLED_KOM, 'com');
@@ -785,7 +786,7 @@ const NAMED_OTHER_DOT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'
   + `([\\p{L}\\p{N}\\p{M}-]+) ?[${OTHER_DOT_MARKS}] ?(?=${NAMED_END})`, 'giu');
 const OTHER_DOT_HINT = new RegExp(`[${OTHER_DOT_MARKS}]`, 'u');
 const namedOtherDots = (text) => (OTHER_DOT_HINT.test(text)
-  ? text.replace(NAMED_OTHER_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e) ? `${local}${at}${label}.` : all)) : text);
+  ? text.replace(NAMED_OTHER_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e, text) ? `${local}${at}${label}.` : all)) : text);
 // A round full-stop look-alike with a space beside it (focus round 10, FV9V-1): a circle, a bullet, a middle dot or any other
 // full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "\u3002",
 // "\u06D4", "\u1362" and the like), with a space on either side: "look at this \u26AA com on", "look at the moon \u26AA com see",

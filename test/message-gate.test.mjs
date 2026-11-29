@@ -1047,12 +1047,14 @@ const delivered = (text) => assert.equal(gate(text).ok, true, `${text}: delivere
 test('chat focus round 12 (FV11V-1, FV11V-5): after a name part and "at", "my", "your", "his" or "the" before any spelled dot and com, net or org is a label', () => {
   for (const text of ['sam at my-dot-net email me', 'email sam at my -dot-org', 'sam at my_dot_net hi', 'sam at your-dot-com email me', 'sam at his-dot-net email me',
     'sam at the-dot-com email me', 'email me at my-dot-net', 'kid22 @ my-dot-net', 'sam at my period com email me', 'sam at my *dot* net email me',
-    'sam at my ~dot~ org email me', 'sam at my -d0t- net email me', 'sam at your *dot* com email me', 'sam at the (dot) org', 'sam at my dot net email me']) {
+    'sam at my ~dot~ org email me', 'sam at my -d0t- net email me', 'sam at your *dot* com email me', 'sam at the (dot) org', 'sam at my dot net email me',
+    'sam at my dot art email me', 'sam at his-dot-club email me']) {
     counted(text);
   }
   // Without a name part before "at" such a word stays no label, and before an everyday-word ending too.
   for (const text of ['the-dot-com bubble', 'my dad worked at the-dot-com', 'my dad worked at a dot-com', 'check out my dot art', 'look at my polka dot dress',
-    'my 3rd period com sci class', 'see you at 3rd period com sci', 'i am at my period com on', 'meet me at the 🔴 com']) {
+    'my 3rd period com sci class', 'see you at 3rd period com sci', 'i am at my period com on', 'meet me at the 🔴 com', 'lily at the dot party lol',
+    'meet me at the dot it was fun']) {
     delivered(text);
   }
 });
@@ -1104,12 +1106,12 @@ test('chat focus round 12 (FV11V-6): after a name part, "at me" and a full stop,
 test('chat focus round 12 (FV11V-7): after a name part and "at", a spaced emoji dot before com, net or org is a dot whatever follows; "come" only after an object pronoun', () => {
   for (const text of ['sam at lilyart 🔴 com email me', 'sam at kidmail 🟥 com text me', 'sam at lilyart ◯ com email me', 'sam @ lilyart 🔴 com email me',
     'sam at lilyart 🔴 net see you', 'sam at lilyart 🔴 рф', 'sam at home 🔴 com', 'sam at lunch *dot* com email me', 'sam at home dott com',
-    'sam at school • com email me', 'email me at lilyart 🔴 com hi']) {
+    'sam at school • com email me', 'email me at lilyart 🔴 com hi', 'sam at lilyart 🔴 club email me']) {
     counted(text);
   }
   uncounted('lily at lunch 🔵 com on');
   for (const text of ['my team is at red 🔴 com on', 'my team is at red 🔴 blue 🔵', 'see you at lunch 🔵 com on', 'meet me at the 🔴 com', 'look at this 🔴 com',
-    'he is at school dott com', 'im at red 🔴 com on', 'meet me at the park 🔴 com on']) {
+    'he is at school dott com', 'im at red 🔴 com on', 'meet me at the park 🔴 com on', 'sam at red 🔴 team']) {
     delivered(text);
   }
 });
