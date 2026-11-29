@@ -342,7 +342,9 @@
 .msb-owner-handle { justify-self: start; padding: 0 6px 4px; background: linear-gradient(transparent 60%, var(--msb-yellow) 60% 94%, transparent 94%); }
 .msb-owner-title { max-width: 480px; }
 .msb-owner-link { margin: 0; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; font: 700 .9rem/1.4 var(--body-font); }
-.msb-owner-link code { padding: 3px 8px; border: 2px dashed var(--msb-ink); background: #fff; font: 700 .9rem/1.3 ui-monospace, monospace; overflow-wrap: anywhere; }
+.msb-owner-link code { max-width: 100%; padding: 3px 8px; border: 2px dashed var(--msb-ink); background: #fff; font: 700 .9rem/1.3 ui-monospace, monospace; }
+/* A share address breaks only between "drawesome.art/" and "ist?=name" (LinkText). */
+.msb-nowrap { white-space: nowrap; }
 .msb-owner-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
 .msb-banner { margin: 22px 0 0; padding: 14px 16px; border: 2px solid var(--msb-ink); background: #fff3cd; font: 700 .95rem/1.45 var(--body-font); display: grid; gap: 10px; justify-items: start; }
 .msb-banner p { margin: 0; }
@@ -369,7 +371,7 @@
 .msb-handle-check { margin: 0; font: 700 .9rem/1.4 var(--body-font); color: #4a4940; }
 .msb-handle-check.is-ok { color: var(--msb-green); }
 .msb-handle-check.is-no { color: #9b1c08; }
-.msb-handle-preview { margin: 0; font: 600 .95rem/1.4 var(--body-font); overflow-wrap: anywhere; }
+.msb-handle-preview { margin: 0; font: 600 .95rem/1.4 var(--body-font); }
 .msb-handle-preview strong { font-family: ui-monospace, monospace; }
 
 /* Adding pages */
@@ -403,11 +405,13 @@
 .msb-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font: 800 .82rem/1.2 var(--body-font); }
 .msb-card-num { padding: 3px 8px; background: var(--msb-ink); color: #fff; letter-spacing: .04em; text-transform: uppercase; }
 .msb-card-kind { color: #4a4940; }
+/* The box has the picture's shape (inline aspect-ratio, width capped so it is at most 280 px tall,
+   see OwnerThumb); the picture fills it exactly, so a portrait page is never cut off (fixer D1). */
 .msb-card-thumb {
-  display: grid; place-items: center; max-height: 280px; width: 100%; overflow: hidden;
+  position: relative; display: grid; place-items: center; justify-self: center; max-height: 280px; width: 100%; overflow: hidden;
   background: repeating-linear-gradient(45deg, #f1ead5 0 8px, #f8f3e4 8px 16px); border: 2px solid var(--msb-ink);
 }
-.msb-card-thumb img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.msb-card-thumb > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; }
 .msb-inline-field input, .msb-inline-field textarea { border-width: 2px; background: #fff; }
 .msb-status { display: grid; gap: 4px; justify-items: start; }
 .msb-status-text { margin: 0; font: 520 .88rem/1.4 var(--body-font); color: #3c3b33; }
@@ -448,6 +452,9 @@
 .msb-qr-canvas { width: 160px; height: 160px; image-rendering: pixelated; border: 2px solid var(--msb-ink); }
 .msb-qr p { margin: 0 0 10px; max-width: 30ch; font: 520 .92rem/1.45 var(--body-font); }
 
+@media (max-width: 359px) {
+  .msb-owner-link code { font-size: .8rem; }
+}
 @media (min-width: 600px) {
   .msb-add-buttons { grid-template-columns: 1fr 1fr; }
 }

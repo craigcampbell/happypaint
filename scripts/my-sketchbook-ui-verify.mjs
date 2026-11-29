@@ -1,5 +1,5 @@
 /* eslint-env node */
-/* global window, document, localStorage, navigator, getComputedStyle */
+/* global window, document, localStorage, navigator, getComputedStyle, NodeFilter */
 // My sketchbook in a real browser (docs/specs/sketchbook.md 16.3): the owner page and the
 // /ist viewer at 375 x 667, 768 x 1024 and 1280 x 800, with screenshots, and the loading
 // budget the owner asked for ("load 3 images in the background and slowly add more").
@@ -255,6 +255,26 @@ async function newPage(size, { id = null, init = null, reducedMotion = 'no-prefe
 }
 const shot = (page, name) => page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: false });
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+// How many lines the first `needle` inside the element is drawn on (across text nodes and <wbr>).
+function linesOf(locator, needle) {
+  return locator.evaluate((el, find) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let text = '';
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) { nodes.push({ n, at: text.length }); text += n.data; }
+    const start = text.indexOf(find);
+    if (start < 0) return { text, lines: 0 };
+    const pos = (i, end) => {
+      const hit = nodes.find((x) => (end ? i > x.at && i <= x.at + x.n.data.length : i >= x.at && i < x.at + x.n.data.length));
+      return [hit.n, i - hit.at];
+    };
+    const range = document.createRange();
+    range.setStart(...pos(start, false));
+    range.setEnd(...pos(start + find.length, true));
+    const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+    return { text, lines: tops.size };
+  }, needle);
+}
 async function smallTargets(page, selector) {
   return page.locator(selector).evaluateAll((nodes) => nodes.filter((n) => n.offsetParent !== null).map((n) => {
     const r = n.getBoundingClientRect();
@@ -444,6 +464,8 @@ async function ownerFlow(size) {
   await page.getByRole('button', { name: 'Type my own' }).click();
   await page.locator('.msb-handle-own input').fill(`bob_draws_${size.name.slice(0, 2)}`);
   await until(async () => (await page.locator('.msb-handle-check').textContent()).includes('free'), 'the name check');
+  const preview = await linesOf(page.locator('.msb-handle-preview strong'), `ist?=bob_draws_${size.name.slice(0, 2)}`);
+  check(`${tag}: the name step keeps "ist?=<name>" on one line`, preview.lines === 1, JSON.stringify(preview));
   await page.getByRole('button', { name: 'Use this name' }).click();
   await page.waitForSelector('.msb-big-add');
   await shot(page, `owner-empty-${size.name}`);
@@ -484,6 +506,43 @@ async function ownerList(size) {
   await until(async () => (await page.locator('.msb-card-thumb img').count()) >= 2, 'thumbnails');
   const pills = await page.locator('.msb-pill').allTextContents();
   check(`${tag}: Private, Public, Waiting and Can't-be-public pills`, ['Private', 'Public', 'Waiting for the check', 'Can’t be public'].every((p) => pills.includes(p)), pills.join(', '));
+  // Fixer D2: the share link never breaks inside "ist?=<name>" (nor inside the site name).
+  const linkBox = page.locator('.msb-owner-link code');
+  const linkParts = [await linesOf(linkBox, 'drawesome.art/'), await linesOf(linkBox, 'ist?=brave_comet_17')];
+  check(`${tag}: "Your link" keeps drawesome.art/ and ist?=<name> each on one line`, linkParts.every((l) => l.lines === 1), JSON.stringify(linkParts));
+  // Fixer D3: the switch has one fixed label; the pill alone says Public or Private.
+  const labels = await page.locator('.msb-card').evaluateAll((cards) => cards.map((c) => ({
+    pill: c.querySelector('.msb-pill')?.textContent.trim(), label: c.querySelector('.msb-switch')?.textContent.trim(), on: c.querySelector('.msb-switch')?.getAttribute('aria-checked'),
+  })));
+  check(`${tag}: the switch says "Show to visitors" and never repeats the pill`, labels.length >= 6 && labels.every((l) => l.label === 'Show to visitors' && l.label !== l.pill), JSON.stringify(labels));
+  // Fixer D1: every thumbnail, portrait pages too, is drawn whole inside its box.
+  const fits = [];
+  for (const thumb of await page.locator('.msb-card-thumb').all()) {
+    await thumb.scrollIntoViewIfNeeded();
+    // The page picture is the box's own child (the Loader's logo sits deeper while it loads).
+    const picture = thumb.locator(':scope > img');
+    await picture.waitFor({ timeout: 10_000 });
+    await until(() => picture.evaluate((img) => img.complete && img.naturalWidth > 0), 'a thumbnail to decode');
+    fits.push(await thumb.evaluate((box) => {
+      const img = box.querySelector(':scope > img');
+      const b = box.getBoundingClientRect();
+      const r = img.getBoundingClientRect();
+      // The picture as object-fit: contain draws it inside the img box.
+      const scale = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      const left = r.left + (r.width - dw) / 2;
+      const top = r.top + (r.height - dh) / 2;
+      const inside = left >= b.left - 0.5 && top >= b.top - 0.5 && left + dw <= b.right + 0.5 && top + dh <= b.bottom + 0.5;
+      return { inside, box: [Math.round(b.width), Math.round(b.height)], drawn: [Math.round(dw), Math.round(dh)], natural: [img.naturalWidth, img.naturalHeight] };
+    }));
+  }
+  const portrait = fits.filter((f) => f.natural[1] > f.natural[0]);
+  check(`${tag}: every page thumbnail is drawn whole inside its box (portrait too)`, fits.length >= 6 && portrait.length >= 1 && fits.every((f) => f.inside), JSON.stringify(fits));
+  check(`${tag}: thumbnails stay at most 280 px tall and portrait ones are not shrunk to a stamp`, fits.every((f) => f.box[1] <= 281) && portrait.every((f) => f.drawn[1] >= 200), JSON.stringify(fits));
+  await page.locator('.msb-card').last().scrollIntoViewIfNeeded(); // "Tall tree", the portrait page
+  await shot(page, `owner-portrait-card-${size.name}`);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await shot(page, `owner-list-${size.name}`);
   await page.locator('.msb-cards').scrollIntoViewIfNeeded();
   await shot(page, `owner-list-cards-${size.name}`);
@@ -535,6 +594,8 @@ try {
     cara: await seedBook(dataDir, 'cara', 'brave_comet_17', [
       { state: 'live', title: 'Sunflowers' }, { state: 'private', title: 'A private one' },
       { state: 'waiting', title: 'Our street' }, { state: 'blocked', title: 'Me and my friend' }, { state: 'live', title: 'Space dog' },
+      // A phone photo of paper is usually portrait (fixer D1).
+      { state: 'private', title: 'Tall tree', w: 900, h: 1300 },
     ]),
   };
   const runtime = await buildRuntime(pbUrl);

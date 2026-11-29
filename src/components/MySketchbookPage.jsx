@@ -53,6 +53,9 @@ function useSession() {
   return session;
 }
 
+// The tallest a card thumbnail gets (matches .msb-card-thumb max-height in my-sketchbook.css).
+const THUMB_MAX_H = 280;
+
 function OwnerThumb({ token, page }) {
   const [url, setUrl] = useState("");
   const holder = useRef(null);
@@ -76,8 +79,12 @@ function OwnerThumb({ token, page }) {
     }
     return () => { alive = false; observer?.disconnect(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [token, page.id]);
+  // The box takes the picture's own shape, at most THUMB_MAX_H tall: a portrait page gets a
+  // narrower box instead of a full-width one that cuts its bottom off (fixer D1).
+  const w = page.w > 0 ? page.w : 4;
+  const h = page.h > 0 ? page.h : 3;
   return (
-    <div ref={holder} className="msb-card-thumb" style={{ aspectRatio: `${page.w} / ${page.h}` }}>
+    <div ref={holder} className="msb-card-thumb" style={{ aspectRatio: `${w} / ${h}`, width: `min(100%, ${Math.round((THUMB_MAX_H * w) / h)}px)` }}>
       {url ? <img src={url} alt={page.title || `Page ${page.position}`} /> : <Loader size="sm" label="" />}
     </div>
   );
@@ -118,6 +125,21 @@ function StatusPill({ page, book, onRetry, onNavigate }) {
         <p className="msb-status-text">Think this is a mistake? <a className="msb-mistake" href="/contact" onClick={(e) => { if (plain(e)) { e.preventDefault(); onNavigate("/contact"); } }}>Ask a grown-up to contact us.</a></p>
       ) : null}
     </div>
+  );
+}
+
+// A share address that may only break after the site name ("drawesome.art/" | "ist?=name"),
+// never inside "?=" or the name (fixer D2).
+function LinkText({ url }) {
+  const text = String(url || "").replace(/^https?:\/\//, "");
+  const cut = text.indexOf("/") + 1;
+  if (cut <= 0) return <span className="msb-nowrap">{text}</span>;
+  return (
+    <>
+      <span className="msb-nowrap">{text.slice(0, cut)}</span>
+      <wbr />
+      <span className="msb-nowrap">{text.slice(cut)}</span>
+    </>
   );
 }
 
@@ -210,7 +232,7 @@ function HandleStep({ token, current, onClaimed, onCancel }) {
           <button type="button" className="msb-link" onClick={() => setTyping(false)}>Back to ideas</button>
         </div>
       )}
-      {name ? <p className="msb-handle-preview">Your link: <strong>drawesome.art/ist?={name}</strong></p> : null}
+      {name ? <p className="msb-handle-preview">Your link: <strong><LinkText url={`drawesome.art/ist?=${name}`} /></strong></p> : null}
       {error ? <p className="msb-error" role="alert">{error}</p> : null}
       <div className="msb-modal-actions">
         {onCancel ? <button type="button" className="msb-button is-quiet" onClick={onCancel}>Cancel</button> : null}
@@ -275,8 +297,9 @@ function PageCard({ page, book, token, index, count, onPatch, onPublic, onMove, 
       <TextField label="Title" value={page.title} max={60} placeholder="Add a title" onSave={(title) => onPatch(page, { title })} />
       <TextField label="Caption" value={page.caption} max={280} multiline placeholder="Say something about it (optional)" onSave={(caption) => onPatch(page, { caption })} />
       <StatusPill page={page} book={book} onRetry={() => onRecheck(page)} onNavigate={onNavigate} />
+      {/* One fixed label: the pill above already says Public or Private (fixer D3). */}
       <PublicSwitch checked={page.visibility === "public"} disabled={page.moderation.hidden && page.visibility !== "public"}
-        label={page.visibility === "public" ? "Public" : "Private"} onChange={(next) => onPublic(page, next)} />
+        label="Show to visitors" onChange={(next) => onPublic(page, next)} />
       <div className="msb-card-actions">
         <button type="button" className="msb-mini" disabled={index === 0} onClick={() => onMove(page, -1)} aria-label={`Move page ${page.position} up`}>↑ Up</button>
         <button type="button" className="msb-mini" disabled={index === count - 1} onClick={() => onMove(page, 1)} aria-label={`Move page ${page.position} down`}>↓ Down</button>
@@ -539,7 +562,7 @@ export default function MySketchbookPage({ onNavigate }) {
         <div className="msb-owner-title">
           <TextField label="Sketchbook title" value={book.title} max={60} placeholder={title} onSave={saveTitle} />
         </div>
-        <p className="msb-owner-link"><span>Your link</span> <code>{book.shareUrl.replace(/^https?:\/\//, "")}</code></p>
+        <p className="msb-owner-link"><span>Your link</span> <code><LinkText url={book.shareUrl} /></code></p>
         <div className="msb-owner-actions">
           <button type="button" className="msb-button is-loud" disabled={shareDisabled} onClick={() => setDialog({ kind: "share" })}>Share</button>
           <a className="msb-button" href={istPath(book.handle)} onClick={go(istPath(book.handle))}>View as a visitor</a>
