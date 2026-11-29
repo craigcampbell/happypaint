@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
-  MY_SKETCHBOOK_CONSENT_VERSION, adminPageView, applyOrder, bookIsVisible, checkSketchbookText, currentCheckKey,
+  CHECKED_VARIANT, MY_SKETCHBOOK_CONSENT_VERSION, PUBLIC_VARIANTS, adminPageView, applyOrder, bookIsVisible, checkSketchbookText, currentCheckKey,
   currentNameKey, emptyCheck, emptyNameCheck, livePages, normalizeBook, ownerBookView, pageIsLive, publicBookView,
   publicPageView, suggestHandles, validateHandle,
 } from '../server/mySketchbook.js';
@@ -261,6 +261,14 @@ test('public views carry only live pages and no private fields', () => {
   for (const k of ['profileId', 'check', 'moderation', 'source', 'blockedImages', 'sha256', 'reporters', 'consent']) assert.equal(keys.has(k), false, k);
   assert.equal(pub.pages, 2);
   assert.equal(views[0].month, '2026-11');
+  // Focus fixer V2-S1: no public copy is larger than the one the image check sees.
+  assert.equal(CHECKED_VARIANT, 'view');
+  assert.deepEqual([...PUBLIC_VARIANTS].sort(), ['thumb', 'view']);
+  for (const v of views) {
+    assert.deepEqual(Object.keys(v.src).sort(), ['thumb', 'view']);
+    assert.equal(v.src.view, `/api/sketchbook/img/${v.id === live1.id ? live1.image.id : live2.image.id}/view`);
+  }
+  assert.equal(text.includes('/full'), false);
   assert.equal(bookIsVisible(makeBook([makePage({ visibility: 'private' })]), ctx), false);
 });
 

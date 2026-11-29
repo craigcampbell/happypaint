@@ -220,8 +220,8 @@ let server;
 const contexts = [];
 const consoleErrors = [];
 const EXPECTED_404 = /\/api\/sketchbook\/u\/nobody_here|\/api\/sketchbook\/u\/[a-z0-9_]+$/;
-async function newPage(size, { id = null, init = null, reducedMotion = 'no-preference' } = {}) {
-  const context = await browser.newContext({ viewport: size.viewport, isMobile: size.isMobile, hasTouch: size.hasTouch, reducedMotion });
+async function newPage(size, { id = null, init = null, reducedMotion = 'no-preference', scale = 0 } = {}) {
+  const context = await browser.newContext({ viewport: size.viewport, isMobile: size.isMobile, hasTouch: size.hasTouch, reducedMotion, ...(scale ? { deviceScaleFactor: scale } : {}) });
   contexts.push(context);
   if (id) {
     const token = jwt(id);
@@ -491,6 +491,40 @@ async function pageBarInView(size) {
   }
 }
 
+// Focus fixer V2-S1: on a dense screen the viewer still loads only the 1024 px copy the image
+// check saw (the 2048 px copy is never public), and the owner's Share takes the full copy from
+// the owner's own route, never from /api/sketchbook/img/.../full.
+async function denseScreen(size) {
+  const tag = `dense screen ${size.name}`;
+  const visitor = await newPage(size, { scale: 3 });
+  const log = imageLog(visitor.page);
+  await visitor.page.goto(`${server.base}/ist?=sunny_otter_42&p=3`);
+  await visitor.page.waitForSelector('.msb-page-img');
+  await visitor.page.locator('.msb-pagebar-btn').last().click();
+  await until(async () => (await visitor.page.locator('.msb-sr').textContent()) === 'Page 4 of 30', 'page 4');
+  await sleep(1200);
+  const views = log.filter((e) => e.path.endsWith('/view')).length;
+  const fulls = log.filter((e) => e.path.endsWith('/full')).length;
+  check(`${tag}: a visitor at 3x loads the checked 1024 px copy and never /full`, views >= 2 && fulls === 0, `view ${views}, full ${fulls}`);
+  check(`${tag}: visitor, no page errors`, visitor.errors.length === 0, visitor.errors.join(' | '));
+  await visitor.page.context().close();
+  const owner = await newPage(size, { id: 'ann', scale: 3 });
+  const asked = [];
+  owner.page.on('request', (request) => asked.push(new URL(request.url())));
+  await owner.page.goto(`${server.base}/ist?=sunny_otter_42&p=3`);
+  await owner.page.waitForSelector('.msb-page-img');
+  await owner.page.getByText('Share this picture', { exact: true }).click();
+  const ownFull = (u) => /^\/api\/sketchbook\/me\/pages\/pg_[A-Za-z0-9_-]+\/image$/.test(u.pathname) && u.searchParams.get('v') === 'full';
+  const publicFull = (u) => u.pathname.startsWith('/api/sketchbook/img/') && u.pathname.endsWith('/full');
+  await until(async () => asked.some(ownFull) || asked.some(publicFull), 'the share picture', 8000).catch(() => {});
+  await sleep(400);
+  check(`${tag}: the owner's Share takes the full copy from the owner route, never /img/.../full`,
+    asked.some(ownFull) && !asked.some(publicFull));
+  await shot(owner.page, `share-owner-dense-${size.name}`);
+  check(`${tag}: owner, no page errors`, owner.errors.length === 0, owner.errors.join(' | '));
+  await owner.page.context().close();
+}
+
 async function ownerFlow(size) {
   const tag = `owner ${size.name}`;
   const who = `bob${size.name}`;
@@ -647,6 +681,7 @@ try {
     await viewerMissing(size);
     await ownerOnViewer(size);
     await pageBarInView(size);
+    await denseScreen(size);
     await ownerFlow(size);
     await ownerList(size);
     await anonymousOwnerPage(size);

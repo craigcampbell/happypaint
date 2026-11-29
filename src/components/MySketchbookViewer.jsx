@@ -13,7 +13,7 @@ import MySketchbookGoTo from "./MySketchbookGoTo";
 import { DrawDialog, ReportDialog } from "./MySketchbookDialogs";
 import { getSession, isCloudConfigured } from "../utils/auth";
 import { istPath, parseIstQuery } from "../utils/istUrl";
-import { sketchbookApi } from "../utils/mySketchbookApi";
+import { fetchOwnPageImage, sketchbookApi } from "../utils/mySketchbookApi";
 import { PRELOAD, lowMemoryDevice, planLoads, windowSettled } from "../utils/mySketchbookPreload";
 import { copyText } from "../utils/shareArt";
 import "../my-sketchbook.css";
@@ -180,13 +180,9 @@ export default function MySketchbookViewer({ onNavigate }) {
   currentRef.current = current;
 
   const pageAt = useCallback((n) => chunks.current.get(chunkOffset(n))?.[(n - 1) % CHUNK] || null, []);
-  // view (1024) unless the sheet is wide on a dense screen.
-  const srcFor = useCallback((n) => {
-    const page = pageAt(n);
-    if (!page) return null;
-    const sheet = Math.min(window.innerWidth - 32, 720);
-    return sheet * (window.devicePixelRatio || 1) > 1100 ? page.src.full : page.src.view;
-  }, [pageAt]);
+  // Always the 1024 px copy: the one the image check saw. The 2048 px copy is never public
+  // (focus fixer V2-S1), so small writing the check could not read stays unreadable here too.
+  const srcFor = useCallback((n) => pageAt(n)?.src.view || null, [pageAt]);
 
   const ensureChunk = useCallback(async (n) => {
     if (!handle) return null;
@@ -443,7 +439,7 @@ export default function MySketchbookViewer({ onNavigate }) {
       {dialog === "share" && page ? (
         <Suspense fallback={null}>
           <ShareArtSheet title={page.title} publicUrl={book.shareUrl.replace(/(\?=[^&]+).*$/, `$1&p=${current}`)}
-            getImage={() => fetch(page.src.full, { cache: "no-store" }).then((r) => (r.ok ? r.blob() : null)).catch(() => null)}
+            getImage={() => fetchOwnPageImage(session?.access_token || "", page.id, "full")}
             onClose={() => setDialog(null)} />
         </Suspense>
       ) : null}

@@ -363,6 +363,12 @@ test('6. the access matrix: private pages never reach anyone else', async () => 
   assert.match(liveImg.headers.get('x-robots-tag'), /noimageindex/);
   const etag = liveImg.headers.get('etag');
   assert.equal((await call(A, pages[0].src.view, { headers: { 'if-none-match': etag } })).status, 304);
+  // Focus fixer V2-S1: the 2048 px copy is never public, only the 1024 px copy the check saw.
+  assert.deepEqual(Object.keys(pages[0].src).sort(), ['thumb', 'view']);
+  const fullUrl = pages[0].src.view.replace(/\/view$/, '/full');
+  for (const token of [undefined, tok('other6'), tok('own6')]) assert.equal((await call(A, fullUrl, { token })).status, 404, 'no public full copy');
+  assert.equal((await call(A, pages[0].src.thumb)).status, 200);
+  assert.equal((await call(A, `/api/sketchbook/me/pages/${live1}/image?v=full`, { token: tok('own6') })).status, 200, 'the owner keeps the full copy');
   // The owner's own image route: 401 anonymous, 404 for another account.
   assert.equal((await call(A, `/api/sketchbook/me/pages/${priv.json.page.id}/image`)).status, 401);
   assert.equal((await call(A, `/api/sketchbook/me/pages/${priv.json.page.id}/image`, { token: tok('other6') })).status, 404);

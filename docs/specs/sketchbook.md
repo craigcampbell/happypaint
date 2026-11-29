@@ -394,7 +394,7 @@ type PublicPage = {
   title: string; caption: string;
   w: number; h: number; kind: 'upload' | 'art';
   month: string;           // "2026-11" (month precision only)
-  src: { thumb: string; view: string; full: string };  // "/api/sketchbook/img/<imageId>/thumb" ...
+  src: { thumb: string; view: string };  // "/api/sketchbook/img/<imageId>/thumb" ... (never `full`, V2-S1)
 };
 ```
 
@@ -419,7 +419,7 @@ type PublicPage = {
 | `DELETE /api/sketchbook/me` | owner | `{ confirm: 'delete' }` | `{ ok: true }` (every page, file and the handle go; the handle is quarantined) | 400 `confirm_required` |
 | `GET /api/sketchbook/u/:handle` | none | none | `{ book: PublicBook }` | 404 `not_found` (unknown, no live pages, hidden, blocked, no consent; one answer for all) |
 | `GET /api/sketchbook/u/:handle/pages?offset=0&limit=24` | none | `offset` >= 0, `limit` 1 to 48 (default 24) | `{ pages: PublicPage[], total, offset, nextOffset: number \| null }` | 404 as above, 400 `bad_range` |
-| `GET /api/sketchbook/img/:imageId/:variant` | none | `variant` `thumb` \| `view` \| `full` | image bytes; headers in section 11.3 | 404 `not_found` unless the page is live |
+| `GET /api/sketchbook/img/:imageId/:variant` | none | `variant` `thumb` \| `view` (`full` is always 404 here: no public copy is larger than the checked one, V2-S1) | image bytes; headers in section 11.3 | 404 `not_found` unless the page is live |
 | `POST /api/sketchbook/u/:handle/pages/:pageId/report` | none | `{ reason?: string }` | `{ ok: true }` (also for a repeat by the same reporter) | 404, 429 |
 | `POST /api/sketchbook/u/:handle/report` | none | `{ reason?: string }` | `{ ok: true }` (repeat by the same reporter files nothing new) | 404 unless `bookIsVisible`, 429 |
 | `GET /sketchbook-card/:file` (`file` = `<handle>.jpg`, matched by regex `^([a-z][a-z0-9_]{2,19})\.jpg$` inside the handler, like `/wall-card/:file`; Express 5 path syntax is not relied on) | none | none | 1200 x 630 JPEG, `Cache-Control: no-store` | 404 |
@@ -619,7 +619,11 @@ page. Deleting a page unlinks its three files.
 
 ### 7.3 What the model sees (and nothing else)
 
-- The page's `view` variant (1024 px, metadata-free WebP) as an `image_url` data URL.
+- The page's `view` variant (1024 px, metadata-free WebP) as an `image_url` data URL
+  (`CHECKED_VARIANT`). That is also the largest copy anyone else can load (`PUBLIC_VARIANTS` =
+  view and thumb; focus fixer V2-S1): small writing the check could not read at 1024 px never
+  becomes readable in public at 2048 px. `full` stays for the owner's own image route ("Draw on
+  this page", Share) and for moderators.
 - The page title and caption, inside `JSON.stringify(...)`, labelled as untrusted data.
 - Never the handle, account id, email, IP, upload file name or any other page.
 
@@ -964,8 +968,8 @@ Rules:
    (`src = ''`) and their decoded entries.
 4. A page turn cancels in-flight loads that fall outside the new window (`img.src = ''`).
 
-The viewer loads with `new Image()`, `decoding = 'async'`, `src` = `view` (or `full` when
-`sheetCssWidth * devicePixelRatio > 1100`), awaits `img.decode()`, then shows THAT element: the
+The viewer loads with `new Image()`, `decoding = 'async'`, `src` = `view` (always: the 2048 px
+`full` copy is never public, focus fixer V2-S1), awaits `img.decode()`, then shows THAT element: the
 sheet mounts the preloaded `HTMLImageElement` itself (a ref'd container that appends it), never a
 fresh `<img src>` for the same URL. Image responses are `private, no-cache` (11.3), so a second
 element could revalidate with the server, doubling requests and breaking the current+3 budget the
@@ -1091,7 +1095,8 @@ Uses `modal-backdrop` / `studio-modal` classes, `z-index: 200`. Owner only (visi
    keeps it in its own chunk). "Save QR code" downloads `toDataURL('image/png')` via `downloadBlob`.
    If the import fails, the QR block is hidden (no error). No new dependency.
 4. "Share a picture of this page": opens the existing `ShareArtSheet` with `getImage` = fetch the
-   page's public `full` URL (live pages only; the button is disabled for non-live pages), `title` =
+   page's `full` copy through the owner's own image route (`fetchOwnPageImage`, never the public
+   `/img` route, which has no `full`; V2-S1; live pages only; the button is disabled for non-live pages), `title` =
    page title, `publicUrl = istUrl(handle, n)`. That sheet already does X intent and Instagram.
 5. A one-line note: "Only public pages show. You can make a page private any time."
 

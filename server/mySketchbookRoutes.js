@@ -11,7 +11,7 @@
 import express from 'express';
 
 import {
-  BOOK_ID_RE, IMAGE_ID_RE, PAGE_ID_RE, VARIANTS,
+  BOOK_ID_RE, CHECKED_VARIANT, IMAGE_ID_RE, PAGE_ID_RE, PUBLIC_VARIANTS, VARIANTS,
   adminPageView, applyOrder, bookBytes, bookIsVisible, checkSketchbookText, currentCheckKey, emptyCheck,
   emptyOwnerBook, imageBlockOf, livePages, ownerBookView, ownerPageView, pageIsLive, publicBookView,
   publicPageView, suggestHandles, userKeyFor, validateHandle,
@@ -512,7 +512,8 @@ export function registerMySketchbook(app, deps) {
   app.get('/api/sketchbook/img/:imageId/:variant', route(async (req, res) => {
     limit(`msb-img:${clientIp(req)}`, 1500, MIN);
     const { imageId, variant } = req.params;
-    if (!IMAGE_ID_RE.test(String(imageId)) || !VARIANTS.includes(variant)) fail(404, 'not_found');
+    // Only the checked copy and the thumbnail are public; the 2048 px copy is a 404 here (V2-S1).
+    if (!IMAGE_ID_RE.test(String(imageId)) || !PUBLIC_VARIANTS.includes(variant)) fail(404, 'not_found');
     const found = store.lookupImage(imageId);
     if (!found || !pageIsLive(found.book, found.page, ctx)) fail(404, 'not_found');
     const etag = `"${imageId}-${variant}"`;
@@ -552,7 +553,7 @@ export function registerMySketchbook(app, deps) {
       room: '@SKETCHBOOK', reason: `[sketchbook:${page.id}] ${reportReason(req.body?.reason)}`.trim(),
       reporterName: 'Anonymous', source: 'user', ...(hold || page.moderation.held ? { urgent: true } : {}),
     });
-    const bytes = store.readImage(page.image.id, 'view');
+    const bytes = store.readImage(page.image.id, CHECKED_VARIANT);
     try { await annotateReport(report, { sketchbook: { pageId: page.id }, evidenceBytes: bytes }); } catch (error) {
       log.warn?.(`[sketchbook] report evidence failed: ${error?.code || 'error'}`);
     }
@@ -601,7 +602,7 @@ export function registerMySketchbook(app, deps) {
       let pending = cardInflight.get(id);
       if (!pending) {
         pending = (async () => {
-          const bytes = store.readImage(id, 'view');
+          const bytes = store.readImage(id, CHECKED_VARIANT);
           return bytes ? renderWallCard(bytes) : null;
         })().finally(() => cardInflight.delete(id));
         cardInflight.set(id, pending);

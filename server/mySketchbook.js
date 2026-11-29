@@ -31,6 +31,12 @@ export const CAPTION_MAX = 280;
 export const BOOK_TITLE_MAX = 60;
 export const DEFAULT_MAX_PAGES = 300;
 export const VARIANTS = Object.freeze(['full', 'view', 'thumb']);
+// The copy the image check sees (7.3) and the copies anyone may load through /api/sketchbook/img:
+// never one larger than the checked copy (focus fixer V2-S1), so small writing that is unreadable
+// at 1024 px can't become readable in public at 2048 px. 'full' stays for the owner's own routes
+// ("Draw on this page", Share) and for moderators.
+export const CHECKED_VARIANT = 'view';
+export const PUBLIC_VARIANTS = Object.freeze([CHECKED_VARIANT, 'thumb']);
 
 export const CHECK_STATES = Object.freeze(['none', 'pending', 'passed', 'blocked', 'unavailable']);
 export const CHECK_CATEGORIES = Object.freeze(['none', 'person', 'personal_info', 'sexual', 'violence', 'self_harm', 'hate', 'not_art', 'other']);
@@ -581,7 +587,7 @@ export function publicPageView(page, n) {
     h: page.image.h,
     kind: page.kind,
     month: monthOf(page.createdAt),
-    src: { thumb: `${base}/thumb`, view: `${base}/view`, full: `${base}/full` },
+    src: Object.fromEntries(PUBLIC_VARIANTS.map((v) => [v, `${base}/${v}`])),
   };
 }
 

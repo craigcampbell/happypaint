@@ -15,7 +15,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  IMAGE_BLOCK_CATEGORIES, SEVERE_CATEGORIES, currentCheckKey, currentNameKey, imageBlockOf, publicReason,
+  CHECKED_VARIANT, IMAGE_BLOCK_CATEGORIES, SEVERE_CATEGORIES, currentCheckKey, currentNameKey, imageBlockOf, publicReason,
 } from './mySketchbook.js';
 import { DEFAULT_SKETCHBOOK_CHECK_MODEL, DEFAULT_SKETCHBOOK_SECOND_MODEL, runCheck } from './mySketchbookCheckProvider.js';
 
@@ -213,7 +213,7 @@ export function createMySketchbookCheck({
     if (job.countDaily && !accountAllows(book.profileId)) return finishPage(job, { state: 'unavailable', reason: 'daily' });
     if (job.countDaily) countAccount(book.profileId);
     let bytes = null;
-    try { bytes = readView ? readView(page.image.id) : store.readImage(page.image.id, 'view'); } catch { bytes = null; }
+    try { bytes = readView ? readView(page.image.id) : store.readImage(page.image.id, CHECKED_VARIANT); } catch { bytes = null; }
     if (!bytes) return finishPage(job, { state: 'unavailable', reason: 'provider' });
     let imageDataUrl;
     try {
