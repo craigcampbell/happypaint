@@ -927,7 +927,10 @@ cannot learn how many private pages exist or where they sit.
   fixer V2-F1). Short landscape screens (`orientation: landscape` and `max-height: 500px`, a phone
   on its side): the top bar and page bar are slimmer, the owner's banner is one line, and a page's
   sheet is sized to fit between the top bar and the page bar, so the bar never covers a tall or
-  square picture (focus round 2, FV1-F1a; the cover keeps its size).
+  square picture (focus round 2, FV1-F1a; the cover keeps its size). While the bar is stuck it
+  covers what lies under it until the reader scrolls; keyboard focus never lands there, because
+  the controls in the stage and under the page carry a `scroll-margin-bottom` as tall as the bar
+  (focus round 2, FV1-F1b), so Tab scrolls each one up above it.
 
 ### 10.3 Controls and accessibility
 

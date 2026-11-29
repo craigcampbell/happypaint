@@ -451,6 +451,29 @@ async function ownerOnViewer(size) {
   await page.context().close();
 }
 
+// Focus round 2, FV1-F1b: keyboard focus never lands under the stuck page bar. Tabbing to the
+// controls under the page scrolls each one up above the bar (scroll-padding-bottom).
+async function tabClearOfBar(page, tag, who) {
+  // Start from the top bar's home link, so Tab walks down the page from the top.
+  await page.evaluate(() => { window.scrollTo(0, 0); document.querySelector('.msb-home')?.focus(); });
+  for (const control of who ? ['Draw on this page', 'Share this picture'] : ['Report this page']) {
+    let state = null;
+    for (let i = 0; i < 40 && !state; i += 1) {
+      await page.keyboard.press('Tab');
+      state = await page.evaluate((text) => (document.activeElement?.textContent?.trim() === text ? true : null), control);
+    }
+    await sleep(250);
+    const seen = await page.evaluate(() => {
+      const r = document.activeElement.getBoundingClientRect();
+      const bar = document.querySelector('.msb-pagebar').getBoundingClientRect();
+      return { control: [Math.round(r.top), Math.round(r.bottom)], bar: [Math.round(bar.top), Math.round(bar.bottom)], vh: window.innerHeight };
+    });
+    check(`${tag}: Tab to "${control}" brings it out from under the bar`, Boolean(state) && seen.control[0] >= 0 && seen.control[1] <= seen.bar[0], JSON.stringify(seen));
+  }
+  await page.evaluate(() => { window.scrollTo(0, 0); document.activeElement?.blur?.(); });
+  await sleep(150);
+}
+
 // Focus fixer V2-F1: the page bar (Prev / Page x of N / Next) is on screen without scrolling,
 // like the pages of a real sketchbook: on a portrait page, for visitors and for the owner
 // (whose banner pushes the book down), after a turn, and it never covers the page itself.
@@ -472,11 +495,13 @@ async function pageBarInView(size) {
     check(`${tag}: on a portrait page the bar is on screen without scrolling`, portrait.scrolled === 0 && onScreen(portrait), JSON.stringify(portrait));
     check(`${tag}: the bar never covers the page`, Boolean(portrait.sheet && portrait.bar) && portrait.sheet[1] <= portrait.bar[0], JSON.stringify(portrait));
     await shot(page, `pagebar-${who ? 'owner' : 'visitor'}-${size.name}`);
+    await tabClearOfBar(page, `${tag} page 3`, who);
     await page.locator('.msb-pagebar-btn').last().click({ timeout: 5000 });
     await until(async () => (await page.locator('.msb-sr').textContent()) === 'Page 4 of 30', 'page 4');
     await sleep(350);
     const landscape = await measure();
     check(`${tag}: after Next the bar is still on screen and says Page 4 of 30`, landscape.scrolled === 0 && onScreen(landscape) && /Page 4 of 30/.test(landscape.text || ''), JSON.stringify(landscape));
+    await tabClearOfBar(page, `${tag} page 4`, who);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await sleep(250);
     const lastControl = who ? 'Share this picture' : 'Report this page';

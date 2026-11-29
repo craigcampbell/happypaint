@@ -260,6 +260,12 @@
 .msb-pagebar-btn:disabled { opacity: .4; box-shadow: none; cursor: default; }
 .msb-pagebar-count { border-style: dashed; background: transparent; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msb-pagebar-count strong { font-weight: 900; }
+/* While the bar is stuck it covers what lies under it until the reader scrolls. Keyboard focus
+   never lands there: the page scrolls a focused control up above the bar (focus round 2, FV1-F1b).
+   A margin on the controls, not padding on the page, so focusing the bar's own buttons never
+   scrolls. */
+:is(.msb-stage, .msb-under) :is(a, button) { scroll-margin-bottom: calc(84px + env(safe-area-inset-bottom)); }
+@media (min-width: 768px) { :is(.msb-stage, .msb-under) :is(a, button) { scroll-margin-bottom: calc(100px + env(safe-area-inset-bottom)); } }
 
 /* "This sketchbook isn't here" */
 .msb-missing { flex: 1; display: grid; justify-items: center; align-content: center; gap: 12px; padding: 32px 20px 48px; text-align: center; }
