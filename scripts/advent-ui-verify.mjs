@@ -1,4 +1,4 @@
-/* global document, window, localStorage, getComputedStyle, PerformanceObserver, Event, NodeFilter */
+/* global document, window, localStorage, getComputedStyle, PerformanceObserver, Event, NodeFilter, MutationObserver */
 // The Advent Calendar in a real browser (docs/specs/advent.md 8.4), against the built
 // app and an isolated server.js: an OS-assigned port, a scratch data folder, no
 // accounts, no paid services, placeholder pages (ADVENT_PLACEHOLDERS=on) plus one
@@ -747,6 +747,86 @@ try {
       }
       check(`16 fold: ${tag}: no page errors`, errors.length === 0, errors.join(' | '));
       if (day === 'dec03' || viewport.width === 390) await shot(page, `fold-${day}-${viewport.width}x${viewport.height}`);
+      await ctx.close();
+    }
+  }
+
+  // ---- 17. Focus round 3: the poster's start-up is left alone (poster-verify item 20) -------------
+  // FV1-1: between the poster's font being ready and its first cursor move, poster-verify allows at
+  // most one task over 50 ms (1280 px, 4x CPU throttle). The advent added two: the snow chunk and its
+  // start landed there on an idle gap, and the gift's animationstart (handled by React's root
+  // listener) landed in the poster's first frame. Now the snow is fetched only after the poster's
+  // first move and at least 1.4 s after its first round was planned, and no animation inside the
+  // banner starts before that move. FV1-2: at 320 and 340 px every word and the pill stay inside
+  // the sticker's border (measured unrotated).
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 667 }]) {
+    const tag = `${viewport.width}px`;
+    const { ctx, page, errors } = await context({ viewport, time: '2026-12-03T17:00:00Z' });
+    await ctx.addInitScript(() => {
+      const log = { released: 0, moved: 0, snow: 0, chunk: 0, starts: [] };
+      window.__startup = log;
+      // An observer, not getEntries(): the homepage can fill the 250-entry resource buffer first.
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) if (/SeasonSnow-[^/]+\.js/.test(e.name) && !log.chunk) log.chunk = e.startTime;
+      }).observe({ type: 'resource', buffered: true });
+      const tags = () => [...document.querySelectorAll('.jam-tag')].map((n) => n.style.transform).join('|');
+      let placed = null;
+      new MutationObserver((records) => {
+        const t = performance.now();
+        for (const r of records) {
+          const node = r.target;
+          if (r.type === 'childList') {
+            for (const added of r.addedNodes) if (added.nodeType === 1 && added.matches('canvas.season-snow') && !log.snow) log.snow = t;
+          } else if (node.classList.contains('jam-poster-stage') && r.attributeName === 'data-waiting' && !node.hasAttribute('data-waiting') && !log.released) {
+            log.released = t;
+            placed = tags();
+          } else if (node.classList.contains('jam-tag') && placed !== null && !log.moved && tags() !== placed) log.moved = t;
+        }
+      }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-waiting', 'style'] });
+      document.addEventListener('animationstart', (e) => { if (e.target.closest?.('.season-banner')) log.starts.push(performance.now()); }, true);
+    });
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
+    await page.waitForSelector('canvas.season-snow', { timeout: 10000 }).catch(() => null);
+    await page.waitForFunction(() => window.__startup.moved > 0, null, { timeout: 10000 }).catch(() => null);
+    await page.waitForFunction(() => window.__startup.chunk > 0, null, { timeout: 5000 }).catch(() => null);
+    const seen = await page.evaluate(() => ({ ...window.__startup, gift: !!document.querySelector('.season-banner-gift') }));
+    const round = (v) => Math.round(v);
+    const detail = JSON.stringify({ released: round(seen.released), moved: round(seen.moved), chunk: round(seen.chunk), snow: round(seen.snow), starts: seen.starts.map(round) });
+    check(`17 FV1-1: ${tag} Dec 3: the poster planned its round and moved, then the snow came`, seen.released > 0 && seen.moved > 0 && seen.snow > 0, detail);
+    check(`17 FV1-1: ${tag}: the snow chunk is fetched after the poster's first move and >= 1.4 s after its round was planned`,
+      seen.chunk > 0 && seen.chunk >= seen.moved && seen.chunk >= seen.released + 1400, detail);
+    check(`17 FV1-1: ${tag}: no animation in the banner starts before the poster's first move`,
+      seen.gift && seen.moved > 0 && seen.starts.every((t) => t > seen.moved), detail);
+    check(`17 FV1-1: ${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+  for (const viewport of [{ width: 320, height: 568 }, { width: 320, height: 640 }, { width: 340, height: 640 }]) {
+    for (const [time, day] of [['2026-11-29T15:00:00Z', 'nov29'], ['2026-12-03T17:00:00Z', 'dec03'], ['2026-12-25T15:00:00Z', 'dec25'], ['2026-12-28T15:00:00Z', 'dec28']]) {
+      const tag = `${viewport.width} x ${viewport.height} ${day}`;
+      const { ctx, page } = await context({ viewport, time });
+      await page.goto(`${BASE}/`, { waitUntil: 'load' });
+      await page.locator('.jam-poster-stage').waitFor();
+      await delay(300);
+      const out = await page.evaluate(() => {
+        const b = document.querySelector('.season-banner');
+        b.style.rotate = '0deg';
+        const bb = b.getBoundingClientRect();
+        const cs = getComputedStyle(b);
+        const inner = { left: bb.left + parseFloat(cs.borderLeftWidth), right: bb.right - parseFloat(cs.borderRightWidth) };
+        const outside = [];
+        const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (!n.data.trim() || n.parentElement.closest('.season-visually-hidden') || getComputedStyle(n.parentElement).clipPath === 'inset(50%)') continue;
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          for (const r of range.getClientRects()) if (r.width && (r.left < inner.left - 0.5 || r.right > inner.right + 0.5)) outside.push(`${n.data.trim()} ${r.left.toFixed(1)}-${r.right.toFixed(1)}`);
+        }
+        const cta = b.querySelector('.season-banner-cta').getBoundingClientRect();
+        if (cta.left < inner.left - 0.5 || cta.right > inner.right + 0.5) outside.push(`pill ${cta.left.toFixed(1)}-${cta.right.toFixed(1)}`);
+        b.style.rotate = '';
+        return { outside, inner: [inner.left, inner.right].map((v) => +v.toFixed(1)) };
+      });
+      check(`17 FV1-2: ${tag}: every word and the pill stay inside the sticker's border`, out.outside.length === 0, `${out.outside.join(' | ')} (inside ${out.inner.join('-')})`);
       await ctx.close();
     }
   }
