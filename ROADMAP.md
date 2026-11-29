@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-28) 📍
-Production runs `main` at `cab66a1` (deployed 2026-11-28 19:57 UTC). Design specs for shipped and upcoming work
+Production runs `main` at `3e16b2f` (deployed 2026-11-28 22:27 UTC). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -36,7 +36,9 @@ uses it yet. Part B is live too (2026-11-28): Paint, Gouache, Oil, Palette Knife
 Watercolor and Wet Wash and the paint bots mix on the vivid model, so opaque paints no longer
 mix to gray. Also live since 2026-11-28 19:57 UTC: the editable pen path (Done/Cancel and corner
 handles; on phones its buttons dock in the bottom row and never cover Undo) and the wet-wash engine
-(wetfix part A2: a new dab field, no brush preset changed yet). Coloring-page credits are deployed
+(wetfix part A2: a new dab field, no brush preset changed yet). The engine for smoother Watercolor and Wet Wash strokes (wclook: a rimless `washSoft` stamp, so a
+stroke reads as one wash and not a chain of circles) is live since 2026-11-28 22:27 UTC with no look
+change; the preset switch follows no earlier than 2026-11-30 22:27 UTC, with or right after wetfix B2. Coloring-page credits are deployed
 switched off (`COLORING_CREDITS_ENABLED`, `COLORING_CREDITS_PURCHASES_ENABLED`);
 their safety checks already protect Jam Pass AI pages (description check,
 franchise refusals, line-art check, a second image reviewer).
