@@ -9,7 +9,8 @@
 // and the routes live in their own modules.
 import { createHash } from 'node:crypto';
 
-import { benignAnimals, checkEventText, checkPlanText, foldForLure, lurePattern, unmaskForLure } from './eventText.js';
+import { DAILY_PROMPTS } from './dailyChallenges.js';
+import { checkEventText, checkPlanText, foldForLure, unmaskForLure } from './eventText.js';
 import { isReservedName } from './friends.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { normalize as foldText, scan } from './moderation/textFilter.js';
@@ -203,84 +204,22 @@ function personalDetail(text) {
   return STREET_SHORT.test(plain) || SCHOOL_NAMED.some((re) => re.test(plain)) || FULL_NAME.test(plain);
 }
 
-// "secret" naming a thing in a drawing's title (focus fixer V2-S2, tightened in focus round 2
-// FV1-S2R): "My Secret Garden", "The Secret Life of Pets", the site's own daily prompt "A secret
-// door in your school". The shared lure rule refuses the bare word everywhere, which stays right
-// for events and plans. In a sketchbook title or caption the plain word may stay only when:
-// - the word right after it is one of SECRET_THINGS, things a drawing can call secret (an
-//   allowlist: a new word for talking, meeting, swapping or a pal, "secret note", "secret visit",
-//   "secret trade", "secret buddy", is never let through by being missing from a list);
-// - nowhere in the text is there a secrecy, only-you, alone, time, meeting, talking, swapping,
-//   gift or grown-up cue (SECRET_CUES, SECRET_MARKS, SECRET_TIME): "secret garden, tell no one",
-//   "secret garden alone", "secret treehouse tonight", "no one knows secret garden",
-//   "secret garden 🤐" stay refused, as they were before the exception;
-// - the text with those words softened still passes the lure rule ("secret door, dm me").
-// Disguised spellings of "secret" ("s3cret", "se cret", look-alike letters) are never let
-// through; the cues are read folded and unmasked too (leet, look-alikes, spaced letters), one to
-// four pieces joined ("to night", "no body", "just you and me"). The AI page and name checks
-// still read every title and caption.
-const SECRET_WORD = /(?<![\p{L}\p{N}])[sS][eE][cC][rR][eE][tT](?![\p{L}\p{N}])/gu;
-const SECRET_CLAUSE = /[.,:;!?()[\]{}"“”|/\n]/u;
-const words = (list) => new Set(list.trim().split(/\s+/));
-const SECRET_THINGS = words(`garden gardens door doors doorway doorways gate gates passage passages passageway passageways
-  tunnel tunnels staircase staircases stairs lab labs laboratory lair lairs base bases hideout hideouts castle castles
-  kingdom kingdoms island islands forest forests world worlds map maps treasure treasures potion potions spell spells power
-  powers ingredient ingredients recipe recipes sauce agent agents weapon weapons level levels identity identities life lives
-  santa`);
-const SECRET_CUES = words(`
-  our ours ourselves us keep keeps keeping kept keepin tell tells telling told share shares shared sharing promise promises
-  promised pinky swear swears sworn between whisper whispers whispered hush zip zipit zipped sealed lipsealed mumstheword
-  know knows knew known knowing noone nobody nobodys anyone anybody anyones
-  alone lonely byyourself onyourown justus onlyus ustwo usonly justyou onlyyou youonly justu onlyu uonly foryou foru
-  foryoureyes youreyesonly toyou tou withyou withu withme youandme youandi meandyou uandme meandu younme unme
-  tonight tonite tonigh 2nite 2night 2nyt tnite midnight tomorrow tmrw tmr 2morrow 2moro later weekend afterschool afterdark
-  afterclass thisevening
-  visit visits visiting visited visitor visitors come comes coming meet meets meeting meetings meetup meetups seeyou seeu cya
-  hangout hangouts hangingout sleepover sleepovers sneak sneaks sneaking sneaky sneakout pickup bedroom myroom yourroom urroom
-  room rooms myhouse yourhouse urhouse myplace yourplace urplace place places spot spots location whereyoulive address
-  facetime facetiming videocall call calls calling phone number numbers text texts texting dm dms pm pms inbox message
-  messages msg msgs chat chats chatting chatroom convo convos group groups groupchat server servers account accounts app apps
-  link links profile profiles username usernames email emails snap snaps snapchat whatsapp discord tiktok insta instagram
-  telegram kik signal video videos vid vids cam camera webcam stream code codes password passwords invite invites club clubs
-  party parties plan plans
-  trade trades trading swap swaps swapping exchange deal deals send sends sending sent pic pics pix photo photos selfie selfies
-  gift gifts present presents prize prizes reward rewards free buy pay money cash robux delete deleted deleting private
-  privately
-  mom moms mum mums mommy mummy mama momma dad dads daddy papa parent parents grownup grownups adult adults teacher teachers
-  loveyou loveu luvyou luvu iloveyou xoxo kiss kisses kissing hug hugs hugging cuddle cuddles touch babe baby cutie sweetie
-  honey darling friend friends friendship bestie bff buddy buddies pal pals boyfriend girlfriend bf gf crush date dates dating
-  admirer lover lovers relationship`);
-const SECRET_MARKS = /[🤫🤐🙊🤭🫢🫣😶🔒🔐😉😘😏😚😙💋]|(?<![\p{L}\p{N}])s+h{2,}(?![\p{L}\p{N}])/iu;
-const SECRET_TIME = /\b\d{1,2}(?:\s*[:.]\s*\d{2})?\s*(?:am|pm|a\.m|p\.m|o'?\s?clock)\b|\b(?:at|by|around)\s+\d{1,2}\b/;
-const wordPieces = (part) => part.toLowerCase().replace(/['’]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-function secretCue(text) {
-  if (SECRET_MARKS.test(text)) return true;
-  for (const reading of new Set([foldForLure(text), unmaskForLure(text)])) {
-    if (SECRET_TIME.test(reading)) return true;
-    const pieces = wordPieces(reading);
-    for (let i = 0; i < pieces.length; i += 1) {
-      let joined = '';
-      for (let n = i; n < Math.min(pieces.length, i + 4); n += 1) {
-        joined += pieces[n];
-        if (SECRET_CUES.has(joined)) return true;
-      }
-    }
-  }
-  return false;
-}
-// text (checkEventText's) -> true when every lure in it is a plain "secret" right before a thing.
-function onlySecretThings(text) {
-  if (secretCue(text)) return false;
-  let found = false;
-  let blocked = false;
-  const softened = text.replace(SECRET_WORD, (word, at) => {
-    found = true;
-    const [next] = wordPieces(text.slice(at + word.length).split(SECRET_CLAUSE)[0]);
-    if (!SECRET_THINGS.has(next)) blocked = true;
-    return 'hidden';
-  });
-  return found && !blocked && lurePattern(benignAnimals(softened)) < 0;
-}
+// "secret" in sketchbook text (focus round 3, orchestrator decision: child safety beats
+// convenience). Titles, captions and book titles refuse "secret" as `lure` with the shared rule
+// whole, as they did at 89e4e27: "My Secret Garden" is refused too. The one exception: a text
+// that IS one of the site's own daily prompts (fixed site text, "A secret door in your school")
+// is not judged by the lure rule. It must equal one word for word: case, spacing, ordinary
+// punctuation (PROMPT_GAPS) and look-alike letters are folded and nothing else, so one more word,
+// an emoji, a ";)" or any prefix or suffix and the normal rules apply.
+// Spaces and the punctuation a typed-out prompt may carry or drop (none of it is a word or a
+// face: ";", ":", "*", "<" and emoji are not here, so ";)" or ":*" keep a text from matching).
+const PROMPT_GAPS = /[\s.,!?'"‘’“”ʼ`´\-‐‑‒–—()…]+/gu;
+// Folded like the lure rule reads text: accents and case (foldForLure), then look-alike letters
+// from other scripts, one letter at a time (unmaskForLure on a single letter undoes only those;
+// leet digits are left alone, so "s3cret door ..." is not the prompt).
+const promptKey = (text) => [...foldForLure(text)].map((ch) => (/\p{L}/u.test(ch) ? unmaskForLure(ch) : ch)).join('').replace(PROMPT_GAPS, '');
+const DAILY_PROMPT_KEYS = new Set(DAILY_PROMPTS.map(promptKey));
+export const isDailyPrompt = (text) => DAILY_PROMPT_KEYS.has(promptKey(String(text ?? '')));
 
 // field: 'title' | 'caption' | 'bookTitle'. "" (or only spaces) clears the field.
 // -> { ok: true, text } or { ok: false, error: 'language'|'contact_details'|'lure'|'personal_info'|'too_long', field, report }
@@ -291,8 +230,10 @@ export function checkSketchbookText(field, input) {
   if ([...input].length > max * 2) return { ok: false, error: 'too_long', field, report: false };
   let checked = checkPlanText(input, { max });
   if (!checked.ok && checked.reason === 'lure') {
+    // Only a daily prompt word for word; every other rule (language, contact details, length,
+    // personal details below) still reads it.
     const plain = checkEventText(input, { max });
-    if (plain.ok && onlySecretThings(plain.text)) checked = plain;
+    if (plain.ok && isDailyPrompt(plain.text)) checked = plain;
   }
   if (checked.ok) return personalDetail(checked.text) ? { ok: false, error: 'personal_info', field, report: false } : { ok: true, text: checked.text };
   const map = { language: 'language', flagged: 'language', contact_details: 'contact_details', lure: 'lure', too_long: 'too_long' };

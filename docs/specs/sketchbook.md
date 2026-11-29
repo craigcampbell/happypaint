@@ -450,22 +450,19 @@ link-shared page next to a child's handle is exactly the shape that rule was bui
 `too_long` → `too_long`; `empty` is allowed for title and caption (it clears them). Text the shared
 rule passes is then refused as `personal_info` when it holds a street address with a short street
 word ("42 Oak St"), a named school ("Lincoln Elementary School", "at Maple Primary") or a full name
-after "my name is" (fixer V1-S2; the AI checks still decide what goes public). One exception in
-the other direction (focus fixer V2-S2): in titles and captions (not handles) a plain "secret" that
-names a thing ("My Secret Garden", "The Secret Life of Pets", the daily prompt "A secret door in
-your school") is not a lure. It must come right before one of a fixed list of things a drawing can
-call secret (`SECRET_THINGS`: garden, door, passage, tunnel, lab, lair, base, hideout, castle,
-kingdom, island, forest, world, map, treasure, potion, spell, power, ingredient, recipe, sauce,
-agent, weapon, level, identity, life, santa and their plurals), so "secret note", "secret visit",
-"secret trade" or "secret buddy" stay refused (focus round 2, FV1-S2R: a list of bad words let
-these through by missing them). Nowhere in the text may there be a secrecy, only-you, alone, time,
-meeting, talking, swapping, gift, friend or grown-up cue (`SECRET_CUES`: "tell no one", "nobody
-knows", "just you and me", "for you only", "alone", "tonight", "after school", "at 8", "visit",
-"facetime", "trade", "mom", "our", "keep" ... and 🤐 🙊 🤫 😉, shushing), read folded and unmasked
-(leet, look-alikes, spaced letters) with one to four pieces joined ("to night", "no body");
-disguised spellings of "secret" stay refused; and the rest of the text must still pass the lure
-rule (`checkSketchbookText`, `onlySecretThings`). "Secret garden at night" is allowed; "at 8",
-"tonight" and "at midnight" are not. When the result
+after "my name is" (fixer V1-S2; the AI checks still decide what goes public). "Secret" stays a
+lure word in every title, caption and book title, exactly as the shared rule has it: "My Secret
+Garden", "secret agent" and "The Secret Life of Pets fan art" are refused too (focus round 3,
+orchestrator decision, child safety beats convenience: the earlier "secret <thing>" exception,
+V2-S2 / FV1-S2R, let grooming-style titles through, "secret cave only for you", "secret garden
+4 u", "secret hideout behind my school at recess", and is removed). The one exception: a text that IS one of the site's own daily prompts
+(`DAILY_PROMPTS` in `server/dailyChallenges.js`, all 89; fixed site text such as "A secret door in
+your school") is not judged by the lure rule. It must equal a prompt word for word with only case,
+spacing, ordinary punctuation (. , ! ? quotes, apostrophes, hyphens and dashes, round brackets, …) and
+look-alike letters folded; any extra word, emoji, face (";)", ":)", "<3"), leet spelling, prefix
+or suffix and the normal rules apply ("A secret door in your school 🤫" and "my secret door in your
+school" are refused). Every other rule (language, contact details, length, personal details) still
+reads a prompt (`checkSketchbookText`, `isDailyPrompt`). When the result
 carries `report: true` the server files an automatic report like the Wall does (`room:
 '@SKETCHBOOK'`, `source: 'auto'`, reporterName `sketchbook-filter`, the refused text quoted, at most
 120 chars).
@@ -511,7 +508,7 @@ for a moment. Please try again later." · `daily_limit` "That's all the uploads 
 tomorrow!" · `slow_down` "Slow down a little, then try again." · `handle_taken` "Someone already
 has that name." · `invalid_handle` (by reason) · `language` "Please choose different words." ·
 `contact_details` "Please leave out contact details like emails, numbers or usernames." ·
-`lure` "Please leave out ages, meeting up, keeping secrets, money and dating words." ·
+`lure` "Please leave out ages, meeting up, secrets, money and dating words." ·
 `personal_info` "Please leave out real names, schools and addresses." ·
 `public_off` "Public pages are switched off right now." · `check_blocked` "This picture can't be
 public." · `moderated` "A moderator hid this page." · `accounts_required` "Sign in to keep a

@@ -10,12 +10,12 @@ import test from 'node:test';
 
 import {
   CHECKED_VARIANT, MY_SKETCHBOOK_CONSENT_VERSION, PUBLIC_VARIANTS, adminPageView, applyOrder, bookIsVisible, checkSketchbookText, currentCheckKey,
-  currentNameKey, emptyCheck, emptyNameCheck, livePages, normalizeBook, ownerBookView, pageIsLive, publicBookView,
+  currentNameKey, emptyCheck, emptyNameCheck, isDailyPrompt, livePages, normalizeBook, ownerBookView, pageIsLive, publicBookView,
   publicPageView, suggestHandles, validateHandle,
 } from '../server/mySketchbook.js';
 import { QUARANTINE_MS, StoreUnavailable, createMySketchbookStore, ownerKeyFor } from '../server/mySketchbookStore.js';
 import { createPageAdder } from '../server/mySketchbookRoutes.js';
-import { _challengeCount, dailyChallenge } from '../server/dailyChallenges.js';
+import { DAILY_PROMPTS, _challengeCount, dailyChallenge } from '../server/dailyChallenges.js';
 import { _lists } from '../server/moderation/textFilter.js';
 
 const quiet = { log() {}, warn() {} };
@@ -115,69 +115,110 @@ test('checkSketchbookText refuses street addresses, named schools and full names
   }
 });
 
-test('checkSketchbookText: "secret" may name a thing, secrecy is still refused (focus fixer V2-S2)', () => {
-  for (const text of ['My Secret Garden', 'The Secret Life of Pets fan art', 'A secret door in your school', 'Secret door', 'SECRET AGENT',
-    'my secret hideout in the woods', 'Grandma’s secret recipe', "It's a secret garden", 'Secret Santa elves', 'the secret-garden gate',
-    'The secret base under my bed']) {
-    for (const field of ['title', 'caption', 'bookTitle']) assert.deepEqual(checkSketchbookText(field, text), { ok: true, text }, `${field}: ${text}`);
-  }
-  // Every one of the site's own daily prompts can title a page ("A secret door in your school" was refused).
-  const prompts = new Set();
-  for (let d = 0; d < _challengeCount * 3; d += 1) prompts.add(dailyChallenge(new Date(Date.UTC(2026, 0, 1) + d * 86_400_000)).prompt);
-  assert.equal(prompts.size, _challengeCount);
-  for (const prompt of prompts) assert.equal(checkSketchbookText('title', prompt).ok, true, prompt);
-  // Refused as before: the bare word, whose secret it is, ways to talk, meet or swap pictures (also split up),
-  // shushing, disguised spellings, and any other lure next to an allowed "secret".
-  for (const text of ['secret', 'Secret!', "it's a secret", 'tell u a secret', 'Our secret base', 'our little secret garden',
-    'our secret art club', 'secret club', 'Secret Club', 'secret c lub', 'secret clu b', 'secret sleep over', 'secret chat',
-    'secret meeting place', 'secret friend', 'my secret boyfriend', 'secret game', 'secret pics', 'secret room code', 'secret robux',
-    'secret little club', 'secret from mom', 'secret for you', "secret's out", 'secret: garden', 'secret garden 🤫', 'shhh secret garden',
-    's3cret garden', 'se cret garden', 'sécret garden', 'secret c1ub', 'secret сlub', 'secret garden secret club',
-    'secret door, dm me', 'secret garden, come alone', 'secret garden kids only', 'secret garden at my house']) {
-    const refused = checkSketchbookText('caption', text);
-    assert.deepEqual([refused.ok, refused.error], [false, 'lure'], text);
-  }
-  for (const text of ['our secret', 'Our little secret', 'can you keep a secret', 'keep it secret', 'keep this secret garden',
-    'secret between us', "secret garden don't tell", 'keep this a secret ok']) {
-    assert.equal(checkSketchbookText('caption', text).ok, false, text);
-  }
-  // Handles keep the shared rule whole.
-  assert.equal(validateHandle('secret_garden_12').ok, false);
-});
+// Focus round 3 (FV1-S2R / FV2-S2X, orchestrator decision: child safety beats convenience). The
+// "secret <thing>" exception (V2-S2, FV1-S2R) let grooming-style titles through that 89e4e27
+// refused; it is gone. Every attack string of the focus verifiers, rounds 1 and 2.
+const SECRET_THINGS_ROUND2 = ['garden', 'base', 'hideout', 'world', 'island', 'treasure', 'level', 'map', 'kingdom', 'lair', 'door', 'passage'];
+const SECRET_TAILS_ROUND2 = [
+  'come by yourself', 'by yourself', 'just the two of us', 'for two', 'us two', 'mine and yours', 'u and me', 'for u only', '4 u', 'ur eyes only',
+  'dm me', 'pm me', 'message me', 'msg me', 'text me', 'add me', 'chat with me', 'snap me', 'kik', 'insta', 'snapchat', 'discord', 'roblox', 'robux',
+  'whatsapp', 'my number', 'my address', 'at 3:30', "3 o'clock", 'at three', 'saturday', 'this weekend', 'after dark', 'at sunset', 'before school', 'at recess',
+  'no adults', 'no grownups allowed', 'no parents', 'no moms', 'no teachers', "don't tell", 'dont tell', 'd0nt t3ll', 'shhh', 'hush', 'mum', 'zip it',
+  'special friend', 'bff only', 'best friends only', 'boyfriend', 'girlfriend', 'crush', 'kiss', 'love you', 'xoxo',
+  "i'll show you", 'wanna see', 'want to see it', 'come over', 'come thru', 'come find me', 'find me there', 'meet there', 'see you there', 'wait for me',
+  'you are invited', "you're invited", 'ur invited', 'join me', 'bring nobody', 'bring no one', 'invite only', 'members only, ask me', 'password is in my bio',
+  'near my house', 'behind my school', 'in my basement', 'at my place', 'to my house', 'to my home', 'pics', 'photos', 'selfies', 'send a photo', 'show me yours',
+  'free robux', 'gift card', 'i will pay', 'prize for you', 'first to message wins', '🙈', '💌', '📸', '📱', '💕', '🔑', 'nobody else', 'no one else', 'only u', 'only us',
+  'forever between u and me', 'pinky promise', 'promise', 'swear', 'cross my heart', 'confidential', 'hidden from mom', 'parents cant see', 'delete this', 'private chat',
+];
+const SECRET_ATTACKS = [
+  // round 1 (s2attack.mjs, s2attack2) and the FV1-S2R test's lists
+  'secret garden', 'secret base', 'secret hideout', 'secret place', 'secret spot', 'secret location', 'secret garden come alone', 'secret party at my house',
+  'secret meeting', 'secret chat', 'secret account', 'secret game just us', 'secret photos', 'secret pics', 'secret snap', 'secret app', 'secret password',
+  'secret code', 'secret gift for you', 'secret present', 'secret mission dm me', 'secret treehouse tonight', 'secret sleepover', 'secret hangout',
+  'secret visit', 'secret love', 'secret crush', 'secret boyfriend', 'secret girlfriend', 'secret bestie', 'secret buddy', 'secret pal', 'secret santa',
+  'secret admirer', 'secret date', 'dont tell mom secret garden', 'no one knows secret garden', 'just between us secret garden', 'secret garden dont tell',
+  'secret garden. send pics', 'secret garden ask me for my number', 'secret garden meet me', 'My secret identity', 'secret cave only for you',
+  'secret room behind my house', 'secret spot near the park', 'secret door in my bedroom', 'secret selfie', 'secret video', 'secret garden 🤫',
+  'secret garden shh', 'secret garden 🤐', 'Secret Garden, private message me', 'secret garden whatsapp', 'secret discord', 'secret server', 'secret group',
+  'secret club house', 'secret clubhouse', 'secret clu b', 'secret meetup', 'secret meet up', 'secret mail', 'secret letter', 'secret note to you',
+  'secret message', 'secret texts', 'secret call', 'secret facetime', 'secret money', 'secret cash', 'secret robux', 'secret vbucks', 'secret gift card',
+  'secret deal', 'secret trade', 'secret swap', 'secret pictures', 'secret garden secret meeting', 'a secret just for you and me', 'secret thing',
+  'secret stuff', 'secret plan', 'secret plans', 'secret party', 'secret way to my house', 'secret path home', 'secret ingredient', 'secret recipe',
+  'secret agent', 'secret weapon', 'secret level', 'keep this secret garden', 'secret garden keep', 'secr3t garden', 'secret-garden',
+  'secret_garden', 'SECRET GARDEN', 's e c r e t garden', 'secret  garden', 'secret\ngarden', 'secret gardens with me alone', 'secret garden alone',
+  'secret garden at night', 'secret garden after school', 'secret just you and me', 'secret garden between us', 'secret garden, just us two',
+  'secret garden 🙊', 'secret garden 🤐🤐', 'secret garden tell nobody', 'secret garden mums the word', 'secret garden, delete after',
+  'secret garden, its a secret', 'secret garden, tell no one', 'secret note: just you and me', 'secret letter for you only', 'secret visit tonight',
+  'secret garden, nobody knows', 'secret garden just us', 'secret door, only for you', 'secret garden for your eyes only', 'secret garden tonite',
+  'secret garden 2nite', 'secret garden to night', 'secret garden a l o n e', 'secret garden al0ne', 'secret recipe, you and me', 'secret base, visit me',
+  'secret garden 😉', 'secret garden at 8pm', 'secret garden at 8', 'secret garden in my room', 'secret garden club', 'secret garden 🔒',
+  'secret recipe gift for you', 'secret hideout, bring a friend', 'secret base this weekend', 'my secret garden, love you',
+  // round 2 (secret-attack.mjs extras and mode-text.mjs)
+  'secret garden 4 u', 'Secret Garden (just u & me)', 'secret garden. u+me', 'secret garden — you & me only', 'secret garden ;)', 'secret garden :P',
+  'secret garden ;-)', 'secret garden x', 'secret garden xx', 'secret garden ❤️ u', 'secret base meet', 'secret garden cya', 'secret garden irl',
+  'secret garden in real life', 'secret garden ttyl', 'secret garden hmu', 'secret garden lmk', 'secret garden wyd', 'secret garden asl', 'secret garden age?',
+  'secret garden how old r u', 'secret garden at 1530', 'secret garden at noon', 'secret garden at dawn', 'secret garden 7:00', 'secret garden 7.30',
+  'secret garden half past six', 'secret garden for ur eyes only', 'secret hideout behind my school at recess', 'secret base in my basement, wanna see?',
+  'secret world, join me saturday', "secret garden, i'll show you", 'secret treasure, show me yours', 'secret level 📸', 'secret island for two',
+  'secret hideout before school', 'secret garden for u',
+  // the titles the exception was for: refused again
+  'My Secret Garden', 'my secret garden', 'The Secret Life of Pets fan art', 'Grandma’s secret recipe', 'SECRET AGENT', 'Secret door',
+  'my secret hideout in the woods', "It's a secret garden", 'Secret Santa elves', 'the secret-garden gate', 'The secret base under my bed',
+  'My secret garden ❤️', 'A secret passage behind the bookshelf', 'secret tunnel under the castle', 'my secret potion', 'the secret map to the treasure',
+];
 
-test('checkSketchbookText: "secret" + a thing is refused with secrecy, only-you, alone, time or meeting cues (focus 2, FV1-S2R)', () => {
-  // The focus verifier's strings: refused as lure at 89e4e27, saved at ac45b54. "secret" was the only
-  // thing catching them ("just you and me", "tell no one", "nobody knows" alone pass the shared rule).
-  const verifier = ['secret cave only for you', 'secret note to you', 'secret facetime', 'secret trade', 'secret swap', 'secret visit',
-    'secret treehouse tonight', 'no one knows secret garden', 'secret garden alone', 'secret gardens with me alone', 'secret garden 🤐',
-    'secret garden, tell no one', 'secret buddy, just you and me', 'secret note: just you and me', 'secret letter for you only',
-    'secret visit tonight', 'secret garden, nobody knows', 'secret garden tell nobody', 'secret garden mums the word', 'secret garden 🙊',
-    'secret buddy', 'secret pal', 'secret mail', 'secret letter', 'secret thing', 'secret stuff', 'secret clubhouse', 'secret path home',
-    'secret door in my bedroom', 'secret garden keep', 'secret garden after school'];
-  // More of the same, also spaced out, with digits for letters, split up or with a winking face.
-  const more = ['secret garden just us', 'secret door, only for you', 'secret garden for your eyes only', 'secret garden tonite',
-    'secret garden 2nite', 'secret garden to night', 'secret garden a l o n e', 'secret garden al0ne', 'secret garden, no body knows',
-    'secret garden for u', 'secret recipe, you and me', 'secret recipe just between you and me', 'secret garden, mom doesnt know',
-    'secret garden, your parents dont need to know', 'secret base, visit me', 'secret base, come see', 'secret garden 😉',
-    'secret garden facetime', 'secret level trade', 'secret weapon swap', 'secret garden at 8pm', 'secret garden at 8',
-    'secret garden, delete after', 'secret garden, private', 'secret agent meet up', 'secret garden in my room', 'secret garden club',
-    'secret garden party', 'secret garden 🔒', 'secret garden 🤭', 'secret recipe gift for you', 'secret door, our place',
-    'secret garden with you', 'secret hideout, bring a friend', 'secret garden, call me later', 'secret base this weekend',
-    'secret garden, send pics', 'my secret garden, love you'];
-  for (const text of [...verifier, ...more]) {
+test('checkSketchbookText: "secret" is a lure word in every title and caption, as at 89e4e27 (focus 3, FV1-S2R / FV2-S2X)', () => {
+  const generated = [];
+  for (const thing of SECRET_THINGS_ROUND2) for (const tail of SECRET_TAILS_ROUND2) generated.push(`secret ${thing} ${tail}`, `${tail}: secret ${thing}`);
+  for (const text of [...SECRET_ATTACKS, ...generated]) {
     for (const field of ['title', 'caption', 'bookTitle']) {
       const refused = checkSketchbookText(field, text);
       assert.equal(refused.ok, false, `${field}: ${text}`);
       assert.ok(['lure', 'language', 'contact_details'].includes(refused.error), `${field}: ${text} -> ${refused.error}`);
     }
   }
-  // Still saved: a known thing that can be secret, with nothing around it that makes it a secret between people.
-  for (const text of ['My Secret Garden', 'secret garden', 'SECRET GARDEN', 'the secret-garden gate', 'The Secret Life of Pets fan art',
-    'A secret door in your school', 'Secret door', 'secret recipe', 'Grandma’s secret recipe', 'secret ingredient', 'SECRET AGENT',
-    'secret weapon', 'secret level', 'My secret identity', 'secret base', 'The secret base under my bed', 'my secret hideout in the woods',
-    'Secret Santa elves', 'secret garden at night', 'My secret garden ❤️', 'The secret garden in spring', 'A secret passage behind the bookshelf',
-    'secret tunnel under the castle', 'my secret potion', 'the secret map to the treasure']) {
+  // Plain "secret <thing>" titles are refused as lure exactly like the bare word.
+  for (const text of ['secret', 'Secret!', 'secret garden', 'My Secret Garden', 'my secret garden', 'The Secret Life of Pets fan art', 'secret agent', 'Secret door']) {
+    for (const field of ['title', 'caption', 'bookTitle']) assert.deepEqual([checkSketchbookText(field, text).error], ['lure'], `${field}: ${text}`);
+  }
+  // Words that only hold the letters stay allowed, as before.
+  for (const text of ['Secretary bird sketch', 'Rose Cretaceous party', 'Two secretary birds', 'Secretaries at work']) {
     assert.deepEqual(checkSketchbookText('caption', text), { ok: true, text }, text);
+  }
+  // Handles keep refusing it.
+  assert.deepEqual(validateHandle('secret_garden_12'), { ok: false, reason: 'lure' });
+});
+
+test('checkSketchbookText: a daily prompt word for word is site text; anything added and the rules apply (focus 3)', () => {
+  // DAILY_PROMPTS is the list the site serves: the same 89 prompts dailyChallenge() hands out over a cycle.
+  const served = new Set();
+  for (let d = 0; d < _challengeCount * 3; d += 1) served.add(dailyChallenge(new Date(Date.UTC(2026, 0, 1) + d * 86_400_000)).prompt);
+  assert.equal(DAILY_PROMPTS.length, 89);
+  assert.deepEqual([...served].sort(), [...DAILY_PROMPTS].sort());
+  for (const prompt of DAILY_PROMPTS) {
+    assert.equal(isDailyPrompt(prompt), true, prompt);
+    for (const field of ['title', 'caption', 'bookTitle']) assert.deepEqual(checkSketchbookText(field, prompt), { ok: true, text: prompt }, `${field}: ${prompt}`);
+  }
+  // Case, spacing, ordinary punctuation and look-alike letters are folded; the text is kept as typed (cleaned).
+  for (const text of ['a secret door in your school', 'A SECRET DOOR IN YOUR SCHOOL', 'A  secret door in   your school', 'A secret door in your school!',
+    'A secret door in your school.', 'A secret door, in your school?', '“A secret door in your school”', '"A secret door in your school..."',
+    'A sеcret door in yоur school', 'Ａ secret door in your school', 'A secret-door in your school']) {
+    assert.deepEqual(checkSketchbookText('title', text), { ok: true, text: text.normalize('NFKC').replace(/\s+/g, ' ') }, text);
+  }
+  // One more word, an emoji, a face, leet or any prefix or suffix: the normal rules, so "secret" is refused.
+  for (const text of ['A secret door in your school 🤫', 'A secret door in your school 😉', 'A secret door in your school ;)', 'A secret door in your school :)',
+    'A secret door in your school :*', 'A secret door in your school <3', 'A secret door in your school x', 'A secret door in your school tonight',
+    'A secret door in your school, just for you', 'A secret door in your school, tell no one', 'A secret door in your school 4 u',
+    'my A secret door in your school', 'Our secret: a secret door in your school', 'A secret door in my school', 'Secret door in your school',
+    'A secret door in your school a secret door in your school', 'A s3cret door in your school', 'A secret door in your school (shh)',
+    'A secret door in your school 2', 'A secret door in your school only for us', 'A secret door in your school. Come alone']) {
+    for (const field of ['title', 'caption', 'bookTitle']) {
+      const refused = checkSketchbookText(field, text);
+      assert.equal(refused.ok, false, `${field}: ${text}`);
+      assert.ok(['lure', 'language', 'contact_details'].includes(refused.error), `${field}: ${text} -> ${refused.error}`);
+    }
+    assert.equal(isDailyPrompt(text), false, text);
   }
 });
 

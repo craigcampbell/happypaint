@@ -126,3 +126,6 @@ export function dailyChallenge(date = new Date()) {
 }
 
 export const _challengeCount = CHALLENGES.length;
+// Every prompt the site serves, in list order (fixed site text: My sketchbook lets one title a
+// page word for word, server/mySketchbook.js).
+export const DAILY_PROMPTS = Object.freeze(CHALLENGES.map((challenge) => challenge.prompt));

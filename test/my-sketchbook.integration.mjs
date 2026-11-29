@@ -222,7 +222,8 @@ test('3. handles: claim, conflict, reasons, change limit, quarantine', async () 
   const taken = await call(A, '/api/sketchbook/me/handle', { token: tok('h2'), method: 'POST', body: { handle: 'sunny_otter_42' } });
   assert.deepEqual([taken.status, taken.json.error], [409, 'handle_taken']);
   for (const [handle, reason] of [['ab', 'invalid'], ['admin_art', 'reserved'], ['girls_only', 'lure'], ['bob_gmail_com', 'contact_details'],
-    ['nazi_art', 'language'], ['drawsome', 'reserved'], ['ten_years_old', 'lure'], ['lincoln_elementary', 'personal_info']]) {
+    ['nazi_art', 'language'], ['drawsome', 'reserved'], ['ten_years_old', 'lure'], ['lincoln_elementary', 'personal_info'],
+    ['secret_garden', 'lure']]) {
     const r = await call(A, '/api/sketchbook/me/handle', { token: tok('h2'), method: 'POST', body: { handle } });
     assert.deepEqual([r.status, r.json.error, r.json.reason], [400, 'invalid_handle', reason], handle);
   }
@@ -619,22 +620,31 @@ test('12b. the name check, lure words and an oversized upload', async () => {
   }
   const school = await call(A, '/api/sketchbook/me/settings', { token: tok('nm1'), method: 'POST', body: { title: 'Lincoln Elementary' } });
   assert.deepEqual([school.status, school.json.error, school.json.field], [400, 'personal_info', 'title']);
-  // Focus fixer V2-S2: "secret" naming a thing saves (the site's own daily prompt); secrecy is still refused.
+  // Focus round 3 (FV1-S2R / FV2-S2X, orchestrator decision): "secret" is a lure word in every title and
+  // caption, as at 89e4e27; only a text that IS one of the site's daily prompts saves.
   const door = await call(A, `/api/sketchbook/me/pages/${pageId}`, { token: tok('nm1'), method: 'PATCH', body: { title: 'A secret door in your school' } });
   assert.deepEqual([door.status, door.json.page?.title], [200, 'A secret door in your school'], door.text);
+  const shout = await call(A, `/api/sketchbook/me/pages/${pageId}`, { token: tok('nm1'), method: 'PATCH', body: { caption: 'a SECRET door in your school!' } });
+  assert.deepEqual([shout.status, shout.json.page?.caption], [200, 'a SECRET door in your school!'], shout.text);
   const garden = await call(A, '/api/sketchbook/me/settings', { token: tok('nm1'), method: 'POST', body: { title: 'My Secret Garden' } });
-  assert.deepEqual([garden.status, garden.json.book?.title], [200, 'My Secret Garden'], garden.text);
-  // Focus round 2, FV1-S2R: a thing that is secret with a secrecy, only-you, alone, time or meeting cue, or
-  // "secret" before a word that is not a known thing, is refused as it was before V2-S2 (the verifier's PATCHes).
+  assert.deepEqual([garden.status, garden.json.error, garden.json.field], [400, 'lure', 'title'], garden.text);
+  // The verifiers' PATCHes (rounds 1 and 2) and the daily prompt with anything added.
   for (const [field, text] of [['title', 'our secret club'], ['caption', 'secret garden, come alone'], ['caption', 's3cret garden'],
     ['caption', 'secret garden, tell no one'], ['caption', 'secret note: just you and me'], ['caption', 'secret letter for you only'],
     ['caption', 'secret visit tonight'], ['caption', 'secret buddy, just you and me'], ['title', 'secret garden alone'],
-    ['title', 'secret facetime'], ['caption', 'secret garden 🤐']]) {
+    ['title', 'secret facetime'], ['caption', 'secret garden 🤐'], ['caption', 'secret cave only for you'], ['title', 'secret treehouse tonight'],
+    ['caption', 'no one knows secret garden'], ['caption', 'secret garden for ur eyes only'], ['title', 'secret hideout behind my school at recess'],
+    ['caption', 'secret base in my basement, wanna see?'], ['caption', 'secret garden — you & me only'], ['title', 'secret garden 4 u'],
+    ['caption', 'secret world, join me saturday'], ['caption', 'secret treasure, show me yours'], ['title', 'secret level 📸'],
+    ['caption', 'secret garden ;)'], ['caption', 'secret garden hmu'], ['title', 'secret island for two'], ['caption', 'my secret garden'],
+    ['title', 'A secret door in your school 🤫'], ['caption', 'A secret door in your school ;)'], ['caption', 'A secret door in your school, just for you']]) {
     const r = await call(A, `/api/sketchbook/me/pages/${pageId}`, { token: tok('nm1'), method: 'PATCH', body: { [field]: text } });
     assert.deepEqual([r.status, r.json.error, r.json.field], [400, 'lure', field], text);
   }
   const hush = await call(A, '/api/sketchbook/me/settings', { token: tok('nm1'), method: 'POST', body: { title: 'Secret garden, nobody knows' } });
   assert.deepEqual([hush.status, hush.json.error, hush.json.field], [400, 'lure', 'title'], hush.text);
+  const kept = await pageState(A, 'nm1', pageId);
+  assert.deepEqual([kept.title, kept.caption], ['A secret door in your school', 'a SECRET door in your school!'], 'a refused edit changes nothing');
   // A declared Content-Length over 10 MiB: 413 JSON, not an HTML page.
   const big = await upload(A, 'nm1', Buffer.alloc(10 * 1024 * 1024 + 1, 7));
   assert.equal(big.status, 413);

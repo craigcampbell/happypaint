@@ -81,7 +81,7 @@ const ERROR_TEXT = {
   handle_required: "Pick a name for your sketchbook first.",
   language: "Please choose different words.",
   contact_details: "Please leave out contact details like emails, numbers or usernames.",
-  lure: "Please leave out ages, meeting up, keeping secrets, money and dating words.",
+  lure: "Please leave out ages, meeting up, secrets, money and dating words.",
   personal_info: "Please leave out real names, schools and addresses.",
   too_long: "That’s a bit long. Try fewer words.",
   public_off: "Public pages are switched off right now.",
