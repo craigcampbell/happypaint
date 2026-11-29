@@ -704,8 +704,9 @@ const endingDigits = (text) => text.replace(ENDING_WITH_DIGIT, (e) => (/\d/.test
 // that ends the line ("visit lilyart,com": "hair,net", "more,info" and "ok,com on" are typos). The other dot look-alikes
 // are full stops already (server/lookalikes.js).
 // Focus round 8 (FV7V-2) adds the large and medium squares and the small diamonds and the record button ("lilyart\u2B1Bcom"), and
-// focus round 9 (FV8V-4) the stop button, the fisheye, the large circle and the circled bullet ("sam at lilyart \u25C9 com").
-const OTHER_DOT_MARKS = '\\u00B0\\u02CC\\u02F3\\u25A0\\u25A1\\u25AA\\u25AB\\u25C6\\u25C7\\u25C9\\u25EF\\u25FB-\\u25FE\\u23F9\\u23FA\\u29BF\\u2B1B\\u2B1C\\u2F02\\u4E36\\u{1F534}-\\u{1F539}\\u{1F518}\\u{1F7E0}-\\u{1F7EB}';
+// focus round 9 (FV8V-4) the stop button, the fisheye, the large circle and the circled bullet ("sam at lilyart \u25C9 com"), and
+// focus round 12 (FV11V-2) the card suit diamonds, the medium and small diamonds and lozenges ("sam at me \u2666 com email me").
+const OTHER_DOT_MARKS = '\\u00B0\\u02CC\\u02F3\\u25A0\\u25A1\\u25AA\\u25AB\\u25C6-\\u25C9\\u2662\\u2666\\u2B25-\\u2B2B\\u25EF\\u25FB-\\u25FE\\u23F9\\u23FA\\u29BF\\u2B1B\\u2B1C\\u2F02\\u4E36\\u{1F534}-\\u{1F539}\\u{1F518}\\u{1F7E0}-\\u{1F7EB}';
 const STRONG_ENDING = '(?:com|net|org|edu|gov|info|biz)(?![\\p{L}\\p{N}])';
 const OTHER_DOT = new RegExp(`(?<=[\\p{L}\\p{N}])(?:[${OTHER_DOT_MARKS}](?=${STRONG_ENDING})|[,;\\u3001](?=com[^\\p{L}\\p{N}]*$))`, 'giu');
 const otherDots = (text) => text.replace(OTHER_DOT, '.');
@@ -719,8 +720,11 @@ const OTHER_DOT_ANY = new RegExp(`(?<=[\\p{L}\\p{N}])[${OTHER_DOT_MARKS}](?=[\\p
 const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?(?=(?:com|net|org|edu|gov|info|biz)${ENDS_THERE})`, 'giu');
 // After "me" or "my" the same marks with a space beside them are a dot before any "com" (focus round 11, FV10V-1): me.com and
 // my.com are mail providers', so "sam at me \u{1F534} com email me" is an address, whatever follows ("look at me \u{1F534} com
-// on" could be either: sentenceAfterAt refuses it without counting). The look-behind reads two letters: linear time.
-const MAIL_DOT_SPACED = new RegExp(`(?<=(?<![\\p{L}\\p{N}\\p{M}])m[ey]) ?[${OTHER_DOT_MARKS}] ?(?=com(?![\\p{L}\\p{N}]))`, 'giu');
+// on" could be either: sentenceAfterAt refuses it without counting). The look-behind reads two letters: linear time. Focus round 12
+// (FV11V-2): there, stars, sparkles and hearts are such dots too ("sam at me \u2B50 com email me", "kid22 at my \u2726 com"); between
+// other words they stay emoji (a recorded limit).
+const MAIL_DOT_MARKS = `${OTHER_DOT_MARKS}\\u2605\\u2606\\u2726-\\u2730\\u2B50\\u{1F31F}\\u2661\\u2665\\u2764\\u{1F493}-\\u{1F49F}\\u{1F5A4}\\u{1F90D}\\u{1F90E}\\u{1F9E1}`;
+const MAIL_DOT_SPACED = new RegExp(`(?<=(?<![\\p{L}\\p{N}\\p{M}])m[ey]) ?[${MAIL_DOT_MARKS}] ?(?=com(?![\\p{L}\\p{N}]))`, 'giu');
 // A round full-stop look-alike with a space beside it (focus round 10, FV9V-1): a circle, a bullet, a middle dot or any other
 // full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "\u3002",
 // "\u06D4", "\u1362" and the like), with a space on either side: "look at this \u26AA com on", "look at the moon \u26AA com see",
@@ -1589,14 +1593,25 @@ function readContact(readings, atHandles, lenient, from = 0) {
     comeRead = outer;
   }
 }
+// The ellipsis look-alikes NFKC leaves alone (the midline, vertical and diagonal ellipses, the Mongolian ellipsis, the tricolon,
+// the vertical four dots, "therefore", "because" and the proportion sign) read as the "..." NFKC makes of "\u2026" (focus round 12,
+// FV11V-2): "sam at me \u22EF com" is "sam at me ... com", an address, and "look at this \u22EF com on" is refused without counting,
+// as the same lines with "..." are.
+const ELLIPSIS_LIKE = /[\u1801\u205D\u205E\u2234\u2235\u2237\u22EE-\u22F1]/gu;
 // The readings contactRule tests, each built on first use, so the strict and the lenient reading share them (neither changes
 // a reading, only what the checks accept).
 // A round full-stop look-alike with a space beside it is no full stop in the readings with their spaces out and in the dotted
 // ones (ROUND_CLASS above). The glued shapes (HARD) cannot read a mark with a space beside it, so they read the plain skeleton
 // and folded readings, as before. The strict reading also reads those readings with the marks as full stops, as round 9 did
 // (the `...Stops` readings, read only where the others refuse nothing).
+// The round marks read as dots (`rounds`) on the folded reading, on the skeleton and, since focus round 12 (FV11V-4), on the line
+// itself: the skeleton drops the marks of an internationalised ending's letters (the breve of "\u0439" in "\u043E\u043D\u043B\u0430\u0439\u043D" and
+// "\u0441\u0430\u0439\u0442", the vowel signs of an Indic one), so "sam at misha \u00B7 \u043E\u043D\u043B\u0430\u0439\u043D" is read with its ending whole, as "sam at
+// misha.\u043E\u043D\u043B\u0430\u0439\u043D" always was. A line with no such mark adds no reading. The readings with a space before a full stop
+// taken out (`before`) read the skeleton too (focus round 12): the fold reads an internationalised ending as other letters, so
+// "sam at lilyart \u3002 \u0440\u0444" is read as "sam at lilyart . \u0440\u0444" is. A line whose skeleton is the line itself adds none.
 function contactReadings(text, deep) {
-  const bare = text.replace(KEYCAP, '');
+  const bare = text.replace(KEYCAP, '').replace(ELLIPSIS_LIKE, '...');
   const skeleton = skeletonOf(bare);
   const folded = foldedOf(bare);
   const loose = ROUND_ANY.test(bare) ? bare.replace(LOOSE_ROUND, ROUND_KEPT) : bare;
@@ -1606,14 +1621,14 @@ function contactReadings(text, deep) {
   r.variants = once(() => [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])]);
   r.digits = once(() => digitReadings(r.variants()));
   r.spaced = once(() => [...new Set([despace(bare), despace(looseSkeleton), despace(looseFolded)])]);
-  r.before = once(() => [...new Set([despaceBefore(bare), despaceBefore(looseFolded)])]);
+  r.before = once(() => [...new Set([despaceBefore(bare), despaceBefore(looseSkeleton), despaceBefore(looseFolded)])]);
   r.spacedStops = once(() => [despace(skeleton), despace(folded)].filter((v) => !r.spaced().includes(v)));
   r.beforeStops = once(() => [despaceBefore(folded)].filter((v) => !r.before().includes(v)));
   const dottedOf = (sources) => [...new Set([...sources.filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...sources.map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.').replace(MAIL_DOT_SPACED, '.'))])]
     .filter((v) => !r.variants().includes(v) && v !== looseFolded);
   r.dotted = once(() => dottedOf([bare, looseFolded]));
   r.dottedStops = once(() => dottedOf([folded]).filter((v) => !r.dotted().includes(v)));
-  r.rounds = once(() => [...new Set([looseFolded, looseSkeleton].map((v) => v.replace(ROUND_GLUED, '.')))]);
+  r.rounds = once(() => [...new Set([looseFolded, looseSkeleton, loose].map((v) => v.replace(ROUND_GLUED, '.')))]);
   r.shapes = once(() => [...new Set([text.toLowerCase(), normalize(text), ...deep])]);
   r.providers = once(() => providerReadings(bare, folded));
   return r;

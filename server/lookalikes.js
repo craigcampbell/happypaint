@@ -129,7 +129,8 @@ export const L_LIKE = new RegExp(`[${charClass(L_CAPITALS)}]|(?<=\\p{Ll})I`, 'gu
 // letters that are only a dot (ARABIC BASELINE ROUND DOT, CANADIAN SYLLABICS FINAL MIDDLE DOT and RAISED DOT, LATIN
 // LETTER SINOLOGICAL DOT, the Duployan dots, DEVANAGARI SIGN HIGH SPACING DOT, LISU LETTER TONE MYA TI); and round
 // bullets and small circles whose names lack those words (BULLET, BLACK CIRCLE, WHITE BULLET, RING OPERATOR, Z NOTATION
-// SPOT, RUNIC SINGLE PUNCTUATION, TIBETAN TSHEG, DEVANAGARI ABBREVIATION SIGN, RING POINT...). Left out: alphabets and
+// SPOT, RUNIC SINGLE PUNCTUATION, TIBETAN TSHEG, DEVANAGARI ABBREVIATION SIGN, RING POINT..., and since chat focus round 12,
+// FV11V-2, the heavy circles: HEAVY LARGE CIRCLE, the red ring emoji, HEAVY CIRCLE WITH CIRCLE INSIDE, HEAVY CIRCLE). Left out: alphabets and
 // syllables named DOT (HANGUL SYLLABLE DOT, YI SYLLABLE DOT), letters with a dot accent ("WITH DOT ABOVE": the accent is
 // dropped with the other marks), accents named MIDDLE, format characters (cleanMessage removes them) and characters NFKC
 // already turns into a full stop. Generator: scripts/lookalike-dots.py (Python 3.12's unicodedata, no network).
@@ -140,7 +141,7 @@ export const DOT_CLASS = (
   + "\\u27D0-\\u27D1\\u27D3-\\u27D4\\u2801-\\u2802\\u2804\\u2808\\u2810\\u2820\\u2840\\u2880\\u2981\\u2991-\\u2992"
   + "\\u299D\\u29CA\\u2A00\\u2A03\\u2A15\\u2A25\\u2A2A\\u2A30\\u2A40"
   + "\\u2A51-\\u2A52\\u2A5A-\\u2A5B\\u2A66-\\u2A67\\u2A6A\\u2A6D\\u2A7F-\\u2A84\\u2A97-\\u2A98\\u2ABD-\\u2ABE\\u2AC3-\\u2AC4"
-  + "\\u2B24\\u2CF9\\u2CFE\\u2E1E-\\u2E1F\\u2E2A-\\u2E2D\\u2E30-\\u2E31\\u2E33\\u2E3C\\u2E48\\u2FF2-\\u2FF3\\u3002"
+  + "\\u2B24\\u2B55\\u2B57-\\u2B58\\u2CF9\\u2CFE\\u2E1E-\\u2E1F\\u2E2A-\\u2E2D\\u2E30-\\u2E31\\u2E33\\u2E3C\\u2E48\\u2FF2-\\u2FF3\\u3002"
   + "\\u30FB\\uA4F8\\uA4FF\\uA60E\\uA6F3\\uA78F\\uFBB2-\\uFBB3\\uFE45-\\uFE46\\u{10101}\\u{10A50}\\u{10AF2}-\\u{10AF4}"
   + "\\u{10B3A}-\\u{10B3D}\\u{10B9C}\\u{10F57}\\u{10F59}\\u{11049}-\\u{1104A}\\u{115C4}\\u{11F49}-\\u{11F4B}\\u{16AF5}"
   + "\\u{16E98}\\u{1BC84}\\u{1BC94}\\u{1BC9F}\\u{1D80E}-\\u{1D843}\\u{1D884}\\u{1D886}-\\u{1D889}"
