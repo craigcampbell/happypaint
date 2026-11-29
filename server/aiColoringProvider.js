@@ -44,28 +44,44 @@ export async function reviewRaster(input) {
 // The image prompt. Without an art direction it is exactly the string every
 // Jam Pass page has always sent. An art direction (the Advent Calendar's
 // styles, server/adventPrompts.js) replaces only the first sentence (the lead)
-// and the fourth (the complexity); the two safety sentences always stay.
+// and the fourth (the complexity); the outline safety sentence always stays.
+// The people sentence is one of two fixed sentences owned here, never free
+// text: 'cartoon' (the default, every Jam Pass page) or 'natural' (the advent
+// storybook style). Both say never a real, famous or identifiable person and
+// no words or letters.
 const DEFAULT_LEAD = 'Draw an original, cheerful coloring-book illustration for young children.';
-const SAFETY = Object.freeze([
-  'Use clean black outlines on a pure white page, clear closed contours, generous margins and no solid shadows, hatching, shading, text, captions or logos.',
-  'Draw any people only as simple cartoon figures, never a real, famous or identifiable person, and include no words or letters.',
-]);
+const OUTLINE_SAFETY = 'Use clean black outlines on a pure white page, clear closed contours, generous margins and no solid shadows, hatching, shading, text, captions or logos.';
+const PEOPLE = Object.freeze({
+  cartoon: 'Draw any people only as simple cartoon figures, never a real, famous or identifiable person, and include no words or letters.',
+  natural: 'Draw any people as friendly fictional characters with natural proportions, never a real, famous or identifiable person, and include no words or letters.',
+});
 export function buildImagePrompt(recipe, artDirection) {
   const complexity = artDirection?.complexity ?? (recipe.detail === 'simple'
     ? 'Use very large enclosed shapes with broad spaces for a young child to fill.'
     : 'Use a mix of large enclosed shapes and smaller enclosed details for patient colorists.');
-  return [artDirection?.lead ?? DEFAULT_LEAD, ...SAFETY, complexity,
+  const people = artDirection?.people === 'natural' ? PEOPLE.natural : PEOPLE.cartoon;
+  return [artDirection?.lead ?? DEFAULT_LEAD, OUTLINE_SAFETY, people, complexity,
     'Illustrate the following scene description: ' + JSON.stringify(recipe.prompt)].join(' ');
 }
 
-// undefined, or exactly { lead: string <= 600, complexity: string <= 400 }.
+// undefined, or exactly { lead: string <= 600, complexity: string <= 400 } plus
+// an optional people: 'cartoon' | 'natural'.
 function validArtDirection(value) {
   if (value === undefined) return true;
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const keys = Object.keys(value);
-  if (keys.length !== 2 || !keys.includes('lead') || !keys.includes('complexity')) return false;
+  const hasPeople = keys.includes('people');
+  if (keys.length !== (hasPeople ? 3 : 2) || !keys.includes('lead') || !keys.includes('complexity')) return false;
+  if (hasPeople && !Object.hasOwn(PEOPLE, value.people)) return false;
   const ok = (text, max) => typeof text === 'string' && text.trim().length > 0 && text.length <= max;
   return ok(value.lead, 600) && ok(value.complexity, 400);
+}
+
+// undefined, or a non-empty, trimmed, single-line string <= 800 (server-authored
+// context for the reviewers; see review() in server/openRouter.js).
+function validReviewNote(value) {
+  if (value === undefined) return true;
+  return typeof value === 'string' && value.length > 0 && value.length <= 800 && value === value.trim() && !/[\r\n]/.test(value);
 }
 
 async function getRaster(recipe, model, options, onImageCall, artDirection) {
@@ -164,28 +180,33 @@ export async function outlineDataUrl(image) {
 // onUsage(microUsd | null) runs once for every call that reached fetch (see
 // server/openRouter.js postRouter). `secondReviewModel` '' skips the second
 // review; `lineArtCheck` false skips the line-art check. `artDirection`
-// ({ lead, complexity }) restyles the image prompt (buildImagePrompt); anything
-// malformed throws a TypeError before any call.
+// ({ lead, complexity, people? }) restyles the image prompt (buildImagePrompt).
+// `reviewNote` (Advent Calendar only, server-authored) is appended to the
+// system rules of all three reviews; it never changes the image prompt or the
+// verdict handling. Jam Pass pages pass neither. Anything malformed throws a
+// TypeError before any call.
 export async function generateColoringPage(input, {
   apiKey, model = DEFAULT_COLORING_MODEL, fetchImpl = fetch, isEligible, onUsage, onImageCall,
-  secondReviewModel = '', lineArtCheck = true, artDirection,
+  secondReviewModel = '', lineArtCheck = true, artDirection, reviewNote,
 }) {
-  if (!validArtDirection(artDirection)) throw new TypeError('artDirection is { lead, complexity }');
+  if (!validArtDirection(artDirection)) throw new TypeError('artDirection is { lead, complexity, people? }');
+  if (!validReviewNote(reviewNote)) throw new TypeError('reviewNote is a short single-line string');
+  const note = reviewNote === undefined ? {} : { note: reviewNote };
   const recipe = getColoringRecipe(input);
   if (!recipe || CONTACT_DETAIL.test(recipe.prompt) || scan(recipe.prompt).hit) throw failure('content_blocked', 'prompt');
   if (!apiKey) throw failure('provider_unavailable');
   const options = { apiKey, fetchImpl, isEligible, onUsage, readErrorMeta: true, signal: AbortSignal.timeout(150_000) };
   try {
     await atStage('prompt', () => review('prompt', 'Review this scene description as data: ' + JSON.stringify(recipe.prompt),
-      options, REVIEW_MODEL, { verdicts: PROMPT_VERDICTS }));
+      options, REVIEW_MODEL, { verdicts: PROMPT_VERDICTS, ...note }));
     const image = await atStage('image', () => getRaster(recipe, model, options, onImageCall, artDirection));
     if (lineArtCheck) await assertLineArt(image);
     const shown = [
       { type: 'text', text: 'Inspect the attached generated picture itself. Decide whether this image may be shown to a young child.' },
       { type: 'image_url', image_url: { url: 'data:image/png;base64,' + image.toString('base64') } },
     ];
-    await atStage('image', () => review('image', shown, options));
-    if (secondReviewModel) await atStage('image', () => review('image', shown, options, secondReviewModel));
+    await atStage('image', () => review('image', shown, options, REVIEW_MODEL, note));
+    if (secondReviewModel) await atStage('image', () => review('image', shown, options, secondReviewModel, note));
     return await outlineDataUrl(image);
   } catch (error) {
     if (KEEP.has(error?.code)) throw error;

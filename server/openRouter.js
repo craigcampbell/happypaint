@@ -126,14 +126,19 @@ export async function postRouter(path, body, options, maxBytes) {
 // vendor). With `{ verdicts: ['ALLOW', 'BLOCK', 'BRAND'] }` the rules gain
 // BRAND_RULE and a BRAND answer throws brand_blocked (with the stage); without
 // it BRAND is just an unclear answer.
-export async function review(stage, content, options, model = REVIEW_MODEL, { verdicts } = {}) {
+// `note` (server-authored text only, never a user's words) is appended to the
+// system rules after everything else: the Advent Calendar uses it to say that
+// Santa Claus is folklore, not a trademark (server/adventPrompts.js). Without a
+// note the system message is exactly what it always was.
+export async function review(stage, content, options, model = REVIEW_MODEL, { verdicts, note } = {}) {
   const brand = Array.isArray(verdicts) && verdicts.includes('BRAND');
+  const rules = brand ? REVIEW_RULES + ' ' + BRAND_RULE : REVIEW_RULES;
   const result = await postRouter('/chat/completions', {
     model,
     temperature: 0,
     max_tokens: 256,
     messages: [
-      { role: 'system', content: brand ? REVIEW_RULES + ' ' + BRAND_RULE : REVIEW_RULES },
+      { role: 'system', content: typeof note === 'string' && note ? rules + ' ' + note : rules },
       { role: 'user', content },
     ],
   }, options, 32 * 1024);
