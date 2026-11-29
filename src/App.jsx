@@ -804,7 +804,7 @@ async function migrateDeviceArtToAccount(deviceKey, token) {
   }
 }
 
-export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialCalendarEvent = null, initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
+export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialCalendarEvent = null, initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "", initialSketchbookPage }) {
   const drawingEvent = initialLocal ? getCommunityEvent(initialEvent) : null;
   const displayCanvasRef = useRef(null);
   const displayContextRef = useRef(null);
@@ -1362,6 +1362,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     [],
   );
   const [textSize, setTextSize] = useState(64);
+  // For callbacks that must not re-create on every render (importImage's "fit: page");
+  // set right after fitViewToRect is declared below.
+  const fitViewToRectRef = useRef(null);
+
   const [galleryItems, setGallery] = useState([]);
   const gallerySessionRef = useRef(null);
   const galleryEpochRef = useRef(0);
@@ -2377,6 +2381,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     syncZoomLabel();
     blitToDisplay();
   };
+  fitViewToRectRef.current = fitViewToRect;
 
   // Blit the document through the current view: a neutral backdrop (the "table"),
   // a white mural page, then the composited drawing, with a soft page border.
@@ -3950,27 +3955,29 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
   // Import a GIF / image (open to everyone) and stamp it onto the active layer,
   // centered in the current view (kept on the page, see utils/importPlacement),
-  // then broadcast it so friends see it too.
+  // then broadcast it so friends see it too. With { fit: "page" } (a sketchbook
+  // page, "Draw on this page") the picture fills 90% of the page, centered, and
+  // the view fits it. Resolves true when the picture was placed, false otherwise.
   const importImage = useCallback(
-    async (file) => {
+    async (file, opts = {}) => {
       if (!file) {
-        return;
+        return false;
       }
       // Artist-studio watchers: no imports (local-only divergent pixels).
-      if (paintGate("image import")) return;
-      if (roomRefusesPaint()) return; // locked room / finished story page (see restoreDraft)
+      if (paintGate("image import")) return false;
+      if (roomRefusesPaint()) return false; // locked room / finished story page (see restoreDraft)
       // Ink-only rooms: no image/stamp imports (the server drops image ops).
       if (inkOnlyRef.current) {
         setStatus("The Ink & Pencil room is hand-drawn only, no image imports ✒️");
-        return;
+        return false;
       }
       const active = getActiveLayer();
       if (!active) {
-        return;
+        return false;
       }
       if (active.locked || !active.visible) {
         setStatus(active.locked ? "Layer is locked" : "Layer is hidden");
-        return;
+        return false;
       }
       setStatus("Importing…");
       const dataUrl = await new Promise((resolve) => {
@@ -3982,10 +3989,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       const image = dataUrl ? await createImage(dataUrl).catch(() => null) : null;
       if (!image) {
         setStatus("Couldn't load that image");
-        return;
+        return false;
       }
-      const maxW = CANVAS_WIDTH * 0.45;
-      const maxH = CANVAS_HEIGHT * 0.45;
+      const fitPage = opts.fit === "page";
+      const maxW = CANVAS_WIDTH * (fitPage ? 0.9 : 0.45);
+      const maxH = CANVAS_HEIGHT * (fitPage ? 0.9 : 0.45);
       const ratio = Math.min(maxW / image.width, maxH / image.height, 1);
       const w = Math.max(1, Math.round(image.width * ratio));
       const h = Math.max(1, Math.round(image.height * ratio));
@@ -3993,14 +4001,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       // the part of the page on screen, so the picture always shows up.
       const vs = getViewportSize();
       const v = viewRef.current;
-      const { x, y } = placeImport({
-        viewCorners: [[0, 0], [vs.w, 0], [vs.w, vs.h], [0, vs.h]].map(([cx, cy]) => screenToWorld(v, cx, cy)),
-        center: screenToWorld(v, vs.w / 2, vs.h / 2),
-        w,
-        h,
-        pageW: CANVAS_WIDTH,
-        pageH: CANVAS_HEIGHT,
-      });
+      const { x, y } = fitPage
+        ? { x: Math.round((CANVAS_WIDTH - w) / 2), y: Math.round((CANVAS_HEIGHT - h) / 2) }
+        : placeImport({
+          viewCorners: [[0, 0], [vs.w, 0], [vs.w, vs.h], [0, vs.h]].map(([cx, cy]) => screenToWorld(v, cx, cy)),
+          center: screenToWorld(v, vs.w / 2, vs.h / 2),
+          w,
+          h,
+          pageW: CANVAS_WIDTH,
+          pageH: CANVAS_HEIGHT,
+        });
       pushHistory();
       active.canvas.getContext("2d").drawImage(image, x, y, w, h);
       markMixDirty(active, { x0: x, y0: y, w, h }); // wet-mix mirror (layer 0 only)
@@ -4029,6 +4039,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         mpRef.current?.sendOp({ kind: "image", dataUrl: wireUrl, x, y, w, h });
       }
       markChanged("Image added");
+      if (fitPage) fitViewToRectRef.current?.({ x, y, w, h });
+      return true;
     },
     [getActiveLayer, markChanged, markMixDirty, paintGate, roomRefusesPaint, pushHistory, refreshActiveThumbnail, renderDisplay],
   );
@@ -13676,6 +13688,44 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       setShowSheetModal(true);
     }
   }, [joinStep, canUseAiPages, historyCount, initialMakePage]);
+  // "Draw on this page" (my sketchbook, docs/specs/sketchbook.md 13.1): once the room is
+  // joined, this account owns it and nothing is drawn yet, bring in the page picture
+  // (fetched with the owner's sign-in) and clear the history state so a reload never
+  // stamps twice. Ownership can arrive after join step 3; without it in 10 s, give up.
+  const sketchbookPageRef = useRef(initialSketchbookPage || null);
+  const sketchbookJoinAt = useRef(0);
+  useEffect(() => {
+    const pageId = sketchbookPageRef.current;
+    if (!pageId || joinStep < 3) return undefined;
+    if (!sketchbookJoinAt.current) sketchbookJoinAt.current = Date.now();
+    const giveUp = () => {
+      sketchbookPageRef.current = null;
+      window.history.replaceState({}, "", window.location.href);
+    };
+    if (!isRoomOwner || !session?.access_token) {
+      const left = 10_000 - (Date.now() - sketchbookJoinAt.current);
+      if (left <= 0) { giveUp(); return undefined; }
+      const timer = window.setTimeout(() => { if (sketchbookPageRef.current) giveUp(); }, left);
+      return () => window.clearTimeout(timer);
+    }
+    sketchbookPageRef.current = null;
+    window.history.replaceState({}, "", window.location.href);
+    if (historyCount) return undefined;
+    (async () => {
+      let placed = false;
+      try {
+        const res = await fetch(`/api/sketchbook/me/pages/${encodeURIComponent(pageId)}/image?v=full`, {
+          headers: { Authorization: `Bearer ${session.access_token}` }, cache: "no-store",
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          placed = await importImage(new File([blob], "sketchbook-page.webp", { type: blob.type || "image/webp" }), { fit: "page" });
+        }
+      } catch { placed = false; }
+      if (!placed) showToast("Couldn’t bring in your page");
+    })();
+    return undefined;
+  }, [joinStep, isRoomOwner, session, historyCount, importImage, showToast]);
   useEffect(() => {
     if (!awaitingBookSheet) return;
     if (sheetId === awaitingBookSheet) { setAwaitingBookSheet(""); return; }

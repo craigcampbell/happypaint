@@ -1,5 +1,6 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useState } from "react";
 import HomePage from "./components/HomePage";
+import Loader from "./components/Loader";
 import PageInkWorkspace from "./components/PageInkWorkspace";
 import { adminRoomCode } from "./utils/adminRoomCode";
 import { getCommunityEvent } from "./data/communityEvents";
@@ -49,6 +50,10 @@ const CalendarEventPage = lazy(() => import("./components/CalendarEventPage"));
 const PlannedEventPage = lazy(() => import("./components/PlannedEventPage"));
 const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
 const NewsPage = lazy(() => import("./components/NewsPage"));
+// My sketchbook (docs/specs/sketchbook.md): the viewer at /ist?=<handle> and the owner page.
+const MySketchbookViewer = lazy(() => import("./components/MySketchbookViewer"));
+const MySketchbookPage = lazy(() => import("./components/MySketchbookPage"));
+const SKETCHBOOK_PAGE_ID = /^pg_[A-Za-z0-9_-]{16}$/;
 
 class RouteErrorBoundary extends Component {
   state = { failed: false };
@@ -93,6 +98,9 @@ export default function Router() {
   }, []);
 
   useEffect(() => {
+    // The sketchbook viewer sets its own title, canonical and og:url once the book loads
+    // (a direct load already has the server's), so the router leaves /ist alone.
+    if (path === "/ist" || path === "/ist/") return;
     const meta = getPageSeo(path);
     // Dynamic artwork pages keep their server-provided share metadata on a
     // direct load. On SPA navigation they still get their own canonical URL.
@@ -115,8 +123,12 @@ export default function Router() {
 
   let page;
   const drawing = path === "/draw" || (path.startsWith("/studio") && !path.startsWith("/studios")) || path.startsWith("/join");
-  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox"].some(prefix => path.startsWith(prefix));
-  if (path === "/draw") {
+  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox", "/ist"].some(prefix => path.startsWith(prefix));
+  if (path === "/ist" || path === "/ist/") {
+    page = <MySketchbookViewer onNavigate={navigate} />;
+  } else if (path === "/me/sketchbook") {
+    page = <MySketchbookPage onNavigate={navigate} />;
+  } else if (path === "/draw") {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
     const prompt = params.get("prompt") || "";
@@ -139,8 +151,10 @@ export default function Router() {
   } else if (path.startsWith("/join")) {
     const code = (path.split("/")[2] || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) || "MAIN";
     // A new room must get a fresh canvas, socket, and undo history.
+    const sketchbookPage = window.history.state?.sketchbookPage;
     page = <StudioApp key={`room-${code}`} initialJoinCode={code} initialColoring={new URLSearchParams(window.location.search).get("color") === "1"}
-      initialBookOutline={window.history.state?.bookOutline} initialMakePage={window.history.state?.makePage === true} />;
+      initialBookOutline={window.history.state?.bookOutline} initialMakePage={window.history.state?.makePage === true}
+      initialSketchbookPage={SKETCHBOOK_PAGE_ID.test(sketchbookPage || "") ? sketchbookPage : undefined} />;
   } else if (path.startsWith("/watch")) {
     // The admin glass-room. Not a drawing route: no studio bundle, no canvas
     // tools, the watch view is read-only by construction.
@@ -246,8 +260,8 @@ export default function Router() {
   return (
     <RouteErrorBoundary key={locKey}>
       <Suspense fallback={(
-        <main className="route-status" role="status" aria-live="polite">
-          <h1>{drawing ? "Opening your canvas…" : "Opening Drawesome…"}</h1>
+        <main className="route-status route-status--loader">
+          <Loader size="lg" label={drawing ? "Opening your canvas…" : "Opening Drawesome…"} />
           <p>One moment while this page loads.</p>
           <a href="/">Back to Drawesome</a>
         </main>

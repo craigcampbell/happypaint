@@ -19,3 +19,7 @@
   min-height: 44px;
   text-decoration: underline;
 }
+
+/* The router's loading screen with the Drawesome loader (src/components/Loader.jsx). */
+.route-status--loader { align-items: center; text-align: center; }
+.route-status--loader .dw-loader { padding: 0; }
