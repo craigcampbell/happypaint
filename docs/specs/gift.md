@@ -48,11 +48,12 @@ Evidence tags:
 6. **The buyer's list.** My studio (`/me`) gets "Gifts you’ve given", shown only to an account that has bought
    one, with each gift's status: waiting to be unwrapped, unwrapped (with the date, never who), or canceled
    (refunded or disputed).
-7. **Refunds and disputes** from Stripe void an unwrapped code; a refund or dispute after unwrapping is recorded and
+7. **Refunds and disputes** from Stripe (and Radar early fraud warnings) void a code nobody has unwrapped yet; a refund or dispute after unwrapping is recorded and
    the time is left in place (section 6.7). Codes never expire.
 8. **Switched off by default.** With `GIFT_PASS_ENABLED` unset every gift route answers 404, no gift link or page
    content appears, `/api/billing/config` and `/api/billing/me` answer byte for byte as today, and the webhook
-   behaves as today (section 12.2 lists exactly what still differs: none of it reachable or visible).
+   behaves as today (section 12.2 lists exactly what still differs: none of it reachable or visible). Exception:
+   once a gift has been sold and not yet unwrapped, turning the switch off keeps unwrapping working (D16).
 9. **Owner instructions** in `docs/GIFT_PASS_SETUP.md` (text in Appendix B) and factual additions to the Privacy
    page and the FAQ, shown only while gifts are on.
 
@@ -62,8 +63,9 @@ Evidence tags:
 - No gift of page credits, Drops or anything but Jam Pass time. No custom amounts or quantities above one.
 - No promotion codes on gift checkout. No resale, transfer between accounts, or cash-out.
 - No change to how Jam Pass subscriptions are bought, renewed, priced or canceled. No Stripe write on unwrapping.
-- No moderator tool to look up or void a code by hand (the owner refunds in Stripe and the webhook voids it); see
-  17 Q15.
+- No moderator tool to void a code by hand (the owner refunds in Stripe and the webhook voids it). There is one
+  read-only admin lookup by PaymentIntent id (7.10) so the owner can check a gift is unredeemed before refunding it;
+  see 17 Q15.
 - No QR code on the printed card (it would need a dependency; the short link plus code is enough).
 
 ---
@@ -79,15 +81,15 @@ Evidence tags:
 | D5 | One grant function for webhook and confirm, under the buyer's profile lock, idempotent on `sha256(PaymentIntent id)` and on `sha256(session id)` | Replays, a webhook racing the success page, and out-of-order events all end with exactly one gift (6.5) |
 | D6 | The success page may call `POST /api/gifts/checkout/confirm`, which retrieves the session **from Stripe** and runs the same grant | The owner's rule is "never from the success redirect alone": the redirect's `session_id` is only a pointer; the server trusts only what Stripe returns. This is how credits and Jam Pass confirm today (`creditPacks.js:445-490`, `billing.js:900-960` [read]). If the owner wants the webhook as the only path, drop the route and the page simply polls (17 Q1) |
 | D7 | Codes: 20 characters from a 25-symbol alphabet with no vowels and no look-alikes, `23456789BCDFGHJKMNPQRTVWX`, shown in five groups of four; 92.9 bits [ran] | ≥ 80 bits required; no vowels means random codes cannot spell words; no 0/O, 1/I/L, 5/S, 2/Z |
-| D8 | Stored as `sha256("drawesome-gift-code-v1:" + code)`; the buyer's re-show copy is AES-256-GCM under `GIFT_CODE_KEY` (server env), bound to the gift id, deleted at unwrapping, voiding or buyer deletion | Hash for lookup and single use; encryption rather than re-derivation so the key can be rotated without changing any live code, and so a copied data file alone shows no code (17 Q7 notes the backup tarball also holds `.env`) |
+| D8 | Stored as `sha256("drawesome-gift-code-v1:" + code)`; the buyer's re-show copy is AES-256-GCM under `GIFT_CODE_KEY` (server env), bound to the gift id, deleted at unwrapping, a refund void or buyer deletion (kept, hidden, through a dispute or fraud-warning void so a restored gift can show its code again: the code exists nowhere else) | Hash for lookup and single use; encryption rather than re-derivation so the key can be rotated without changing any live code, and so a copied data file alone shows no code (17 Q7 notes the backup tarball also holds `.env`) |
 | D9 | Gift time is a stack: a **running** end date, plus **saved** months/milliseconds that wait while a subscription covers the account | Never wastes a gift, needs no Stripe write, leaves billing's subscription state machine untouched (5.1 compares the alternatives) |
 | D10 | Entitlement reads are pure: a projection from the stored stack and billing's subscription coverage, so the moment a subscription stops covering, gift time covers, before any write; writes ("settle") only make the projection durable, with the start back-dated to the coverage end | No gap, no lost minutes, no write inside a read (5.3) |
 | D11 | Unwrapping is one synchronous check-and-set in the store (no `await` between "is it unredeemed" and "mark redeemed, add time, persist") | Node runs synchronous code without interleaving, so two parallel unwraps cannot both win (credits rely on the same property, `coloringCredits.js:17-19` [read]) |
-| D12 | The code is in the URL **fragment** (`/gift#CODE`), and Google Analytics never loads on any `/gift…` page or on a page whose address mentions `/gift` (the sign-in page's `?return=/gift`), extending the planned-event rule in `index.html:111-116` [read] | Fragments never reach the server, Cloudflare, logs or `Referer`; GA sends the full page address, so it must not run where a code can be in it |
-| D13 | Any refund (of any amount) or an open/lost dispute voids an **unredeemed** gift; a won or closed-in-our-favor dispute with no refund restores it. After unwrapping, refunds and disputes are recorded and the time is left; a lost dispute locks the buyer out of further gift purchases | Matches the owner's default; the recipient of a redeemed gift is usually an innocent third party; the purchase lock mirrors credits (`creditPacks.js:219`) |
+| D12 | The code is in the URL **fragment** (`/gift#CODE`), and Google Analytics never loads on any `/gift…` page or on a page whose address mentions `/gift` (the sign-in page's `?return=/gift`), extending the planned-event rule in `index.html:111-116` [read]. Because that rule runs only at page load, the router also sets `window['ga-disable-G-9TG5C3N1YP'] = true` (sticky for the rest of the page load) whenever it renders a gift path reached in-app, and the app never writes a code into the address bar or navigates in-app to an address that carries one (4.5) | Fragments never reach the server, Cloudflare, logs or `Referer`; GA sends the full page address, so it must not run where a code can be in it. GA4's history-change page views would otherwise report an in-app visit to a gift page |
+| D13 | Any refund (of any amount), an open/lost dispute or a Stripe Radar early fraud warning voids an **unredeemed** gift; a won or closed-in-our-favor dispute with no refund restores it. After unwrapping, refunds, disputes and fraud warnings are recorded and the time is left; a lost dispute locks the buyer out of further gift purchases | Matches the owner's default; the recipient of a redeemed gift is usually an innocent third party; the purchase lock mirrors credits (`creditPacks.js:219`). Gift codes are the classic way to cash out a stolen card, and an early fraud warning usually arrives days before the dispute, while the code may still be unspent (17 Q17) |
 | D14 | Test-mode gifts (`livemode: false`) are made and unwrap into gift time marked `test`, which gives ad-free Jam Pass but never the paid AI features | Same as a test-mode Jam Pass subscription today: `active` does not check livemode but AI coloring does (`billing.js:91-95`, `366-372` [read]) |
 | D15 | To/From/message are typed **after** payment on the gift's page, checked with `checkEventText` (`server/eventText.js:26` [read]) field by field and joined, editable until the gift is unwrapped, deleted at unwrapping | Nothing is stored for an abandoned checkout; `checkEventText` passes ordinary card notes and refuses contact details, secrecy and language [ran]; `checkPlanText` would refuse "For Leo, age 7" as a lure [ran] |
-| D16 | `GIFT_PASS_ENABLED` is the master switch; `GIFT_PASS_SALES_PAUSED=true` stops new purchases but keeps unwrapping, the buyer's list and cards working | Turning the master switch off after selling would strand unredeemed codes (17 Q9); redeemed gift time is honored whatever the switches say |
+| D16 | `GIFT_PASS_ENABLED` is the master switch; `GIFT_PASS_SALES_PAUSED=true` stops new purchases but keeps unwrapping, the buyer's list and cards working. With the master switch off, the site is exactly today's **only while the store holds no unredeemed gift**; once any unredeemed (or dispute-voided) gift exists, switching off falls back to "redeem-only": buying, links and config keys disappear, but `/gift`, preview, redeem, `/gifts/<id>`, `/api/gifts/mine*` and the note-free buyer list keep working (12.2) | The gift terms promise codes never expire (and US gift-card rules forbid early expiry); a switch that makes a sold code unusable is an expiry. Redeemed gift time is honored whatever the switches say |
 | D17 | Redemption needs no Stripe call and no `GIFT_CODE_KEY` | A Stripe outage or a key problem never stops someone unwrapping a gift they hold |
 
 ---
@@ -118,7 +120,8 @@ overwritten by an empty state (credits rule, `coloringCredits.js:12-14` [read]);
       cents: 299 | 1500,         // session.amount_subtotal, checked equal to the plan's cents
       live: true | false,        // session.livemode
       status: "unredeemed" | "redeemed" | "void",
-      voidReason: null | "refunded" | "disputed",
+      voidReason: null | "refunded" | "disputed" | "fraud_warning",
+      selfRedeemed: false,       // set at unwrapping: recipient === buyer (kept after both ids are erased)
       codeHash: "<64 hex>",      // sha256("drawesome-gift-code-v1:" + code)
       codeBox: null | { kid: "<8 hex>", iv: "<24 hex>", tag: "<32 hex>", data: "<40 hex>" },
       buyer: "<profileId>" | null,          // null after the buyer's account is deleted
@@ -128,7 +131,8 @@ overwritten by an empty state (credits rule, `coloringCredits.js:12-14` [read]);
       sessionKey: "<64 hex>",    // sha256("drawesome-gift-cs-v1:" + Checkout Session id)
       refunded: 0,               // charge.amount_refunded, cents, latest seen
       disputeStatus: null | "<Stripe dispute status>",
-      afterRedeem: null | { refundedAt?: ms, disputedAt?: ms, disputeStatus?: string },
+      fraudWarning: false,       // a Radar early fraud warning was seen for the charge
+      afterRedeem: null | { refundedAt?: ms, disputedAt?: ms, disputeStatus?: string, fraudWarningAt?: ms },
       createdAt: ms, redeemedAt: ms | null, voidedAt: ms | null, updatedAt: ms
     }
   },
@@ -136,7 +140,10 @@ overwritten by an empty state (credits rule, `coloringCredits.js:12-14` [read]);
     // key: recipient profileId
     "<profileId>": {
       runningFrom: ms | 0,      // start of the current running stretch
-      runningUntil: ms | 0,     // gift time covers [runningFrom, runningUntil)
+      runningMonths: 0,         // whole months in the running stretch, counted from runningFrom
+      runningExtraMs: 0,        // a resumed paused remainder added after those months
+      runningUntil: ms | 0,     // derived, never added to: addMonths(runningFrom, runningMonths) + runningExtraMs;
+                                // gift time covers [runningFrom, runningUntil)
       savedMonths: 0,           // whole months not started yet
       savedMs: 0,               // a paused remainder, in milliseconds
       savedSince: ms | 0,       // when the saved time began waiting (unwrap or pause time)
@@ -152,7 +159,8 @@ overwritten by an empty state (credits rule, `coloringCredits.js:12-14` [read]);
     "<profileId>": { purchaseLock: null | { reason: "dispute_lost", at: ms }, updatedAt: ms }
   },
   alerts: { unmatchedPayments: 0, erasedAccountPayments: 0, refundedAfterRedeem: 0, disputedAfterRedeem: 0,
-            notesRefused: 0, lastAt: ms | 0, seen: ["<32 hex>", ...] },   // seen: last 200 alert keys
+            fraudWarnings: 0, selfRedeemedDisputes: 0, notesRefused: 0, notesSevere: 0,
+            lastAt: ms | 0, seen: ["<32 hex>", ...] },   // seen: last 200 alert keys
   lastEventAt: ms | 0
 }
 ```
@@ -170,9 +178,12 @@ expiry) lives on the buyer's billing record as `giftCheckout`, beside `creditChe
 1. Every check-and-change is one synchronous function: `redeem`, `mint`, `syncPayment`, `setNote`, `settle`,
    `scrub`. None awaits.
 2. `status` moves only `unredeemed → redeemed`, `unredeemed → void`, and `void → unredeemed` (only when the void
-   came from a dispute that Stripe now reports `won`, `warning_closed` or `prevented` and `refunded === 0`).
-   `redeemed` is final.
-3. `codeBox` exists only while `status === 'unredeemed'` and `buyer !== null`.
+   came from a dispute that Stripe now reports `won`, `warning_closed` or `prevented`, `refunded === 0` and no
+   fraud warning was seen). `redeemed` is final. A `fraud_warning` void is final in v1 (the owner refunds it).
+3. `codeBox` exists only while `buyer !== null` and either `status === 'unredeemed'` or `status === 'void'` with
+   `voidReason === 'disputed'` (kept hidden so a won dispute restores a showable code). It is deleted on
+   unwrapping, on a refund void, on a fraud-warning void, when a dispute ends `lost`, and on buyer deletion. It is
+   only ever **shown** while `status === 'unredeemed'`.
 4. A gift row is made at most once per PaymentIntent and once per session (`paymentKey`, `sessionKey` unique).
 5. A holder's time is never reduced except by its own expiry, by the owner's lost-dispute option if ever chosen
    (17 Q3, off in v1), or by account deletion.
@@ -223,9 +234,14 @@ stored codes; the explicit compare is the owner's requested constant-time check.
 
 `GIFT_CODE_KEY` is 32 random bytes, base64 (`openssl rand -base64 32`). `kid = sha256(key).slice(0, 8)`.
 `codeBox = AES-256-GCM(key, iv = randomBytes(12), aad = giftId, plaintext = code)`. The buyer's card view decrypts
-it; a `kid` that does not match the current key, or a failed decrypt, shows the card without the code and the
-line "We can’t show this code right now. It still works. Contact us if you need help." (copy C-CARD-17). The code
-stays valid because only `codeHash` decides validity.
+it; a `kid` that does not match the current key, or a failed decrypt, shows the card without the code and copy
+C-CARD-17. The code stays valid because only `codeHash` decides validity. Nobody, the owner included, can recover a
+code that the box cannot show (only its hash is kept), so the copy never promises that support can; it offers a
+refund of an unredeemed gift instead.
+
+Key rotation: the builder supports `GIFT_CODE_KEY_PREVIOUS` (optional, same format): a box whose `kid` matches the
+previous key is decrypted with it and re-boxed under the current key on the next card view. Without that, rotating
+the key hides every unredeemed code from its buyer.
 
 Without `GIFT_CODE_KEY` (or with one that is not 32 bytes) **buying** is unavailable (`mode: 'misconfigured',
 reason: 'code_key_missing'`), because a gift whose code could never be shown again must not be sold; unwrapping
@@ -239,8 +255,18 @@ still works (D17).
 - The code is never in a path or query string sent to the server: the recipient link uses the fragment; preview and
   redeem send it in a POST body; the buyer's card page is `/gifts/<giftId>` and fetches the code with a Bearer
   request.
-- `index.html` skips GA on `/gift…` paths and when the query or fragment contains `/gift` (D12). The server's own
-  page-view counter (`recordPageView`, `server.js:792` [read]) records only a route class, never the fragment.
+- `index.html` skips GA on `/gift…` paths (`^/gifts?(/|$)`) and when the query or fragment, raw or decoded,
+  contains `/gift` (D12). The server's own page-view counter (`recordPageView`, `server.js:792` [read]) records
+  only a route class, never the fragment.
+- **In-app navigation** (the load-time rule above does not cover it): when the router renders any gift page it
+  sets `window['ga-disable-' + GA_ID] = true` before the first render, and never clears it for that page load. The
+  code box on `/gift` keeps what is typed in component state only: it never writes the code into the address
+  (no `pushState`/`replaceState`/`location.hash` carrying a code). No in-app `<a>` or `navigate()` targets a
+  code-bearing address; the buyer card's link is text to copy or share, not a link the SPA router follows.
+- **No third-party script on gift pages.** Gift pages request no ad slot and load no ad, embed or tracking script
+  (Google Ad Manager runs in free spaces, `PrivacyPage.jsx:32` [read]; an ad script can read `location.href`,
+  fragment included). The UI test asserts no request to any host but the page's own origin and Google Fonts on
+  `/gift#…`.
 - After a successful unwrap the page calls `history.replaceState(null, '', '/gift')` so the code leaves the
   address bar and the history entry.
 
@@ -258,9 +284,15 @@ still works (D17).
 
 ### 5.2 The stack
 
-Per recipient: `runningFrom/runningUntil` (a running stretch), `savedMonths` (whole months not started),
-`savedMs` (a paused remainder), `savedSince`. Months are calendar months in UTC with end-of-month clamping
-(`addMonths(Jan 31, 1) = Feb 28`; `addMonths(Feb 29 2028, 12) = Feb 28 2029` [ran]).
+Per recipient: a running stretch (`runningFrom`, `runningMonths`, `runningExtraMs`, and the derived
+`runningUntil`), `savedMonths` (whole months not started), `savedMs` (a paused remainder), `savedSince`. Months
+are calendar months in UTC with end-of-month clamping (`addMonths(Jan 31, 1) = Feb 28`; `addMonths(Feb 29 2028,
+12) = Feb 28 2029` [ran]).
+
+Months are always counted **from the stretch's anchor**, never added to an already-clamped end date: stacking a
+gift onto running time does `runningMonths += months` and recomputes `runningUntil = addMonths(runningFrom,
+runningMonths) + runningExtraMs`. Chaining `addMonths(runningUntil, 1)` would lose days at every month end
+(Dec 31 + 1 → Jan 31, + 1 → Feb 28, + 1 → Mar 28, three days short of Dec 31 + 3 = Mar 31).
 
 `coverage(profileId)` comes from billing (new internal, 7.6): `{ covers, endMs }` where `covers` is today's
 `publicStatus(profileId).active` (subscription only, including the past-due grace), and `endMs` is
@@ -296,9 +328,10 @@ subscription stops covering, before any write. Prototype timelines [ran]:
 
 `settle(profileId)` writes the projection when it changed the shape:
 
-- covered and `runningUntil > now`: pause. `savedMs += runningUntil - now`, `runningUntil = 0`,
+- covered and `runningUntil > now`: pause. `savedMs += runningUntil - now`, the running fields go to 0,
   `savedSince = now` (a subscription bought during gift time pauses the gift, D9).
-- not covered and saved time > 0: start. `runningFrom = start`, `runningUntil = until` (from the projection),
+- not covered and saved time > 0: start. `runningFrom = start`, `runningMonths = savedMonths`,
+  `runningExtraMs = savedMs`, `runningUntil` derived (equal to the projection's `until`),
   `savedMonths = savedMs = 0`, `endedAt = 0`.
 - not covered, `runningUntil <= now`, nothing saved: `endedAt = runningUntil`, `runningUntil = 0`; delete the
   holder 30 days after `endedAt` (the "ended" note shows for 14 days).
@@ -325,6 +358,8 @@ pages on time. Delays are capped at 2³¹−1 ms and re-armed (as `watchPaidColo
 | `aiColoringPaidUntil` (`366`) | `max(subscription value, gift.until)` where the gift counts only if `state === 'running'`, `holder.allLive`, and the account is not deletion-pending |
 | `paidPlanInterval` (`1190`) | unchanged; for gift-only accounts it returns `null`, which Buddy already maps to the smaller of its two caps (`aiBuddy.js:223-229` [read]) |
 | `notifyEntitlementChange` (`396`) | calls `gifts.settle(profileId)` first |
+| `getOperationalStatus` (`480`) | keeps counting subscriptions with `subscriptionStatus`, so gift holders never inflate the admin subscriber counts; gift counts go in the separate `gifts` key |
+| `POST /api/billing/checkout` (`776-800`) | unchanged: it blocks on a Stripe subscription (`findBlockingSubscription`), not on `publicStatus().active`, so a gift holder can still subscribe ("Keep Jam Pass after your gift") [read] |
 
 Benefits a gift holder gets, all through the existing checks: ad-free in any room and for guests in rooms they host
 (`server.js:4490-4496`, `4582-4590`), postcards, the Jam Pass board limit (`server.js:474`), and for live gifts AI
@@ -341,9 +376,16 @@ process, a bad one is retried after five minutes). For each plan:
 
 ```js
 price.active === true && price.type === 'one_time' && !price.recurring && price.currency === 'usd' &&
-price.unit_amount === GIFT_PLANS[plan].cents && (!price.billing_scheme || price.billing_scheme === 'per_unit') &&
-!price.transform_quantity && idOf(price.product) === STRIPE_PRODUCT_GIFT && product.active !== false
+price.unit_amount === GIFT_PLANS[plan].cents && !price.custom_unit_amount &&
+(!price.billing_scheme || price.billing_scheme === 'per_unit') && !price.transform_quantity &&
+Object.keys(price.currency_options || {}).every((c) => c === 'usd') &&
+idOf(price.product) === STRIPE_PRODUCT_GIFT && typeof price.product === 'object' && price.product.active === true
 ```
+
+Retrieved with `expand: ['product', 'currency_options']`. The product must come back expanded and active (credits'
+stricter rule, `creditPacks.js:95-97` [read]; `active !== false` would pass a product Stripe did not expand). A
+price with extra `currency_options` is refused: Checkout would charge some buyers in another currency, and the
+grant (6.5) would then refuse the paid session.
 
 `GIFT_PLANS` (`src/data/giftPass.js`):
 
@@ -389,11 +431,20 @@ Order, all inside `withProfileLock(profileId)`:
   },
   metadata: { kind: 'jam_pass_gift', profile_id: profileId, plan },
   expires_at: nowSeconds + 3600,
+  adaptive_pricing: { enabled: false },        // charge in USD only; see below
   success_url: `${publicOrigin}/gift/thanks?session_id={CHECKOUT_SESSION_ID}`,
   cancel_url: `${publicOrigin}/gift/buy?checkout=canceled`,
   // + branding_settings: { display_name } with the same refused-param retry as billing.js:864-876
 }
 ```
+
+`adaptive_pricing: { enabled: false }`: with Stripe's Adaptive Pricing on (an account setting), Checkout may charge
+a foreign buyer in their own currency, and the session's `currency`/`amount_subtotal` then fail the USD check in
+6.5, so a paid buyer would get no code. If Stripe refuses the parameter (older API version), the session is
+created without it (same refused-param retry as `branding_settings`), the admin status shows
+`adaptivePricingParam: false`, and the setup doc (Appendix B step 1) tells the owner to keep Adaptive Pricing off.
+A paid session that still arrives in another currency is an `unmatched` alert for a manual refund, never a gift
+whose amount was not checked. (Credit packs have the same exposure today; see Review notes.)
 
 No `allow_promotion_codes` (never offered on gifts, whatever `STRIPE_ALLOW_PROMOTION_CODES` says). Idempotency key
 `drawesome-gift-checkout-v1-<uuid>`, stored on the buyer's `giftCheckout` before the call (credits pattern).
@@ -418,14 +469,25 @@ idempotent, so the one that already ran converges again.
 
 `gifts.claims(event)`: a `checkout.session.*` event whose object has `mode === 'payment'` and
 `metadata.kind === 'jam_pass_gift'`; or a `charge.refunded`, `charge.refund.updated`, `charge.dispute.created`,
-`charge.dispute.updated`, `charge.dispute.closed` event while `STRIPE_PRODUCT_GIFT` and both gift prices are set
-(so a deployment without gifts never reads PaymentIntents for gifts: today's behavior).
+`charge.dispute.updated`, `charge.dispute.closed`, `radar.early_fraud_warning.created` or
+`radar.early_fraud_warning.updated` event while `STRIPE_PRODUCT_GIFT` and both gift prices are set (so a deployment
+without gifts never reads PaymentIntents for gifts: today's behavior). None of these types is in
+`FAMILY_EVENT_TYPES` (`billing.js:13-19` [read]), so claiming them takes nothing from the subscription path.
+
+The gift module (store + webhook handler) is **always constructed**, and `claims`/`handleEvent` do **not** look at
+`GIFT_PASS_ENABLED` or `GIFT_PASS_SALES_PAUSED`: a buyer who paid in a checkout opened just before the owner
+switched gifts off or paused sales still gets the gift (or, if the gift prices were removed from the env, an
+`unmatched` alert for a manual refund). Without this, the event would fall to the family path, be marked processed
+and ignored, and the payment would be lost silently. The switch only decides routes, pages and config keys.
 
 ### 6.5 The grant (`grantSession(session)`, under the buyer's lock, session retrieved with `expand: ['line_items']`)
 
 1. `sessionProblem(session)`: `mode`, `metadata.kind`, `client_reference_id === metadata.profile_id`, exactly one
-   line item at quantity 1, its Price in the gift map, `amount_subtotal === plan.cents`, `currency === 'usd'`.
-   A problem on a paid session → alert `unmatched` (counted once per payment) and no gift.
+   line item at quantity 1, its Price in the gift map, `amount_subtotal === plan.cents`, `currency === 'usd'`, no
+   `total_details.amount_discount`. A problem on a paid session **whose `metadata.kind` is `jam_pass_gift`** →
+   alert `unmatched` (counted once per payment) and no gift. A session of any other kind is not a gift: the
+   webhook never claims it, and confirm answers 400 `invalid_checkout_session` without an alert (so a buyer
+   pasting a credits or Jam Pass session id into the gift confirm cannot inflate the manual-refund counter).
 2. `payment_status !== 'paid'` → `payment_pending`, no gift (async methods finish through
    `checkout.session.async_payment_succeeded`).
 3. buyer gate: erased or deletion pending → alert `erased`, no gift (the owner refunds it in Stripe; the admin
@@ -454,14 +516,23 @@ the buyer's lock (or the lock key `gift:<paymentKey>` when the buyer was erased)
 `store.syncPayment(paymentKey, { refunded, disputeStatus })`:
 
 - `unredeemed` and (`refunded > 0` or dispute status in `warning_needs_response, warning_under_review,
-  needs_response, under_review, lost`) → `void`, `voidReason = refunded > 0 ? 'refunded' : 'disputed'`,
-  `codeBox = null`, `voidedAt = now`.
-- `void` with `voidReason 'disputed'`, `refunded === 0` and dispute now `won`, `warning_closed` or `prevented` →
-  back to `unredeemed` (the code works again; the re-show copy is gone, so the card says copy C-CARD-18).
-- `redeemed` and (refund > 0 or any dispute) → set `afterRedeem` (first time only), bump the alert counter, leave
-  the holder's time alone (D13).
+  needs_response, under_review, lost`, or a fraud warning) → `void`, `voidReason` = `refunded` if refunded,
+  else `fraud_warning` if warned, else `disputed`; `voidedAt = now`. `codeBox = null` except for a `disputed`
+  void (kept hidden, invariant 3).
+- `void` with `voidReason 'disputed'`, `refunded === 0`, no fraud warning, and dispute now `won`,
+  `warning_closed` or `prevented` → back to `unredeemed`; the kept `codeBox` lets the buyer's card show the code
+  again. A disputed void that turns into a refund or `lost` deletes the box.
+- `redeemed` and (refund > 0, any dispute, or a fraud warning) → set `afterRedeem` (first time only), bump the
+  alert counter (and `selfRedeemedDisputes` when `selfRedeemed`), leave the holder's time alone (D13, 17 Q3).
 - dispute `lost` → buyer `purchaseLock = { reason: 'dispute_lost' }` (whatever the gift's status).
 - no row for `paymentKey` yet (refund before the grant) → nothing; the grant's step 6 applies it.
+
+Fraud warnings: for a `radar.early_fraud_warning.*` event the object names `payment_intent` (or `charge`, whose
+PaymentIntent is read); the reconcile also lists `stripe.radar.earlyFraudWarnings.list({ payment_intent, limit: 1
+})` inside the lock so a warning that came before the grant is applied by grant step 6. A warning voids an
+unredeemed gift and counts `fraudWarnings` as a manual-refund alert: Drawesome never refunds by itself; Stripe's
+guidance is to refund a warned charge to avoid the dispute. The setup doc says so. The restricted key needs read
+access to Radar early fraud warnings.
 
 Replays and out-of-order delivery converge because every call reads Stripe's current cumulative numbers inside the
 lock, so each later holder of the lock sees a state at least as new as the previous one (`creditPacks.js:325-329`
@@ -493,8 +564,11 @@ unwrapping it adds time with `allLive = false` (ad-free Jam Pass, never the paid
 
 ## 7. Routes
 
-All `/api/gifts/*` routes are registered only when `GIFT_PASS_ENABLED` is on; otherwise the SPA fallback answers
-`404 {"error":"not found"}` (`server.js:15559-15561` [read]). Every response sets
+All `/api/gifts/*` routes answer only when gifts are **live**: `GIFT_PASS_ENABLED` is on, or the store holds an
+unredeemed or dispute-voided gift ("redeem-only", D16). In redeem-only mode `POST /api/gifts/checkout` answers
+404 and everything else works; the check is made per request (not at boot) so the routes disappear on their own
+once the last held code is unwrapped. When not live, the SPA fallback answers `404 {"error":"not found"}`
+(`server.js:15559-15561` [read]). Every response sets
 `Cache-Control: private, no-store` and `Vary: Authorization`. Auth is billing's `identityFrom` (Bearer PocketBase
 token, `billing.js:275-283`). Errors are `{ "error": "<code>" }` unless shown.
 
@@ -513,6 +587,10 @@ Errors: 503 `purchases_unavailable`; 401 `sign_in_required`; 429 `slow_down` (6/
 Body `{ "sessionId": "cs_..." }`. Works while sales are paused. Retrieves the session from Stripe, checks owner and
 customer as `creditPacks.js:455-470`, runs `grantSession` →
 `200 { "giftId": "gft_…", "test": false }`.
+
+`sessionId` must match `^cs_(test|live)_[A-Za-z0-9]{10,200}$` before any Stripe call. A retrieved session that is
+not `mode: 'payment'` with `metadata.kind === 'jam_pass_gift'` answers 400 `invalid_checkout_session` and raises no
+alert (6.5 step 1).
 
 Errors: 503 `billing_not_configured`; 401; 429 `slow_down` (12/min); 400 `invalid_checkout_session`; 404
 `checkout_session_not_found`; 403 `checkout_session_not_owned`; 409 `checkout_not_complete`; 409
@@ -548,8 +626,13 @@ characters, `message` ≤ 200 (after `cleanMessage`). Each non-empty field goes 
 Rate limit 20/hour/account.
 
 `200 { "note": { … } }` | 400 `{ "error": "note_refused", "field": "to"|"from"|"message"|"all", "reason":
-"language"|"contact_details"|"flagged"|"too_long" }` | 409 `gift_not_editable` | 404. A refusal stores nothing,
-files no report and bumps `alerts.notesRefused`.
+"language"|"contact_details"|"flagged"|"too_long" }` | 409 `gift_not_editable` | 404. A refusal stores nothing
+and bumps `alerts.notesRefused`. When `checkEventText` returns `report: true` (a severe word: someone tried to
+write it on a card that may well be for a child), it also bumps `alerts.notesSevere` and files one automatic
+report the way the Wall does (`server.js:11902-11906` [read]): `fileReport({ room: 'GIFTS', reason: 'gift note
+refused for a severe word (gift <giftId>)', reporterName: 'gift-filter', source: 'auto' })`. The report carries
+the gift id but **not** the refused text or any name, so it holds no buyer-typed personal data and needs no
+redaction on deletion; at most one report per gift per day.
 
 ### 7.6 `POST /api/gifts/preview` (no auth needed)
 
@@ -569,9 +652,10 @@ either. Errors: 400 `invalid_code` (shape), 404 `gift_not_found`, 423 `{ "error"
 
 Body `{ "code": "…", "adultConfirmed": true, "termsVersion": "<FAMILY_TERMS_VERSION>" }`. Synchronously:
 lockout check, gate (erased 410 `account_deleted`, pending 409 `account_deletion_pending`), lookup,
-compare, status check, then mark `redeemed` (`recipient`, `redeemedAt`, `codeBox = null`, `note = null`), add the
-months to the holder (running → `runningUntil = addMonths(runningUntil, months)`; covered by a subscription →
-`savedMonths += months`, `savedSince = savedSince || now`; otherwise start now), record the adult confirmation on
+compare, status check, then mark `redeemed` (`recipient`, `redeemedAt`, `selfRedeemed = recipient === buyer`,
+`codeBox = null`, `note = null`), add the months to the holder (running → `runningMonths += months`, `runningUntil`
+recomputed from the anchor (5.2); covered by a subscription → `savedMonths += months`, `savedSince = savedSince ||
+now`; otherwise start now with `runningFrom = now`, `runningMonths = months`), record the adult confirmation on
 the holder (`termsVersion`, `adultConfirmedAt`), settle, persist, then notify entitlement (outside the sync step).
 
 `200`:
@@ -591,10 +675,12 @@ Errors: 401 `sign_in_required`; 400 `adult_confirmation_required`; 400 `invalid_
 
 ### 7.8 Changes to billing routes
 
-- `GET /api/billing/config` (`billing.js:748-768`): adds `gifts` **only when `GIFT_PASS_ENABLED`**:
-  `{ "enabled": true, "purchases": true|false, "tax": true|false, "plans": [ { "id": "month", "label": "1 month of
-  Jam Pass", "months": 1, "display": "$2.99" }, { "id": "year", …, "display": "$15.00" } ] }`; `plans` is `[]` and
-  `purchases` false unless buying is open (6.2). Display amounts come from the verified Stripe prices.
+- `GET /api/billing/config` (`billing.js:748-768`): adds `gifts` **only while gifts are live** (7, D16):
+  `{ "enabled": true, "redeemOnly": false, "purchases": true|false, "tax": true|false, "plans": [ { "id": "month",
+  "label": "1 month of Jam Pass", "months": 1, "display": "$2.99" }, { "id": "year", …, "display": "$15.00" } ] }`;
+  `plans` is `[]` and `purchases` false unless buying is open (6.2). In redeem-only mode `redeemOnly: true`,
+  `purchases: false`, `plans: []`, and the client shows no buy link anywhere. Display amounts come from the
+  verified Stripe prices.
 - `GET /api/billing/me` (`770-775`): unchanged for accounts without a holder row. With one:
   `{ …today's fields, "active": <merged>, "aiColoringPaid": <merged>, "source": "subscription"|"gift"|null,
   "gift": { "state": "running"|"saved"|"ended", "until": ms|null, "savedMonths": n, "savedDays": n,
@@ -603,23 +689,60 @@ Errors: 401 `sign_in_required`; 400 `adult_confirmation_required`; 400 `invalid_
   `endingSoon` = running and `until - now ≤ 7 days`. An account with gift time but no billing record gets today's
   "no record" object plus these keys.
 - `GET /api/admin/billing` (`getOperationalStatus`, `billing.js:473-501`): adds `gifts: { mode: 'off'|'paused'|
-  'ready'|'misconfigured'|'store_unreadable', reason, catalogValidated, salesPaused, sold, unredeemed, redeemed,
-  voided, holdersRunning, holdersSaved, unmatchedPayments, erasedAccountPayments, refundedAfterRedeem,
-  disputedAfterRedeem, notesRefused, lastAlertAt, lastGiftEventAt, rows }` only when the gift module is configured
+  'ready'|'redeem_only'|'misconfigured'|'store_unreadable', reason, catalogValidated, salesPaused,
+  adaptivePricingParam, sold, unredeemed, redeemed, voided, holdersRunning, holdersSaved, unmatchedPayments,
+  erasedAccountPayments, fraudWarnings, refundedAfterRedeem, disputedAfterRedeem, selfRedeemedDisputes,
+  notesRefused, notesSevere, lastAlertAt, lastGiftEventAt, rows }` only when the gift module is configured
   or holds rows. `LiveAdmin.jsx` (around `874-905`) shows one "Jam Pass gifts" card when `billing.gifts` exists.
 
 ### 7.9 Page shell and headers (`server.js`)
 
 - New middleware (its own, like the credits one at `server.js:15520-15524`, to stay off the shared line other
-  branches extend): for paths matching `^/gifts?(?:/|$)`, `X-Robots-Tag: noindex, nofollow` and
-  `Referrer-Policy: no-referrer`.
+  branches extend): for paths matching `^/gifts?(?:/|$)`, **while gifts are live**, `X-Robots-Tag: noindex,
+  nofollow` and `Referrer-Policy: no-referrer`. When not live these paths get today's headers.
 - `seoOverridesFor` (`15388`): `/gift` → `{ title: "You’ve been sent a Drawesome gift 🎁", description: "Open the
   link to unwrap it.", omitUrl: true }`; `/gift/buy` → `{ title: "Give Jam Pass as a gift: Drawesome",
   description: "Give a grown-up 1 month or 1 year of Jam Pass: ad-free Art Jams, coloring pages and postcards.",
   omitUrl: true }`; `/gifts/*` and `/gift/thanks` → the `/gift` override. (Only while gifts are on; otherwise
   these paths render today's default shell.)
-- `robots.txt` (`server.js:15472-15476`, one template string): add `Disallow: /gift` and `Disallow: /gifts/`
-  unconditionally beside `/plan/`. Harmless while gifts are off; 17 Q12 notes it.
+- `robots.txt` (`server.js:15472-15476`, one template string): add `Disallow: /gift` (which also covers
+  `/gifts/` by prefix) **only while gifts are live**, so with the switch off and no held codes `robots.txt` is byte
+  for byte today's (the owner's "rest of the site byte-identical"). Gift pages also carry the noindex header, so a
+  crawler that read an older `robots.txt` still does not index them.
+
+### 7.10 `POST /api/admin/gifts/lookup` (admin, `adminGuard` as `server.js:10362-10364` [read])
+
+Body `{ "paymentIntent": "pi_…" }` (shape `^pi_[A-Za-z0-9]{10,200}$`). The server hashes it into `paymentKey` and
+answers `200 { "found": true, "status", "voidReason", "plan", "live", "createdAt", "redeemedAt", "voidedAt",
+"selfRedeemed", "refunded", "disputeStatus", "fraudWarning" }` or `200 { "found": false }`. Never the code, the
+note, the buyer or the recipient. Rate limit 30/min. Registered whenever the gift module exists (also with the
+switch off), since refunds can arrive at any time. `LiveAdmin.jsx`'s gifts card gets one input ("Check a payment
+before refunding: paste the Stripe payment id") and shows the status line.
+
+Why: the gift terms promise a refund of an unredeemed gift within 14 days, and a refund of a redeemed gift is money
+lost with the time kept (D13). Without this the owner cannot tell which case a payment is before pressing Refund
+in Stripe; the PaymentIntent id is what the Stripe Dashboard shows on the payment page.
+
+### 7.11 Gift codes in public chat and public text
+
+A gift code is a bearer value worth money, and "I got you a present" is a grooming lure's natural shape. Today the
+room chat gate passes a gift code in its printed form: `i got you a present 89BB-HKMD-VDQ8-829T-97Q2` and
+`89bb hkmd vdq8 829t 97q2` both come back `ok` from `gateMessage` [ran, Appendix A.3] (the `/gift#…` link form is
+already refused as a path). Friend codes have the same problem and are masked in public rooms
+(`maskFriendCodes`, `server.js:9447`, `server/messageGate.js:1850-1854` [read]); gift codes get the same rule:
+
+- `maskGiftCodes(text)` in `server/messageGate.js` (beside `maskFriendCodes`): replaces with `*` every run of the
+  gift alphabet, case-insensitive, of **12 or more** symbols once spaces, hyphens, dots and underscores between
+  groups are ignored, that holds at least one letter and one digit (a full code, or three or more of its groups).
+- `maskPublic` (`server.js:9447`) applies it in public rooms whenever gifts are live, after `maskFriendCodes`.
+  Private rooms (people who invited each other) are not masked, so "here's your gift, Mum" works in a family room.
+- `checkEventText` refuses text that `maskGiftCodes` would change as `contact_details` (beside the friend-code line,
+  `server/eventText.js:67` [read]) whenever gifts are live, so Wall titles, plan names and gift notes cannot carry a
+  code either.
+- Off (not live): neither rule runs, so chat and public text are byte for byte today's.
+- Tests: the gift-code forms above are masked in a public room and passed in a private one; the existing chat test
+  corpus (`node --test test/chat-gate.test.mjs test/chat-gate-perf.test.mjs test/event-text.test.mjs`)
+  shows no new refusals or masks, and the gate's speed budget still holds.
 
 ---
 
@@ -657,8 +780,10 @@ defense (4.1). The IP key is the client address from `clientIp` (Cloudflare head
 | `/jam-pass` | gift-time card state; "Give Jam Pass as a gift" link | everyone |
 
 One lazy chunk, `src/components/GiftPages.jsx` (with `GiftCard.jsx`, `gift.css`), picks the page from the path.
-While `/api/billing/config` has no `gifts` key the chunk renders the "not available" state (C-OFF-1) for every
-gift path; nothing else on the site links to these paths then. `"/gift"` joins the `pageInk` exclusion list
+While `/api/billing/config` has no `gifts` key (gifts not live) the router does **not** match gift paths at all:
+they fall through to today's unknown-path branch (`Router.jsx:242`, the homepage [read]), the gift chunk is never fetched, and nothing
+links to them, so the off site looks exactly like today's. C-OFF-1 is used only while gifts are live but the store
+is unreadable (503 `unavailable`). `"/gift"` joins the `pageInk` exclusion list
 (`Router.jsx:118`, prefix match also covers `/gifts`) so the doodle layer never lands on a card or a print, and the
 canonical regex at `Router.jsx:100` gains `gifts?` so these pages canonicalize to `/`.
 
@@ -726,7 +851,9 @@ run).
 No gift link appears in the drawing studio, the room UI, chat, the Wall, sketchbooks or any page aimed at kids.
 Buying entry points: `/jam-pass` (grown-up page), the homepage Jam Pass card ("A grown-up buys it", existing line),
 and My studio only as the list of gifts an account already bought. The unwrap page tells a child to ask a grown-up
-(C-UNWRAP-6).
+(C-UNWRAP-6). Gift codes are masked in public room chat and refused in public text (7.11), so a stranger cannot
+hand a child a code in a room. Accounts are 13+ by self-declared age band (`SignupPage.jsx:67-103` [read]) and the
+adult box is self-attested, exactly as for Jam Pass today (17 Q16).
 
 ---
 
@@ -813,14 +940,14 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-CARD-8 (h1, existing) | Your Jam Pass gift |
 | C-CARD-9 (status unredeemed) | Waiting to be unwrapped |
 | C-CARD-10 (status redeemed) | Unwrapped on {date} |
-| C-CARD-11 (status void) | Canceled: {refunded → “refunded”, disputed → “payment disputed”} |
+| C-CARD-11 (status void) | Canceled: {refunded → “refunded”, disputed → “payment disputed”, fraud_warning → “payment flagged by the bank”} |
 | C-CARD-12 (copied) | Copied. |
 | C-CARD-13 (buttons) | Copy link · Copy code · Share · Print card |
 | C-CARD-14 (intro) | Share the link, or print the card and give it in person. Whoever has the code can unwrap the gift, so send it only to the person it’s for. |
 | C-CARD-15 (unwrap hint) | They open the link, or go to drawesome.art/gift and type the code, then sign in with a grown-up account. |
 | C-CARD-16 (redeemed/void, no code) | This gift’s code isn’t shown any more. |
-| C-CARD-17 (decrypt failed) | We can’t show this code right now. It still works. Contact us if you need help. |
-| C-CARD-18 (restored after dispute) | This gift works again. Its code can’t be shown here any more; contact us if you need it. |
+| C-CARD-17 (decrypt failed) | We can’t show this code right now. If you saved it, it still works. If you didn’t, contact us and we can refund this gift while it hasn’t been unwrapped. |
+| C-CARD-18 (restored after dispute) | Good news: this gift works again. |
 | C-CARD-19 (stamp) | Unwrapped |
 | C-CARD-20 (stamp) | Canceled |
 | C-NOTE-1 (h2) | Add a note |
@@ -901,8 +1028,8 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-FAM-4 (link) | Keep Jam Pass after your gift |
 | C-FAM-5 (under the revealed buy box) | Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost. |
 | C-FAM-6 (saved, under the subscription card) | {C-ME-8} To start it sooner, turn off renewal in Manage billing. |
-| C-FAM-7 (link, buy and active cards, when on sale) | Give Jam Pass as a gift ↗ |
-| C-HOME-1 (homepage plan card link, when on sale) | Give Jam Pass as a gift ↗ |
+| C-FAM-7 (link, buy and active cards, when on sale) | Give Jam Pass as a gift |
+| C-HOME-1 (homepage plan card link, when on sale) | Give Jam Pass as a gift |
 | C-SIGNUP-1 (return `/gift`) | Back to your gift → |
 | C-SIGNUP-2 (return `/gift/buy`) | Continue to the gift → |
 
@@ -923,7 +1050,7 @@ the plan, the price, when it was bought and unwrapped, a one-way fingerprint of 
 payment (not the payment details), the buyer’s account, an encrypted copy of the code so the buyer can see it
 again, and the optional To, From and message the buyer writes. The note and the encrypted code are deleted when the
 gift is unwrapped. The buyer never sees who unwrapped a gift. The account that unwraps a gift keeps a record of its
-gift time and its adult confirmation. If the buyer deletes their account, an unwrapped gift still works for its
+gift time and its adult confirmation. If the buyer deletes their account, a gift that hasn’t been unwrapped still works for its
 recipient, but the buyer’s link, note and encrypted code are erased. If the recipient deletes their account, their
 gift time is removed. Gift pages never load Google Analytics, and the code in a gift link is never sent to our
 server.
@@ -944,7 +1071,7 @@ gift terms (C-TERMS) reviewed (17 Q5).
 |---|---|---|
 | Gift row (plan, cents, status, dates, `codeHash`, `paymentKey`, `sessionKey`, refund/dispute numbers) | `.gift-pass.json` | indefinitely (codes never expire; redeemed and void rows stay for support and counts; 17 Q13) |
 | Buyer profile id on the row | same | buyer deletion (→ `null`) |
-| Encrypted code | same | unwrapping, voiding or buyer deletion |
+| Encrypted code | same | unwrapping, a refund or fraud-warning void, a lost dispute, or buyer deletion (kept hidden during an open dispute) |
 | To / From / message | same | unwrapping or buyer deletion |
 | Recipient profile id on the row | same | recipient deletion (→ `null`) |
 | Holder row (gift time, adult confirmation time and terms version) | same | recipient deletion, or 30 days after gift time ends |
@@ -966,6 +1093,18 @@ the credits scrub (`10168`):
 
 Billing's own deletion (6.9) has already expired an open gift checkout; a late payment for it becomes an `erased`
 alert and no gift.
+
+**Warn before deleting.** `AccountPanel.jsx` already reads unused page credits when deletion is opened
+(`AccountPanel.jsx:39` [read]); it does the same for gifts (only while gifts are live): from `GET
+/api/gifts/mine` the count of unredeemed gifts, and from `/api/billing/me` the gift time. Copy:
+
+- C-DEL-1 (buyer with unredeemed gifts): "You have {n} gift(s) that haven’t been unwrapped. They keep working for
+  whoever has the code, but after you delete your account you can’t see the codes again. Copy or print them first
+  from My studio."
+- C-DEL-2 (recipient with gift time running or saved): "Your gift Jam Pass ({until date / N months saved}) ends
+  when you delete your account."
+
+Without the first warning, a buyer who deletes before sharing loses the only copy of a code they paid for.
 
 ### 11.3 Browser stores
 
@@ -990,6 +1129,7 @@ never the recipient. Moderators see only counts in the admin billing card.
 | `STRIPE_GIFT_PRICE_MONTH` | empty | one-time $2.99 USD Price on that Product |
 | `STRIPE_GIFT_PRICE_YEAR` | empty | one-time $15.00 USD Price on that Product |
 | `GIFT_CODE_KEY` | empty | 32 random bytes, base64; encrypts the buyer's re-show copy; needed to sell, not to unwrap |
+| `GIFT_CODE_KEY_PREVIOUS` | empty | optional; the key before a rotation, so buyers' codes stay showable (4.4) |
 
 Reused unchanged: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CHECKOUT_ENABLED`, `PUBLIC_ORIGIN`,
 `STRIPE_AUTOMATIC_TAX`, `STRIPE_CHECKOUT_DISPLAY_NAME`, `STRIPE_STATEMENT_SUFFIX`, `FAMILY_TERMS_VERSION`.
@@ -1002,25 +1142,32 @@ Reused unchanged: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CHECKOUT
       - STRIPE_GIFT_PRICE_MONTH=${STRIPE_GIFT_PRICE_MONTH:-}
       - STRIPE_GIFT_PRICE_YEAR=${STRIPE_GIFT_PRICE_YEAR:-}
       - GIFT_CODE_KEY=${GIFT_CODE_KEY:-}
+      - GIFT_CODE_KEY_PREVIOUS=${GIFT_CODE_KEY_PREVIOUS:-}
 ```
 
 ### 12.2 Off means off
 
-With `GIFT_PASS_ENABLED` unset and no `.gift-pass.json`:
+With `GIFT_PASS_ENABLED` unset and no unredeemed or dispute-voided gift in the store (always true before the
+first sale):
 
-- `/api/gifts/*` → 404; `/gift…` pages render C-OFF-1 (reachable only by typing the address);
+- `/api/gifts/*` → 404 (the admin lookup, 7.10, is admin-only and invisible to people); `/gift…` paths show
+  today's unknown-path page (the homepage) with today's headers, and the gift chunk is never fetched;
 - `/api/billing/config`, `/api/billing/me`, `/api/admin/billing` answer byte for byte as today (the gift module
   adds keys only when on or holding rows); the integration test compares them with a server started from `main`'s
   `server.js` semantics (13.3);
 - the webhook: `gifts.claims` is false for everything (no gift product or prices set), so routing is today's;
 - no homepage, Jam Pass, My studio, FAQ or Privacy difference;
-- what does differ: two `Disallow` lines in `robots.txt` (7.9); and, invisible to people, the new client chunk exists; FAQ and Privacy pages make one extra
-  `GET /api/billing/config` to decide (17 Q8); `index.html`'s GA rule also skips `/gift…` addresses; the noindex
-  header on `/gift…` paths.
+- room chat and public text checks: unchanged (7.11 runs only while live);
+- `robots.txt`: unchanged (7.9);
+- what does differ, all invisible to people: the new client chunk exists in `dist/`; FAQ and Privacy pages make one
+  extra `GET /api/billing/config` to decide (17 Q8); `index.html`'s GA rule also skips `/gift…` addresses (it
+  can only drop analytics, never add any); the gift webhook handler claims gift-kind checkout events (none exist
+  before a sale) and, if the gift price env lines are set, charge and fraud-warning events (6.4).
 
 With the switch off but a `.gift-pass.json` holding redeemed time (turned off after selling), gift time is still
 honored and still shows in `/api/billing/me` and My studio's plan line; refunds and disputes still process if the
-gift Stripe settings remain.
+gift Stripe settings remain. If the store also holds an unredeemed (or dispute-voided) gift, gifts stay **live in
+redeem-only mode** (D16): unwrap, cards and the buyer's list keep working, buying and every buy link are gone.
 
 ---
 
@@ -1050,6 +1197,12 @@ store files. Nothing calls Stripe or any outside host. Chrome runs with `TMPDIR=
    overwritten; file mode 0600.
 10. `scrub`: buyer side, recipient side, both, idempotent, throws on write failure.
 11. Logging: run every store function with a sentinel code; captured console output never contains it.
+12. Anchored stacking: Dec 31 start, three 1-month gifts unwrapped on different days → until Mar 31 (not Mar 28);
+    a 1-year gift on top → Mar 31 of the next year.
+13. `codeBox` lifecycle: kept hidden on a `disputed` void, shown again after `won`; deleted on refund void,
+    fraud-warning void, dispute `lost`, redeem, buyer scrub; `GIFT_CODE_KEY_PREVIOUS` decrypts and re-boxes.
+14. `maskGiftCodes`: the forms of 7.11 masked (full code with hyphens, spaces, none, lowercase, three groups);
+    two groups, friend codes, room codes, phone numbers and ordinary sentences untouched.
 
 ### 13.2 In process with billing and the Stripe double: `test/gift-pass.test.mjs`
 
@@ -1087,6 +1240,20 @@ Real `createBilling` + real gift modules + express on port 0 (credits' harness).
 15. Gift time end: mocked clock past `until` → `active: false`, notification fired once, no Stripe call made.
 16. `/api/billing/config` and `/api/billing/me` without the switch: deep-equal to the same calls on a billing
     instance created with `gifts: null`.
+17. Switch off or sales paused mid-checkout: the webhook for that paid session still mints the gift; with the gift
+    price env removed it is one `unmatched` alert, and the event is never handled by the family path.
+18. Confirm with a credits session id and with a Jam Pass subscription session id → 400
+    `invalid_checkout_session`, `unmatchedPayments` unchanged.
+19. Catalog: a price with `currency_options` for `eur`, a `custom_unit_amount` price, and an unexpanded or
+    inactive product are each refused. Checkout params include `adaptive_pricing: { enabled: false }`; a double
+    that refuses the parameter → session created without it, admin `adaptivePricingParam: false`. A paid session
+    in `eur` → `unmatched`, no gift.
+20. Fraud warning: `radar.early_fraud_warning.created` on an unredeemed gift → `void/fraud_warning`, alert counted
+    once on replay; arriving before `completed` → minted void; on a redeemed gift → `afterRedeem.fraudWarningAt`,
+    time kept; `selfRedeemed` gift disputed → `selfRedeemedDisputes` 1.
+21. Admin lookup: admin token required; known PaymentIntent → status without code, note or ids; unknown →
+    `found: false`; works with the switch off.
+22. Severe note word → 400 `note_refused`, one auto report whose reason holds the gift id and not the text.
 
 ### 13.3 Against a real `server.js`: `test/gift.integration.mjs`
 
@@ -1110,6 +1277,11 @@ generated in the test, hashes written into the file) so unwrapping needs no Stri
    `Referrer-Policy: no-referrer`; the `/gift` shell has the gift title and no `og:url`.
 7. Logs: the server's captured stdout/stderr never contains any seeded code or its hash.
 8. Gift time ending: seeded `runningUntil` 3 seconds ahead → the WS client receives `adFree: false` after it.
+9. Redeem-only: switch off with a seeded unredeemed gift → preview, redeem, `/api/gifts/mine*` work,
+   `POST /api/gifts/checkout` 404, config has `gifts.redeemOnly: true`; after that gift is unwrapped, every gift
+   route 404s and `robots.txt` and `/api/billing/config` equal the off run byte for byte.
+10. Public chat: with gifts live, a public-room message holding a gift code arrives masked; the same message in a
+    private room arrives unchanged; with gifts not live both arrive unchanged.
 
 ### 13.4 UI: `scripts/gift-ui-verify.mjs` (Playwright, the `site-ui-verify.mjs` harness)
 
@@ -1124,16 +1296,22 @@ states (as `site-ui-verify.mjs` does for Jam Pass); unwrapping against the real 
 4. Share: with `navigator.share` stubbed, the call carries the `/gift#…` URL; without it the button is absent.
 5. GA: on `/gift#…`, `/gift/buy`, `/gifts/…` and `/signup?return=/gift#…`, no request to
    `googletagmanager.com` and `window['ga-disable-G-9TG5C3N1YP'] === true` (served from a non-localhost host name
-   mapped in Chrome, since localhost already skips GA).
+   mapped in Chrome, since localhost already skips GA). In-app: load `/` (GA loads), click through to `/gift/buy`
+   and to `/me` → "Open card" → the ga-disable flag is true before the gift page renders and no collect request
+   names a gift path; typing a code into the `/gift` box never changes `location.href`. On `/gift#…` no request
+   goes to any host but the page's origin and Google Fonts.
 6. Sign-in round trip: signed out at `/gift#CODE` → sign in → back on `/gift#CODE` with the card.
 7. After a successful unwrap, `location.hash === ''`.
 8. Contrast: `scripts/contrast-verify.mjs --scope page` on the gift pages.
-9. Switch off: homepage, Jam Pass page, My studio, FAQ and Privacy show no gift text (DOM text search).
+9. Switch off: homepage, Jam Pass page, My studio, FAQ and Privacy show no gift text (DOM text search); `/gift`
+   shows today's homepage and no request for the gift chunk is made.
+10. Account panel: deletion opened by a buyer with an unredeemed gift shows C-DEL-1; by a gift holder, C-DEL-2.
 
 ### 13.5 Gates (the builder and fixer run all of these and report each result)
 
 `npm run lint` (zero warnings) · `npm run build` · `node --check server.js` · `npm run test:family` ·
 `npm run test:credits` · `node --test test/gift-store.test.mjs test/gift-pass.test.mjs test/gift.integration.mjs` ·
+`node --test test/chat-gate.test.mjs test/chat-gate-perf.test.mjs test/event-text.test.mjs` (7.11) ·
 `node --test --test-concurrency=1 test/boards.integration.mjs test/connect.integration.mjs` ·
 `node scripts/site-ui-verify.mjs` · `node scripts/gift-ui-verify.mjs` · `node --test test/account-wipe-lists.test.mjs`
 · `node --test test/sign-in-return.test.mjs test/signup-return.test.mjs` (extended for `/gift`).
@@ -1148,7 +1326,9 @@ states (as `site-ui-verify.mjs` does for Jam Pass); unwrapping against the real 
 | `server/giftStore.js` (new) | store, indexes, codes, `codeBox`, projection, settle, redeem, mint, syncPayment, setNote, scrub, timer |
 | `server/giftPass.js` (new) | catalog, checkout, confirm, webhook `claims/handleEvent`, routes, rate limits, admin status |
 | `server/billing.js` | `gifts` option and attach; webhook routing (6.4); `publicStatus` merge; `aiColoringPaidUntil` merge; `notifyEntitlementChange` settle; `giftCheckout` on the record; deletion expiry; config, me and admin keys; maintenance hook |
-| `server.js` | create store and module, pass `checkEventText`, `clientIp`, accounts flag; scrub in deletion; headers middleware; SEO overrides |
+| `server.js` | create store and module, pass `checkEventText`, `clientIp`, accounts flag, `fileReport`; scrub in deletion; headers middleware and `robots.txt` (live only); SEO overrides; `maskPublic` gift-code mask (live only); admin lookup route |
+| `server/messageGate.js`, `server/eventText.js` | `maskGiftCodes` and its use in `checkEventText`, both behind a "gifts live" flag passed in (7.11); small hunks beside the friend-code lines, since `wip/chat` work lands in these files |
+| `src/components/AccountPanel.jsx` | deletion warnings C-DEL-1/2 |
 | `src/Router.jsx` | lazy `GiftPages` (next to `CreditsPage`), route branch after `/credits`, `pageInk` and canonical lists |
 | `src/components/GiftPages.jsx`, `GiftCard.jsx`, `gift.css` (new) | the pages of 9 |
 | `src/components/GiftsGiven.jsx` (new) + one line in `MyStudioPage.jsx` after `<Plan …/>` | the list; plan-card gift lines in `Plan` |
@@ -1158,7 +1338,7 @@ states (as `site-ui-verify.mjs` does for Jam Pass); unwrapping against the real 
 | `src/utils/signInReturn.js`, `src/components/SignupPage.jsx` | `/gift` returns, hash carry, button labels |
 | `index.html` | GA skip for `/gift` (D12) |
 | `src/components/LiveAdmin.jsx` | the gifts card |
-| `docker-compose.yml` | six env lines |
+| `docker-compose.yml` | seven env lines |
 | `docs/GIFT_PASS_SETUP.md` (new) | Appendix B |
 | tests | 13.1–13.4 |
 
@@ -1173,8 +1353,8 @@ credits lines; the homepage change is one JSX line; do not touch `wipeLists.js`;
 ## 15. Owner setup (summary; full text in Appendix B)
 
 Create the "Jam Pass gift" Product and its two one-time USD Prices ($2.99, $15.00) in Stripe (test mode first),
-add the five webhook events if they are not already there, check the restricted key can read PaymentIntents,
-Charges and Disputes, generate `GIFT_CODE_KEY`, put the six lines in `.env`, restart, check the admin card says
+add the charge, dispute and early-fraud-warning webhook events if they are not already there, keep Adaptive
+Pricing off, check the restricted key can read PaymentIntents, Charges, Disputes and early fraud warnings, generate `GIFT_CODE_KEY`, put the six lines in `.env`, restart, check the admin card says
 "ready", buy one gift, unwrap it on a second account, refund one in Stripe and see it canceled.
 
 ---
@@ -1183,7 +1363,8 @@ Charges and Disputes, generate `GIFT_CODE_KEY`, put the six lines in `.env`, res
 
 1. Builder implements on `wip/gift` behind the switch; every gate in 13.5 passes; reviewer and fixer as usual.
 2. Merge to `main` and deploy with `GIFT_PASS_ENABLED` unset. Check on production: `/api/gifts/mine` answers
-   404, `/api/billing/config` unchanged (compare with the response captured before deploy), homepage unchanged.
+   404, `/api/billing/config` and `robots.txt` unchanged (compare with the responses captured before deploy),
+   homepage unchanged.
 3. Owner, in Stripe **test mode** on the test environment (never production ports): create the test Product and
    Prices, set the test env, buy a test gift with a Stripe test card, unwrap it on a second test account, refund
    it, try an expired session.
@@ -1196,7 +1377,7 @@ Charges and Disputes, generate `GIFT_CODE_KEY`, put the six lines in `.env`, res
    and the row count (3.5).
 
 Rollback: `GIFT_PASS_SALES_PAUSED=true` stops selling and keeps everything else; `GIFT_PASS_ENABLED` unset hides
-everything but keeps redeemed time and the file (17 Q9). No data migration either way; deleting
+buying and every link but keeps redeemed time, the file, and (while any sold code is unredeemed) unwrapping (D16). No data migration either way; deleting
 `.gift-pass.json` is never part of a rollback.
 
 ---
@@ -1209,7 +1390,10 @@ everything but keeps redeemed time and the file (17 Q9). No data migration eithe
 2. **A third Stripe id.** The gifts get their own Product (`STRIPE_PRODUCT_GIFT`) so receipts read "Jam Pass gift"
    and the price check is strict. Fine?
 3. **Lost dispute on a gift the buyer unwrapped themselves.** Default (yours): the time stays. Option: remove the
-   remaining time when buyer and recipient are the same account (a common stolen-card pattern). Default kept.
+   remaining time when buyer and recipient are the same account (a common stolen-card pattern, and the "buy a year,
+   unwrap it yourself, then charge it back" trick). Default kept; the store now records `selfRedeemed` at
+   unwrapping (it survives both accounts' deletion) and the admin card counts `selfRedeemedDisputes`, so you can
+   see whether the trick happens before deciding.
 4. **Gift while subscribed.** The gift waits until the subscription ends; Drawesome changes nothing at Stripe. The
    person can turn off renewal in Manage billing to use the gift next. An optional one-tap "turn off renewal so my
    gift is used next" (a Stripe write) could come later.
@@ -1217,8 +1401,13 @@ everything but keeps redeemed time and the file (17 Q9). No data migration eithe
    the card, the print and Stripe Checkout. Please have them and the Privacy addition reviewed. Two points to ask
    about: (a) the "Ask us within 14 days to refund a gift that hasn’t been unwrapped" line copies the credits
    promise; (b) some states (California, for one) require gift certificates under $10 to be redeemable for cash on
-   request, which is why the terms say "except where the law requires it". Also whether gifts are taxed
-   differently from subscriptions for Stripe Tax.
+   request, which is why the terms say "except where the law requires it" (several other states have similar
+   small-balance cash-back rules; in practice a refund to the card through Stripe is how you would honor one). Also
+   whether gifts are taxed differently from subscriptions for Stripe Tax; and (c) **unclaimed property**: codes
+   that never expire and are never unwrapped may count as unclaimed property in some states after a number of
+   years (rules vary and many exempt gift certificates); your accountant should say whether anything must be
+   reported. (d) The federal gift card rules (the CARD Act's Regulation E) forbid expiry within five years and
+   inactivity fees; v1 has neither, and redeem-only mode (D16) keeps codes usable even if gifts are switched off.
 6. **Test-mode gifts** give ad-free Jam Pass time but not AI pages or Buddy, the same as a test-mode subscription
    today.
 7. **The re-show key.** `GIFT_CODE_KEY` protects the buyer's copy if the data folder alone is copied, but
@@ -1227,21 +1416,42 @@ everything but keeps redeemed time and the file (17 Q9). No data migration eithe
 8. **FAQ and Privacy** show the gift text only while gifts are on, which costs one small config request on those
    two pages. Alternatively write them with "when available" wording, always shown (like the Jam Pass billing
    bullet).
-9. **Turning gifts off after selling** hides the unwrap page, so held codes cannot be used until it is back on.
-   Use `GIFT_PASS_SALES_PAUSED` to stop selling instead. Should the unwrap page stay up whenever any unredeemed code
-   exists, even with the master switch off?
+9. **Turning gifts off after selling.** *Changed from your default* ("unset = everything gift 404s"): once a gift
+   has been sold and not unwrapped, unsetting `GIFT_PASS_ENABLED` hides buying and every link but keeps the unwrap
+   page, the buyer's cards and list working ("redeem-only", D16), because the terms promise codes never expire and
+   a switch that strands a paid code is an expiry. Before the first sale, and again once every sold code is
+   unwrapped or canceled, unset still means byte-identical to today. If you truly need everything gone, the honest
+   path is to refund the unredeemed gifts in Stripe first (each refund cancels its code).
 10. **The "ending soon" note** shows only on the site (My studio, Jam Pass page). Drawesome sends no email and the
     inbox has no system notices today (`server/inbox.js:1-8` [read]).
 11. **Stripe receipts.** Stripe may email the buyer a receipt if receipts are on in the Dashboard. That is Stripe's
     email, not Drawesome's.
-12. `robots.txt` gains `/gift` lines even while gifts are off (7.9): the one always-visible change. Fine?
+12. `robots.txt` gains its `/gift` line only while gifts are live (7.9), so the off site is unchanged; the noindex
+    header covers the gap after you switch on.
 13. **Retention.** Redeemed and canceled gift rows are kept (without names or notes) for support and counts.
-    Should they be anonymized further after, say, two years?
+    Should they be anonymized further after, say, two years? Related: the To/From names and message on a gift that
+    is never unwrapped are kept as long as the code lives (forever). Option: erase the note 13 months after
+    purchase if still unwrapped (the code keeps working; the card loses its note). Default: kept until unwrapping or
+    the buyer's deletion, as you said.
 14. **Limits.** 5 gifts a day and 20 unredeemed per buyer. Enough for a teacher buying for a class?
-15. **Support tools.** v1 has no admin "look up this code" screen; you refund in Stripe and the code cancels
-    itself. Want a lookup later?
+15. **Support tools.** v1 adds one read-only check (7.10): paste a Stripe payment id on the admin page and see
+    whether its gift is waiting, unwrapped or canceled, so you never refund an already-unwrapped gift by mistake.
+    There is still no way to look up or void by code (deliberately: nobody, you included, can see a code after the
+    buyer's copy is gone). Want more later?
 16. **Age.** Unwrapping uses the same self-attested adult checkbox as buying Jam Pass; there is no verified-adult
-    account type.
+    account type. Accounts are 13+ by a self-declared age band at sign-up, so a teen can tick the box, as for Jam
+    Pass today.
+17. **Fraud warnings (added in review).** A Stripe Radar early fraud warning on a gift payment voids the code if it
+    hasn't been unwrapped, and the admin card asks you to refund that payment (Drawesome never refunds on its own).
+    Gift codes are how stolen cards are usually cashed out, and the warning tends to arrive days before the
+    chargeback. Default: on. Needs one more webhook event (Appendix B).
+18. **Gift-code masking in chat (added in review).** While gifts are live, gift codes are starred out in public
+    room chat (like friend codes) and refused in public text such as Wall titles, so a stranger can't hand a child
+    a code in a room. Private rooms are not masked. Fine?
+19. **Note shown before sign-in.** Anyone who opens the gift link sees the card's To, From and message before
+    signing in (the owner's card idea). The note passes the same checks as event names (no contact details,
+    secrecy or meet-ups, no rude words), but mild phrases like "From your secret friend" pass. Option: show only
+    the plan before sign-in and the note after a grown-up signs in. Default: show it.
 
 ---
 
@@ -1276,6 +1486,20 @@ Conclusion: `checkEventText` (D15).
 ten years: 4.01 × 10⁻¹⁰; Jan 31 + 1 month = Feb 28 2027; Feb 29 2028 + 12 months = Feb 28 2029. Timelines: A running until 2027-12-25T15:00; B saved, then running until 2027-02-10T09:00 when seen
 20 minutes late; C until 2028-01-25T15:00; D 20.13 days saved.
 
+**A.3 Spec critic's runs (`scratchpad/critic-gift/notecheck.mjs`, `chatcheck.mjs`, outputs `*.out`)**, Node
+22.17.0, importing `server/eventText.js` and `server/messageGate.js` from the work copy, nothing else contacted:
+
+| Input | Result |
+|---|---|
+| `gateMessage("i got you a present 89BB-HKMD-VDQ8-829T-97Q2")` | `ok`, no flag (the gap 7.11 closes) |
+| `gateMessage("89bb hkmd vdq8 829t 97q2")` | `ok`, no flag |
+| `gateMessage("89BBHKMDVDQ8829T97Q2")` | `ok`, flag `contact` only |
+| `gateMessage("drawesome.art/gift#89BBHKMDVDQ8829T97Q2")` | refused `contact_details` (path rule) |
+| `checkEventText`: "Our little secret, ok?", "Meet me at the park on Saturday", "Send me a picture of yourself", "Don't show your mom", "Delete this after you read it" | `flagged` |
+| `checkEventText`: "find me at jojo dot com", "insta @jojo_draws", "my discord is jojo#1234", "text me five five five …", "Visit freerobux.com", "go to bit.ly/abc123" | `contact_details` |
+| `checkEventText`: "From your secret friend", "From your friend in the Art Jam room", "I love you baby girl" | `ok` (17 Q19) |
+| `checkPlanText`: "From your secret Santa", "To my boyfriend", "Enjoy your prize!" | `lure` (why notes keep `checkEventText`) |
+
 ---
 
 ## Appendix B: `docs/GIFT_PASS_SETUP.md` (the builder writes this file; adjust only if the build differs)
@@ -1297,8 +1521,11 @@ test environment, then repeat in live mode.
 3. Add a price: **One-off**, **$2.99**, **USD**. Optional nickname: `1 month of Jam Pass (gift)`.
 4. Add a second price on the same product: **One-off**, **$15.00**, **USD**. Nickname: `1 year of Jam Pass (gift)`.
 5. Save. Copy three ids: the product (`prod_…`) and the two prices (`price_…`).
+6. Don't add other currencies to these prices. If **Settings → Payments → Adaptive Pricing** (local-currency
+   pricing) is on for your account, turn it off, or check the admin page shows no adaptive pricing warning: gifts
+   must be charged in US dollars.
 
-The server checks these at startup: each price must be active, one-off (not recurring), USD, exactly $2.99 or
+The server checks these at startup: each price must be active, one-off (not recurring), USD only, exactly $2.99 or
 $15.00, and on that product. If anything is off, gifts stay unavailable and the admin page says why.
 
 ## 2. Webhook events
@@ -1312,11 +1539,14 @@ Your existing webhook (`https://drawesome.art/api/billing/webhook`) needs these 
 - `charge.dispute.created`
 - `charge.dispute.updated`
 - `charge.dispute.closed`
+- `radar.early_fraud_warning.created`
+- `radar.early_fraud_warning.updated`
 
 `checkout.session.completed`, `checkout.session.async_payment_succeeded` and
 `checkout.session.async_payment_failed` are already on the list.
 
-If you use a restricted secret key, it also needs **read** access to PaymentIntents, Charges and Disputes.
+If you use a restricted secret key, it also needs **read** access to PaymentIntents, Charges, Disputes and Radar
+early fraud warnings.
 
 ## 3. Make the code key
 
@@ -1324,8 +1554,9 @@ On the server, run:
 
     openssl rand -base64 32
 
-Keep the output secret. It lets a buyer see their unwrapped code again. If you ever lose it, existing codes still
-work, but buyers can't see them again on their card.
+Keep the output secret. It lets a buyer see a code again before it is unwrapped. If you ever lose it, existing codes still
+work, but buyers can't see them again on their card. To change it later, move the old value to
+`GIFT_CODE_KEY_PREVIOUS` and put the new one in `GIFT_CODE_KEY`; buyers' codes stay visible.
 
 ## 4. Add these lines to `.env`
 
@@ -1353,13 +1584,20 @@ Then restart the app container.
 ## Pausing and turning off
 
 - Stop selling but keep codes working: `GIFT_PASS_SALES_PAUSED=true`, restart.
-- Turn everything off: remove `GIFT_PASS_ENABLED` (or set it to `false`), restart. Gift time people already
-  unwrapped keeps working, but nobody can unwrap a code until you turn it back on, so prefer pausing sales.
+- Turn it off: remove `GIFT_PASS_ENABLED` (or set it to `false`), restart. Buying and every gift link disappear.
+  Gift time people already unwrapped keeps working, and while any sold gift hasn't been unwrapped yet, the unwrap
+  page and buyers' cards keep working too (codes never expire). Once every sold gift is unwrapped or refunded, the
+  site is exactly as it was before gifts.
 
 ## Refunds and disputes
 
+- **Before refunding, check it:** copy the payment id (`pi_…`) from the payment's page in Stripe, paste it into
+  "Check a payment" on the admin page's Jam Pass gifts card. It says whether the gift is waiting, unwrapped or
+  canceled.
 - Refund a gift in Stripe as usual. If it hasn't been unwrapped yet, the code is canceled automatically.
 - If it was already unwrapped, the recipient keeps the time; the admin page counts it.
+- If Stripe sends an early fraud warning for a gift payment, a code that has not been unwrapped is canceled automatically and
+  the admin page asks you to refund that payment (Stripe recommends refunding these to avoid a chargeback).
 - A lost dispute stops that account buying more gifts.
 - If the admin page shows "payments that need a manual refund", a payment arrived that couldn't become a gift (for
   example, the buyer deleted their account mid-checkout). Find it in Stripe and refund it.
@@ -1369,3 +1607,70 @@ Then restart the app container.
 Codes never expire, have no cash value and can't be resold. Gifts don't renew. Please have a lawyer look over the
 gift terms on the buy page and the Privacy page addition before you launch.
 ```
+
+---
+
+## Review notes (spec critic: payments, security, child safety; 2026-11-29)
+
+I read the spec end to end, read the code it leans on at `65cfff2` (`billing.js` persist/commit, webhook routing
+and `FAMILY_EVENT_TYPES`, checkout guard, `publicStatus` callers; `creditPacks.js` claims, catalog and
+`sessionProblem`; `server.js` `clientIp`/trusted proxy, deletion handler, `maskPublic`, Wall auto-report,
+`robots.txt`, admin billing route; `index.html` GA block; `Router.jsx` fallback; `eventText.js`;
+`messageGate.js` friend-code mask; `SignupPage.jsx` age band), and ran the text and chat checks in Appendix A.3. I
+changed no code; no gate was run (spec-only change).
+
+**Held up under attack (no change):** 92.9-bit codes make brute force and enumeration moot even before the
+limits; the IP key uses `cf-connecting-ip` only from a trusted proxy, so the tunnel cannot lump every visitor into
+one lockout. Double redeem: `persistState` is fully synchronous (`writeFileSync` + `fsyncSync` + `renameSync`,
+`billing.js:212-236`), so the copied pattern really is a no-`await` check-and-set. Webhook spoofing: billing
+verifies the signature and the grant re-reads the session and PaymentIntent from Stripe; success-URL forgery is
+covered by the server-side retrieve and owner check. Replay and out-of-order: event dedupe plus `paymentKey`/
+`sessionKey` idempotency and cumulative refund/dispute reads under the lock. Gift charge events take nothing from
+the subscription path (`FAMILY_EVENT_TYPES` has no `charge.*`). Subscription checkout blocks on a Stripe
+subscription, not on `active`, so gift holders can still subscribe. No request logging of bodies or URLs exists in
+`server.js`. Stacking-with-subscriptions design (saved time, back-dated start, no Stripe write) is sound.
+
+**Changed in the spec:**
+
+1. **Turning gifts off stranded paid codes** (an expiry, against the terms and US gift-card rules): new
+   redeem-only mode (D16, 7, 7.8, 12.2, Q9, Appendix B). Departs from the owner's "unset = everything 404s" only
+   after a sale; flagged in Q9.
+2. **Webhook during switch-off/pause** would have fallen to the family path and been marked processed, losing a
+   paid gift silently: the gift handler is always constructed and ignores the switches (6.4).
+3. **Env-off not byte-identical:** `robots.txt` lines and the noindex/referrer headers were unconditional and
+   `/gift` showed a new "not available" page; now all live-only, and off gift paths fall through to today's
+   router fallback without fetching the chunk (7.9, 9.1, 12.2).
+4. **GA leak via in-app navigation:** the `index.html` rule runs only at load; GA4 history-change page views would
+   report an in-app visit. Router now sets the sticky `ga-disable` flag on any gift page; the code box never
+   writes the code into the URL; no ad/third-party script on gift pages (D12, 4.5, UI test 5).
+5. **Gift codes passed the public room chat gate** (ran: hyphenated and spaced forms `ok`): a stranger could hand a
+   child a code. New `maskGiftCodes` in public rooms and in `checkEventText`, live-only, mirroring friend codes
+   (7.11, Q18).
+6. **Dispute-void destroyed the only copy of the code**, so a won dispute "restored" a code nobody could show, and
+   C-CARD-17/18 promised support could help when nobody can: box kept hidden through a dispute void; copy
+   rewritten to offer a refund (D8, 3.4, 4.4, 6.7, copy).
+7. **Owner could not tell whether a payment's gift was unwrapped before refunding** (the 14-day refund promise
+   depends on it): read-only admin lookup by PaymentIntent id (7.10, Appendix B).
+8. **Stolen-card cash-out:** Radar early fraud warnings now void unredeemed codes and raise a manual-refund alert;
+   `selfRedeemed` recorded so the owner can see the buy-unwrap-chargeback pattern (D13, 6.4, 6.7, Q3, Q17).
+9. **Currency hole:** Adaptive Pricing or multi-currency prices could charge non-USD, which the grant refuses, so a
+   paid buyer would get nothing: `adaptive_pricing: { enabled: false }`, catalog refuses `currency_options` and
+   `custom_unit_amount`, product must be expanded and `active === true` (the spec had the weaker
+   `active !== false`) (6.1, 6.3, Appendix B). **Pre-existing:** credit packs (`creditPacks.js:233`) have the same
+   Adaptive Pricing exposure today; worth a follow-up outside this branch.
+10. **Alert pollution:** confirm with a credits/Jam Pass session id would have counted an `unmatched` manual-refund
+    alert; now 400 without an alert, and session ids are shape-checked first (6.5, 7.2).
+11. **Chained month clamping lost days** when stacking (Dec 31 + 1 + 1 + 1 = Mar 28): months now count from the
+    stretch anchor (`runningMonths`) (3.2, 5.2, 5.4, 7.7, test 13.1.12).
+12. **Severe words on a gift note** were refused silently; now an auto report like the Wall's, carrying the gift id
+    but not the text (7.5).
+13. **Deletion lost the buyer's only copy without warning:** AccountPanel warns buyers with unredeemed gifts and
+    recipients with gift time (11.2).
+14. **Key rotation** would have hidden every buyer's code: optional `GIFT_CODE_KEY_PREVIOUS` (4.4, 12.1, App. B).
+15. Smaller: admin subscriber counts keep using `subscriptionStatus`; legal question adds unclaimed property and
+    Reg E; note retention for never-unwrapped gifts raised (Q13); note-before-sign-in raised (Q19); "↗" removed
+    from internal links; privacy text said "an unwrapped gift still works" where it meant one *not* unwrapped.
+
+**Left as is, on purpose:** refund/dispute after unwrapping keeps the time (owner's default, Q3 now has data);
+notes use `checkEventText` rather than the lure rule (the lure rule refuses "secret Santa" and "To my boyfriend";
+mild phrases like "From your secret friend" pass, Q19); limits stay in memory (codes, not limits, are the defense).
