@@ -52,6 +52,7 @@ const PlannedEventPage = lazy(() => import("./components/PlannedEventPage"));
 const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
 const NewsPage = lazy(() => import("./components/NewsPage"));
 const AdventPage = lazy(() => import("./components/AdventPage"));
+const PrintSheetPage = lazy(() => import("./components/PrintSheetPage"));
 
 // The seasonal snow must never take a page down with it: on any error it just goes away.
 class QuietBoundary extends Component {
@@ -113,7 +114,7 @@ export default function Router() {
     // Dynamic artwork pages keep their server-provided share metadata on a
     // direct load. On SPA navigation they still get their own canonical URL.
     if (!meta) {
-      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits)(?:\/|$)/.test(path);
+      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits|print)(?:\/|$)/.test(path);
       const canonical = document.querySelector('[data-seo="canonical"]');
       canonical?.setAttribute("href", `https://drawesome.art${privatePath ? "/" : path}`);
       return;
@@ -131,7 +132,7 @@ export default function Router() {
 
   let page;
   const drawing = path === "/draw" || (path.startsWith("/studio") && !path.startsWith("/studios")) || path.startsWith("/join");
-  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox"].some(prefix => path.startsWith(prefix));
+  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox", "/print/"].some(prefix => path.startsWith(prefix));
   if (path === "/draw") {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
@@ -262,6 +263,11 @@ export default function Router() {
   } else if (path === "/advent" || path === "/advent/" || /^\/advent\/[^/]+\/?$/.test(path)) {
     // Never startsWith("/advent"): that would catch /adventure.
     page = <AdventPage onNavigate={navigate} day={path.split("/")[2] || ""} />;
+  } else if (path.startsWith("/print/sheet/")) {
+    // One coloring page laid out for printing (the sheet picker's Print button).
+    let sheetId = "";
+    try { sheetId = decodeURIComponent(path.split("/")[3] || "").slice(0, 130); } catch { sheetId = ""; }
+    page = <PrintSheetPage sheetId={sheetId} />;
   } else {
     page = <HomePage onNavigate={navigate} />;
   }

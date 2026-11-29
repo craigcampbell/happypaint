@@ -121,7 +121,18 @@ try {
 }
 const spent = Number.isSafeInteger(state?.ledger?.spentMicroUsd) ? state.ledger.spentMicroUsd : 0;
 const reserved = Number.isSafeInteger(state?.ledger?.reservation?.microUsd) ? state.ledger.reservation.microUsd : 0;
-const ledgerLeft = Math.max(0, cap - spent - reserved);
+// Money an earlier CLI run spent that the server has not imported yet (still in the inbox).
+let pending = 0;
+try {
+  for (const name of fs.readdirSync(inbox)) {
+    if (!/^(?:day-\d{2}\.c_[0-9a-f]{12}|spend\.c_[0-9a-f]{12})\.json$/.test(name)) continue;
+    try {
+      const meta = JSON.parse(fs.readFileSync(join(inbox, name), 'utf8'));
+      pending += meta?.costUnknown === true ? reserveMicroUsdFor(String(meta.model || '')) : (Number.isSafeInteger(meta?.costMicroUsd) ? meta.costMicroUsd : 0);
+    } catch { /* unreadable: the server drops it */ }
+  }
+} catch { /* no inbox yet */ }
+const ledgerLeft = Math.max(0, cap - spent - reserved - pending);
 const runLimit = args.budgetUsd === null ? ledgerLeft : Math.min(ledgerLeft, budgetMicro(args.budgetUsd, 0));
 const published = (day) => Boolean(state?.days?.[day]?.published);
 

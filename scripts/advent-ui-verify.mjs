@@ -66,6 +66,12 @@ setClock('2026-12-07T09:00:00Z');
   writeFileSync(join(inbox, `day-07.${id}.json`), JSON.stringify({ v: 1, day: 7, candidate: id, createdAt: Date.now(), source: 'ai',
     model: 'x-ai/grok-imagine-image-2.0', secondReviewModel: 'anthropic/claude-haiku-5.5', review: 'passed', hold: false, costMicroUsd: 0, costUnknown: false }));
 }
+// A one-sheet coloring library for the print page (S2): never the real library.
+const coloringDir = join(dataDir, 'coloring-library');
+mkdirSync(join(coloringDir, 'full'), { recursive: true });
+mkdirSync(join(coloringDir, 'thumbs'), { recursive: true });
+writeFileSync(join(coloringDir, 'full', 'snowy-cabin-coloring-page.png'), await sharp(Buffer.from('<svg width="1200" height="900"><rect width="1200" height="900" fill="white"/><g fill="none" stroke="black" stroke-width="8"><path d="M300 700V420l300-200 300 200v280z"/><rect x="520" y="520" width="160" height="180"/><circle cx="1000" cy="160" r="70"/></g></svg>')).png().toBuffer());
+writeFileSync(join(coloringDir, 'index.json'), JSON.stringify({ count: 1, sheets: [{ id: 'snowy-cabin-coloring-page', title: 'Snowy cabin', category: 'winter' }] }));
 const port = await freePort();
 const BASE = `http://127.0.0.1:${port}`;
 const child = spawn(process.execPath, ['server.js'], {
@@ -74,7 +80,7 @@ const child = spawn(process.execPath, ['server.js'], {
     ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: dataDir, NODE_ENV: 'test', AUTO_CLOSE: 'off', ADMIN_KEY,
     PB_URL: '', POCKETBASE_URL: '', AI_COLORING_ENABLED: '', OPENROUTER_API_KEY: '', CHAT_CHECK_OPENROUTER_API_KEY: '',
     STRIPE_SECRET_KEY: '', STRIPE_CHECKOUT_ENABLED: '', ADVENT_AI_ENABLED: '', ADVENT_PLACEHOLDERS: 'on', ADVENT_CLOCK_FILE: clockFile,
-    ADVENT_TICK_MS: '500', AI_COLORING_SECOND_REVIEW_MODEL: '',
+    ADVENT_TICK_MS: '500', AI_COLORING_SECOND_REVIEW_MODEL: '', COLORING_DIR: coloringDir,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -455,6 +461,26 @@ try {
     await delay(1500);
     await shot(page, 'room-public-advent7-375');
     check('10/11: no request for an unreleased day', !requests.some((r) => /\/api\/advent\/days\/(8|9|1\d|2\d)\//.test(r.url)));
+    await ctx.close();
+  }
+
+  // ---- S2. Print a library sheet: /print/sheet/<id> ---------------------------------------------
+  {
+    const { ctx, page, errors } = await context({ viewport: VIEWPORTS[0], time: '2026-12-07T09:00:00Z' });
+    await ctx.addInitScript(() => { window.__prints = 0; window.print = () => { window.__prints += 1; }; });
+    await page.goto(`${BASE}/print/sheet/snowy-cabin-coloring-page`, { waitUntil: 'load' });
+    await page.waitForFunction(() => window.__prints > 0, null, { timeout: 7000 }).catch(() => null);
+    check('S2: the print page prints a library sheet once it has loaded', (await page.evaluate(() => window.__prints)) === 1);
+    check('S2: no snow and no page-ink tray on the print page', await page.evaluate(() => !document.querySelector('.season-snow, .season-snow-toggle, .page-ink-tray')));
+    await shot(page, 'print-sheet-375');
+    const pdf = await page.pdf({ format: 'A4', landscape: true });
+    const pages = (pdf.toString('latin1').match(/\/Type\s*\/Page(?![a-z])/g) || []).length;
+    check('S2: a library sheet prints on exactly one A4 page', pages === 1, `${pages} pages`);
+    writeFileSync(join(OUT, 'print-sheet-A4.pdf'), pdf);
+    await page.goto(`${BASE}/print/sheet/advent%3A20`, { waitUntil: 'load' });
+    await page.waitForSelector('[role=alert]', { timeout: 5000 }).catch(() => null);
+    check('S2: an unreleased advent page cannot be printed', await page.evaluate(() => /couldn’t be found/.test(document.body.innerText) && window.__prints === 0));
+    check('S2: no page errors', errors.length === 0, errors.join(' | '));
     await ctx.close();
   }
 

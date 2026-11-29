@@ -15521,7 +15521,7 @@ app.get('/family', (req, res) => {
 
 app.get('/robots.txt', (_req, res) => {
   res.type('text/plain').send(
-    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\nDisallow: /plan/\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
+    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\nDisallow: /plan/\nDisallow: /print/\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
   );
 });
 

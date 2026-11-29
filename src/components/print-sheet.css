@@ -1,0 +1,12 @@
+/* Printing one coloring page (PrintSheet.jsx): only the line art and a small footer, on
+   one landscape page. Every rule is scoped to html.advent-print-ready, which exists only
+   while a print sheet is mounted (this CSS stays loaded after leaving the route). The
+   picture fits 255 x 170 mm, inside both A4 (277 x 190) and Letter (259 x 196) less 10 mm margins. */
+.advent-print-sheet { display: none; }
+@media print {
+  html.advent-print-ready body > *:not(.advent-print-sheet) { display: none !important; }
+  html.advent-print-ready body { background: #fff !important; margin: 0 !important; }
+  html.advent-print-ready .advent-print-sheet { display: block !important; margin: 0; text-align: center; break-inside: avoid; }
+  .advent-print-sheet img { display: block; margin: 0 auto; width: 100%; max-width: 255mm; max-height: 170mm; object-fit: contain; }
+  .advent-print-sheet p { font: 8pt/1.2 system-ui, sans-serif; color: #555; margin: 3mm 0 0; }
+}

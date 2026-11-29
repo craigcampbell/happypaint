@@ -163,16 +163,6 @@
   .advent-day.is-ready .advent-day-panel { position: sticky; top: 96px; }
 }
 
-/* ---- Print: only the line art and a small footer, on one landscape page ---------------------- */
-.advent-print-sheet { display: none; }
-@media print {
-  html.advent-print-ready body > *:not(.advent-print-sheet) { display: none !important; }
-  html.advent-print-ready body { background: #fff !important; margin: 0 !important; }
-  html.advent-print-ready .advent-print-sheet { display: block !important; margin: 0; text-align: center; break-inside: avoid; }
-  .advent-print-sheet img { display: block; margin: 0 auto; width: 100%; max-width: 255mm; max-height: 170mm; object-fit: contain; }
-  .advent-print-sheet p { font: 8pt/1.2 system-ui, sans-serif; color: #555; margin: 3mm 0 0; }
-}
-
 /* The site-wide button:hover / :active rules (0,2,1) restyle every button; these keep
    the advent's own look (doors, the Color it button, the choices). */
 .advent-page .adv-door:is(:hover, :active) { border-color: transparent; box-shadow: none; }

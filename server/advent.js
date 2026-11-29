@@ -175,21 +175,29 @@ export function createAdvent({
     }
   }
 
-  async function importInbox() {
-    let gained = [];
-    try {
-      gained = await store.importInbox({ placeholders });
-    } catch (error) {
-      log.warn(`[advent] inbox import failed: ${error?.code || error?.message || error}`);
-      return;
+  // One import (and its publishing) at a time: the tick and an admin read share it, so
+  // a new page is never published twice.
+  let importing = null;
+  function importInbox() {
+    if (!importing) {
+      importing = (async () => {
+        let gained = [];
+        try {
+          gained = await store.importInbox({ placeholders });
+        } catch (error) {
+          log.warn(`[advent] inbox import failed: ${error?.code || error?.message || error}`);
+          return;
+        }
+        for (const { day, candidate } of gained) {
+          try {
+            await publishRule(day, candidate);
+          } catch (error) {
+            log.warn(`[advent] could not publish day ${day}: ${error?.code || error?.message || error}`);
+          }
+        }
+      })().finally(() => { importing = null; });
     }
-    for (const { day, candidate } of gained) {
-      try {
-        await publishRule(day, candidate);
-      } catch (error) {
-        log.warn(`[advent] could not publish day ${day}: ${error?.code || error?.message || error}`);
-      }
-    }
+    return importing;
   }
 
   // ---- Generation -------------------------------------------------------------------------

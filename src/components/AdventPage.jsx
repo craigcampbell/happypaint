@@ -10,10 +10,11 @@
 // page, print, download and "Color it" on your own. The room choices ask for
 // sign-in only where the site has accounts, exactly as the studio does.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import AdventDoor from "./AdventDoor";
+import PrintSheet from "./PrintSheet";
+import { printWhenDecoded } from "../utils/printSheet";
 import { ADVENT_DAYS, daysUntil, localDoorPhase, localParts, parseAdventDay } from "../data/advent";
 import { christmasCountdown, countdownLong, countdownShort, isArchive, seasonPhase } from "../data/season";
 import { markDoorOpened, openedDoors } from "../utils/adventLocal";
@@ -246,30 +247,6 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
 
 // ---- Day view -------------------------------------------------------------------------------
 
-function PrintSheet({ day, title, viewSrc, imgRef }) {
-  // While a ready day is on screen: <html class="advent-print-ready"> and a landscape
-  // @page rule. Both go away with the day view, so printing any other page is unchanged.
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.add("advent-print-ready");
-    const style = document.createElement("style");
-    style.id = "advent-print-page";
-    style.textContent = "@page { size: landscape; margin: 10mm; }";
-    document.head.appendChild(style);
-    return () => {
-      root.classList.remove("advent-print-ready");
-      style.remove();
-    };
-  }, []);
-  return createPortal(
-    <div className="advent-print-sheet" aria-hidden="true">
-      <img ref={imgRef} src={viewSrc} alt="" />
-      <p>drawesome.art · Advent calendar 2026 · Day {day}: {title}</p>
-    </div>,
-    document.body,
-  );
-}
-
 function ColorChoices({ day, onNavigate }) {
   const [session, setSession] = useState(isCloudConfigured ? undefined : null);
   const [busy, setBusy] = useState(false);
@@ -365,18 +342,9 @@ function DayView({ day, onNavigate, doc, status, retry, parts }) {
   const print = async () => {
     if (printing) return;
     setPrinting(true);
-    const img = printImgRef.current;
-    if (img && serverDay?.images?.page) {
-      img.src = serverDay.images.page;
-      try {
-        await Promise.race([img.decode(), new Promise((_, reject) => window.setTimeout(() => reject(new Error("slow")), 5000))]);
-      } catch {
-        img.src = serverDay.images.view; // print the view image rather than nothing
-        try { await img.decode(); } catch { /* print what there is */ }
-      }
-    }
+    // The full page image for paper; on a slow line, the view image rather than nothing.
+    await printWhenDecoded(printImgRef.current, serverDay?.images?.page, serverDay?.images?.view);
     setPrinting(false);
-    window.print();
   };
 
   const back = (
@@ -477,7 +445,7 @@ function DayView({ day, onNavigate, doc, status, retry, parts }) {
         <nav className="advent-steps" aria-label="Other days">{prev ? dayLink(prev, "prev") : <span />}{next ? dayLink(next, "next") : null}</nav>
         {back}
       </div>
-      <PrintSheet day={day} title={title} viewSrc={images.view} imgRef={printImgRef} />
+      <PrintSheet src={images.view} footer={`drawesome.art · Advent calendar 2026 · Day ${day}: ${title}`} imgRef={printImgRef} />
     </section>
   );
 }
