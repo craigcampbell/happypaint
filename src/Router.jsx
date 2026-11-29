@@ -6,6 +6,8 @@ import { getCommunityEvent } from "./data/communityEvents";
 import { getPageSeo } from "./data/discoverySeo";
 import { posterSheetId } from "./data/posterPictures";
 import inktober from "./data/inktober2026.json";
+import { GA_DISABLE_KEY, GIFT_PATH } from "./data/giftPass";
+import { useGiftConfig } from "./utils/giftConfig";
 
 // Visiting a guide or the homepage should not download the drawing studio,
 // its tools, billing UI, or the admin console. Each route loads when needed.
@@ -26,6 +28,7 @@ const ParentsPage = lazy(() => import("./components/ParentsPage"));
 const FamilyPage = lazy(() => import("./components/FamilyPage"));
 const ColoringBookPage = lazy(() => import("./components/ColoringBookPage"));
 const CreditsPage = lazy(() => import("./components/CreditsPage"));
+const GiftPages = lazy(() => import("./components/GiftPages"));
 const FaqPage = lazy(() => import("./components/FaqPage"));
 const LiveAdmin = lazy(() => import("./components/LiveAdmin"));
 const RoomRadar = lazy(() => import("./components/RoomRadar"));
@@ -77,6 +80,8 @@ export default function Router() {
   // instead of silently keeping the previous page's filters.
   const [locKey, setLocKey] = useState(() => window.location.pathname + window.location.search);
   const navigate = useCallback((nextPath, state = {}) => {
+    // Jam Pass gift pages never send analytics, from before the address changes (gift spec D12).
+    if (GIFT_PATH.test(new URL(nextPath, window.location.origin).pathname)) window[GA_DISABLE_KEY] = true;
     window.history.pushState(state, "", nextPath);
     setPath(window.location.pathname);
     setLocKey(window.location.pathname + window.location.search);
@@ -97,7 +102,7 @@ export default function Router() {
     // Dynamic artwork pages keep their server-provided share metadata on a
     // direct load. On SPA navigation they still get their own canonical URL.
     if (!meta) {
-      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits)(?:\/|$)/.test(path);
+      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits|gifts?)(?:\/|$)/.test(path);
       const canonical = document.querySelector('[data-seo="canonical"]');
       canonical?.setAttribute("href", `https://drawesome.art${privatePath ? "/" : path}`);
       return;
@@ -114,8 +119,13 @@ export default function Router() {
   }, [path]);
 
   let page;
+  // Gift paths are matched only while the server says gifts are live; otherwise they
+  // fall through to the homepage like any unknown path, and the gift chunk is never fetched.
+  const giftPath = GIFT_PATH.test(path);
+  const giftConfig = useGiftConfig(giftPath);
+  if (giftPath) window[GA_DISABLE_KEY] = true; // sticky for this page load
   const drawing = path === "/draw" || (path.startsWith("/studio") && !path.startsWith("/studios")) || path.startsWith("/join");
-  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox"].some(prefix => path.startsWith(prefix));
+  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/gift", "/contact", "/me", "/messages", "/inbox"].some(prefix => path.startsWith(prefix));
   if (path === "/draw") {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
@@ -177,6 +187,10 @@ export default function Router() {
     page = <ColoringBookPage onNavigate={navigate} />;
   } else if (path === "/credits") {
     page = <CreditsPage onNavigate={navigate} />;
+  } else if (giftPath && (giftConfig.loading || giftConfig.gifts)) {
+    page = giftConfig.loading
+      ? <main className="route-status" role="status" aria-live="polite"><h1>Opening Drawesome…</h1><p>One moment while this page loads.</p></main>
+      : <GiftPages path={path} config={giftConfig.config} onNavigate={navigate} />;
   } else if (path === "/jam-pass" || path.startsWith("/family")) {
     page = <FamilyPage onNavigate={navigate} />;
   } else if (path.startsWith("/faq")) {

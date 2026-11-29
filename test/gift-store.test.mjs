@@ -433,9 +433,9 @@ test('logging: no store function prints a code, its hash or a note', () => {
 
 test('anchored stacking: three 1-month gifts from Dec 31 end on Mar 31, a year on top on Mar 31 of the next year', () => {
   const s = setup({ at: Date.UTC(2026, 11, 31, 10) });
-  s.redeem(s.mint('b', 'month').code, 'p');
+  assert.equal(s.redeem(s.mint('b', 'month').code, 'p').stacked, false, 'the first gift starts a stretch');
   s.clock.at = Date.UTC(2027, 0, 10, 10);
-  s.redeem(s.mint('b', 'month').code, 'p');
+  assert.equal(s.redeem(s.mint('b', 'month').code, 'p').stacked, true, 'the next one is added to it');
   s.clock.at = Date.UTC(2027, 1, 3, 10);
   s.redeem(s.mint('b', 'month').code, 'p');
   assert.equal(new Date(s.store.project('p', UNCOVERED).until).toISOString(), '2027-03-31T10:00:00.000Z');

@@ -463,6 +463,7 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
       if (found.status === 'void') return { error: 'gift_canceled' };
       const id = found.id;
       const note = found.note ? { to: found.note.to || '', from: found.note.from || '', message: found.note.message || '' } : null;
+      let stacked = false;
       commit((draft) => {
         const at = now();
         const row = draft.gifts[id];
@@ -484,6 +485,7 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
           holder.savedSince = Number(holder.savedSince) || at;
         } else if ((Number(holder.runningUntil) || 0) > at) {
           // Months count from the stretch's anchor, never from a clamped end (5.2).
+          stacked = true;
           holder.runningMonths = (Number(holder.runningMonths) || 0) + months;
           holder.runningUntil = holderUntil(holder);
         } else {
@@ -500,7 +502,7 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
         holder.updatedAt = at;
         draft.holders[profileId] = holder;
       });
-      return { ok: true, already: false, label: plan.label, months: plan.months, test: found.live !== true, note, giftId: id };
+      return { ok: true, already: false, label: plan.label, months: plan.months, test: found.live !== true, note, giftId: id, stacked };
     },
 
     // To/From/message on an unredeemed gift its buyer owns (7.5). The caller checks the words.

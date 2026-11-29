@@ -790,7 +790,8 @@ export function createGiftPass({
       };
       if (result.already) return res.json({ redeemed: true, already: true, label: result.label, gift });
       return res.json({
-        redeemed: true, already: false, label: result.label, months: result.months, test: result.test, note: result.note, gift,
+        redeemed: true, already: false, label: result.label, months: result.months, test: result.test, note: result.note,
+        stacked: result.stacked === true, gift,
       });
     }));
   }

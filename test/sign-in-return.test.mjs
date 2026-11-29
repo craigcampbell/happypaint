@@ -61,3 +61,13 @@ test('page credits sign-in returns to the credits page with a known pack only', 
     assert.equal(safeSignInReturn(value), '', value);
   }
 });
+
+test('gift sign-in returns to the unwrap page, the buy page with a plan, or a buyer card, and never carries a code', () => {
+  for (const path of ['/gift', '/gift/buy', '/gift/buy?plan=month', '/gift/buy?plan=year', '/gifts/gft_0123456789abcdef0123']) {
+    assert.equal(safeSignInReturn(path), path, path);
+  }
+  for (const path of ['/gift#89BB-HKMD-VDQ8-829T-97Q2', '/gift?code=89BBHKMDVDQ8829T97Q2', '/gift/89BBHKMDVDQ8829T97Q2', '/gift/buy?plan=life',
+    '/gift/buy?plan=year&x=1', '/gifts/gft_xyz', '/gifts/gft_0123456789ABCDEF0123', '/gift/thanks', '/gifts', '/gift/', '//gift']) {
+    assert.equal(safeSignInReturn(path), '', path);
+  }
+});
