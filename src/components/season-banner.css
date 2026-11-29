@@ -54,6 +54,29 @@
   .season-banner-easel { width: 56px; height: 62px; align-self: start; }
   .season-banner-cta { grid-column: 1 / -1; justify-self: stretch; justify-content: center; min-height: 46px; }
 }
+/* Phones (and phones on their side): the poster stays the hero and keeps its place, so its button
+   still ends above the fold at 390 x 844. The banner becomes a sticker in the poster's empty corner
+   beside its kicker and takes no room in the page flow; the longer words stay in the link's name.
+   Only beside the poster masthead (a curated masthead without it keeps the card above). */
+@media (max-width: 599px), (max-width: 760px) and (max-height: 500px) {
+  .site-page.artwall-home .artwall-main > .season-banner:has(+ .jam-masthead) { width: auto; margin: 5px 0 0; }
+  .season-banner:has(+ .jam-masthead) {
+    position: absolute; z-index: 1; right: 14px; max-width: calc(100% - 186px); min-height: 0;
+    grid-template-columns: 24px auto; gap: 0 6px; padding: 5px 9px 6px 6px; rotate: 1deg;
+    border: 2px solid #181916; border-radius: 14px; box-shadow: 3px 3px 0 #181916;
+  }
+  .season-banner:has(+ .jam-masthead)::after, .season-banner:has(+ .jam-masthead) :is(.season-banner-sub, .season-banner-kicker), .season-banner.is-before:has(+ .jam-masthead) .season-banner-line {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .season-banner:has(+ .jam-masthead) .season-banner-easel { width: 24px; height: 27px; grid-row: span 2; align-self: center; }
+  .season-banner:has(+ .jam-masthead) :is(.season-banner-line, .season-banner-count) { font: 800 clamp(.7rem, 3.3vw, .8rem)/1.12 var(--display-font); }
+  .season-banner:has(+ .jam-masthead) .season-banner-cta { grid-column: auto; justify-self: start; min-height: 0; margin-top: 3px; padding: 3px 8px 4px; font-size: clamp(.64rem, 3vw, .72rem); }
+}
+/* No room for the easel beside the words on the narrowest phones. */
+@media (max-width: 359px) {
+  .season-banner:has(+ .jam-masthead) { grid-template-columns: auto; padding-inline: 8px; }
+  .season-banner:has(+ .jam-masthead) .season-banner-easel { display: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   .season-banner, .season-banner-gift { animation: none !important; transition: none !important; }
   .season-banner:hover { transform: none; }
