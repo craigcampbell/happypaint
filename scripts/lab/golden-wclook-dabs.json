@@ -85,6 +85,7 @@
     "pool": 0.65,
     "pickup": 0.55,
     "wetBlend": "over",
-    "sprite": "washSoft"
+    "sprite": "washSoft",
+    "edgePool": 0.7
   }
 }

@@ -365,9 +365,8 @@ const NATURAL_DABS = {
     spacing: 0.11,
     minSize: 0.36,
     // 0.16 -> 0.11 (wwedge, owner: "more translucent"): the body is ~22%
-    // thinner, about main's pre-wclook Wet Wash. No live field gives the
-    // darker outer edge band the owner also asked for (wetEdge is a one-sided
-    // offset shadow that darkens the whole body), so that needs an engine pass.
+    // thinner, about main's pre-wclook Wet Wash. The darker outer edge the
+    // owner also asked for is the engine's edge pool (edgePool, below).
     flow: 0.11,
     shape: "wash",
     sprite: "washSoft",
@@ -397,6 +396,12 @@ const NATURAL_DABS = {
     diffuse: 0.35,
     // Stage 6: pools even more when leaned (it's the wetter mop).
     pool: 0.65,
+    // wwedge (owner: "slightly more opaque at the edges"): more of the
+    // stroke's own paint along the outer edge of its wet area, fading inward
+    // (makeEdgePool), shown live (drawEdgePoolPreview). Edge to centre about
+    // 1.07..1.10 at pressure 0.75 (0.90..0.94 without), the middle unchanged;
+    // nothing on a light, fast stroke (pressure under ~0.5), a tap or a dot.
+    edgePool: 0.7,
   },
   oil: {
     spacing: 0.065,

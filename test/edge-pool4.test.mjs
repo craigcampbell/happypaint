@@ -154,6 +154,15 @@ test("the edge pool is outside the guarded dab path, first and gated in the comm
   assert.match(fin, /const onTarget = buf\.composite === "multiply";/);
 });
 
+test("the preset: Wet Wash writes edgePool 0.7, Watercolor does not, and the frozen v4-wclook dabs match", () => {
+  assert.equal(getAuthoringDab("watercolor-wet").dab.edgePool, 0.7);
+  assert.equal(normalizeInlineDab(getAuthoringDab("watercolor-wet").dab).edgePool, 0.7);
+  assert.equal("edgePool" in getAuthoringDab("watercolor").dab, false);
+  const frozen = JSON.parse(read("../scripts/lab/golden-wclook-dabs.json"));
+  assert.equal(frozen["watercolor-wet"].edgePool, 0.7);
+  assert.equal("edgePool" in frozen.watercolor, false);
+});
+
 test("every preview path draws the band before the live buffer; every final commit marks dirtyBounds()", () => {
   const app = read("../src/App.jsx");
   const sites = app.match(/drawEdgePoolPreview\(context, (stroke|part|entry)\.renderer, \1\.buf\);[^\n]*\n\s*context\.drawImage\(\1\.buf\.canvas/g) || [];
