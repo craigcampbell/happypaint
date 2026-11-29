@@ -1410,7 +1410,8 @@ today's code. Otherwise, in order:
      54. **me.de (FV11V-6).** After a name part and "at me" (or, after a name part that is no object pronoun, another place
          word), a full stop before de, fr, es, ca, co, ai, jp, ru, fi, se, eu, pt, nl, site, online, email, blog, shop or store
          is an ending, as production read it after "at"; after "me", a spelled, emoji or loose dot before any real ending too;
-         and so is any real ending that ends the line (no next sentence follows it): "sam at me.de", "email sam at me·de", "sam
+         and so is any real ending after a full stop that ends the line (no next sentence follows it; not "sam at home dot
+         dot", an ellipsis said aloud): "sam at me.de", "email sam at me·de", "sam
          at home.de", "sam at me dot art", "sam at me.art", "sam at home.it" are refused and counted; "sam at me.de hi", "sam at
          me • de hi", "sam at home.de hi" are refused, not counted (words after and no address word). "throw the ball at me.it
          hurt", "see you at school.es", "i was at camp.us kids had fun", "we met at school.it", "sam at me.so fun" and "sam at
@@ -1432,7 +1433,7 @@ today's code. Otherwise, in order:
      the length, as at 91ffc18, and the committed perf test stays under its budget. FV11V-9 (low, by decision): a provider-
      shaped line after a place word is refused without counting when no address word is in it; with one it now counts
      ("sam at school • com email me"). Round 12's commits: a6bb52a, aa325ec, 2c1e968, 30130ea, 70bb466, 5077981, 11f7dd6,
-     then this record. Numbers: see the handoff notes and `scratchpad/pw/chat-focus2/r12/` (before = 91ffc18).
+     0c021a9 (this record) and a last fix for "sam at home dot dot" with its record. Numbers: see the handoff notes and `scratchpad/pw/chat-focus2/r12/` (before = 91ffc18).
      Left (known limits): stars and hearts as a dot after a name other than "me" or "my" ("sam at lilyart ⭐ com"); ⓞ and º
      after a name that is no mail provider, which NFKC turns into the letter o, so the delivered line reads "sam at me o com"
      or "sam at lilyarto com"; an emoji or square dot with a space beside it before an everyday-word ending with no address

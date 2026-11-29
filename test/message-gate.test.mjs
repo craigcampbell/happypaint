@@ -1098,7 +1098,7 @@ test('chat focus round 12 (FV11V-6): after a name part, "at me" and a full stop,
   for (const text of ['sam at me.de', 'email sam at me·de', 'sam at me.fr email me', 'sam at home.de', 'sam at me dot art', 'sam at me.art', 'sam at home.it']) counted(text);
   for (const text of ['sam at me.de hi', 'sam at me • de hi', 'sam at home.de hi']) uncounted(text);
   for (const text of ['throw the ball at me.it hurt', 'sam at me.so fun', 'see you at school.es', 'i was at camp.us kids had fun', 'meet at school.it was fun',
-    'we met at school.it', 'sam at me.art hi']) {
+    'we met at school.it', 'sam at me.art hi', 'sam at home dot dot']) {
     delivered(text);
   }
 });

@@ -395,8 +395,9 @@ function comeReading(local, label, rest, dot) {
 // Focus round 12 (FV11V-6): the endings a full stop after "at me" (or another place word) and an email's name part makes an
 // address of although they are everyday words or slang elsewhere (as production read them after "at"): "sam at me.de hi", "email
 // sam at me\u00B7de", "sam at home.fr". Not "so", "it", "no" or "us", which start the next sentence ("throw the ball at me.it hurt"),
-// unless the dot after "me" was spelled, an emoji or loose ("sam at me dot art", "sam at me \u2022 art", "sam at me... art"), or no
-// sentence follows the ending ("sam at me.art", "sam at home.it": counted).
+// unless the dot after "me" was spelled, an emoji or loose ("sam at me dot art", "sam at me \u2022 art", "sam at me... art"), or a
+// full stop's ending ends the line ("sam at me.art", "sam at home.it": counted; "sam at home dot dot" is not, "dot dot" being an
+// ellipsis said aloud).
 const PLACE_CUE_ENDINGS = new Set('de fr es ca co ai jp ru fi se eu pt nl site online email blog shop store'.split(' '));
 function sentenceAfterAt(local, firstLabel, e, rest, more = '', dot = '') {
   if (meNot(e, rest)) return true;
@@ -405,7 +406,7 @@ function sentenceAfterAt(local, firstLabel, e, rest, more = '', dot = '') {
   if (more || !WORDY.has(e.toLowerCase())) return false;
   const word = local.toLowerCase().replace(/^.*[^\p{L}\p{N}'’]/u, '').replace(/['’]/g, '');
   if (PLACE_WORDS.has(label) && (label === 'me' ? isNamePart(local) : mailLocal(local))
-    && (PLACE_CUE_ENDINGS.has(e.toLowerCase()) || (dot && label === 'me') || !sentenceGoesOn(rest))) return !heldAddress(rest);
+    && (PLACE_CUE_ENDINGS.has(e.toLowerCase()) || (dot && label === 'me') || (!dot && !sentenceGoesOn(rest)))) return !heldAddress(rest);
   return PLACE_WORDS.has(label) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
 }
 // Each match of a global pattern that `keep` accepts; true at the first one. `keep(match, text)`.
