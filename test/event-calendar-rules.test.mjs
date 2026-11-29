@@ -132,7 +132,7 @@ test('occurrencesBetween: inclusive bounds, sorted, and spans that cross New Yea
     assert.ok(a.start < b.start || (a.start === b.start && a.id < b.id), `${a.key} before ${b.key}`);
   }
   const published = occurrencesBetween(SEED_SERIES.filter((s) => s.published !== false), '2026-12-01', '2027-12-31');
-  assert.equal(published.length, 48); // Appendix A, with inktober a draft
+  assert.equal(published.length, 49); // Appendix A, with inktober a draft, plus the advent calendar (2026-12-01, docs/specs/advent.md D17)
   assert.ok(published.some((o) => o.key === 'earth-day:2027-04-22') && published.some((o) => o.key === 'passover:2027-04-22'));
 });
 
@@ -195,12 +195,13 @@ test('validateSeries: every seed series passes, including the word list', () => 
     const result = validateSeries(series, { scan });
     assert.equal(result.ok, true, `${series.id}: ${JSON.stringify(result)}`);
   }
-  assert.equal(SEED_SERIES.length, 48);
-  assert.equal(new Set(SEED_SERIES.map((s) => s.id)).size, 48);
-  assert.equal(SEED_SERIES.filter((s) => s.published !== false).length, 43);
+  // 49 with the advent calendar's link-out series (docs/specs/advent.md D17).
+  assert.equal(SEED_SERIES.length, 49);
+  assert.equal(new Set(SEED_SERIES.map((s) => s.id)).size, 49);
+  assert.equal(SEED_SERIES.filter((s) => s.published !== false).length, 44);
   const counts = {};
   for (const s of SEED_SERIES) counts[s.kind] = (counts[s.kind] || 0) + 1;
-  assert.deepEqual(counts, { holiday: 13, faith: 8, season: 4, day: 14, drawesome: 3, fan: 6 });
+  assert.deepEqual(counts, { holiday: 13, faith: 8, season: 4, day: 14, drawesome: 4, fan: 6 }); // drawesome: + the advent calendar
 });
 
 test('validateSeries refuses what the spec forbids', () => {
@@ -319,7 +320,7 @@ test('mergeSeries: overrides cannot change id or kind, rule only for dates/once 
   assert.equal(byId.get('halloween').title, 'Halloween');
   assert.equal(byId.get('robot-day').title, 'Test Day');
   assert.equal(byId.has('bad-custom'), false);
-  assert.equal(merged.length, 49);
+  assert.equal(merged.length, 50); // 49 seeds (with the advent calendar) + one valid custom series
 });
 
 test('regionLabel', () => {

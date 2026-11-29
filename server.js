@@ -66,6 +66,8 @@ import { createInbox, registerInbox } from './server/inbox.js';
 import { sweepChatLogDir } from './server/chatLogRetention.js';
 import { CHAT_NOTICE_ON, CHAT_CAPS, CHAT_PERSONAL_LIMITS, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_OLD_BUNDLE_GIVEN_BACK_LINE, CHAT_REFUSED_COPY, CHAT_SUPPORT_NOTE, CHAT_SUPPORT_LINK, chatHostLabel, chatPausedReason, isChatClientId } from './src/data/chatCheck.js';
 import { createEventCalendar, eventsRoomCodeFree, clockFromFile } from './server/eventCalendar.js';
+import { ADVENT_PAGE_META, createAdvent } from './server/advent.js';
+import { loadAdventContent } from './server/adventPrompts.js';
 import { CALENDAR_ROOMS } from './src/data/eventCalendar.js';
 import { checkEventText } from './server/eventText.js';
 import { createPlannedEvents } from './server/plannedEvents.js';
@@ -6467,6 +6469,8 @@ wss.on('connection', async (ws, req) => {
         // handlers (each binds an id to this room). Rejecting trace_/pp_ ids here
         // stops re-broadcasting another room's, or another player's, private image.
         if (nextSheet && (nextSheet.startsWith('trace_') || nextSheet.startsWith('pp_'))) break;
+        // An advent page only once it is released, published and not hidden (no peeking via a room).
+        if (nextSheet?.startsWith('advent:') && !advent.sheetUsable(nextSheet)) break;
         if (nextSheet?.startsWith('ai_')) {
           if (!mayInstallAiSheet(room, user, nextSheet) || room.sheetId === nextSheet) break;
           // Someone could start painting between the preview and the owner's
@@ -6728,6 +6732,10 @@ wss.on('connection', async (ws, req) => {
         // Same rule as set_sheet: trace photos and Draw Phone pages are only
         // ever set by their own minting handlers.
         if (nextSheet && (nextSheet.startsWith('trace_') || nextSheet.startsWith('pp_'))) break;
+        if (nextSheet?.startsWith('advent:') && !advent.sheetUsable(nextSheet)) {
+          denyWipeRequest(user, 'blocked');
+          break;
+        }
         if (nextSheet?.startsWith('ai_') && !mayInstallAiSheet(room, user, nextSheet)) {
           denyWipeRequest(user, 'blocked');
           break;
@@ -8420,7 +8428,14 @@ economy.registerRoutes(app);
 // room. The test knobs (BOT_TICK_MS and friends) are read under NODE_ENV=test only.
 // The two admin switches (doodle bots in public rooms, off by default; pause
 // every bot) live in DATA_DIR/.site-settings.json and reach the engine live.
-const siteSettings = createSiteSettings({ dataDir: DATA_DIR, onChange: (settings) => roomBots?.onSettings(settings) });
+// Only the two bot switches reach the bot engine: its onSettings() re-announces the bot
+// status in featured rooms, and flipping the advent season must post nothing in rooms.
+const siteSettings = createSiteSettings({
+  dataDir: DATA_DIR,
+  onChange: (settings, changed) => {
+    if (changed.some((key) => key === 'publicRoomBots' || key === 'botsPaused')) roomBots?.onSettings(settings);
+  },
+});
 roomBots = createRoomBots({
   rooms,
   enabled: process.env.ROOM_BOTS !== 'off',
@@ -8440,6 +8455,40 @@ roomBots.registerRoutes(app, {
   adminGuard, siteSettings, rateOk, clientIp, sanitizeKey, blockFor,
   genRoomCode, getRoom, accountsConfigured: ACCOUNTS_CONFIGURED,
 });
+
+// ---- Advent Calendar 2026 (server/advent.js, docs/specs/advent.md) ----
+// /api/advent + /api/admin/advent, DATA_DIR/advent/. A day is never served before Dec N
+// 00:00 in UTC+14. Generation needs ADVENT_AI_ENABLED=true and the OpenRouter key (no
+// accounts needed: the pages are site-authored); off, released days without a page show
+// "coming soon". ADVENT_PLACEHOLDERS=on is for tests and staging only. The season
+// override (auto/on/off) lives in the site settings and is written onto <html>.
+function adventBudgetMicroUsd(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return 15_000_000;
+  const usd = Number(value);
+  return Number.isFinite(usd) && usd >= 0 ? Math.round(usd * 1_000_000) : 15_000_000;
+}
+const adventTestEnv = process.env.NODE_ENV === 'test';
+const adventTickMs = adventTestEnv && Number(process.env.ADVENT_TICK_MS) > 0 ? Number(process.env.ADVENT_TICK_MS) : 15 * 60_000;
+const advent = createAdvent({
+  dataDir: DATA_DIR,
+  now: adventTestEnv && process.env.ADVENT_CLOCK_FILE ? clockFromFile(process.env.ADVENT_CLOCK_FILE) : Date.now,
+  content: loadAdventContent(),
+  generationEnabled: process.env.ADVENT_AI_ENABLED === 'true' && Boolean(process.env.OPENROUTER_API_KEY?.trim()),
+  apiKey: process.env.OPENROUTER_API_KEY?.trim() || '',
+  model: process.env.ADVENT_MODEL?.trim() || aiColoringModel,
+  secondReviewModel: aiColoringSecondReviewModel,
+  budgetMicroUsd: adventBudgetMicroUsd(process.env.ADVENT_BUDGET_USD),
+  placeholders: process.env.ADVENT_PLACEHOLDERS === 'on',
+  autoPublish: process.env.ADVENT_AUTO_PUBLISH !== 'off',
+  tickMs: adventTickMs,
+  firstTickMs: Math.min(60_000, adventTickMs),
+  scan,
+  seasonOverride: () => siteSettings.get().seasonOverride,
+  setSeasonOverride: (value) => siteSettings.set({ seasonOverride: value }),
+  siteOrigin: () => SITE_ORIGIN,
+});
+advent.registerRoutes(app, { adminGuard, rateOk, clientIp });
+advent.start();
 
 // ---- AI paint buddy for Jam Pass hosts (server/aiBuddy.js) ----
 aiBuddy = createAiBuddy({
@@ -15317,6 +15366,7 @@ const PAGE_META = {
     title: 'The Fridge Wall: Drawesome gallery',
     description: 'A community gallery of drawings by Drawesome artists. Heart your favorites, watch animated posts, and remix the ones you love.',
   },
+  '/advent': ADVENT_PAGE_META,
   '/inktober': {
     title: 'Inktober on Drawesome, one shared ink & pencil mural',
     description: 'Draw the official Inktober prompt of the day in ink and pencil on one big shared mural, a fresh prompt every day of October. Free, no account needed. Independent fan participation; not affiliated with or endorsed by Inktober.',
@@ -15406,6 +15456,9 @@ function seoOverridesFor(reqPath) {
     };
   }
   if (path === '/coloring-book' || path === '/messages' || path === '/inbox') return { ...getPageSeo(path), url: `${SITE_ORIGIN}${path}` };
+  // /advent/N: the day's title only once it is released and ready, else the calendar's.
+  const adventSeo = advent.seoFor(path);
+  if (adventSeo) return adventSeo;
   if (PAGE_META[path]) {
     const over = { ...PAGE_META[path], url: `${SITE_ORIGIN}${path}` };
     if (path === '/faq') over.jsonLd = FAQ_JSON_LD;
@@ -15565,6 +15618,7 @@ if (existsSync(distPath)) {
     recordPageView(req); // server-side traffic, the number to reconcile GA against
     const over = seoOverridesFor(req.path);
     let html = over ? renderShell(shellHtml, over) : shellHtml;
+    html = advent.applySeasonOverride(html); // the admin's seasonal homepage switch, per response (never cached in shellHtml)
     const publishedPosts = [...wallPosts.values()].filter(wallPublished);
     const upcoming = (req.path.replace(/\/+$/, '') || '/') === '/events' ? eventCalendar.upcomingForLanding(12) : [];
     const landing = renderDiscoveryLanding(req.path, publishedPosts, curator.published().pages, { upcoming })
@@ -15640,6 +15694,7 @@ async function shutdown() {
   clearInterval(dailyRolloverTimer);
   clearInterval(roomWipeTimer);
   clearInterval(calendarTimer);
+  advent.stop();
   clearInterval(wallRetentionTimer);
   plannedEvents.stop();
   aiBuddy?.stop(); // answer held paint-buddy requests now, so server.close() below can finish (server/aiBuddy.js)

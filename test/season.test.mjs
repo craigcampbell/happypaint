@@ -1,3 +1,4 @@
+/* eslint-env node */
 // The winter season switch (src/data/season.js, docs/specs/advent.md 6.1.1 and
 // 7.1/7.2): when the banner, countdown and snow show, the admin override, the
 // Christmas countdown and the January 1 revert.

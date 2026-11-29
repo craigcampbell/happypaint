@@ -236,6 +236,14 @@ export const SEED_SERIES = [
     published: false, verifyBy: '2027-09-01',
   },
   {
+    // Links out to /advent (server/advent.js). A one-off for 2026: the advent calendar is
+    // fixed to that year today, so the series has a single occurrence.
+    id: 'advent-calendar', title: 'Advent Coloring Calendar', emoji: '🎁', kind: 'drawesome', region: 'world',
+    rule: { type: 'once', start: '2026-12-01' }, days: 25, room: null, path: '/advent',
+    blurb: 'Drawesome’s first advent calendar: a new coloring page behind a wrapped door every day from December 1 to 25. Color it on your own, with friends, or print it.',
+    prompt: 'Open today’s door and color the page in your own colors.',
+  },
+  {
     id: 'monster-week', title: 'Friendly Monster Week', emoji: '👾', kind: 'drawesome', region: 'world', rule: nth(7, 1, 3), days: 7, room: 'EVENTS',
     blurb: 'A Drawesome week of friendly monsters.',
     prompt: 'Draw a monster who is scared of something silly.', more: ["Draw a monster's lunchbox."],

@@ -1,3 +1,4 @@
+/* eslint-env node */
 // The advent calendar's date rules (src/data/advent.js, docs/specs/advent.md 4.1
 // and 7.1): the server's UTC+14 release instant, the visitor's local-date doors,
 // day parsing and the sheet ids. The time-zone rows run in child processes with

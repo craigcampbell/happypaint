@@ -68,7 +68,10 @@ test('2. /api/calendar: the default range, an explicit range, and the refused ra
   assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
   assert.equal(body.from, '2026-12-01');
   assert.equal(body.to, '2027-12-31');
-  assert.equal(body.occurrences[0].key, 'hanukkah:2026-12-05');
+  // The advent calendar starts that very day, so it sorts first (docs/specs/advent.md D17); Hanukkah follows.
+  assert.equal(body.occurrences[0].key, 'advent-calendar:2026-12-01');
+  assert.equal(body.occurrences[0].href, '/advent');
+  assert.equal(body.occurrences[1].key, 'hanukkah:2026-12-05');
   res = await s.get('/api/calendar?from=2027-02-01&to=2027-02-28');
   body = await res.json();
   assert.deepEqual(body.occurrences.map((o) => o.id), ['lunar-new-year', 'valentines-day']);

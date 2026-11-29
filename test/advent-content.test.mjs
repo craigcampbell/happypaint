@@ -1,3 +1,4 @@
+/* eslint-env node */
 // The Advent Calendar's content (server/advent2026.json) and art directions
 // (server/adventPrompts.js), docs/specs/advent.md 4.2, 4.3 and D3/D18: the 25
 // owner-written days pass the same local checks as any coloring prompt, every
