@@ -1,7 +1,7 @@
 // The homepage advent banner (docs/specs/advent.md 6.1). Rendered first in the
 // homepage <main>. It renders nothing outside the winter season (by this
 // visitor's own date, or the admin override written onto <html>), so from
-// January 1 the homepage DOM is exactly what it was before. One link, one tab
+// December 31 the homepage DOM is exactly what it was before. One link, one tab
 // stop; no fetch, so it is in the first paint and nothing shifts.
 import { Fragment } from "react";
 import useSeason from "../hooks/useSeason";
@@ -44,7 +44,7 @@ function MiniEasel() {
 export default function SeasonBanner({ onNavigate }) {
   const { active, phase, countdown } = useSeason();
   if (!active) return null;
-  const shown = phase === "archive" ? "after" : phase; // the override "on" in January shows the after copy
+  const shown = phase === "archive" ? "after" : phase; // the override "on" from Dec 31 shows the after copy
   let line = null;
   let sub = null;
   let cta = "See the calendar";

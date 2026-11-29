@@ -8,9 +8,9 @@ import { seasonActive } from "../data/season";
 import "./admin-advent.css";
 
 const CHOICES = [
-  { value: "auto", label: "Auto", help: "Show the advent banner and snow from November 28 through December 31, by each visitor’s own date." },
+  { value: "auto", label: "Auto", help: "Show the advent banner and snow from November 28 through December 30, by each visitor’s own date. From December 31 only the Explore menu’s “Holidays 2026” link stays." },
   { value: "on", label: "On", help: "Always show them." },
-  { value: "off", label: "Off", help: "Never show them. The /advent page stays open." },
+  { value: "off", label: "Off", help: "Never show them. The /advent page stays open (and from December 31 the “Holidays 2026” link)." },
 ];
 
 export default function AdminSeason({ adminKey, onUnauthorized }) {

@@ -28,7 +28,7 @@ export default function SeasonEffects({ path }) {
   const [on, setOn] = useState(snowPreference);
   const [Snow, setSnow] = useState(null);
   const saveData = typeof navigator !== "undefined" && navigator.connection?.saveData === true;
-  // Re-checked every 30 s, so a tab left open across January 1 loses the snow and its button.
+  // Re-checked every 30 s, so a tab left open across local midnight on December 31 loses the snow and its button.
   const active = useSeasonActive();
   const can = isSnowPath(path) && !reduced && !saveData && active;
 

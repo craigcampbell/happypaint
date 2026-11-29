@@ -26,7 +26,8 @@ What the owner asked for, in their words, and what this spec turns each into:
 | "come up with some cute prompts and generate christmas imagery once a day" | 25 owner-editable prompts (4.2, Appendix A); a server job that keeps today and the next two days generated (5.4). |
 | "cute kids coloring book ... very painterly ... intricate details" | Four art directions: cute, snowy landscape, geometric wildlife, intricate (4.3). No artist is ever named. |
 | "a print option on all these" | Print and Download PNG on every day page; a Print button for library sheets as a stretch item (6.4, S2). |
-| "We need to make a way to revert to the homepage we have now on january 1st" | One season config; from January 1 (visitor's local date) the homepage renders exactly as today, with no deploy (7.2). |
+| "We need to make a way to revert to the homepage we have now on january 1st" | One season config; the site reverts with no deploy (7.2). Moved to December 31 by the next row. |
+| "also we need some sort of thing so that on decemery 31st we remove all the christmas stuff and go back to normal. We just have a link on explore called Holidays 2026." (2026-11-29) | The season runs through Dec 30 (`endsOn: '2026-12-30'`). From Dec 31 00:00 local everything seasonal is off (banner, snow, the "Advent calendar" nav link, anything on `useSeasonActive`), and Explore carries one link, "Holidays 2026", to the `/advent` archive (D10, 6.6, 7.2). |
 | "we can use the openrouter key we have" | The existing AI coloring pipeline and `OPENROUTER_API_KEY`, behind `ADVENT_AI_ENABLED`, with a $15 budget cap (5.4, 9). |
 
 ### Non-goals (v1)
@@ -57,9 +58,9 @@ What the owner asked for, in their words, and what this spec turns each into:
 5. **The owner, Nov 29 to Dec 25.** In `/admin` → **Advent** tab: sees all 25 days with status, budget used, and per day
    **Generate**, **Approve**, **Upload replacement**, **Hide**. In the overview, the **Seasonal homepage** card switches
    the banner and snow `Auto / On / Off`.
-6. **January 1.** At local midnight the homepage drops the banner and the snow, and the nav loses the Advent link: the
-   page is the one that ships today. `/advent` stays reachable (from `/events` and old links) as "Advent Calendar
-   2026" with all 25 pages open.
+6. **December 31.** At local midnight the homepage drops the banner and the snow, and the nav loses the Advent link: the
+   page is the one that ships today, plus one link under Explore, "Holidays 2026", to `/advent`. `/advent` is then
+   "Advent Calendar 2026" with all 25 pages open (color, print, download), no countdown and no snow.
 7. **Reduced motion.** With `prefers-reduced-motion: reduce` there is no snow, no door wiggle, and opening a door is a
    150 ms fade.
 
@@ -78,7 +79,7 @@ What the owner asked for, in their words, and what this spec turns each into:
 | D7 | Generation is gated by `ADVENT_AI_ENABLED=true` and `OPENROUTER_API_KEY`, independent of PocketBase. Off (the default) means released days with no page show "coming soon"; no fake pictures in production. `ADVENT_PLACEHOLDERS=on` makes placeholder pages for tests and staging only. | Fail closed. Accounts are not needed for site-authored content. |
 | D8 | Budget: `ADVENT_BUDGET_USD` (default 15) for the whole event, a crash-safe reservation ledger in `DATA_DIR/advent/state.json`; each attempt reserves `reserveMicroUsdFor(model)` and settles the reported cost, or the full reservation when the cost is unknown. | Same accounting rules as the AI coloring meter; never overspend. |
 | D9 | The CLI `scripts/advent-generate.mjs` is dry-run by default; `--live` spends. It never writes the server's state file: it drops candidates into `DATA_DIR/advent/inbox/`, which the server imports (boot, every tick, every admin read). | The CLI can run while the server runs (in the container) without clobbering state. |
-| D10 | Season switch: one `SEASON` config in `src/data/season.js`; active from `startsOn` through `endsOn` (2026-12-31) in the visitor's local date; admin override `auto/on/off` stored as `seasonOverride` in `DATA_DIR/.site-settings.json` and written onto `<html data-season-override>` per request when not `auto`. The homepage makes **no** request for it. | No layout shift, no extra fetch, no deploy on Jan 1. Precedent: `server/posterSwitch.js` writes `data-poster-pictures` onto `<html>` [read]. Difference: the poster value is an env var baked into `shellHtml` once at boot (`server.js:15529`); the season override changes at run time, so it is applied to each response in the SPA fallback (5.7 #6), never to the cached `shellHtml`. |
+| D10 | Season switch: one `SEASON` config in `src/data/season.js`; active from `startsOn` through `endsOn` (2026-12-30, owner 2026-11-29: "on decemery 31st we remove all the christmas stuff") in the visitor's local date; from the day after `endsOn` (local Dec 31) `/advent` is the archive and Explore carries "Holidays 2026" (`seasonNavLink`); every seasonal decoration (banner, snow, nav link, and any later one) asks `seasonActive` through `useSeasonActive`, so the switch is the one place the end date lives; admin override `auto/on/off` stored as `seasonOverride` in `DATA_DIR/.site-settings.json` and written onto `<html data-season-override>` per request when not `auto`. The homepage makes **no** request for it. | No layout shift, no extra fetch, no deploy on Dec 31. Precedent: `server/posterSwitch.js` writes `data-poster-pictures` onto `<html>` [read]. Difference: the poster value is an env var baked into `shellHtml` once at boot (`server.js:15529`); the season override changes at run time, so it is applied to each response in the SPA fallback (5.7 #6), never to the cached `shellHtml`. |
 | D11 | No featured public ADVENT room. "Color it" offers: on my own (`/draw?advent=N`), with friends (new private room), in a public room (new public room hosted by a signed-in grown-up, as the studio lobby does today). | A shared room with a daily sheet would wipe the mural daily; the existing room rules already cover the three options. |
 | D12 | Studio sheet id `advent:N`, loaded from `/api/advent/days/N/sheet.png`. The server refuses `set_sheet` / `wipe_request` with an `advent:` id that is malformed, unreleased, unpublished or hidden. | Same bypass class as `trace_`/`pp_` ids [read `server.js:6464-6470`]. |
 | D13 | Images are served from `/api/advent/days/N/{thumb.webp,view.webp,page.png,sheet.png}` with `Cache-Control: public, max-age=300`; every non-200 is `no-store`. | Cloudflare caches `.png`/`.webp` by extension; 404s before release must never be cached, and a takedown (Hide) must clear within minutes. |
@@ -638,11 +639,11 @@ All responses `Cache-Control: no-store`. Writes require `Content-Type: applicati
 ### 6.1 Homepage banner `src/components/SeasonBanner.jsx` + `season-banner.css` [design]
 
 - Imported statically by `HomePage.jsx` and rendered first inside `<main>`, before `<CuratedHeader>`
-  (`src/components/HomePage.jsx:87` [read]). It renders `null` when the season is not active, so after Dec 31 the
+  (`src/components/HomePage.jsx:87` [read]). It renders `null` when the season is not active, so from Dec 31 the
   homepage DOM is exactly today's.
 - State from `useSeason()` (`src/hooks/useSeason.js`): `{ active, phase, countdown }` computed synchronously on first
   render from `new Date()` and `readSeasonOverride()` (no fetch, so no layout shift), refreshed every 30 s while the tab
-  is visible (re-checks `active`, so a tab left open across Jan 1 drops the banner).
+  is visible (re-checks `active`, so a tab left open across local midnight on Dec 31 drops the banner).
 - Layout: a full-width band, `min-height: 96px` (phone) / `120px` (≥ 768 px), a 64 px inline SVG easel with a wrapped
   canvas and bow on the left, text in the middle, a CTA link on the right (below the text on phones). The whole band is
   one `<a href="/advent">` (`onNavigate` on plain clicks), so there is one tab stop.
@@ -653,7 +654,8 @@ All responses `Cache-Control: no-store`. Writes require `Content-Type: applicati
   below 360 px), the countdown (or the phase's line) and a small red CTA pill. The kicker, the sub sentence and, before
   Dec 1, "The first door opens December 1" are visually hidden there, so the link's name keeps every word. A curated
   masthead without the poster keeps the card above it. Release gate: `scripts/poster-verify.mjs` item 4 (fold check)
-  with the season on; checked in `scripts/advent-ui-verify.mjs` items 1 and 16. Below 360 px the sticker's padding and
+  with the season on; checked in `scripts/advent-ui-verify.mjs` items 1 and 16 (item 16 also: on Dec 31 no sticker and the
+  poster exactly as on Jan 2; item 15 F1: gone without a reload at local midnight on Dec 31, 375 px). Below 360 px the sticker's padding and
   pill are slightly smaller so every word stays inside its border at 320 px (item 17). Known limit: with the root text
   enlarged (about 150 %), or a long Curator kicker, the sticker can cover the kicker's end and clip its pill's arrow;
   CSS cannot see an enlarged root size set by the page, and the card above would push the poster button below the fold.
@@ -663,7 +665,7 @@ All responses `Cache-Control: no-store`. Writes require `Content-Type: applicati
   - before Dec 1 (local): kicker "Advent calendar", line "The first door opens December 1", countdown line, CTA "See the calendar".
   - Dec 1 to Dec 24: kicker "Advent calendar", countdown line, sub "A new coloring page behind a wrapped door every day.", CTA "Open today's door".
   - Dec 25: kicker "Advent calendar", line "Merry Christmas!", sub "Door 25 is open: the big one.", CTA "Open door 25".
-  - Dec 26 to 31: kicker "Advent calendar", line "All 25 advent pages are open", sub "Color them any time.", CTA "See the calendar".
+  - Dec 26 to 30: kicker "Advent calendar", line "All 25 advent pages are open", sub "Color them any time.", CTA "See the calendar".
   - Countdown line: visible `17 days 9 hrs 41 min until Christmas` (singulars `1 day`, `1 hr`, `1 min`), wrapped in
     `<time dateTime="2026-12-25">`. The short form is `aria-hidden="true"` and a visually hidden span next to it carries
     the full words: "17 days, 9 hours and 41 minutes until Christmas" (an `aria-label` on `<time>`, a generic element,
@@ -675,7 +677,7 @@ All responses `Cache-Control: no-store`. Writes require `Content-Type: applicati
 ### 6.1.1 `src/data/season.js` [design]
 
 ```js
-export const SEASON = Object.freeze({ id: 'winter-2026', startsOn: '2026-11-28', endsOn: '2026-12-31',
+export const SEASON = Object.freeze({ id: 'winter-2026', startsOn: '2026-11-28', endsOn: '2026-12-30',
   christmas: Object.freeze({ y: 2026, m: 12, d: 25 }) });
 export function readSeasonOverride(doc = globalThis.document)  // 'on' | 'off' | 'auto' (from <html data-season-override>)
 export function seasonActive(parts, override)                  // override 'on' -> true; 'off' -> false;
@@ -683,11 +685,17 @@ export function seasonActive(parts, override)                  // override 'on' 
 export function seasonPhase(parts)                             // 'before' | 'advent' | 'christmas' | 'after' | 'archive'
 export function christmasCountdown(date)                       // { days, hours, minutes } to LOCAL 2026-12-25 00:00,
                                                                // minutes rounded up; null from the 25th on
-export function isArchive(parts)                               // parts >= 2027-01-01
+export function isArchive(parts)                               // parts > endsOn (from 2026-12-31)
+export function seasonNavLink(parts, override)                 // 'advent' while seasonActive; else 'holidays'
+                                                               // if isArchive; else null
 ```
 
-`seasonPhase`: before Dec 1 → `before`; Dec 1..24 → `advent`; Dec 25 → `christmas`; Dec 26..31 → `after`; from
-2027-01-01 → `archive`. With override `on` in January the banner shows the `after` copy.
+`seasonPhase`: before Dec 1 → `before`; Dec 1..24 → `advent`; Dec 25 → `christmas`; Dec 26..30 → `after`; from
+2026-12-31 → `archive`. With override `on` from Dec 31 the banner shows the `after` copy.
+
+`src/hooks/useSeason.js` exports `useSeason()`, `useSeasonActive()` (a boolean, for the snow and every other
+decoration) and `useSeasonNavLink()` (`'advent' | 'holidays' | null`, for `SiteNav`), each recomputed every 30 s while
+the tab is visible and on `visibilitychange`, so a tab left open across Dec 30 → 31 changes without a reload.
 
 ### 6.2 `/advent` page `src/components/AdventPage.jsx` + `advent.css` (lazy) [design]
 
@@ -714,7 +722,8 @@ older than the door).
 Header (exact copy):
 - `before`/`advent`/`christmas`/`after`: H1 "The Drawesome Advent Calendar"; sub "A new coloring page every day from
   December 1 to 25. Open today's door!"; the countdown line from 6.1 (or "Merry Christmas!" on the 25th, nothing after).
-- `archive`: H1 "Advent Calendar 2026"; sub "All 25 pages are open. Color, print or download any of them."
+- `archive` (from local Dec 31): kicker "Holidays 2026 · Free coloring pages" (matches the Explore link that leads
+  here); H1 "Advent Calendar 2026"; sub "All 25 pages are open. Color, print or download any of them."
 - Footnote under the grid: "Pictures are drawn with an AI image tool from our own descriptions, then checked for kids."
 
 Grid: `<ol class="advent-doors">`, 25 `<li>`, day order 1..25. Columns: 3 below 600 px (door ≈ 104 px at 375 px with a
@@ -869,9 +878,17 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
 
 ### 6.6 Navigation, SEO, events [design]
 
-- `SiteNav.jsx` "Explore" group (`src/components/SiteNav.jsx:34-42` [read]): insert
-  `{ href: "/advent", label: "Advent calendar" }` first, **only while** `seasonActive(...)` (computed once per render
-  from `useSeason`). After the season the nav is exactly today's.
+- `SiteNav.jsx` "Explore" group (`src/components/SiteNav.jsx:34-42` [read]), from `useSeasonNavLink()`:
+  - `'advent'` (while `seasonActive`): `{ href: "/advent", label: "Advent calendar" }` first.
+  - `'holidays'` (not active and local date ≥ Dec 31): `{ href: "/advent", label: "Holidays 2026" }` right after
+    "Inktober" (the other past event). It stays until someone removes it from the code.
+  - `null` (before the season, or forced off before Dec 31): the nav is exactly today's.
+  Both the desktop dropdown and the phone/tablet sheet render the same `GROUPS`, so the link is in both. (Release
+  merge 2026-11-29, for the homepage entry budget of 8.4 item 14: both links sit in `GROUPS` with a `season` key and
+  the render keeps a link only when its `season` equals `useSeasonNavLink()`; `useSeasonActive()` is
+  `useSeasonNavLink() === 'advent'`, one clock for both; same output.)
+  Override choice (kept simple): `on` forces the season, so "Advent calendar" and no "Holidays 2026"; `off` forces
+  normal, and "Holidays 2026" shows only once the date is past Dec 30 (the same date rule as `auto`).
 - `PAGE_META['/advent']` (server) and `LEGACY_PAGE_META['/advent']` (`src/data/legacyPageMeta.js`):
   title "Advent Coloring Calendar 2026: a free page every day | Drawesome", description "Open a wrapped door every day
   from December 1 to 25 for a free Christmas coloring page. Color it online on your own or with friends, print it, or
@@ -882,14 +899,20 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
 - The events calendar lists the series (D17) with `href: '/advent'`, so `/events`, `/api/calendar` and the `.ics` feeds
   show it. `CalendarEventPage` is not used for it (series with a `path` have no `/events/<id>` page [read
   `server/eventCalendar.js:129-132`]).
-- Sitemap gets `/advent` via `PAGE_META`.
+- Sitemap gets `/advent` via `PAGE_META`, and keeps it after the season (the archive is public and indexable).
+- No server-side rule depends on the season end: the server cannot know a visitor's local date, so it only writes the
+  admin override onto `<html data-season-override>`; `PAGE_META`/`seoFor`, the sitemap, `X-Robots-Tag` and the release
+  guard (UTC+14) are the same before and after Dec 31. `/api/advent` reports `season.endsOn` from `SEASON`
+  (`2026-12-30`). The events entry (D17) is Dec 1 to 25 and is unaffected. The archive's tab title changes in the
+  client (`document.title` "Advent Calendar 2026 | Drawesome" once `isArchive`).
 
 ### 6.7 Admin UI [design]
 
 - `src/components/AdminSeason.jsx`: a card on the overview, right after `<AdminPaintBots>` (`src/components/LiveAdmin.jsx:716`
   [read]), titled "Seasonal homepage": three radio buttons **Auto** ("Show the advent banner and snow from November 28
-  through December 31, by each visitor's own date"), **On** ("Always show them"), **Off** ("Never show them. The
-  /advent page stays open."), and the current effective state for the admin's own clock. Saves with
+  through December 30, by each visitor's own date. From December 31 only the Explore menu's "Holidays 2026" link
+  stays."), **On** ("Always show them"), **Off** ("Never show them. The /advent page stays open (and from December 31
+  the "Holidays 2026" link)."), and the current effective state for the admin's own clock. Saves with
   `PUT /api/admin/advent/season`.
 - `src/components/AdminAdvent.jsx`: a new tab **Advent** in `LiveAdmin` (`page === "advent"`, next to "AI coloring"
   [read `src/components/LiveAdmin.jsx:500-519`]):
@@ -913,8 +936,9 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
 |---|---|---|
 | May the server send day N's title, idea, style or any image? | server clock | `now >= Date.UTC(2026, 11, N) - 14 h` |
 | Does the visitor see door N as openable? | visitor's local date | local date ≥ 2026-12-N **and** the server says released |
-| Is the banner/snow/nav link shown? | visitor's local date + override | 6.1.1 `seasonActive` |
-| Is `/advent` in archive mode (all open, no unwrapping)? | visitor's local date | ≥ 2027-01-01 |
+| Is the banner/snow/"Advent calendar" link shown? | visitor's local date + override | 6.1.1 `seasonActive` (Nov 28 to Dec 30) |
+| Is `/advent` in archive mode (all open, no unwrapping)? | visitor's local date | ≥ 2026-12-31 (`isArchive`) |
+| Does Explore show "Holidays 2026"? | visitor's local date + override | `seasonNavLink` → `'holidays'`: not active and ≥ 2026-12-31 |
 | Does the generation tick run for day N? | server clock | `releaseAtMs(N) <= now + 48 h` (5.4) |
 
 Worked examples (all must be unit tests):
@@ -928,18 +952,24 @@ Worked examples (all must be unit tests):
 | 2026-12-01T11:00:00Z | Pacific/Pago_Pago (−11) | Dec 1 00:00 | ready | released |
 | 2026-11-30T09:00:00Z | device clock set 1 day ahead | Dec 1 (wrong) | waiting | not released |
 
-Season examples: local 2026-11-27 23:59 → inactive (auto); 2026-11-28 00:00 → active; 2026-12-31 23:59 → active
-(phase `after`); 2027-01-01 00:00 → inactive, archive; override `off` on Dec 3 → inactive; override `on` on
-2027-01-05 → active (phase `archive` uses the `after` banner copy). Countdown at local 2026-12-24 23:59:30 → 0 days
+Season examples: local 2026-11-27 23:59 → inactive (auto); 2026-11-28 00:00 → active; 2026-12-30 23:59:59 → active
+(phase `after`, link "Advent calendar"); 2026-12-31 00:00 → inactive, archive, link "Holidays 2026" (tested at the
+real local midnight in Pacific/Kiritimati UTC+14, Pacific/Auckland, Asia/Tokyo, Europe/London, America/New_York,
+America/Los_Angeles and Pacific/Pago_Pago UTC-11; Kiritimati's midnight is 2026-12-30T10:00Z, Pago Pago's
+2026-12-31T11:00Z); override `off` on Dec 3 → inactive, no link; `off` on Dec 31 → "Holidays 2026"; override `on`
+on 2027-01-05 → active, "Advent calendar" (phase `archive` uses the `after` banner copy). Countdown at local 2026-12-24 23:59:30 → 0 days
 0 hrs 1 min; at 2026-12-25 00:00 → `null` ("Merry Christmas!").
 
-### 7.2 January 1 revert
+### 7.2 December 31 revert
 
-Nothing is deployed or switched: from the visitor's local 2027-01-01 the banner component returns `null`, the snow
-loader returns `null` before importing anything, the nav omits the link, and the homepage makes no `/api/advent`
-request (it never does). The server keeps answering `/api/advent` (archive). The admin override `on` can extend the
-season by hand; `off` ends it early. A test (8.2 U2 and 8.4 item 3) proves the January homepage has no advent markup,
-no snow canvas, no nav link and no advent request.
+(Was January 1 until the owner moved it on 2026-11-29.) Nothing is deployed or switched: from the visitor's local
+2026-12-31 00:00 the banner component returns `null`, the snow loader returns `null` before importing anything, the
+nav swaps "Advent calendar" for "Holidays 2026" (after Inktober under Explore), `/advent` turns into the archive, and
+the homepage makes no `/api/advent` request (it never does). Every later seasonal decoration must hang off
+`useSeasonActive` (or `seasonActive`) so it goes at the same instant. A tab left open across the midnight changes
+within 30 s, without a reload. The server keeps answering `/api/advent` (archive). The admin override `on` can extend
+the season by hand; `off` ends it early. Tests (8.2 U2, 8.4 items 3, 15 F1 and 18) prove the Dec 31 homepage has no
+advent markup, no snow canvas, no "Advent calendar" link, one "Holidays 2026" link and no advent request.
 
 ### 7.3 Access control summary
 
@@ -984,7 +1014,9 @@ no snow canvas, no nav link and no advent request.
   `TZ=Pacific/Kiritimati`, `TZ=America/New_York`, `TZ=Pacific/Pago_Pago` asserting `localParts(new Date(fixed))`.
 - **U2 `test/season.test.mjs`**: the 7.1 season examples; override `on`/`off`/garbage (`readSeasonOverride` on a fake
   document returns `'auto'` for anything but `on`/`off`); `christmasCountdown` at Dec 24 23:59:30, Dec 1 00:00 (24 days
-  0 hrs 0 min), Dec 25 → null; `seasonPhase` for every phase; Jan 1 → inactive and archive.
+  0 hrs 0 min), Dec 25 → null; `seasonPhase` for every phase; Dec 31 and Jan 1 → inactive and archive;
+  `seasonNavLink` by date and with each override; the Dec 30 23:59:59 / Dec 31 00:00 boundary through `localParts` in
+  child processes with `TZ` set to seven zones from UTC+14 to UTC-11.
 - **U3 `test/advent-content.test.mjs`**: the 4.2 rules on `server/advent2026.json`; `adventRequest` for each style
   returns `detail`, the right art direction (`people: 'natural'` for storybook only) and `ADVENT_REVIEW_NOTE`; Santa on
   days 22 (storybook) and 24 (cute) and day 14's reworded scene; the note's wording (folklore, "not by a user", every
@@ -1043,7 +1075,8 @@ line-art PNG (sharp-rendered circles, like `test/ai-coloring-provider.test.mjs` 
 7. WebSocket (`SimClient`): in a fresh room, `set_sheet` `advent:2` before release → no `sheet` broadcast; after release
    with a published page → broadcast `advent:2`; `advent:26`, `advent:07`, `advent:x` refused; a hidden day refused;
    `wipe_request` with an unreleased advent sheet → `wipe_req_denied`.
-8. Clock 2026-12-26T00:00Z → `allReleased: true`; 2027-01-02 → the same, all ready days served.
+8. Clock 2026-12-26T00:00Z → `allReleased: true`; 2026-12-30T10:00Z (Dec 31 in UTC+14) and 2027-01-02 → the same,
+   `season.endsOn` `2026-12-30`, all 25 ready days served.
 9. Bad inputs: `/api/advent/days/0`, `/26`, `/07`, `/x`, `/7/../7/page.png`, `/7/foo.png` → 404; 250 rapid requests →
    429 with `no-store`.
 10. Events: `/api/calendar?from=2026-12-01&to=2026-12-31` lists `advent-calendar` with `href: '/advent'`, start
@@ -1071,9 +1104,11 @@ Screenshots to `scratchpad/pw/advent/<role>/shots/`. PASS/FAIL per item.
    (`PerformanceObserver` type `layout-shift`, buffered) ≤ 0.02 and not larger than the Jan 2 baseline + 0.01; three
    viewports screenshotted.
 2. Homepage Dec 25: "Merry Christmas!"; Dec 28: "All 25 advent pages are open".
-3. Homepage 2027-01-01 00:00 local: no `.season-banner`, no `.season-snow`, no nav "Advent calendar" link, the first
-   child of `<main>` is the curated masthead, and no request to `/api/advent` or the snow chunk was made.
-4. Admin override `off` (via the admin API) → Dec 3 homepage has no banner and no snow; `on` on 2027-01-05 → banner.
+3. Homepage 2026-12-31 00:00 and 2027-01-01 00:00 local: no `.season-banner`, no `.season-snow`, no nav "Advent
+   calendar" link, exactly one Explore link to `/advent` named "Holidays 2026", the first child of `<main>` is the
+   curated masthead, and no request to `/api/advent` or the snow chunk was made.
+4. Admin override `off` (via the admin API) → Dec 3 homepage has no banner, no snow and no seasonal Explore link; Dec 31
+   has "Holidays 2026"; `on` on 2027-01-05 → banner and "Advent calendar", no "Holidays 2026".
 5. Reduced motion (`reducedMotion: 'reduce'`): no snow canvas, no snow toggle; opening a door uses the fade (computed
    `animation-duration` ≤ 0.2 s) and still navigates.
 6. Snow pause: the toggle stops `canvas.dataset.frames`; reload keeps it off (localStorage) **and the toggle is still
@@ -1105,11 +1140,19 @@ Screenshots to `scratchpad/pw/advent/<role>/shots/`. PASS/FAIL per item.
     from `19d3f00` in a scratch worktree and passed as `--baseline-dist <dir>` (without that flag the script prints the
     sizes as INFO, never PASS); the snow chunk ≤ 4 KB gzip and is requested only after `load`; no long task ≥ 50 ms
     after `load` attributable to the snow (Long Tasks observer, 10 s window).
-- Script section 17 (sections 15 and 16 hold the earlier focus-round checks). Poster start-up (1280 × 800 and
+15. F1: a homepage left open (Playwright fake clock running) from Dec 30 23:59:20 New York across midnight: before, the
+    banner, snow, its button and "Advent calendar"; after, none of them and "Holidays 2026" (also in the opened sheet),
+    with no reload.
+- Script section 17 (section 15 holds F1 above with the other focus-round-1 checks, section 16 the phone fold checks). Poster start-up (1280 × 800 and
     375 × 667, Dec 3): the snow chunk is requested after the poster's first cursor move
     and ≥ 1.4 s after its stage dropped `data-waiting`; no `animationstart` inside the banner before that move. At
     320 × 568, 320 × 640 and 340 × 640, on Nov 29, Dec 3, Dec 25 and Dec 28, every visible word and the pill of the
     unrotated sticker end inside its border.
+18. After the season (script section 18): the Explore menu at 375 px (sheet) and 1280 px (dropdown) on Dec 31 shows "Holidays 2026" right
+    after Inktober and no "Advent calendar"; on Dec 15 "Advent calendar" first and no "Holidays 2026" (screenshots
+    `explore-dec31-*`, `explore-dec15-*`). Clicking "Holidays 2026" on Dec 31 just after local midnight in Kiritimati
+    and Pago Pago (375 px) and in New York (1280 px) opens `/advent` as the archive: H1 "Advent Calendar 2026", 25 door
+    links, no countdown, no snow and no snow chunk; day 25 then prints and offers Color it.
 
 ### 8.5 Existing suites to re-run
 
@@ -1233,8 +1276,10 @@ the content-file test against `src/` imports, and the wipe-list entry.
 - Generation misbehaves: unset `ADVENT_AI_ENABLED` and restart; published pages stay.
 - Whole feature: revert the merge commit and redeploy. `DATA_DIR/advent/` and the `seasonOverride` key are inert without
   the code and can be left or deleted. The events seed series disappears with the revert.
-- January: nothing to do (7.2). Later clean-up (2027): remove the season banner wiring or point `SEASON` at the next
-  event.
+- December 31: nothing to do (7.2). Later clean-up (2027): remove the season banner wiring or point `SEASON` at the
+  next event, and decide whether "Holidays 2026" stays under Explore.
+- Only the Dec 31 end (back to Jan 1): set `endsOn` to `2026-12-31` and redeploy; `isArchive` and `seasonNavLink`
+  follow it.
 
 ---
 
@@ -1242,7 +1287,9 @@ the content-file test against `src/` imports, and the wipe-list entry.
 
 1. Model choice for painterly and intricate pages (bake-off in 11.3 step 3). Pages are at most 1536 px wide (the
    provider's `reviewRaster` cap), about 150 dpi on A4: fine for kids' pages, slightly soft for the most intricate ones.
-2. Whether "Advent calendar" should stay in the nav during January (currently it leaves with the season).
+2. ~~Whether "Advent calendar" should stay in the nav during January.~~ Settled by the owner on 2026-11-29: it leaves
+   with the season on Dec 31 and "Holidays 2026" under Explore takes its place (D10, 6.6). When to retire that link
+   (for example when a 2027 season starts) is open.
 3. Whether to keep `/advent` crawlable after January or mark it `noindex` then.
 4. A reusable `/seasonal/<id>` framework for 2027 is out of scope; this ships year-fixed.
 5. Intricate pages may trip the existing line-art check: `assertLineArt` refuses a page with more than 35 % ink

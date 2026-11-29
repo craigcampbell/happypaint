@@ -17,7 +17,7 @@ import { NavInkMark } from "./NavDoodles";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import { useInboxCount } from "../hooks/useInboxCount";
-import { useSeasonActive } from "../hooks/useSeason";
+import { useSeasonNavLink } from "../hooks/useSeason";
 import "../seasonal.css";
 
 // Always-visible destinations (top level at desktop, first rows in the sheet).
@@ -28,16 +28,21 @@ const PRIMARY = [
 ];
 
 // Grouped destinations: dropdowns at desktop, headed sections in the sheet.
+// A link with `season` shows only while useSeasonNavLink() returns that value:
+// "Advent calendar" first while the winter season is on, "Holidays 2026" (the
+// /advent archive) after Inktober, the other past event, once it is over.
 const GROUPS = [
   {
     id: "explore",
     label: "Explore",
     links: [
+      { href: "/advent", label: "Advent calendar", season: "advent" },
       { href: "/rooms", label: "Live rooms" },
       { href: "/events", label: "Events calendar" },
       { href: "/studios", label: "Artist studios" },
       { href: "/wall", label: "The Wall" },
       { href: "/inktober", label: "Inktober" },
+      { href: "/advent", label: "Holidays 2026", season: "holidays" },
       { href: "/planet", label: "Painted Planet" },
       { href: "/news", label: "What's new" },
     ],
@@ -54,19 +59,16 @@ const GROUPS = [
   },
 ];
 
-const ADVENT_LINK = { href: "/advent", label: "Advent calendar" };
-
 // The sheet is used below this width; keep in sync with site-nav.css.
 const DESKTOP_QUERY = "(min-width: 900px)";
 
 export default function SiteNav({ onNavigate, current }) {
   // The winter season adds the advent calendar first under Explore, by this visitor's own
   // date (or the admin override on <html>), re-checked every 30 s so a page left open
-  // across January 1 loses the link. From January 1 the nav is exactly as before.
-  const seasonOn = useSeasonActive();
-  const groups = seasonOn
-    ? GROUPS.map((group) => (group.id === "explore" ? { ...group, links: [ADVENT_LINK, ...group.links] } : group))
-    : GROUPS;
+  // across local midnight on December 31 swaps it for "Holidays 2026" without a reload.
+  // From December 31 the nav is exactly as before plus that one link.
+  const seasonLink = useSeasonNavLink();
+  const groups = GROUPS.map((group) => ({ ...group, links: group.links.filter((link) => !link.season || link.season === seasonLink) }));
   const [session, setSession] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false); // the mobile/tablet sheet
   const [openGroup, setOpenGroup] = useState(null); // a desktop dropdown id
