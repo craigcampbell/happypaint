@@ -613,6 +613,15 @@ test('12b. the name check, lure words and an oversized upload', async () => {
   }
   const school = await call(A, '/api/sketchbook/me/settings', { token: tok('nm1'), method: 'POST', body: { title: 'Lincoln Elementary' } });
   assert.deepEqual([school.status, school.json.error, school.json.field], [400, 'personal_info', 'title']);
+  // Focus fixer V2-S2: "secret" naming a thing saves (the site's own daily prompt); secrecy is still refused.
+  const door = await call(A, `/api/sketchbook/me/pages/${pageId}`, { token: tok('nm1'), method: 'PATCH', body: { title: 'A secret door in your school' } });
+  assert.deepEqual([door.status, door.json.page?.title], [200, 'A secret door in your school'], door.text);
+  const garden = await call(A, '/api/sketchbook/me/settings', { token: tok('nm1'), method: 'POST', body: { title: 'My Secret Garden' } });
+  assert.deepEqual([garden.status, garden.json.book?.title], [200, 'My Secret Garden'], garden.text);
+  for (const [field, text] of [['title', 'our secret club'], ['caption', 'secret garden, come alone'], ['caption', 's3cret garden']]) {
+    const r = await call(A, `/api/sketchbook/me/pages/${pageId}`, { token: tok('nm1'), method: 'PATCH', body: { [field]: text } });
+    assert.deepEqual([r.status, r.json.error, r.json.field], [400, 'lure', field], text);
+  }
   // A declared Content-Length over 10 MiB: 413 JSON, not an HTML page.
   const big = await upload(A, 'nm1', Buffer.alloc(10 * 1024 * 1024 + 1, 7));
   assert.equal(big.status, 413);

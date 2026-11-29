@@ -450,7 +450,14 @@ link-shared page next to a child's handle is exactly the shape that rule was bui
 `too_long` → `too_long`; `empty` is allowed for title and caption (it clears them). Text the shared
 rule passes is then refused as `personal_info` when it holds a street address with a short street
 word ("42 Oak St"), a named school ("Lincoln Elementary School", "at Maple Primary") or a full name
-after "my name is" (fixer V1-S2; the AI checks still decide what goes public). When the result
+after "my name is" (fixer V1-S2; the AI checks still decide what goes public). One exception in
+the other direction (focus fixer V2-S2): in titles and captions (not handles) a plain "secret" that
+names a thing ("My Secret Garden", "The Secret Life of Pets", the daily prompt "A secret door in
+your school") is not a lure. It must come right before the thing; that word and the next may not be
+a way to talk, meet, swap pictures, pay or be someone's friend (also when split up: "secret clu b");
+no "our", "keep", "tell", "between" or the like may stand just in front; no shushing; disguised
+spellings stay refused; and the rest of the text must still pass the lure rule
+(`checkSketchbookText`, `onlySecretThings`). When the result
 carries `report: true` the server files an automatic report like the Wall does (`room:
 '@SKETCHBOOK'`, `source: 'auto'`, reporterName `sketchbook-filter`, the refused text quoted, at most
 120 chars).
@@ -496,7 +503,7 @@ for a moment. Please try again later." · `daily_limit` "That's all the uploads 
 tomorrow!" · `slow_down` "Slow down a little, then try again." · `handle_taken` "Someone already
 has that name." · `invalid_handle` (by reason) · `language` "Please choose different words." ·
 `contact_details` "Please leave out contact details like emails, numbers or usernames." ·
-`lure` "Please leave out ages, meeting up, secrets, money and dating words." ·
+`lure` "Please leave out ages, meeting up, keeping secrets, money and dating words." ·
 `personal_info` "Please leave out real names, schools and addresses." ·
 `public_off` "Public pages are switched off right now." · `check_blocked` "This picture can't be
 public." · `moderated` "A moderator hid this page." · `accounts_required` "Sign in to keep a

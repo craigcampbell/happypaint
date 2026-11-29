@@ -9,7 +9,7 @@
 // and the routes live in their own modules.
 import { createHash } from 'node:crypto';
 
-import { checkPlanText } from './eventText.js';
+import { benignAnimals, checkEventText, checkPlanText, lurePattern } from './eventText.js';
 import { isReservedName } from './friends.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { normalize as foldText, scan } from './moderation/textFilter.js';
@@ -197,6 +197,68 @@ function personalDetail(text) {
   return STREET_SHORT.test(plain) || SCHOOL_NAMED.some((re) => re.test(plain)) || FULL_NAME.test(plain);
 }
 
+// "secret" naming a thing in a drawing's title (focus fixer V2-S2): "My Secret Garden", "The
+// Secret Life of Pets", the site's own daily prompt "A secret door in your school". The shared
+// lure rule refuses the bare word everywhere, which stays right for events and plans. In a
+// sketchbook title or caption the plain word may stay when it comes right before the thing that
+// is secret, that thing (or the word after it) is not a way to talk, meet, swap pictures, pay or
+// be someone's friend, nothing just in front says whose secret it is ("our", "keep", "tell",
+// "between") and there is no shushing. The rest of the text must still pass the lure rule
+// ("Secret garden, don't tell" is refused), and the AI page and name checks still read it.
+// Disguised spellings ("s3cret", "se cret", look-alike letters) are never let through.
+const SECRET_WORD = /(?<![\p{L}\p{N}])[sS][eE][cC][rR][eE][tT](?![\p{L}\p{N}])/gu;
+const SECRET_HUSH = /🤫|(?<![\p{L}\p{N}])s+h{2,}(?![\p{L}\p{N}])/iu;
+const SECRET_CLAUSE = /[.,:;!?()[\]{}"“”|/\n]/u;
+const SECRET_LEAD = new Set(`our ours ourselves us keep keeps keeping kept keepin tell tells telling told share shares shared
+  sharing promise promises promised swear between whisper whispers whispered`.split(/\s+/));
+// Not a thing that can be secret: people, pronouns and small words.
+const SECRET_NOT_A_THING = new Set(`the and but for nor yet with from about between into onto than that this these those there
+  here then now too was were are been being have has had will would can could should shall must may might you your yours
+  youre yourself him his her hers she they them their theirs its who whom whose what when where why how which okay alright
+  please pls plz lol lmao haha hehe just only ever never forever until till because cuz coz tho though anyone anybody
+  someone somebody everyone everybody nobody noone mom mum mommy mummy mama dad daddy papa parent parents adult adults
+  grownup grownups family teacher teachers boy boys girl girls guy guys kid kids child children baby babe cutie sweetie
+  honey yes yeah yea nope deal secret secrets`.split(/\s+/));
+// Ways to talk, meet, swap pictures or pay, and being someone's friend: never "secret <this>".
+const SECRET_CONTACT = new Set(`club clubs chat chats chatting chatroom convo convos conversation conversations meeting meetings
+  meet meets meetup meetups place places spot spots location address hangout hangouts sleepover sleepovers party parties
+  date dates dating friend friends friendship bestie bff boyfriend boyfriends girlfriend girlfriends relationship
+  relationships admirer admirers crush crushes lover lovers love kiss kisses kissing hug hugs cuddle cuddles touch game
+  games group groups groupchat server servers account accounts app apps message messages msg msgs text texts texting call
+  calls calling number numbers phone email emails link links profile profiles username usernames video videos vid vids pic
+  pics picture pictures photo photos selfie selfies snap snaps snapchat cam camera webcam stream gift gifts present
+  presents prize prizes money cash robux reward rewards room rooms code codes password passwords invite invites discord
+  tiktok insta instagram whatsapp telegram kik signal plan plans`.split(/\s+/));
+const wordPieces = (part) => part.toLowerCase().replace(/['’]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+function secretNamesAThing(before, after) {
+  if (before.some((word) => SECRET_LEAD.has(word))) return false;
+  const [next] = after;
+  if (!next || !/^[a-z]{3,}$/.test(next) || SECRET_NOT_A_THING.has(next)) return false;
+  // The next word and the one after, also joined with the pieces that follow ("clu b", "sleep over").
+  for (const start of [0, 1]) {
+    let joined = '';
+    for (let n = start; n < Math.min(after.length, start + 4); n += 1) {
+      joined += after[n];
+      if (SECRET_CONTACT.has(joined)) return false;
+    }
+  }
+  return true;
+}
+// text (checkEventText's) -> true when every lure in it is a plain "secret" that names a thing.
+function onlySecretThings(text) {
+  if (SECRET_HUSH.test(text)) return false;
+  let found = false;
+  let blocked = false;
+  const softened = text.replace(SECRET_WORD, (word, at) => {
+    found = true;
+    const before = wordPieces(text.slice(0, at).split(SECRET_CLAUSE).pop()).slice(-2);
+    const after = wordPieces(text.slice(at + word.length).split(SECRET_CLAUSE)[0]);
+    if (!secretNamesAThing(before, after)) blocked = true;
+    return 'hidden';
+  });
+  return found && !blocked && lurePattern(benignAnimals(softened)) < 0;
+}
+
 // field: 'title' | 'caption' | 'bookTitle'. "" (or only spaces) clears the field.
 // -> { ok: true, text } or { ok: false, error: 'language'|'contact_details'|'lure'|'personal_info'|'too_long', field, report }
 export function checkSketchbookText(field, input) {
@@ -204,7 +266,11 @@ export function checkSketchbookText(field, input) {
   if (typeof input !== 'string') return { ok: false, error: 'bad_text', field, report: false };
   if (!input.trim()) return { ok: true, text: '' };
   if ([...input].length > max * 2) return { ok: false, error: 'too_long', field, report: false };
-  const checked = checkPlanText(input, { max });
+  let checked = checkPlanText(input, { max });
+  if (!checked.ok && checked.reason === 'lure') {
+    const plain = checkEventText(input, { max });
+    if (plain.ok && onlySecretThings(plain.text)) checked = plain;
+  }
   if (checked.ok) return personalDetail(checked.text) ? { ok: false, error: 'personal_info', field, report: false } : { ok: true, text: checked.text };
   const map = { language: 'language', flagged: 'language', contact_details: 'contact_details', lure: 'lure', too_long: 'too_long' };
   if (checked.reason === 'empty') return { ok: true, text: '' };

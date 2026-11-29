@@ -15,6 +15,7 @@ import {
 } from '../server/mySketchbook.js';
 import { QUARANTINE_MS, StoreUnavailable, createMySketchbookStore, ownerKeyFor } from '../server/mySketchbookStore.js';
 import { createPageAdder } from '../server/mySketchbookRoutes.js';
+import { _challengeCount, dailyChallenge } from '../server/dailyChallenges.js';
 import { _lists } from '../server/moderation/textFilter.js';
 
 const quiet = { log() {}, warn() {} };
@@ -112,6 +113,36 @@ test('checkSketchbookText refuses street addresses, named schools and full names
     '3 little pigs', 'Crayons and a little bit of glitter.', 'Rocket to the moon 2']) {
     assert.equal(checkSketchbookText('caption', text).ok, true, text);
   }
+});
+
+test('checkSketchbookText: "secret" may name a thing, secrecy is still refused (focus fixer V2-S2)', () => {
+  for (const text of ['My Secret Garden', 'The Secret Life of Pets fan art', 'A secret door in your school', 'Secret door', 'SECRET AGENT',
+    'my secret hideout in the woods', 'Grandma’s secret recipe', "It's a secret garden", 'Secret Santa elves', 'the secret-garden gate',
+    'The secret base under my bed']) {
+    for (const field of ['title', 'caption', 'bookTitle']) assert.deepEqual(checkSketchbookText(field, text), { ok: true, text }, `${field}: ${text}`);
+  }
+  // Every one of the site's own daily prompts can title a page ("A secret door in your school" was refused).
+  const prompts = new Set();
+  for (let d = 0; d < _challengeCount * 3; d += 1) prompts.add(dailyChallenge(new Date(Date.UTC(2026, 0, 1) + d * 86_400_000)).prompt);
+  assert.equal(prompts.size, _challengeCount);
+  for (const prompt of prompts) assert.equal(checkSketchbookText('title', prompt).ok, true, prompt);
+  // Refused as before: the bare word, whose secret it is, ways to talk, meet or swap pictures (also split up),
+  // shushing, disguised spellings, and any other lure next to an allowed "secret".
+  for (const text of ['secret', 'Secret!', "it's a secret", 'tell u a secret', 'Our secret base', 'our little secret garden',
+    'our secret art club', 'secret club', 'Secret Club', 'secret c lub', 'secret clu b', 'secret sleep over', 'secret chat',
+    'secret meeting place', 'secret friend', 'my secret boyfriend', 'secret game', 'secret pics', 'secret room code', 'secret robux',
+    'secret little club', 'secret from mom', 'secret for you', "secret's out", 'secret: garden', 'secret garden 🤫', 'shhh secret garden',
+    's3cret garden', 'se cret garden', 'sécret garden', 'secret c1ub', 'secret сlub', 'secret garden secret club',
+    'secret door, dm me', 'secret garden, come alone', 'secret garden kids only', 'secret garden at my house']) {
+    const refused = checkSketchbookText('caption', text);
+    assert.deepEqual([refused.ok, refused.error], [false, 'lure'], text);
+  }
+  for (const text of ['our secret', 'Our little secret', 'can you keep a secret', 'keep it secret', 'keep this secret garden',
+    'secret between us', "secret garden don't tell", 'keep this a secret ok']) {
+    assert.equal(checkSketchbookText('caption', text).ok, false, text);
+  }
+  // Handles keep the shared rule whole.
+  assert.equal(validateHandle('secret_garden_12').ok, false);
 });
 
 test('suggestions are valid, free and three', () => {
