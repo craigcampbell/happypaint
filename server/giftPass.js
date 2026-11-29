@@ -322,7 +322,7 @@ export function createGiftPass({
       mode, reason, catalogValidated: Boolean(validated), salesPaused, adaptivePricingParam,
       ...store.counts(), holdersRunning, holdersSaved,
       unmatchedPayments: alerts.unmatchedPayments || 0, erasedAccountPayments: alerts.erasedAccountPayments || 0,
-      fraudWarnings: alerts.fraudWarnings || 0, refundedAfterRedeem: alerts.refundedAfterRedeem || 0,
+      fraudWarnings: alerts.fraudWarnings || 0, refundsFailed: alerts.refundsFailed || 0, refundedAfterRedeem: alerts.refundedAfterRedeem || 0,
       disputedAfterRedeem: alerts.disputedAfterRedeem || 0, selfRedeemedDisputes: alerts.selfRedeemedDisputes || 0,
       notesRefused: alerts.notesRefused || 0, notesSevere: alerts.notesSevere || 0, attemptSpikes,
       lastAlertAt: alerts.lastAt || null, lastGiftEventAt: store.lastEventAt() || null,
@@ -337,10 +337,11 @@ export function createGiftPass({
       const object = event.data?.object;
       return object?.mode === 'payment' && object?.metadata?.kind === GIFT_KIND;
     }
-    // Charge and fraud-warning events are read only where gift prices exist, so a
-    // deployment without gifts keeps today's routing (6.4).
+    // Charge and fraud-warning events are read where gift prices exist or any gift was
+    // ever made, so a deployment that never sold one keeps today's routing (6.4), and a
+    // refund still cancels a sold code after the gift prices were taken out (SEC2-4).
     return (CHARGE_EVENT_TYPES.has(type) || FRAUD_EVENT_TYPES.has(type)) &&
-      Boolean(productId && priceIds.month && priceIds.year);
+      Boolean((productId && priceIds.month && priceIds.year) || store.hasRows());
   }
 
   function closeCheckout(profileId, sessionId) {
@@ -378,7 +379,7 @@ export function createGiftPass({
     }
     const fraudWarning = warned || await warnedAbout(paymentIntent.id);
     return store.syncPayment(giftPaymentKey(paymentIntent.id), {
-      refunded: Number.isSafeInteger(charge.amount_refunded) ? charge.amount_refunded : 0, disputeStatus, fraudWarning,
+      refunded: Number.isSafeInteger(charge.amount_refunded) ? charge.amount_refunded : null, disputeStatus, fraudWarning,
     });
   }
 
@@ -405,9 +406,21 @@ export function createGiftPass({
   // The one grant path, for the webhook and for confirm (6.5). Call it holding the
   // buyer's lock with a session retrieved fresh with its line items.
   async function grantSession(session) {
-    const checked = sessionProblem(session);
     const paymentIntentId = idOf(session?.payment_intent);
     const paymentKeyValue = paymentIntentId ? giftPaymentKey(paymentIntentId) : giftSessionKey(String(session?.id || ''));
+    // A payment that already made a gift is answered with that gift before any other check: a
+    // late or repeated completion after the buyer deleted their account (or after the gift
+    // prices were changed) is never a payment that "needs a manual refund" (SEC2-2).
+    const made = store.findPaid(paymentKeyValue, giftSessionKey(String(session?.id || '')));
+    if (made) {
+      if (paymentIntentId) {
+        const paymentIntent = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
+        if (paymentIntent?.metadata?.kind === GIFT_KIND) await reconcile(paymentIntent);
+      }
+      if (made.buyer) closeCheckout(made.buyer, session.id);
+      return { giftId: made.id, test: made.live !== true, created: false };
+    }
+    const checked = sessionProblem(session);
     if (checked.code) {
       if (checked.code !== 'not_gift' && session?.payment_status === 'paid') alert(session, paymentKeyValue, 'unmatchedPayments', checked.code);
       return { problem: checked.code };
@@ -483,6 +496,8 @@ export function createGiftPass({
     // lock, so each later holder sees a state at least as new as the one before.
     const found = await ctx.stripe.paymentIntents.retrieve(paymentIntentId, { expand: ['latest_charge'] });
     if (found?.metadata?.kind !== GIFT_KIND) return;
+    // An unreadable store cannot cancel a code: answer 500 so Stripe sends the event again.
+    if (!store.available()) throw new Error('gift_store_unavailable');
     const buyer = ctx.cleanProfileId(found.metadata.profile_id);
     const paymentKeyValue = giftPaymentKey(paymentIntentId);
     const lockKey = buyer && !ctx.profileGate(buyer).erased ? buyer : `gift:${paymentKeyValue}`;

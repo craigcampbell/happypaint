@@ -93,6 +93,10 @@ whenever `GIFT_PASS_ENABLED` is on.
   page and buyers' cards keep working too (codes never expire; the admin card then says "unwrap only"). Once every
   sold gift is unwrapped or refunded, the site is exactly as it was before gifts.
 - A payment that finishes after you switch off still becomes a gift: nothing paid is lost.
+- While any sold gift is waiting to be unwrapped, keep `GIFT_CODE_KEY` (buyers need it to see their codes again)
+  and keep the webhook events above. Refunds and disputes still cancel waiting codes even if you also take out the
+  `STRIPE_PRODUCT_GIFT` and `STRIPE_GIFT_PRICE_*` lines, but a gift checkout that was still open when you took them
+  out can't become a gift: it shows up under "Need a refund in Stripe" as unmatched.
 
 ## Refunds and disputes
 
@@ -106,7 +110,11 @@ whenever `GIFT_PASS_ENABLED` is on.
   avoid a chargeback). Drawesome never refunds by itself.
 - A lost dispute stops that account buying more gifts.
 - If "Need a refund in Stripe" shows unmatched or erased-account payments, a payment arrived that couldn't become a
-  gift (for example, the buyer deleted their account mid-checkout). Find it in Stripe and refund it.
+  gift (for example, the buyer deleted their account mid-checkout). Find it in Stripe, check it with "Check a
+  payment before refunding" (it should say "No gift was made from this payment"), and refund it.
+- If it shows a failed refund, a refund you made in Stripe failed after it had already canceled the gift's code
+  (the code stays canceled). Refund the payment again in Stripe, or contact the buyer. The payment check says
+  "Its refund failed in Stripe" for that payment.
 
 ## What the gift says it is
 

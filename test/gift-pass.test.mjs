@@ -968,7 +968,7 @@ test('admin lookup by PaymentIntent: admin only, status without code, note or id
   assert.equal((await lookup(null, g.pi)).status, 401);
   const found = await (await lookup('admin', g.pi)).json();
   assert.deepEqual(Object.keys(found).sort(), ['createdAt', 'disputeStatus', 'found', 'fraudWarning', 'live', 'plan', 'redeemedAt',
-    'refunded', 'selfRedeemed', 'status', 'voidReason', 'voidedAt']);
+    'refundFailed', 'refunded', 'selfRedeemed', 'status', 'voidReason', 'voidedAt']);
   assert.equal(found.status, 'unredeemed');
   const text = JSON.stringify(found);
   for (const secret of [g.code, 'Maya', 'Grandma', 'buyer', g.giftId]) assert.equal(text.includes(secret), false, secret);
@@ -1103,4 +1103,97 @@ test('the gift module logs only fixed words and error codes', async () => {
   }
   const store = await read(new URL('../server/giftStore.js', import.meta.url), 'utf8');
   assert.equal(/console\./.test(store), false);
+});
+
+// ---- round 2 review: buyer deletion, late webhooks, removed prices, failed refunds
+
+test('a dispute void, then the buyer deletes their account, then the dispute is won: the recipient unwraps it (SEC2-1)', async (t) => {
+  const s = await start(t);
+  const g = await s.purchase('leaver', 'year');
+  s.world.charge(g.pi).disputed = true;
+  s.world.disputes.set(g.pi, 'needs_response');
+  await s.send('charge.dispute.created', { id: 'dp_l', payment_intent: g.pi });
+  assert.equal((await s.call('POST', '/api/gifts/preview', null, { code: g.code })).body.status, 'void');
+  await s.billing.cancelAndDeleteProfile('leaver');
+  s.gifts.scrub('leaver');
+  assert.equal(s.gifts.live(), true);
+  s.world.disputes.set(g.pi, 'won');
+  assert.equal((await s.send('charge.dispute.closed', { id: 'dp_l', payment_intent: g.pi })).status, 200);
+  assert.equal((await s.call('POST', '/api/gifts/preview', null, { code: g.code })).body.status, 'unredeemed');
+  const out = await s.redeem('friend', g.code);
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.equal(out.body.gift.state, 'running');
+});
+
+test('a completion webhook that arrives after the buyer deleted their account answers with the gift already made, no refund alert (SEC2-2)', async (t) => {
+  for (const via of ['confirm', 'webhook']) {
+    const s = await start(t);
+    const g = await s.purchase('late', 'year', { via });
+    assert.equal((await s.redeem('friend', g.code)).status, 200);
+    await s.billing.cancelAndDeleteProfile('late');
+    s.gifts.scrub('late');
+    // First delivery (confirm made the gift) or a retry under a new event id (the webhook made it).
+    assert.equal((await s.send('checkout.session.completed', s.world.view(g.sessionId, false))).status, 200, via);
+    assert.equal((await s.send('checkout.session.async_payment_succeeded', s.world.view(g.sessionId, false))).status, 200, via);
+    const status = (await s.billing.getOperationalStatus()).gifts;
+    assert.equal(status.erasedAccountPayments, 0, via);
+    assert.equal(status.unmatchedPayments, 0, via);
+    assert.equal(status.sold, 1, via);
+    assert.equal(status.redeemed, 1, via);
+  }
+});
+
+test('with the gift prices taken out after a sale, a refund still cancels the waiting code and a late completion is no alert (SEC2-4)', async (t) => {
+  const on = await start(t);
+  const g = await on.purchase('pp', 'month');
+  const bare = { GIFT_PASS_ENABLED: '', STRIPE_PRODUCT_GIFT: '', STRIPE_GIFT_PRICE_MONTH: '', STRIPE_GIFT_PRICE_YEAR: '' };
+  const off = await start(t, { giftEnv: bare, seedGifts: await on.readGifts(), seedBilling: await on.readBilling() });
+  off.world.sessions.set(g.sessionId, on.world.sessions.get(g.sessionId));
+  off.world.paymentIntents.set(g.pi, on.world.paymentIntents.get(g.pi));
+  off.world.customers.set('pp', 'cus_pp');
+  assert.equal(off.gifts.live(), true, 'redeem-only');
+  assert.equal(off.gifts.claims({ type: 'charge.refunded', data: { object: {} } }), true, 'a store with gifts reads charge events');
+  // A late or repeated completion for the gift already made is not a payment to refund by hand.
+  assert.equal((await off.send('checkout.session.completed', off.world.view(g.sessionId, false))).status, 200);
+  assert.equal((await off.billing.getOperationalStatus()).gifts.unmatchedPayments, 0);
+  off.world.charge(g.pi).amount_refunded = 299;
+  const res = await off.send('charge.refunded', off.world.charge(g.pi));
+  assert.equal(res.status, 200);
+  assert.equal(off.store.preview(g.code).status, 'void');
+  // That was the only code waiting, so the site is back to how it was before gifts.
+  assert.equal(off.gifts.live(), false);
+  assert.equal((await off.redeem('someone', g.code)).status, 404);
+  // A deployment that never sold a gift still leaves charge events alone.
+  const never = await start(t, { giftEnv: bare });
+  assert.equal(never.gifts.claims({ type: 'charge.refunded', data: { object: {} } }), false);
+});
+
+test('an unreadable gift store answers a gift charge event with 500 so Stripe sends it again', async (t) => {
+  const on = await start(t);
+  const g = await on.purchase('buyer', 'month');
+  const broken = await start(t, { seedGifts: 'not the schema', seedBilling: await on.readBilling() });
+  broken.world.paymentIntents.set(g.pi, on.world.paymentIntents.get(g.pi));
+  broken.world.charge(g.pi).amount_refunded = 299;
+  const id = 'evt_unreadable_1';
+  assert.equal((await broken.send('charge.refunded', broken.world.charge(g.pi), id)).status, 500);
+  const again = await broken.send('charge.refunded', broken.world.charge(g.pi), id);
+  assert.equal(again.status, 500, 'not marked processed');
+});
+
+test('a refund that fails after it canceled a gift: the gift stays canceled and the owner sees one failed refund (SEC2-5)', async (t) => {
+  const s = await start(t);
+  const g = await s.purchase('buyer', 'month');
+  s.world.charge(g.pi).amount_refunded = 299;
+  await s.send('charge.refunded', s.world.charge(g.pi));
+  s.world.charge(g.pi).amount_refunded = 0;
+  assert.equal((await s.send('charge.refund.updated', { id: 're_1', charge: s.world.charge(g.pi).id, status: 'failed' })).status, 200);
+  await s.send('charge.refund.updated', { id: 're_1', charge: s.world.charge(g.pi).id, status: 'failed' });
+  const card = (await s.call('GET', `/api/gifts/mine/${g.giftId}`, 'buyer')).body;
+  assert.equal(card.status, 'void');
+  assert.equal(card.voidReason, 'refunded');
+  assert.equal((await s.billing.getOperationalStatus()).gifts.refundsFailed, 1);
+  const lookup = await fetch(s.origin + '/api/admin/gifts/lookup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-admin-key': 'admin' }, body: JSON.stringify({ paymentIntent: g.pi }),
+  });
+  assert.equal((await lookup.json()).refundFailed, true);
 });

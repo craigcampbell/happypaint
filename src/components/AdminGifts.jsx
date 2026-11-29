@@ -16,7 +16,8 @@ export default function AdminGifts({ status, adminKey, onUnauthorized }) {
   const [payment, setPayment] = useState("");
   const [answer, setAnswer] = useState(null);
   const [busy, setBusy] = useState(false);
-  const refunds = (Number(status.unmatchedPayments) || 0) + (Number(status.erasedAccountPayments) || 0) + (Number(status.fraudWarnings) || 0);
+  const refunds = (Number(status.unmatchedPayments) || 0) + (Number(status.erasedAccountPayments) || 0) + (Number(status.fraudWarnings) || 0) +
+    (Number(status.refundsFailed) || 0);
   const lookup = async (event) => {
     event.preventDefault();
     setBusy(true);
@@ -39,7 +40,7 @@ export default function AdminGifts({ status, adminKey, onUnauthorized }) {
   const answerLine = !answer ? "" : answer.error ? answer.error : !answer.found ? "No gift was made from this payment."
     : answer.status === "unredeemed" ? `Waiting to be unwrapped (${answer.plan}, bought ${day(answer.createdAt)}${answer.live ? "" : ", test mode"}). A refund cancels the code.`
     : answer.status === "redeemed" ? `Unwrapped on ${day(answer.redeemedAt)}${answer.selfRedeemed ? " by the account that bought it" : ""}. A refund now keeps the time it gave.`
-    : `Canceled (${String(answer.voidReason || "").replace(/_/g, " ")}) on ${day(answer.voidedAt)}.`;
+    : `Canceled (${String(answer.voidReason || "").replace(/_/g, " ")}) on ${day(answer.voidedAt)}.${answer.refundFailed ? " Its refund failed in Stripe: refund it again." : ""}`;
   return (
     <section className="admin-section">
       <h2>Jam Pass gifts <span className="admin-badge">{MODES[status.mode] || status.mode}</span></h2>
@@ -62,7 +63,7 @@ export default function AdminGifts({ status, adminKey, onUnauthorized }) {
         <div className="metric">
           <span className={`metric-num ${refunds ? "is-bad" : "is-ok"}`}>{count(refunds)}</span>
           <span className="metric-label">Need a refund in Stripe</span>
-          <span className="metric-sub">unmatched {count(status.unmatchedPayments)} · erased accounts {count(status.erasedAccountPayments)} · fraud warnings {count(status.fraudWarnings)}</span>
+          <span className="metric-sub">unmatched {count(status.unmatchedPayments)} · erased accounts {count(status.erasedAccountPayments)} · fraud warnings {count(status.fraudWarnings)} · failed refunds {count(status.refundsFailed)}</span>
         </div>
         <div className="metric">
           <span className={`metric-num ${status.refundedAfterRedeem || status.disputedAfterRedeem ? "is-warn" : "is-ok"}`}>{count((Number(status.refundedAfterRedeem) || 0) + (Number(status.disputedAfterRedeem) || 0))}</span>

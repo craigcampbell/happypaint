@@ -536,3 +536,88 @@ test('maskGiftCodes: any punctuation, symbols, words or look-alike writing betwe
   }
   assert.equal(checkEventText('Our tree ' + g.slice(0, 3).join('/'), { max: 200 }).ok, true, 'off: as before gifts');
 });
+
+test('maskGiftCodes: letters or digits outside the alphabet inside a code do not hide it (SEC2-3)', async () => {
+  const { maskGiftCodes } = await import('../server/messageGate.js');
+  const { checkEventText, setGiftCodesLive } = await import('../server/eventText.js');
+  const c = '89BBHKMDVDQ8829T97Q2';
+  const g = c.match(/.{4}/g);
+  // One extra letter anywhere, a joiner between every group (letters, 0 and 1, words, accents), in a sentence.
+  for (const text of ['89BBoHKMDVDQ8829T97Q2', '89BBHKMDoVDQ8829T97Q2', c.slice(0, 19) + 'o' + c.slice(19), 'o' + c,
+    ...['a', 'e', 'i', 'o', 'u', 'A', 'E', 'L', 'S', 'Z', 'O', 'I', '0', '1', 'Y', 'aa', 'xo', 'oo', 'lol', 'yo', 'and', 'A1', 'é', 'ä'].map((j) => g.join(j))]) {
+    assert.equal(maskGiftCodes(text), '*'.repeat([...text].length), JSON.stringify(text));
+  }
+  assert.equal(maskGiftCodes('free jam pass code ' + g.join('o') + ' first to use it wins'),
+    'free jam pass code ' + '*'.repeat(24) + ' first to use it wins');
+  assert.equal(maskGiftCodes('code: 89bbéhkmdvdq8829t97q2'), 'code: ' + '*'.repeat(21));
+  // A joiner in each group: every group that still reads as one is masked (16 of the 20 symbols here).
+  assert.equal(maskGiftCodes('89BBo HKoMD VDQ8o 8o29T 97Q2o'), '***** HKoMD ***** ***** *****');
+  // Names with numbers, words and ordinals stay as typed.
+  for (const text of ['Batman123 Tommy99 Kitty77 come here', 'bluebird22 redfox33 greenowl44', 'Minecraft2 Fortnite3 Roblox4',
+    'abc123 def456 ghi789', 'I might watch the night match at 8 tonight', 'the background needs 2 more colors',
+    'change the background to 25 shades of green', 'strength strength 2026', 'the 21st century 100th day 10am',
+    'xbox360 ps5 and iphone15 are cool', 'MrBeast6000 PewDiePie2', 'THX 1138 R2D2 C3PO BB8', 'covid19 was in 2020',
+    'Palette: #a3b4c5 and #ff8822', 'I drew 3 cats and 2 dogs with my brother', 'gr8 job b4 2day h8 u 4ever']) {
+    assert.equal(maskGiftCodes(text), text, text);
+  }
+  setGiftCodesLive(() => true);
+  try {
+    assert.deepEqual(checkEventText('Our tree ' + g.join('o'), { max: 200 }), { ok: false, reason: 'contact_details', report: false });
+    assert.equal(checkEventText('Batman123 and Tommy99 draw a background', { max: 200 }).ok, true);
+  } finally {
+    setGiftCodesLive(null);
+  }
+});
+
+test('a won dispute brings back a gift whose buyer deleted their account; a lost one never comes back (SEC2-1)', () => {
+  const s = setup();
+  const g = s.mint('leaver');
+  s.store.syncPayment(g.paymentKey, { refunded: 0, disputeStatus: 'needs_response' });
+  assert.equal(s.store.preview(g.code).status, 'void');
+  s.store.scrub('leaver');
+  assert.equal(s.store.hasHeld(), true, 'still held while the dispute may be won');
+  const won = s.store.syncPayment(g.paymentKey, { refunded: 0, disputeStatus: 'won' });
+  assert.equal(won.restored, true);
+  assert.equal(won.gift.codeBox, null, 'the buyer copy left with the buyer');
+  assert.equal(s.store.preview(g.code).status, 'unredeemed');
+  assert.equal(s.redeem(g.code, 'friend').ok, true, 'the recipient can unwrap it');
+
+  // Lost straight from unredeemed, or after under_review: final, not held, and never restored.
+  for (const steps of [['lost'], ['under_review', 'lost']]) {
+    const t = setup();
+    const lost = t.mint('loser');
+    for (const step of steps) t.store.syncPayment(lost.paymentKey, { refunded: 0, disputeStatus: step });
+    const row = t.store.findByPaymentKey(lost.paymentKey);
+    assert.equal(row.codeBox, null, steps.join('>'));
+    assert.ok(row.disputeLostAt, steps.join('>'));
+    assert.equal(t.store.hasHeld(), false, steps.join('>'));
+    assert.equal(t.store.syncPayment(lost.paymentKey, { refunded: 0, disputeStatus: 'won' }).restored, false, steps.join('>'));
+    assert.equal(t.store.preview(lost.code).status, 'void');
+  }
+  // The held count survives a reload: a disputed void without its box keeps gifts live.
+  const again = setup();
+  const kept = again.mint('gone');
+  again.store.syncPayment(kept.paymentKey, { refunded: 0, disputeStatus: 'needs_response' });
+  again.store.scrub('gone');
+  assert.equal(createGiftStore(again.folder, { now: () => again.clock.at, codeKey: KEY }).hasHeld(), true);
+});
+
+test('a refund that fails after it canceled a gift is counted once for the owner; the gift stays canceled (SEC2-5)', () => {
+  const s = setup();
+  const g = s.mint('buyer', 'month');
+  assert.equal(s.store.syncPayment(g.paymentKey, { refunded: 299 }).voided, true);
+  const failed = s.store.syncPayment(g.paymentKey, { refunded: 0 });
+  assert.equal(failed.refundFailed, true);
+  assert.equal(failed.gift.status, 'void');
+  assert.equal(failed.gift.voidReason, 'refunded');
+  assert.equal(s.store.alerts().refundsFailed, 1);
+  s.store.syncPayment(g.paymentKey, { refunded: 0 });
+  assert.equal(s.store.alerts().refundsFailed, 1, 'once');
+  assert.equal(s.store.lookupPayment(g.paymentKey).refundFailed, true);
+  // Unknown numbers (null) and dispute-only updates never count as a failed refund.
+  const other = s.mint('buyer', 'month');
+  s.store.syncPayment(other.paymentKey, { refunded: 299 });
+  s.store.syncPayment(other.paymentKey, { disputeStatus: 'needs_response' });
+  s.store.syncPayment(other.paymentKey, { refunded: null });
+  assert.equal(s.store.alerts().refundsFailed, 1);
+});

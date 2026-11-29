@@ -31,7 +31,7 @@ const STATUSES = new Set(['unredeemed', 'redeemed', 'void']);
 const VOIDING_DISPUTES = new Set(['warning_needs_response', 'warning_under_review', 'needs_response', 'under_review', 'lost']);
 const RESTORING_DISPUTES = new Set(['won', 'warning_closed', 'prevented']);
 const ALERT_FIELDS = ['unmatchedPayments', 'erasedAccountPayments', 'refundedAfterRedeem', 'disputedAfterRedeem',
-  'fraudWarnings', 'selfRedeemedDisputes', 'notesRefused', 'notesSevere'];
+  'fraudWarnings', 'selfRedeemedDisputes', 'notesRefused', 'notesSevere', 'refundsFailed'];
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 export const giftCodeHash = (code) => sha256('drawesome-gift-code-v1:' + code);
@@ -173,7 +173,7 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
     bySessionKey.clear();
     heldCount = 0;
     for (const row of Object.values(state.gifts)) {
-      if (row.status === 'unredeemed' || (row.status === 'void' && row.voidReason === 'disputed' && row.codeBox)) heldCount += 1;
+      if (row.status === 'unredeemed' || disputeMayRestore(row)) heldCount += 1;
       byCodeHash.set(row.codeHash, row.id);
       byPaymentKey.set(row.paymentKey, row.id);
       bySessionKey.set(row.sessionKey, row.id);
@@ -289,7 +289,16 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
     const row = draft.gifts[id];
     const at = now();
     const before = JSON.stringify(row);
-    row.refunded = Math.max(Number(row.refunded) || 0, Number(refunded) || 0);
+    // `refunded` is what Stripe reports now (null when unknown). Less than a refund already
+    // recorded means a refund failed or was canceled: the gift stays as it is (only a dispute
+    // void is ever undone, invariant 2), and the owner is told once to refund it again (SEC2-5).
+    const reported = refunded == null ? null : Number(refunded) || 0;
+    if (reported != null && reported < (Number(row.refunded) || 0) && !row.refundFailedAt) {
+      row.refundFailedAt = at;
+      bumpAlert(draft, 'refundsFailed', giftAlertKey('refund-failed:' + id));
+      outcome.refundFailed = true;
+    }
+    row.refunded = Math.max(Number(row.refunded) || 0, reported || 0);
     if (disputeStatus) row.disputeStatus = disputeStatus;
     if (fraudWarning && !row.fraudWarning) {
       row.fraudWarning = true;
@@ -303,6 +312,10 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
       row.restoredAt = null;
       // A dispute void keeps the box (hidden) so a won dispute can show the code again (3.4.3).
       if (row.voidReason !== 'disputed') row.codeBox = null;
+      else if (row.disputeStatus === 'lost') {
+        row.codeBox = null;
+        row.disputeLostAt = at;
+      }
       outcome.voided = true;
     } else if (row.status === 'void' && row.voidReason === 'disputed') {
       if (row.refunded > 0) {
@@ -312,8 +325,12 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
         row.voidReason = 'fraud_warning';
         row.codeBox = null;
       } else if (row.disputeStatus === 'lost') {
+        // Stripe never reopens a lost dispute: this void is final.
         row.codeBox = null;
-      } else if (RESTORING_DISPUTES.has(row.disputeStatus) && row.codeBox) {
+        row.disputeLostAt = row.disputeLostAt || at;
+      } else if (RESTORING_DISPUTES.has(row.disputeStatus) && !row.disputeLostAt) {
+        // The code hash still unwraps it, box or not: a buyer who deleted their account
+        // took the box (the buyer's copy) with them, never the recipient's gift (SEC2-1).
         row.status = 'unredeemed';
         row.voidReason = null;
         row.voidedAt = null;
@@ -346,6 +363,11 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
     if (JSON.stringify(row) !== before) row.updatedAt = at;
   }
 
+  // A dispute void that a won dispute can still undo (3.4.3): the code stays held.
+  function disputeMayRestore(row) {
+    return row.status === 'void' && row.voidReason === 'disputed' && row.disputeStatus !== 'lost' && !row.disputeLostAt;
+  }
+
   function buyerView(row) {
     const plan = giftPlan(row.plan);
     return {
@@ -369,6 +391,12 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
 
     findByPaymentKey(paymentKey) {
       const id = byPaymentKey.get(paymentKey);
+      return id ? clone(state.gifts[id]) : null;
+    },
+
+    // The gift a paid session already made, by its payment or its session (as mint matches them).
+    findPaid(paymentKey, sessionKey) {
+      const id = byPaymentKey.get(paymentKey) || bySessionKey.get(sessionKey);
       return id ? clone(state.gifts[id]) : null;
     },
 
@@ -401,17 +429,17 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
 
     // Bring a gift in line with its charge as Stripe reports it now (6.7).
     // Cumulative and order-safe: every caller passes Stripe's current numbers.
-    syncPayment(paymentKey, { refunded = 0, disputeStatus = null, fraudWarning = false } = {}) {
+    syncPayment(paymentKey, { refunded = null, disputeStatus = null, fraudWarning = false } = {}) {
       const id = byPaymentKey.get(paymentKey);
       if (!id || unreadable) return { changed: false, missing: !id };
       const facts = { refunded, disputeStatus, fraudWarning };
       const trial = clone(state);
       const before = JSON.stringify(trial.gifts[id]);
-      syncDraft(trial, id, facts, { voided: false, restored: false, locked: false });
+      syncDraft(trial, id, facts, { voided: false, restored: false, locked: false, refundFailed: false });
       if (JSON.stringify(trial.gifts[id]) === before && JSON.stringify(trial.buyers) === JSON.stringify(state.buyers)) {
-        return { changed: false, voided: false, restored: false, locked: false, gift: clone(state.gifts[id]) };
+        return { changed: false, voided: false, restored: false, locked: false, refundFailed: false, gift: clone(state.gifts[id]) };
       }
-      const outcome = { voided: false, restored: false, locked: false };
+      const outcome = { voided: false, restored: false, locked: false, refundFailed: false };
       commit((draft) => syncDraft(draft, id, facts, outcome));
       return { changed: true, ...outcome, gift: clone(state.gifts[id]) };
     },
@@ -625,6 +653,7 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
         live: row.live === true, createdAt: row.createdAt, redeemedAt: row.redeemedAt || null,
         voidedAt: row.status === 'void' ? row.voidedAt || null : null, selfRedeemed: row.selfRedeemed === true,
         refunded: Number(row.refunded) || 0, disputeStatus: row.disputeStatus || null, fraudWarning: row.fraudWarning === true,
+        refundFailed: Boolean(row.refundFailedAt),
       };
     },
   };
