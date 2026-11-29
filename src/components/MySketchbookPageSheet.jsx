@@ -5,7 +5,7 @@
 import { useEffect, useRef } from "react";
 import Loader from "./Loader";
 
-export function PreloadedImage({ image, alt, className = "" }) {
+export function PreloadedImage({ image, alt, ratio = 1, taped = false, className = "" }) {
   const holder = useRef(null);
   useEffect(() => {
     const node = holder.current;
@@ -16,7 +16,13 @@ export function PreloadedImage({ image, alt, className = "" }) {
     node.replaceChildren(image);
     return () => { if (image.parentNode === node) node.removeChild(image); };
   }, [image, alt]);
-  return <div ref={holder} className={`msb-page-img-holder ${className}`} />;
+  // The photo box takes the picture's own shape inside the page (container query units), so
+  // the washi tape sits on the picture's corners whatever its size.
+  return (
+    <div className="msb-page-img-box">
+      <div ref={holder} className={`msb-photo${taped ? " is-taped" : ""} ${className}`} style={{ "--msb-photo-ratio": ratio }} />
+    </div>
+  );
 }
 
 export default function MySketchbookPageSheet({ page, entry, number, onRetry }) {
@@ -24,7 +30,7 @@ export default function MySketchbookPageSheet({ page, entry, number, onRetry }) 
   return (
     <div className="msb-page-art">
       {entry?.state === "loaded" && entry.img ? (
-        <PreloadedImage image={entry.img} alt={alt} />
+        <PreloadedImage image={entry.img} alt={alt} ratio={page ? page.w / page.h : 1} taped={page?.kind === "upload"} />
       ) : entry?.state === "failed" ? (
         <div className="msb-page-missing" role="status">
           <span aria-hidden="true">🖍️</span>

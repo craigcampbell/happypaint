@@ -31,6 +31,11 @@ const PILLARS = [
     body: "Kids can draw as guests. Signed-in artists can exchange an exact friend code and accept a request to draw together. Younger artists should use a guardian-managed account and share their code with people they know.",
   },
   {
+    icon: "📒",
+    title: "Sketchbooks start private",
+    body: "Where sketchbooks are available, a signed-in artist can keep a sketchbook of drawings, including photos of paper drawings. Photos are re-saved without location or camera data. Every page is private until the artist makes it public, after a one-time \"13 or older, or a grown-up said yes\" confirmation and an automated check that refuses photos of people, personal details and unsafe pictures. Public pages are shared by link only: no search engines, comments or followers. Talk with your child before they make pages public.",
+  },
+  {
     icon: "🤖",
     title: "Bots are labelled",
     body: "Drawesome's four paint bots are computer programs. Each is labelled as a bot wherever it appears (its name ends in \"the bot\"), cannot chat or contact anyone, and is never counted as a person in a room. A room host can send them home at any time, and in a private room so can anyone in the room. Anything you draw on the homepage poster stays on your device and disappears when you leave the page.",

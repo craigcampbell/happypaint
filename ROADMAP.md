@@ -126,6 +126,14 @@ AGENTS.md wording for credit purchases; a legal review of chat checking
 
 ## In-flight / next ⏳
 (Tracked in the session task list; pick up here.)
+- **My sketchbook** (built on `wip/sketchbook`, 2026-11-29; [spec](docs/specs/sketchbook.md)):
+  a signed-in person's own sketchbook at `drawesome.art/ist?=<name>`, managed at
+  `/me/sketchbook`: saved art and photos of paper drawings (re-encoded without metadata),
+  every page private until made public after a two-model AI check (fail closed), a
+  paper-and-spiral viewer that loads the current page plus three and then one at a time,
+  share link/QR, reports and moderator actions. Ships inert (`SKETCHBOOK_ENABLED` unset);
+  public pages also need `SKETCHBOOK_CHECK_OPENROUTER_API_KEY` after the owner's paid
+  evaluation of the check (spec 19.2). Not deployed.
 - **Gallery autosave + live cross-device verify**, the signed-in `snapshots`
   sync is wired but needs verification against a live PocketBase + a "My Gallery"
   view and autosave-on-save polish. (#36)

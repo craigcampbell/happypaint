@@ -115,7 +115,7 @@ function StatusPill({ page, book, onRetry, onNavigate }) {
       {status.sentence ? <p className="msb-status-text">{status.sentence}</p> : null}
       {status.canRetry ? <button type="button" className="msb-link" onClick={onRetry}>Try again</button> : null}
       {status.mistake ? (
-        <p className="msb-status-text">Think this is a mistake? <a href="/contact" onClick={(e) => { if (plain(e)) { e.preventDefault(); onNavigate("/contact"); } }}>Ask a grown-up to contact us.</a></p>
+        <p className="msb-status-text">Think this is a mistake? <a className="msb-mistake" href="/contact" onClick={(e) => { if (plain(e)) { e.preventDefault(); onNavigate("/contact"); } }}>Ask a grown-up to contact us.</a></p>
       ) : null}
     </div>
   );

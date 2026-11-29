@@ -48,6 +48,7 @@ function usePagePreloader({ total, current, srcFor, metaVersion, rootRef }) {
   totalRef.current = total;
   const [version, setVersion] = useState(0);
   const settledAt = useRef(null);
+  const lastIdleLoad = useRef(0);
   const idleTimer = useRef(null);
   const lowMemory = useMemo(() => lowMemoryDevice(), []);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
@@ -100,12 +101,14 @@ function usePagePreloader({ total, current, srcFor, metaVersion, rootRef }) {
     if (!windowSettled({ current: currentRef.current, total: totalRef.current, loaded, failed })) return;
     if (settledAt.current == null) settledAt.current = Date.now();
     const now = Date.now();
-    if (now - settledAt.current < PRELOAD.idleGapMs) { scheduleIdle.current?.(); return; }
+    // At most one idle load per idleGapMs, and the first only idleGapMs after the window settled.
+    if (now - settledAt.current < PRELOAD.idleGapMs || now - lastIdleLoad.current < PRELOAD.idleGapMs) { scheduleIdle.current?.(); return; }
     setPhase("idle");
     const plan = planLoads({ current: currentRef.current, total: totalRef.current, loaded, loading, failed, phase: "idle", lowMemory, settledAt: settledAt.current, now });
     plan.unload.forEach(drop);
     let started = false;
     for (const n of plan.load) started = start(n, "low") || started;
+    if (started) lastIdleLoad.current = now;
     if (started || plan.unload.length) bump();
     if (started) scheduleIdle.current?.();
   }, [drop, start, bump, lowMemory, setPhase]);
@@ -114,7 +117,8 @@ function usePagePreloader({ total, current, srcFor, metaVersion, rootRef }) {
     const { loaded, failed } = sets();
     if (!windowSettled({ current: currentRef.current, total: totalRef.current, loaded, failed })) return;
     if (settledAt.current == null) settledAt.current = Date.now();
-    const wait = Math.max(0, PRELOAD.idleGapMs - (Date.now() - settledAt.current));
+    const now = Date.now();
+    const wait = Math.max(0, PRELOAD.idleGapMs - (now - settledAt.current), PRELOAD.idleGapMs - (now - lastIdleLoad.current));
     idleTimer.current = window.setTimeout(() => {
       if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(() => tick(), { timeout: 1500 });
       else tick();
@@ -363,7 +367,7 @@ export default function MySketchbookViewer({ onNavigate }) {
         <p className="msb-owner-banner">This is how visitors see your sketchbook · <a href="/me/sketchbook" onClick={go("/me/sketchbook")}>Manage</a></p>
       ) : null}
       <main className="msb-stage" id="main-content">
-        <button type="button" className="msb-arrow msb-arrow--prev" aria-label="Previous page" disabled={current === 0} onClick={() => turn(current - 1, "prev")}>‹</button>
+        <button type="button" className="msb-arrow msb-arrow--prev" aria-label="Previous page" disabled={current === 0} onClick={() => turn(current - 1, "prev")}><Chevron dir="left" /></button>
         <div className="msb-book" style={{ "--msb-ratio": ratio }} onPointerDown={onPointerDown} onPointerUp={onPointerUp} onPointerCancel={() => { swipe.current = null; }}>
           <div className="msb-sheet-edges" aria-hidden="true" />
           <article key={current} className={`msb-sheet${reducedMotion() ? "" : ` msb-turn-${direction}`}`} aria-roledescription="page" aria-label={current ? `Page ${current} of ${total}` : "Cover"}>
@@ -372,7 +376,7 @@ export default function MySketchbookViewer({ onNavigate }) {
               <div className="msb-cover">
                 <img className="msb-cover-mark" src="/brand-mark.svg" alt="" />
                 <p className="msb-cover-kicker">A Drawesome sketchbook</p>
-                <h1 className="msb-cover-handle">{book.handle.replace(/_/g, "_​")}</h1>
+                <h1 className="msb-cover-handle" style={{ "--msb-handle-len": book.handle.length }}>{book.handle}</h1>
                 {book.title ? <p className="msb-cover-title">{book.title}</p> : null}
                 <p className="msb-cover-count">{total} {total === 1 ? "page" : "pages"}</p>
                 {book.inktober ? (
@@ -387,7 +391,7 @@ export default function MySketchbookViewer({ onNavigate }) {
             )}
           </article>
         </div>
-        <button type="button" className="msb-arrow msb-arrow--next" aria-label="Next page" disabled={atEnd} onClick={() => turn(current + 1, "next")}>›</button>
+        <button type="button" className="msb-arrow msb-arrow--next" aria-label="Next page" disabled={atEnd} onClick={() => turn(current + 1, "next")}><Chevron dir="right" /></button>
       </main>
 
       <section className="msb-under" aria-label="About this page">
@@ -416,7 +420,7 @@ export default function MySketchbookViewer({ onNavigate }) {
       <nav className="msb-pagebar" aria-label="Pages">
         <button type="button" className="msb-pagebar-btn" disabled={current === 0} onClick={() => turn(current - 1, "prev")}><span aria-hidden="true">‹</span> Prev</button>
         <button type="button" className="msb-pagebar-count" onClick={() => setDialog("goto")} aria-label={`${current ? `Page ${current} of ${total}` : "Cover"}. Go to page`}>
-          {current ? <>Page <strong>{current}</strong> of {total}</> : <>Cover · {total} {total === 1 ? "page" : "pages"}</>}
+          <span>{current ? <>Page <strong>{current}</strong> of {total}</> : <>Cover · {total} {total === 1 ? "page" : "pages"}</>}</span>
         </button>
         <button type="button" className="msb-pagebar-btn" disabled={atEnd} onClick={() => turn(current + 1, "next")}>Next <span aria-hidden="true">›</span></button>
       </nav>
@@ -451,6 +455,14 @@ function formatMonth(month) {
   const [y, m] = String(month).split("-").map(Number);
   if (!y || !m) return "";
   try { return new Date(Date.UTC(y, m - 1, 15)).toLocaleDateString(undefined, { month: "long", year: "numeric" }); } catch { return month; }
+}
+
+function Chevron({ dir }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d={dir === "left" ? "M15 4 7 12l8 8" : "m9 4 8 8-8 8"} fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
 }
 
 function TopBar({ onNavigate, title = "", children }) {

@@ -469,6 +469,15 @@ everything:
   reason, the expiry and any CyberTipline report number. Exempt from account
   erasure by design; deleted by a daily sweep when they expire (a year for a
   CyberTipline report).
+- `.my-sketchbooks/` (0700; files 0600), personal sketchbooks (`server/mySketchbook*.js`,
+  only with `SKETCHBOOK_ENABLED` and accounts; docs/specs/sketchbook.md 15):
+  `books/<ownerKey>.json` (first 32 hex of sha256(`msb:` + profile id); the handle,
+  title, consent, name check and the ordered pages with their check and moderation
+  state), `img/<2>/<imageId>.{full,view,thumb}.webp` (metadata-free re-encodes, random
+  128-bit ids), `quarantine.json` (hashed released handles; a moderator's reset is
+  permanent), `check-ledger.json` (the image check's spend, per-account rows hashed),
+  `secret` (the reporter-hash HMAC key). Account erasure removes the book, every file,
+  the ledger row and the report evidence of its pages, and quarantines the handle.
 - `.chatlog/<CODE>.jsonl`, the moderation audit log of room chat, now trimmed to
   the last 90 days per line in every room. A line refused for personal
   information or contact details is written with `message: null`.
@@ -493,6 +502,11 @@ alerts, latency and one test check, `server/chatCheck.js`);
 `/api/admin/reports/:id/preserve` + `/api/admin/legal-holds[/:id]` (legal holds);
 `/api/inbox`, `/unread`, `/read`, `/items/:id` (+ `/report`), `/invite`, `/prefs`
 (the account inbox, 503 `inbox_disabled` when off);
+`/api/sketchbook/...` (singular: personal sketchbooks, `server/mySketchbookRoutes.js`; owner
+routes under `/me`, public `/u/:handle`, `/u/:handle/pages`, `/img/:imageId/:variant` checked
+live on every request; 404 except `/config` unless `SKETCHBOOK_ENABLED=true`) +
+`/api/admin/sketchbook/...` + `/sketchbook-card/<handle>.jpg` (link preview). The Inktober
+books keep `/api/sketchbooks` (plural);
 `/coloring-sheets/full|thumbs/*` (static). SPA fallback 404s on `/api/` +
 `/coloring-sheets/` misses.
 
@@ -520,6 +534,9 @@ alerts, latency and one test check, `server/chatCheck.js`);
 | `src/utils/penPath.js` / `penEdit.js` / `penGuide.js` | Pen path: sampling (shared with the server), editing model, guide drawing |
 | `src/hooks/useMultiplayer.js` | WS client + host emitters |
 | `src/utils/auth.js` / `sync.js` / `economy.js` / `accountDeletion.js` | Account, gallery sync, play-money, delete |
+| `server/mySketchbook*.js` | My sketchbook: pure rules and views, store, image pipeline (sharp), the AI check (provider + queue/ledger), routes |
+| `src/components/MySketchbookViewer.jsx` / `MySketchbookPage.jsx` / `Loader.jsx` | `/ist?=<handle>` viewer, `/me/sketchbook` owner page, the Drawesome loader |
+| `src/utils/istUrl.js` / `mySketchbookPreload.js` / `uploadPrep.js` / `qrCode.js` | The `/ist` address (shared with the server), the image planner, on-device photo prep, the QR generator |
 | `src/components/*` | AccountPanel, HostControlPanel, ColoringSheetModal, LiveAdmin, economy panels |
 | `scripts/prep-sheets.mjs` | One-time coloring-library build (thumbs + index) |
 | `docker-compose.yml` / `Dockerfile` / `pocketbase.Dockerfile` | The stack |

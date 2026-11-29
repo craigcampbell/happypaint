@@ -148,6 +148,18 @@ services:
       - INBOX_ENABLED=${INBOX_ENABLED:-false}
       # Events calendar: people planning events for their own rooms. Off unless enabled.
       - EVENT_PLANNING_ENABLED=${EVENT_PLANNING_ENABLED:-false}
+      # My sketchbook (/ist?=<name>). Off unless "true"; public pages also need the check key.
+      - SKETCHBOOK_ENABLED=${SKETCHBOOK_ENABLED:-}
+      - SKETCHBOOK_CHECK_OPENROUTER_API_KEY=${SKETCHBOOK_CHECK_OPENROUTER_API_KEY:-}
+      - SKETCHBOOK_CHECK_MODEL=${SKETCHBOOK_CHECK_MODEL:-}
+      - SKETCHBOOK_CHECK_SECOND_MODEL=${SKETCHBOOK_CHECK_SECOND_MODEL-anthropic/claude-haiku-5.5}
+      - SKETCHBOOK_CHECK_MONTHLY_USD=${SKETCHBOOK_CHECK_MONTHLY_USD:-}
+      - SKETCHBOOK_CHECK_PER_ACCOUNT_DAY=${SKETCHBOOK_CHECK_PER_ACCOUNT_DAY:-}
+      - SKETCHBOOK_CHECK_SEND_JPEG=${SKETCHBOOK_CHECK_SEND_JPEG:-}
+      - SKETCHBOOK_MAX_PAGES=${SKETCHBOOK_MAX_PAGES:-}
+      - SKETCHBOOK_MAX_ACCOUNT_MB=${SKETCHBOOK_MAX_ACCOUNT_MB:-}
+      - SKETCHBOOK_STORE_MB=${SKETCHBOOK_STORE_MB:-}
+      - SKETCHBOOK_UPLOADS_PER_DAY=${SKETCHBOOK_UPLOADS_PER_DAY:-}
       # Google publisher ID for /ads.txt (pub- followed by 16 digits).
       # Empty = /ads.txt serves 404 and no inventory is claimed.
       - GAM_ADS_TXT_PUBLISHER_ID=${GAM_ADS_TXT_PUBLISHER_ID:-}
