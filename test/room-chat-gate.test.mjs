@@ -1095,3 +1095,24 @@ test('"com" for "come" after an ellipsis or a round dot with a space beside it i
     }
   }
 });
+
+test('with a Chinese, Japanese or Korean friend here or seen, "hit me up" or a name part behind up to six symbols before "@name<full stop><ending>" is refused; a request for a picture after it is delivered (focus round 10, FV9V-3, FV9V-4)', async () => {
+  const rosters = [chatMentionNames({ present: ['Velvet Lynx', '小明', 'さくら'] }), chatMentionNames({ present: ['Velvet Lynx'], seen: ['小明', 'さくら'] })];
+  for (const names of rosters) {
+    for (const line of ['hit me up @小明。中国', 'hit up @さくら。みんな']) {
+      for (const state of [FILTERS, CHECKED]) {
+        for (const publicRoom of [true, false]) {
+          assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        }
+      }
+    }
+    // A name part behind symbols: refused; the friend's name is why it is not counted (as "sam @小明。中国").
+    for (const line of ['sam 🙂🙂🙂 @小明。中国', 'sam 🙂 🙂 🙂 @小明。中国', 'sam ~~~~ @小明。中国']) {
+      assert.deepEqual(await roomSays(line, { names }), { refused: 'contact_details' }, line);
+      assert.equal(chatRefusalCategory(lastRefusal), null, `${line}: not counted`);
+    }
+    for (const line of ['@小明。中国 send me the picture', 'send it to @小明。中国', 'hi 🙂🙂🙂 @小明。中国', 'go to @小明。我爱你', 'lets go to @小明。中国', '@小明。我爱你']) {
+      assert.deepEqual(await roomSays(line, { names }), { delivered: line }, line);
+    }
+  }
+});

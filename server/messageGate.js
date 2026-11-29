@@ -481,18 +481,27 @@ export function looselyShapedName(name) {
 // Words that ask for or give an address, in English and in Chinese, Japanese and Korean ("email", "mail", "write", "contact",
 // "text", "dm", "address", "\u90AE\u4EF6", "\u30E1\u30FC\u30EB", "\uBA54\uC77C"). With one anywhere in the line, an internationalised ending in its printed form
 // after a name in those scripts is read as an ending, not as the next sentence (focus round 9, FV8V-2). Each alternative is
-// a fixed word, read from a word start: linear time.
-const ADDRESS_ASK = /(?<![\p{L}\p{N}])(?:e-?mail\w*|mail(?:s|ed|ing|box)?|gmail|hotmail|inbox|write|writes|writing|wrote|contact|reach|message|messages|msg|text|txt|send|dm|pm|addy|address)(?![\p{L}\p{N}])|\u90AE\u4EF6|\u90AE\u7BB1|\u7535\u90AE|\u90F5\u4EF6|\u90F5\u7BB1|\u96FB\u90F5|\u4FE1\u7BB1|\u30E1\u30FC\u30EB|\uBA54\uC77C/iu;
+// a fixed word, read from a word start: linear time. Not "send" (focus round 10, FV9V-4): "@\u5C0F\u660E\u3002\u4E2D\u56FD send me the picture" with a
+// \u5C0F\u660E here is a mention and a request for a picture (a concern the signals carry), as production reads it; "send it to sam
+// @\u5C0F\u660E\u3002\u4E2D\u56FD" still has the name part.
+const ADDRESS_ASK = /(?<![\p{L}\p{N}])(?:e-?mail\w*|mail(?:s|ed|ing|box)?|gmail|hotmail|inbox|write|writes|writing|wrote|contact|reach|message|messages|msg|text|txt|dm|pm|addy|address)(?![\p{L}\p{N}])|\u90AE\u4EF6|\u90AE\u7BB1|\u7535\u90AE|\u90F5\u4EF6|\u90F5\u7BB1|\u96FB\u90F5|\u4FE1\u7BB1|\u30E1\u30FC\u30EB|\uBA54\uC77C/iu;
 // The word right before an @ (spaces, and up to two symbols that are no clause mark, between): an email's name part, "sam" in
 // "sam @\u5C0F\u660E\u3002\u4E2D\u56FD", "me" in "mail me @...", "\u5C0F\u7EA2" in "\u5C0F\u7EA2 @...". A greeting, a sentence word or a word that ends in a full stop is
-// none ("hi @\u5C0F\u660E\u3002\u6211\u7231\u4F60", "thanks @...", "\u8C22\u8C22 @...", "lol. @..."). Each pattern starts only at a word start or reads at most two characters, so
-// it runs in linear time.
-const BEFORE_AT_SYMBOLS = /[^\s\p{L}\p{N}\p{M}@\uFF0C\u3002\uFF01\uFF1F\u3001\uFF1B\uFF1A,.!?;:]{1,2}$/u;
+// none ("hi @\u5C0F\u660E\u3002\u6211\u7231\u4F60", "thanks @...", "\u8C22\u8C22 @...", "lol. @..."). Focus round 10 (FV9V-3): up to six symbols that are no clause mark,
+// spaced or not, may stand between ("sam \u{1F642}\u{1F642}\u{1F642} @..."), and "hit me up" or "hit up" right before the @ asks for an
+// address as a name part does ("hit me up @..."; "hmu" and "visit" are name parts already). Not "go to" or "check out": ".\u6211\u7231\u4F60"
+// ("I love you") is an ending too, and "go to @\u5C0F\u660E\u3002\u6211\u7231\u4F60" is a mention. Each pattern starts only at a word start or reads at
+// most six symbols with their spaces, so it runs in linear time.
+const BEFORE_AT_SYMBOLS = /(?:\s?[^\s\p{L}\p{N}\p{M}@\uFF0C\u3002\uFF01\uFF1F\u3001\uFF1B\uFF1A,.!?;:]){1,6}$/u;
+const ASK_BEFORE_AT = /(?<![\p{L}\p{N}])hit\s+(?:me\s+)?up$/iu;
 const LAST_WORD = /(?<![\p{L}\p{N}\p{M}._%+'\u2019-])[\p{L}\p{N}\p{M}._%+'\u2019-]+$/u;
 const NOT_A_NAME_PART = new Set([...SENTENCE_WORDS, ...TAIL_WORDS, ...'hi hey hello hiya heya yo sup thank thanks dear and to for with from'.split(' '),
   ...'\u8C22\u8C22 \u8B1D\u8B1D \u4F60\u597D \u60A8\u597D \u55E8 \u54C8\u54C8 \u3042\u308A\u304C\u3068\u3046 \u3053\u3093\u306B\u3061\u306F \uC548\uB155 \uC548\uB155\uD558\uC138\uC694 \uACE0\uB9C8\uC6CC'.split(' ')]);
 const isNamePart = (word) => Boolean(word) && !/[.]$/.test(word) && !NOT_A_NAME_PART.has(word.toLowerCase().replace(/['\u2019]/g, ''));
-const namePartBeforeAt = (before) => isNamePart(LAST_WORD.exec(before.trimEnd().replace(BEFORE_AT_SYMBOLS, '').trimEnd())?.[0]);
+const namePartBeforeAt = (before) => {
+  const words = before.trimEnd().replace(BEFORE_AT_SYMBOLS, '').trimEnd();
+  return isNamePart(LAST_WORD.exec(words)?.[0]) || ASK_BEFORE_AT.test(words);
+};
 // An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention. An
 // internationalised ending in its printed form after a name in Chinese, Japanese or Korean is the next sentence, as it is in a
 // display name (realEnding): "@\u5C0F\u660E\u3002\u6211\u7231\u4F60" with a \u5C0F\u660E here is a mention and "I love you" (focus round 8, FV7V-5). Only when nothing
