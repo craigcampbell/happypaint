@@ -253,7 +253,6 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
           })}
         </ol>
         <p className="advent-live" role="status" aria-live="polite">{message}</p>
-        <p className="advent-footnote">Pictures are drawn with an AI image tool from our own descriptions, then checked for kids.</p>
       </section>
     </>
   );
@@ -434,7 +433,7 @@ function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
       </section>
     );
   }
-  const { images, width, height, title, idea, styleLabel, ai } = serverDay;
+  const { images, width, height, title, idea, styleLabel } = serverDay;
   return (
     <section className="advent-day is-ready">
       <figure className="advent-picture">
@@ -456,7 +455,6 @@ function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
             <a href={images.download} download={`drawesome-advent-2026-day-${pad2(day)}.png`}><span aria-hidden="true">⬇</span> Download PNG</a>
           </div>
         </div>
-        {ai ? <p className="advent-ai">Drawn with an AI image tool from Drawesome’s own description, then checked for kids.</p> : null}
         <nav className="advent-steps" aria-label="Other days">{prev ? dayLink(prev, "prev") : <span />}{next ? dayLink(next, "next") : null}</nav>
         {back}
       </div>

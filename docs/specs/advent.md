@@ -87,7 +87,7 @@ What the owner asked for, in their words, and what this spec turns each into:
 | D16 | Snow has a visible pause button (bottom-left) and respects `prefers-reduced-motion` and Save-Data. | WCAG 2.2.2 (auto-moving content longer than 5 s needs pause), and kids' devices. |
 | D17 | The advent is registered in the events calendar as a seed series `advent-calendar` (`kind: 'drawesome'`, `rule: { type: 'once', start: '2026-12-01' }`, `days: 25`, `path: '/advent'`), with `/advent` added to `LINK_PATHS`. [ran: `validateSeries` accepts it; occurrence 2026-12-01..2026-12-25] | Reuse; `kind: 'drawesome'` keeps it visible when the faith setting hides faith festivals. |
 | D18 | Copy never names a real artist. The two styles are described as "snowy landscape" (a classic wet-on-wet landscape painting lesson) and "geometric animals" (mid-century modern geometric wildlife). A test scans the data file and the copy for a list of artist names. | Orchestrator rule; also `REVIEW_RULES` blocks imitation of a named living artist [read `server/openRouter.js:14`]. |
-| D19 | Each day page carries a one-line AI disclosure: "Drawn with an AI image tool from Drawesome's own description, then checked for kids." Uploaded replacements say nothing. | Honesty; `docs/ai-policy.md` gets a matching section. |
+| D19 | No AI notice on the calendar (owner decision, 2026-11-29: "people don't need to see that"). The earlier one-line disclosure on each day page and the footnote under the grid were removed. | Owner call; `docs/ai-policy.md` still describes how the pages are made. |
 | D20 | Print uses a print stylesheet on the day page and `window.print()` after the print image has decoded. `@page { size: landscape; margin: 10mm }`; the image fits within 255 × 170 mm, which fits both A4 (277 × 190) and Letter (259 × 196) printable areas. Every print rule is scoped so that it applies only while a day view is mounted (6.4): this is an SPA, and a lazy chunk's CSS stays in the document after you leave its route. | Orchestrator's print rule; pages are 3:2 landscape (model profiles use `aspect_ratio: '3:2'` [read `server/aiColoringModels.js:21-27`]). |
 | D21 | Not reused, on purpose: `server/aiColoringStore.js` (a per-account private page store keyed by owner and Jam Pass funding, with no notion of a site-authored day, release time or publish state) and Inktober's derived-from-UTC-date model (`server/inktober.js`; the advent needs a UTC+14 release on the server and local-date doors in the client). Reused from Inktober and the events calendar: the test-only clock file (`clockFromFile`, `NODE_ENV=test`), the link-out series and the JSON content file. | Orchestrator: "reuse what exists; record any deviation". |
 
@@ -688,7 +688,7 @@ Header (exact copy):
 - `before`/`advent`/`christmas`/`after`: H1 "The Drawesome Advent Calendar"; sub "A new coloring page every day from
   December 1 to 25. Open today's door!"; the countdown line from 6.1 (or "Merry Christmas!" on the 25th, nothing after).
 - `archive`: H1 "Advent Calendar 2026"; sub "All 25 pages are open. Color, print or download any of them."
-- Footnote under the grid: "Pictures are drawn with an AI image tool from our own descriptions, then checked for kids."
+- No footnote under the grid (the AI footnote was removed by the owner on 2026-11-29).
 
 Grid: `<ol class="advent-doors">`, 25 `<li>`, day order 1..25. Columns: 3 below 600 px (door ≈ 104 px at 375 px with a
 16 px gutter), 5 from 600 px, max width 1040 px (door ≈ 190 px at 1280 px). Gap 12 px. Day 25's paper is gold with a
