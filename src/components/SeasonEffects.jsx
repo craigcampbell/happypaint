@@ -7,8 +7,7 @@
 // after the page has loaded and gone idle. A visitor who paused the snow keeps
 // the button (and no snow chunk is fetched), so they can turn it back on.
 import { useEffect, useState } from "react";
-import { localParts } from "../data/advent";
-import { readSeasonOverride, seasonActive } from "../data/season";
+import { useSeasonActive } from "../hooks/useSeason";
 import { setSnowPreference, snowPreference } from "../utils/adventLocal";
 import "./season-snow.css";
 
@@ -29,7 +28,9 @@ export default function SeasonEffects({ path }) {
   const [on, setOn] = useState(snowPreference);
   const [Snow, setSnow] = useState(null);
   const saveData = typeof navigator !== "undefined" && navigator.connection?.saveData === true;
-  const can = isSnowPath(path) && !reduced && !saveData && seasonActive(localParts(), readSeasonOverride());
+  // Re-checked every 30 s, so a tab left open across January 1 loses the snow and its button.
+  const active = useSeasonActive();
+  const can = isSnowPath(path) && !reduced && !saveData && active;
 
   useEffect(() => {
     let query;
@@ -61,6 +62,15 @@ export default function SeasonEffects({ path }) {
     };
   }, [can, on, Snow]);
 
+  // The footer makes room for the button while it shows (season-snow.css).
+  const buttonShown = can && (Boolean(Snow) || !on);
+  useEffect(() => {
+    if (!buttonShown) return undefined;
+    const root = document.documentElement;
+    root.setAttribute("data-snow-button", "");
+    return () => root.removeAttribute("data-snow-button");
+  }, [buttonShown]);
+
   if (!can) return null;
   const toggle = () => {
     const next = !on;
@@ -70,7 +80,7 @@ export default function SeasonEffects({ path }) {
   return (
     <>
       {Snow ? <Snow paused={!on} /> : null}
-      {Snow || !on ? (
+      {buttonShown ? (
         <button type="button" className={`season-snow-toggle${on ? "" : " is-off"}`} onClick={toggle} aria-label={on ? "Pause snow" : "Let it snow"} title={on ? "Pause snow" : "Let it snow"}>
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
             <path d="M12 2.5v19M3.8 7.2l16.4 9.6M3.8 16.8l16.4-9.6M12 2.5 9.6 4.9M12 2.5l2.4 2.4M12 21.5l-2.4-2.4M12 21.5l2.4-2.4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />

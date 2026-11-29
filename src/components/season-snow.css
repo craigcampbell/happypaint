@@ -11,4 +11,9 @@
 button.season-snow-toggle:is(:hover, :active):not(:disabled) { background: #eef5fb; border-color: #2c4a6b; box-shadow: 2px 3px 0 rgba(30, 45, 70, .55); transform: none; }
 .season-snow-toggle:focus-visible { outline: 3px solid #1f4d3a; outline-offset: 2px; }
 .season-snow-toggle.is-off { color: #6f7d8c; }
+/* While the button shows, the footer's last line stays clear of it (as for the page-ink tray),
+   on every snowy page, so nothing is left under the button at the end of the page. */
+html[data-snow-button] :is(footer.site-footer, .site-page.discovery-page footer.site-footer) {
+  padding-bottom: calc(26px + 64px + env(safe-area-inset-bottom, 0px));
+}
 @media print { .season-snow, .season-snow-toggle { display: none !important; } }

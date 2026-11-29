@@ -17,8 +17,7 @@ import { NavInkMark } from "./NavDoodles";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import { useInboxCount } from "../hooks/useInboxCount";
-import { localParts } from "../data/advent";
-import { readSeasonOverride, seasonActive } from "../data/season";
+import { useSeasonActive } from "../hooks/useSeason";
 import "../seasonal.css";
 
 // Always-visible destinations (top level at desktop, first rows in the sheet).
@@ -62,8 +61,10 @@ const DESKTOP_QUERY = "(min-width: 900px)";
 
 export default function SiteNav({ onNavigate, current }) {
   // The winter season adds the advent calendar first under Explore, by this visitor's own
-  // date (or the admin override on <html>). From January 1 the nav is exactly as before.
-  const groups = seasonActive(localParts(), readSeasonOverride())
+  // date (or the admin override on <html>), re-checked every 30 s so a page left open
+  // across January 1 loses the link. From January 1 the nav is exactly as before.
+  const seasonOn = useSeasonActive();
+  const groups = seasonOn
     ? GROUPS.map((group) => (group.id === "explore" ? { ...group, links: [ADVENT_LINK, ...group.links] } : group))
     : GROUPS;
   const [session, setSession] = useState(null);
