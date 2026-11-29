@@ -31,6 +31,8 @@
 .admin-email-state.is-off { background: #f8fafc; border-color: #64748b; }
 .admin-email-state p { margin: 0 0 4px; }
 .admin-email-state p:last-child { margin-bottom: 0; }
+.admin-email-senders { margin: 0 0 6px; padding-left: 18px; overflow-wrap: anywhere; }
+.admin-email-senders li { margin: 0 0 2px; }
 .admin-email-banner {
   margin: 0 0 12px;
   padding: 8px 12px;

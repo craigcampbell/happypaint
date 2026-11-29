@@ -534,3 +534,117 @@ test('test send: trying one request id again sends exactly the same email under 
     assert.equal(new Set(tries.map((p) => JSON.stringify(p.body))).size, 1, 'one payload: Resend would answer 409 to a new one under the same key');
   });
 });
+
+// ---- Two senders and the round-2 fixes (docs/specs/email.md 2, 5, 7) -------------------------------------------
+
+test('senders: welcome from hello@, admin and test from admin@; both at drawesome.art or a configured domain', async () => {
+  const on = readEmailConfig(ON);
+  assert.deepEqual([on.from, on.fromAdmin], ['Drawesome <hello@drawesome.art>', 'Drawesome <admin@drawesome.art>']);
+  assert.equal(readEmailConfig({ ...ON, EMAIL_FROM_ADMIN: 'Team <team@drawesome.art>' }).fromAdmin, 'Team <team@drawesome.art>');
+  assert.equal(readEmailConfig({ ...ON, EMAIL_FROM: 'Drawesome <hello@elsewhere.test>' }).reason, 'bad_from');
+  assert.equal(readEmailConfig({ ...ON, EMAIL_FROM_ADMIN: 'Drawesome <admin@elsewhere.test>' }).reason, 'bad_from_admin');
+  assert.equal(readEmailConfig({ ...ON, EMAIL_FROM_ADMIN: 'Drawesome <admin@drawesome.art.evil.test>' }).reason, 'bad_from_admin');
+  assert.equal(readEmailConfig({ ...ON, EMAIL_FROM_ADMIN: 'not an address' }).reason, 'bad_from_admin');
+  const extra = readEmailConfig({ ...ON, EMAIL_SENDER_DOMAINS: ' Mail.Elsewhere.test , bad domain ', EMAIL_FROM: 'Hi <hello@mail.elsewhere.test>', EMAIL_FROM_ADMIN: 'admin@drawesome.art' });
+  assert.equal(extra.enabled, true);
+  assert.deepEqual(extra.senderDomains, ['drawesome.art', 'mail.elsewhere.test']);
+  // Header injection: a line break, a second address in the display name, or a quoted one is refused.
+  for (const bad of ['Drawesome\r\nBcc: x@evil.test <hello@drawesome.art>', 'Drawesome <hello@drawesome.art>\nBcc: x@evil.test',
+    'x@evil.test, Drawesome <hello@drawesome.art>', '"x@evil.test" <hello@drawesome.art>', 'Drawesome\t<hello@drawesome.art>',
+    'Drawesome: <hello@drawesome.art>', 'Draw;esome <hello@drawesome.art>']) {
+    assert.equal(readEmailConfig({ ...ON, EMAIL_FROM: bad }).reason, 'bad_from', JSON.stringify(bad));
+    assert.equal(readEmailConfig({ ...ON, EMAIL_FROM_ADMIN: bad }).reason, 'bad_from_admin', JSON.stringify(bad));
+  }
+  const { email, resend } = make({ env: { CONTACT_EMAIL: 'team@example.test' } });
+  for (const kind of ['welcome', 'admin', 'test']) await email.deliver({ kind, to: `${kind}@example.test`, subject: 's', html: 'h', text: 't', key: `from-${kind}` });
+  assert.deepEqual(resend.posts().map((p) => [p.body.tags[0].value, p.body.from]), [
+    ['welcome', 'Drawesome <hello@drawesome.art>'], ['admin', 'Drawesome <admin@drawesome.art>'], ['test', 'Drawesome <admin@drawesome.art>'],
+  ]);
+  assert.deepEqual(email.status().senders, { welcome: 'Drawesome <hello@drawesome.art>', admin: 'Drawesome <admin@drawesome.art>', test: 'Drawesome <admin@drawesome.art>' });
+  assert.equal(email.status().replyTo, 'team@example.test', 'replies still go where they did');
+  const t = renderTestEmail({ from: 'Drawesome <admin@drawesome.art>', welcomeFrom: 'Drawesome <hello@drawesome.art>', sentAt: T0 });
+  assert.match(t.text, /From: Drawesome <admin@drawesome\.art>/);
+  assert.match(t.text, /Welcome emails from: Drawesome <hello@drawesome\.art>/);
+});
+
+const refused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }) });
+const refusedBoth = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new AggregateError([
+  Object.assign(new Error('a'), { code: 'ECONNREFUSED' }), Object.assign(new Error('b'), { code: 'ENETUNREACH' })]), { code: 'ECONNREFUSED' }) });
+const noHost = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('getaddrinfo ENOTFOUND api.resend.com'), { code: 'ENOTFOUND' }) });
+
+test('a send that never connected (refused, no such host) is a definite failure and does not count toward the limits', async () => {
+  for (const fail of [refused, refusedBoth, noHost]) {
+    const resend = fakeResend(() => fail());
+    const { email } = make({ resend, env: { EMAIL_DAILY_LIMIT: '10', EMAIL_MONTHLY_LIMIT: '1000' } });
+    for (let i = 0; i < 9; i += 1) {
+      const r = await email.deliver({ kind: 'admin', to: `p${i}@example.test`, subject: 's', html: 'h', text: 't', key: `down-${i}` });
+      assert.deepEqual([r.ok, r.error, r.definitive], [false, 'connect_failed', true], fail.name);
+    }
+    const s = email.status();
+    assert.deepEqual([s.today.used, s.today.uncertain, s.today.failed], [0, 0, 9], `${fail.name}: nothing went out, nothing is counted`);
+    assert.equal(email.blockedReason('admin'), null, `${fail.name}: an outage never blocks sending`);
+  }
+  // A reset or a timeout may have reached Resend: still unclear. So is a refusal after a try that timed out.
+  const reset = fakeResend(() => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) }));
+  const { email: e2 } = make({ resend: reset });
+  assert.equal((await e2.deliver({ kind: 'admin', to: 'r@example.test', subject: 's', html: 'h', text: 't', key: 'reset-1' })).definitive, false);
+  const mixed = fakeResend((call, n) => (n === 1 ? new Error('The operation was aborted due to timeout') : refused()));
+  const { email: e3 } = make({ resend: mixed });
+  const m = await e3.deliver({ kind: 'admin', to: 'm@example.test', subject: 's', html: 'h', text: 't', key: 'mixed-1' });
+  assert.deepEqual([m.definitive, e3.status().today.uncertain], [false, 1], 'the first try may have sent it');
+});
+
+test('welcome: a retry is built from what the first try was built from, so a delivered welcome never ends as failed', async () => {
+  // Like Resend: a key replays its first body's answer and refuses a different body with 409.
+  const seen = new Map();
+  let lose = true;
+  const resend = fakeResend((call) => {
+    if (call.method !== 'POST') return null;
+    const key = call.headers['Idempotency-Key'];
+    const body = JSON.stringify(call.body);
+    if (seen.has(key) && seen.get(key) !== body) return { status: 409, json: { name: 'invalid_idempotent_request', message: 'different body' } };
+    seen.set(key, body);
+    if (lose) return new Error('The operation was aborted due to timeout'); // sent, answer lost
+    return null;
+  });
+  let providers = ['google'];
+  let limits = { free: 10, pass: 100 };
+  const { email, time } = make({ resend, signInProviders: async () => providers, boardLimits: () => limits });
+  time.t += 1000;
+  const created = time.t - 500;
+  assert.equal((await email.noteAccount(record('kept1', created), 't', { displayName: 'Alpha' })).failed, 'network_error');
+  // Before the retry the name, the sign-in lookup (a hiccup: null) and the board limits all change.
+  lose = false;
+  providers = null;
+  limits = { free: 12, pass: 120 };
+  time.t += 11 * 60_000;
+  const retried = await email.noteAccount(record('kept1', created), 't', { displayName: 'Beta' });
+  assert.equal(retried.sent, true, JSON.stringify(retried));
+  const posts = resend.posts().filter((p) => p.body.to[0] === 'kept1@example.test');
+  assert.equal(new Set(posts.map((p) => JSON.stringify(p.body))).size, 1, 'one body under one key');
+  assert.match(posts.at(-1).body.subject, /Alpha/);
+  const s = email.status();
+  assert.deepEqual([s.today.welcome, s.today.uncertain], [1, 0], 'counted once, settled');
+});
+
+test('a definite refusal after a try that may have sent never moves the key on (welcome and admin)', async () => {
+  let step = 0;
+  const steps = [() => new Error('The operation was aborted due to timeout'), refused, () => null];
+  const resend = fakeResend((call) => (call.method === 'POST' ? steps[Math.min(step, steps.length - 1)]() : null));
+  const { email, time } = make({ resend, wait: async () => {} });
+  // Each deliver makes three tries; make every try in a round behave the same.
+  time.t += 1000;
+  const created = time.t - 500;
+  step = 0; await email.noteAccount(record('open1', created), 't');
+  time.t += 11 * 60_000; step = 1; await email.noteAccount(record('open1', created), 't');
+  time.t += 11 * 60_000; step = 2; assert.equal((await email.noteAccount(record('open1', created), 't')).sent, true);
+  assert.deepEqual([...new Set(resend.posts().filter((p) => p.body.to[0].startsWith('open1')).map((p) => p.headers['Idempotency-Key']))], ['welcome-open1-0']);
+  await withRoutes(email, async (post) => {
+    const draft = { to: 'open@example.test', subject: 'Hi', body: 'A note', confirm: true, requestId: 'rid-open-0001' };
+    step = 0; await post('send', draft);
+    step = 1; await post('send', draft);
+    step = 2; assert.equal((await post('send', draft)).status, 200);
+    const keys = new Set(resend.posts().filter((p) => p.body.to[0] === 'open@example.test').map((p) => p.headers['Idempotency-Key']));
+    assert.equal(keys.size, 1, [...keys].join(' '));
+  });
+});

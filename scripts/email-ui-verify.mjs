@@ -201,6 +201,28 @@ async function lostAnswers(server, resend, size) {
   await composer.locator('.admin-email-ok').waitFor({ timeout: 8000 });
   check(`${tag}: composer retry reuses the request id`, sendIds.length === 2 && sendIds[0] === sendIds[1], sendIds.join(' / '));
   check(`${tag}: composer retry says sent, Resend got one note`, /Sent to lost@example\.com/.test(await composer.locator('.admin-email-ok').textContent()) && postsTo('lost@example.com') === 1, `${postsTo('lost@example.com')} sent`);
+
+  // Composer: the server answers request_changed (say the account's address changed between tries). The
+  // composer must not get stuck: the next Send carries a fresh, valid request id and goes out.
+  await page.unroute('**/api/admin/email/send');
+  const changedIds = [];
+  await page.route('**/api/admin/email/send', async (route) => {
+    changedIds.push(JSON.parse(route.request().postData() || '{}').requestId);
+    if (changedIds.length === 1) return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'request_changed' }) });
+    return route.continue();
+  });
+  await composer.locator('.admin-email-field input[type=email]').fill('changed@example.com');
+  await composer.locator('.admin-email-field input[type=text]').fill('About your board');
+  await composer.locator('textarea').fill('Hi,\n\nA second note.');
+  await composer.locator('button', { hasText: 'Preview' }).click();
+  const changedSend = composer.locator('.admin-email-actions button', { hasText: 'Send to changed@example.com' });
+  await changedSend.click();
+  await composer.locator('.admin-email-warn', { hasText: 'different email' }).waitFor({ timeout: 8000 });
+  await changedSend.click();
+  await composer.locator('.admin-email-ok').waitFor({ timeout: 8000 }).catch(() => {});
+  const okText = (await composer.locator('.admin-email-ok').count()) ? await composer.locator('.admin-email-ok').textContent() : '';
+  check(`${tag}: after request_changed the next Send has a new valid request id`, changedIds.length === 2 && typeof changedIds[1] === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(changedIds[1]) && changedIds[1] !== changedIds[0], changedIds.join(' / '));
+  check(`${tag}: after request_changed the composer sends`, /Sent to changed@example\.com/.test(okText) && postsTo('changed@example.com') === 1, okText || 'no success note');
   check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
   await context.close();
 }
@@ -299,6 +321,7 @@ async function admin() {
         const text = await card.textContent();
         check(`${tag}: switched on`, (await card.locator('.admin-email-pill').textContent()) === 'On');
         check(`${tag}: sender and reply-to`, /Drawesome <hello@drawesome\.art>/.test(text) && /Replies go to hello@drawesome\.art/.test(text));
+        check(`${tag}: which sender each kind uses`, /Welcome emails come from Drawesome <hello@drawesome\.art>/.test(text) && /Emails you send here and test emails come from Drawesome <admin@drawesome\.art>/.test(text));
         check(`${tag}: two meters with limits`, (await card.locator('[role=meter]').count()) === 2 && /of 100/.test(text) && /of 3,000/.test(text));
         check(`${tag}: today counts ${sentToday} sent`, (await card.locator('.admin-email-meter').first().locator('strong').textContent()).startsWith(`${sentToday} `));
         check(`${tag}: by kind`, (await card.locator('.admin-email-table').first().locator('tbody tr').count()) === 5);

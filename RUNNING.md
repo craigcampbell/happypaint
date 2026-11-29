@@ -46,7 +46,9 @@ in the production `.env`; the owner's steps (domain, Cloudflare DNS records,
 tracking off, a sending-only key, the test button) are in
 [docs/EMAIL_SETUP.md](docs/EMAIL_SETUP.md). Resend's records live on the `send.`
 and `resend._domainkey.` names, so they do not touch the MX or SPF records of
-incoming mail above. Replies go to `EMAIL_REPLY_TO`, or `CONTACT_EMAIL` when that
+incoming mail above. Welcome emails come from `EMAIL_FROM` (hello@drawesome.art);
+admin, test and account-notice emails from `EMAIL_FROM_ADMIN` (admin@drawesome.art).
+Replies go to `EMAIL_REPLY_TO`, or `CONTACT_EMAIL` when that
 is empty. The send log is `DATA_DIR/email/` (backed up with `app_data/`).
 
 ## Deploy an app update

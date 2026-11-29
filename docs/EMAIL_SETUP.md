@@ -78,13 +78,25 @@ RESEND_API_KEY=re_paste_your_key_here
 Optional lines, only if you want something different from the default:
 
 ```
-# Who the email is from (default: Drawesome <hello@drawesome.art>)
+# Who the welcome email is from (default: Drawesome <hello@drawesome.art>)
 EMAIL_FROM=Drawesome <hello@drawesome.art>
+# Who emails you send from /admin, the test email and account notices are from
+# (default: Drawesome <admin@drawesome.art>)
+EMAIL_FROM_ADMIN=Drawesome <admin@drawesome.art>
 # Where replies go (default: your CONTACT_EMAIL)
 EMAIL_REPLY_TO=you@example.com
 ```
 
-Replies go to `CONTACT_EMAIL` unless you set `EMAIL_REPLY_TO`. Make sure one of them is an inbox you read.
+There are two senders. Friendly mail (the welcome email) comes from **hello@drawesome.art**. Serious mail
+(anything you send from /admin, the test email, and later account notices such as a ban) comes from
+**admin@drawesome.art**. You do not need to create either mailbox: Resend can send from any address at a
+verified domain. Both must be at `drawesome.art`; to use another verified domain, list it in
+`EMAIL_SENDER_DOMAINS` (comma separated). A sender that is not allowed, or that has a line break, quotes, a
+comma or a second address in it, switches email off and the Email card says which setting to fix. The Email
+card shows which sender each kind of email uses.
+
+Replies go to `CONTACT_EMAIL` unless you set `EMAIL_REPLY_TO`, whichever sender the email came from. Make
+sure one of them is an inbox you read.
 
 Then restart the app so it reads the new settings (from RUNNING.md):
 
@@ -99,7 +111,8 @@ docker compose up -d --no-deps --no-build --wait --wait-timeout 60 app
    is missing).
 3. Under **Send a test email to me**, press **Send test email**. It goes to your `CONTACT_EMAIL` (or type
    another address in the box first).
-4. Check that inbox. If it landed in spam, check that the domain shows **Verified** in Resend and that all the
+4. Check that inbox. The test comes from the admin sender (admin@drawesome.art) and lists the welcome sender
+   too. If it landed in spam, check that the domain shows **Verified** in Resend and that all the
    records from step 3 are in Cloudflare.
 
 That's it. From now on, each new account gets one welcome email within seconds of signing up. Accounts that

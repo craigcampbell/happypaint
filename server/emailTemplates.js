@@ -352,12 +352,13 @@ ${footerPara(`Drawesome · ${link(site, site.replace(/^https?:\/\//, ''))}`)}`,
 
 // ---- Setup test -------------------------------------------------------------------------------------------
 
-export function renderTestEmail({ from = '', replyTo = '', sentAt = Date.now(), usage = '', origin = DEFAULT_ORIGIN }) {
+export function renderTestEmail({ from = '', welcomeFrom = '', replyTo = '', sentAt = Date.now(), usage = '', origin = DEFAULT_ORIGIN }) {
   const site = cleanOrigin(origin);
   const subject = 'Drawesome test email: sending works';
   const rows = [
     ['Sent', escapeHtml(formatJoined(sentAt))],
     ['From', escapeHtml(oneLine(from, 200))],
+    ...(welcomeFrom ? [['Welcome emails from', escapeHtml(oneLine(welcomeFrom, 200))]] : []),
     ['Replies go to', escapeHtml(oneLine(replyTo, 254) || 'nobody set (EMAIL_REPLY_TO / CONTACT_EMAIL)')],
     ...(usage ? [['Used so far', escapeHtml(oneLine(usage, 200))]] : []),
   ];
@@ -379,6 +380,7 @@ ${para('If it went to spam, check that the domain shows as Verified in Resend an
     '',
     `Sent: ${formatJoined(sentAt)}`,
     `From: ${oneLine(from, 200)}`,
+    ...(welcomeFrom ? [`Welcome emails from: ${oneLine(welcomeFrom, 200)}`] : []),
     `Replies go to: ${oneLine(replyTo, 254) || 'nobody set'}`,
     ...(usage ? [`Used so far: ${oneLine(usage, 200)}`] : []),
   ].join('\n');

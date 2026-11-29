@@ -149,12 +149,16 @@ services:
       # Events calendar: people planning events for their own rooms. Off unless enabled.
       - EVENT_PLANNING_ENABLED=${EVENT_PLANNING_ENABLED:-false}
       # Email through Resend (docs/EMAIL_SETUP.md): one welcome email per new account and the /admin Email
-      # card. Off unless EMAIL_ENABLED=true and RESEND_API_KEY (a sending-only key) is set. EMAIL_FROM empty
-      # means "Drawesome <hello@drawesome.art>"; EMAIL_REPLY_TO empty means CONTACT_EMAIL. The limits are
-      # Resend's free plan; raise them only after changing plan.
+      # card. Off unless EMAIL_ENABLED=true and RESEND_API_KEY (a sending-only key) is set. EMAIL_FROM (the
+      # welcome email) empty means "Drawesome <hello@drawesome.art>"; EMAIL_FROM_ADMIN (/admin sends, the test,
+      # account notices) empty means "Drawesome <admin@drawesome.art>". Both must be at drawesome.art or a domain
+      # in EMAIL_SENDER_DOMAINS. EMAIL_REPLY_TO empty means CONTACT_EMAIL. The limits are Resend's free plan;
+      # raise them only after changing plan.
       - EMAIL_ENABLED=${EMAIL_ENABLED:-false}
       - RESEND_API_KEY=${RESEND_API_KEY:-}
       - EMAIL_FROM=${EMAIL_FROM:-}
+      - EMAIL_FROM_ADMIN=${EMAIL_FROM_ADMIN:-}
+      - EMAIL_SENDER_DOMAINS=${EMAIL_SENDER_DOMAINS:-}
       - EMAIL_REPLY_TO=${EMAIL_REPLY_TO:-}
       - EMAIL_DAILY_LIMIT=${EMAIL_DAILY_LIMIT:-100}
       - EMAIL_MONTHLY_LIMIT=${EMAIL_MONTHLY_LIMIT:-3000}

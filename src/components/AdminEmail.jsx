@@ -14,7 +14,8 @@ const REASONS = {
   switched_off: "Email is off. To switch it on, follow docs/EMAIL_SETUP.md: set EMAIL_ENABLED=true and RESEND_API_KEY in the server's .env, then restart the app.",
   missing_key: "EMAIL_ENABLED is on, but RESEND_API_KEY is missing, so nothing is sent.",
   bad_key: "RESEND_API_KEY does not look right (it has spaces or is too short), so nothing is sent.",
-  bad_from: "EMAIL_FROM is not a valid sender address, so nothing is sent.",
+  bad_from: "EMAIL_FROM is not a valid sender at drawesome.art (or a domain in EMAIL_SENDER_DOMAINS), so nothing is sent.",
+  bad_from_admin: "EMAIL_FROM_ADMIN is not a valid sender at drawesome.art (or a domain in EMAIL_SENDER_DOMAINS), so nothing is sent.",
   log_unreadable: "The email log in DATA_DIR/email/ cannot be read, so sending is stopped (the counts could be wrong) and account deletions wait too (they answer email_erasure_failed until it is fixed). Fix or remove DATA_DIR/email/log.json and restart: docs/EMAIL_SETUP.md, \"If the email log cannot be read\".",
 };
 const BLOCKS = {
@@ -39,7 +40,7 @@ const ERRORS = {
   send_failed: "Resend did not accept the email. You can try again.",
   too_many_attempts: "Not sent after three tries. Check the address, then start again.",
   confirm_required: "Confirm the send first.",
-  request_changed: "Not sent: this is a different email from the one you tried before. Press Send again to send it as a new email.",
+  request_changed: "Not sent: this is a different email from the one you tried before (the address may have changed). Check the preview, then press Send again to send it as a new email.",
 };
 
 const count = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString("en-US");
@@ -183,7 +184,11 @@ export default function AdminEmail({ adminKey, onUnauthorized }) {
       <div className={`admin-email-state ${on ? "is-on" : "is-off"}`}>
         {on ? (
           <>
-            <p>Sending through Resend as <strong>{status.from}</strong>.</p>
+            <p>Sending through Resend.</p>
+            <ul className="admin-email-senders">
+              <li>Welcome emails come from <strong>{status.senders?.welcome || status.from}</strong>.</li>
+              <li>Emails you send here and test emails come from <strong>{status.senders?.admin || status.fromAdmin || status.from}</strong>.</li>
+            </ul>
             <p>Replies go to <strong>{status.replyTo || "nobody yet"}</strong>{status.replyTo ? "" : " (set EMAIL_REPLY_TO or CONTACT_EMAIL)"}.</p>
             <p>
               Welcome emails: {status.welcome?.on
@@ -391,6 +396,7 @@ function Composer({ status, call, onSent }) {
     if (busy || !preview) return;
     setBusy(true);
     setNote(null);
+    if (!pendingIds.current.has(preview.draftKey)) pendingIds.current.set(preview.draftKey, requestId());
     try {
       const { ok, data } = await call(`${ENDPOINT}/send`, { method: "POST", body: { ...recipient, subject, body, requestId: pendingIds.current.get(preview.draftKey), confirm: true } });
       if (ok) {
@@ -402,8 +408,15 @@ function Composer({ status, call, onSent }) {
         setAddress("");
         pendingIds.current.delete(preview.draftKey);
       } else {
-        if (data.error === "request_changed") pendingIds.current.delete(preview.draftKey);
         setNote({ ok: false, text: `${ERRORS[data.error] || "Not sent."}${data.reason ? ` (${BLOCKS[data.reason] || data.reason})` : ""}` });
+        if (data.error === "request_changed") {
+          // The server sees a different email under this id (say the account's address changed): give the
+          // message a new id and show the preview again, so the next Send is a new email to what is shown now.
+          pendingIds.current.set(preview.draftKey, requestId());
+          const fresh = await call(`${ENDPOINT}/preview`, { method: "POST", body: { ...recipient, subject, body } }).catch(() => null);
+          if (fresh?.ok) setPreview({ ...fresh.data, draftKey: preview.draftKey });
+          else setPreview(null);
+        }
       }
       onSent();
     } catch {

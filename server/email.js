@@ -26,7 +26,12 @@ import { join } from 'node:path';
 import { DEFAULT_ORIGIN, oneLine, renderAdminEmail, renderTestEmail, renderWelcomeEmail } from './emailTemplates.js';
 
 export const RESEND_API = 'https://api.resend.com';
+// Friendly mail (the welcome email) comes from hello@; serious mail (anything sent from /admin, the test email
+// and future account notices) from admin@. Both must be at drawesome.art or a domain in EMAIL_SENDER_DOMAINS.
 export const DEFAULT_FROM = 'Drawesome <hello@drawesome.art>';
+export const DEFAULT_FROM_ADMIN = 'Drawesome <admin@drawesome.art>';
+export const SENDER_DOMAIN = 'drawesome.art';
+const DOMAIN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 export const EMAIL_PATTERN = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 export const KINDS = ['welcome', 'admin', 'test'];
 
@@ -54,6 +59,15 @@ const REQUEST_ID = /^[A-Za-z0-9-]{8,64}$/;
 // Resend's 409s about the key itself: a request under it is still running, or one with a different body was
 // made. Either way Resend holds a request under that key that may send, so the refusal is never definite.
 const IDEMPOTENCY_CONFLICTS = new Set(['concurrent_idempotent_requests', 'invalid_idempotent_request']);
+// A fetch that failed before any connection to Resend was made (refused, no such host, no route, connect timeout):
+// nothing can have been sent, so it is a definite failure and never counts toward the limits.
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+export function failedBeforeConnect(error) {
+  const cause = error?.cause;
+  if (!cause || typeof cause !== 'object') return false;
+  const list = Array.isArray(cause.errors) && cause.errors.length ? cause.errors : [cause];
+  return list.every((e) => NOT_CONNECTED.has(e?.code));
+}
 const PROFILE_ID = /^[A-Za-z0-9_-]{1,40}$/;
 // Account ids key plain objects: never a name that reaches the prototype.
 const validProfileId = (id) => typeof id === 'string' && PROFILE_ID.test(id) && !['__proto__', 'constructor', 'prototype'].includes(id);
@@ -65,12 +79,27 @@ function positiveInt(value, fallback) {
   return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
-// "Name <a@b.c>" or "a@b.c" -> the address, else ''.
+// "Name <a@b.c>" or "a@b.c" -> the address, else ''. No control character anywhere (a line break would start a
+// new header), and the display name holds nothing a mail header reads as structure (quotes, commas, colons,
+// semicolons, @, backslashes or angle brackets), so it can never smuggle in a second address.
 export function fromAddress(from) {
   const text = String(from || '').trim();
-  const m = /^(?:[^<>\r\n]{1,80}\s)?<([^<>\s]+)>$/.exec(text);
+  if ([...text].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)) return '';
+  const m = /^(?:[^<>",;:\\@]{1,80}\s)?<([^<>\s]+)>$/.exec(text);
   const address = m ? m[1] : text;
   return address.length <= 254 && EMAIL_PATTERN.test(address) ? address : '';
+}
+
+// drawesome.art plus any domains in EMAIL_SENDER_DOMAINS (comma separated, each verified in Resend).
+export function senderDomains(value) {
+  const extra = String(value || '').split(',').map((d) => d.trim().toLowerCase()).filter((d) => d.length <= 253 && DOMAIN.test(d));
+  return [...new Set([SENDER_DOMAIN, ...extra])];
+}
+
+// A sender this server may use: a valid header whose address is at one of the allowed domains (exactly).
+export function senderAllowed(from, domains = [SENDER_DOMAIN]) {
+  const address = fromAddress(from);
+  return Boolean(address) && domains.includes(address.slice(address.lastIndexOf('@') + 1).toLowerCase());
 }
 
 export function cleanAddress(value) {
@@ -89,6 +118,8 @@ export function readEmailConfig(env = process.env) {
   const switchedOn = /^(1|true|yes|on)$/i.test(String(env.EMAIL_ENABLED || '').trim());
   const apiKey = String(env.RESEND_API_KEY || '').trim();
   const from = String(env.EMAIL_FROM || '').trim() || DEFAULT_FROM;
+  const fromAdmin = String(env.EMAIL_FROM_ADMIN || '').trim() || DEFAULT_FROM_ADMIN;
+  const domains = senderDomains(env.EMAIL_SENDER_DOMAINS);
   const replyToRaw = String(env.EMAIL_REPLY_TO || '').trim() || String(env.CONTACT_EMAIL || '').trim();
   const replyTo = cleanAddress(replyToRaw);
   const contact = cleanAddress(String(env.CONTACT_EMAIL || ''));
@@ -98,13 +129,16 @@ export function readEmailConfig(env = process.env) {
   if (!switchedOn) reason = 'switched_off';
   else if (!apiKey) reason = 'missing_key';
   else if (/\s/.test(apiKey) || apiKey.length < 8) reason = 'bad_key';
-  else if (!fromAddress(from)) reason = 'bad_from';
+  else if (!senderAllowed(from, domains)) reason = 'bad_from';
+  else if (!senderAllowed(fromAdmin, domains)) reason = 'bad_from_admin';
   return {
     enabled: !reason,
     reason,
     apiKey,
     apiUrl,
     from,
+    fromAdmin,
+    senderDomains: domains,
     replyTo,
     replyToIgnored: Boolean(replyToRaw && !replyTo),
     testAddress: contact || replyTo,
@@ -327,15 +361,21 @@ export function createEmail({
     return out.replace(/re_[A-Za-z0-9_]{6,}/g, '[key]');
   }
 
+  // Friendly mail from EMAIL_FROM, everything else (admin, test, account notices) from EMAIL_FROM_ADMIN.
+  const senderFor = (kind) => (kind === 'welcome' ? cfg.from : cfg.fromAdmin);
+
   // One POST /emails with up to three tries under the same Idempotency-Key. `definitive` says Resend
-  // certainly did not send it (a 4xx answer other than a 409 about the key); a timeout or 5xx is not.
+  // certainly did not send it (a 4xx answer other than a 409 about the key, or no connection at all), and only
+  // when no earlier try of the three could have sent it; a timeout or 5xx is not.
   async function post({ to, subject, html, text, key, kind }) {
     const body = JSON.stringify({
-      from: cfg.from, to: [to], subject, html, text,
+      from: senderFor(kind), to: [to], subject, html, text,
       ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {}),
       tags: [{ name: 'kind', value: kind }],
     });
     let last = { ok: false, error: 'network_error', definitive: false };
+    let unclear = false; // an earlier try may have reached Resend
+    const finish = (r) => ({ ...r, definitive: Boolean(r.definitive) && !unclear });
     for (let attempt = 0; attempt < 3; attempt += 1) {
       let res;
       try {
@@ -346,8 +386,10 @@ export function createEmail({
           headers: { Authorization: `Bearer ${cfg.apiKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': key, 'User-Agent': 'drawesome-server' },
           body,
         });
-      } catch {
-        last = { ok: false, error: 'network_error', definitive: false };
+      } catch (error) {
+        const notSent = failedBeforeConnect(error);
+        last = { ok: false, error: notSent ? 'connect_failed' : 'network_error', definitive: notSent };
+        if (!notSent) unclear = true;
         await wait(1000 * (attempt + 1));
         continue;
       }
@@ -356,14 +398,15 @@ export function createEmail({
       const name = typeof data?.name === 'string' ? data.name.replace(/[^a-z_]/gi, '').slice(0, 60) : '';
       const message = scrubKey(typeof data?.message === 'string' ? data.message : '');
       if (res.ok) return { ok: false, error: 'bad_response', definitive: false, message };
-      if (name === 'daily_quota_exceeded' || name === 'monthly_quota_exceeded') return { ok: false, error: name, definitive: true, message, quota: name };
+      if (name === 'daily_quota_exceeded' || name === 'monthly_quota_exceeded') return finish({ ok: false, error: name, definitive: true, message, quota: name });
       const retryable = res.status === 429 || res.status >= 500 || name === 'concurrent_idempotent_requests';
       last = { ok: false, error: name || `http_${res.status}`, definitive: res.status < 500 && !IDEMPOTENCY_CONFLICTS.has(name), message };
-      if (!retryable) return last;
+      if (!last.definitive) unclear = true;
+      if (!retryable) return finish(last);
       const after = Number(res.headers.get('retry-after'));
       await wait(Number.isFinite(after) && after > 0 ? Math.min(5000, after * 1000) : 1000 * (attempt + 1));
     }
-    return last;
+    return finish(last);
   }
 
   // A send that went through under a key settles the unclear tries made under the same key: Resend sent at most
@@ -476,13 +519,20 @@ export function createEmail({
     }
     inflight.add(id);
     try {
-      const providers = await Promise.resolve(signInProviders(token, id)).catch(() => null);
+      const seq = mark?.keySeq || 0;
+      // A retry under the same key is built from what the first try was built from (address, name, sign-in
+      // methods, board limits), so its body is the same: Resend answers 409 to a new body under an old key, and a
+      // welcome it did send would then show as failed. A new key (after a definite refusal) builds afresh.
+      let meta = mark?.meta && mark.meta.seq === seq && cleanAddress(mark.meta.to) ? mark.meta : null;
+      if (!meta) {
+        const providers = await Promise.resolve(signInProviders(token, id)).catch(() => null);
+        meta = { seq, to: address, name, providers: Array.isArray(providers) ? providers.slice(0, 10).map((p) => oneLine(p, 30)) : null, boardLimits: safeBoardLimits() };
+      }
       if (forgotten.has(id)) return { skipped: 'deleted' };
       const message = renderWelcomeEmail({
-        name, email: address, providers, createdAt, accountId: id, boardLimits: safeBoardLimits(), replyTo: cfg.replyTo, origin,
+        name: meta.name, email: meta.to, providers: meta.providers, createdAt, accountId: id, boardLimits: meta.boardLimits, replyTo: cfg.replyTo, origin,
       });
-      const seq = mark?.keySeq || 0;
-      const result = await deliver({ kind: 'welcome', to: address, ...message, key: `welcome-${id}-${seq}`, profileId: id, name });
+      const result = await deliver({ kind: 'welcome', to: meta.to, ...message, key: `welcome-${id}-${seq}`, profileId: id, name: meta.name });
       if (result.blocked) return { skipped: result.error };
       if (forgotten.has(id)) {
         // Deleted while the email was on the wire: the row goes again.
@@ -490,11 +540,16 @@ export function createEmail({
         saveLog();
         return { sent: result.ok, deleted: true };
       }
+      // The key moves on only after a definite refusal AND when no earlier try under it may have sent (`open`):
+      // otherwise a new key could send a second welcome.
+      const open = Boolean(mark?.open && mark.keySeq === seq) || (!result.ok && !result.definitive);
+      const nextSeq = !result.ok && result.definitive && !open ? seq + 1 : seq;
       state.welcomed[id] = {
         status: result.ok ? 'sent' : 'failed',
         at: now(),
         attempts: (mark?.attempts || 0) + 1,
-        keySeq: !result.ok && result.definitive ? seq + 1 : seq,
+        keySeq: nextSeq,
+        ...(!result.ok && nextSeq === seq ? { meta, ...(open ? { open: true } : {}) } : {}),
       };
       saveLog();
       return result.ok ? { sent: true, id: result.row.resendId } : { failed: result.error };
@@ -603,6 +658,9 @@ export function createEmail({
       enabled: cfg.enabled && !broken,
       reason: broken ? 'log_unreadable' : cfg.reason,
       from: cfg.from,
+      fromAdmin: cfg.fromAdmin,
+      // Which sender each kind of email uses.
+      senders: { welcome: senderFor('welcome'), admin: senderFor('admin'), test: senderFor('test') },
       replyTo: cfg.replyTo,
       replyToIgnored: cfg.replyToIgnored,
       testAddress: cfg.testAddress,
@@ -705,8 +763,15 @@ export function createEmail({
     const sent = rows.find((r) => r.status === 'sent');
     if (sent) return { sent };
     if (rows.length >= 3) return { exhausted: true };
-    const refused = rows.filter((r) => r.definitive).length;
-    return { key: `${kind}-${requestId}-${fp}${refused ? `-${refused}` : ''}`, first: rows.at(-1) || null };
+    // Oldest first: each definite refusal moves the key on, unless a try under the current key may have sent.
+    let refused = 0;
+    let open = false;
+    let first = null;
+    for (const r of [...rows].reverse()) {
+      if (r.definitive && !open) { refused += 1; first = null; }
+      else { if (!r.definitive) open = true; first = first || r; }
+    }
+    return { key: `${kind}-${requestId}-${fp}${refused ? `-${refused}` : ''}`, first };
   }
 
   function registerRoutes(app, { adminGuard, rateOk }) {
@@ -789,7 +854,7 @@ export function createEmail({
         const meta = earlier && Number.isFinite(earlier.sentAt) && typeof earlier.usage === 'string'
           ? { sentAt: earlier.sentAt, usage: earlier.usage }
           : { sentAt: now(), usage: `${u.today} of ${cfg.dailyLimit} today, ${u.thisMonth} of ${cfg.monthlyLimit} this month` };
-        const message = renderTestEmail({ from: cfg.from, replyTo: cfg.replyTo, sentAt: meta.sentAt, usage: meta.usage, origin });
+        const message = renderTestEmail({ from: senderFor('test'), welcomeFrom: senderFor('welcome'), replyTo: cfg.replyTo, sentAt: meta.sentAt, usage: meta.usage, origin });
         let profileId = null;
         try { loadAccounts(); profileId = Object.entries(accounts).find(([, row]) => row.email.toLowerCase() === to.toLowerCase())?.[0] || null; } catch { /* the row just has no account */ }
         const result = await deliver({ kind: 'test', to, ...message, key: attempt.key, profileId, requestId, fp, meta });

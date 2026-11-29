@@ -37,15 +37,25 @@ the owner wants it; the composer is deliberately one person at a time.
 |---|---|---|
 | `EMAIL_ENABLED` | off | `true` switches email on. Anything else: off. |
 | `RESEND_API_KEY` | empty | A Resend key. Use a **sending-only** key for `drawesome.art`. |
-| `EMAIL_FROM` | `Drawesome <hello@drawesome.art>` | The sender. Its domain must be verified in Resend. |
+| `EMAIL_FROM` | `Drawesome <hello@drawesome.art>` | Sender of friendly mail: the welcome email. |
+| `EMAIL_FROM_ADMIN` | `Drawesome <admin@drawesome.art>` | Sender of serious mail: everything sent from /admin, the test email, and future account notices (bans). |
+| `EMAIL_SENDER_DOMAINS` | empty | Extra sender domains (comma separated) besides `drawesome.art`. Each must be verified in Resend. |
 | `EMAIL_REPLY_TO` | `CONTACT_EMAIL` | Where replies go. Invalid: ignored, and the card says so. |
 | `EMAIL_DAILY_LIMIT` | 100 | Resend's daily quota for the plan. |
 | `EMAIL_MONTHLY_LIMIT` | 3000 | Resend's monthly quota for the plan. |
 | `RESEND_API_URL` | `https://api.resend.com` | Honoured **only** with `NODE_ENV=test` (the local mock). Never in docker-compose. |
 
-Email is on only when `EMAIL_ENABLED=true`, the key is set (no spaces, 8+ characters) and `EMAIL_FROM` is a
-valid sender. Otherwise it is off and `reason` is one of `switched_off`, `missing_key`, `bad_key`,
-`bad_from`. **Off means**: nothing is sent, the welcome listener is never installed, nothing about accounts
+Email is on only when `EMAIL_ENABLED=true`, the key is set (no spaces, 8+ characters) and both senders are
+valid. Otherwise it is off and `reason` is one of `switched_off`, `missing_key`, `bad_key`, `bad_from`,
+`bad_from_admin`.
+
+**Senders** (owner decision, 2026-11-29). The welcome email goes out as `EMAIL_FROM`; admin and test sends
+(and any future account notice) as `EMAIL_FROM_ADMIN`. A sender is `Name <address>` or a bare address. It is
+valid only when the address is at exactly `drawesome.art` or a domain in `EMAIL_SENDER_DOMAINS` (no
+subdomain matching), it has no control character anywhere (no header injection), and the display name has no
+`<`, `>`, `"`, `,`, `;`, `:`, `\` or `@` (no second address smuggled in). Reply-To is the same for both
+(`EMAIL_REPLY_TO`, else `CONTACT_EMAIL`). The status carries `from`, `fromAdmin` and `senders` (kind ->
+sender), and the card says which sender each kind uses. **Off means**: nothing is sent, the welcome listener is never installed, nothing about accounts
 is recorded, no `DATA_DIR/email` folder is created, and every sending route answers 503 `email_disabled`.
 The status card still loads (it explains why) and the composer's preview still works, so the look can be
 checked before switching on. The app, sign-in and every core feature work exactly as before (the golden rule
@@ -78,8 +88,12 @@ Our counts cover only mail this server sent. Two stop lines per window:
   new month is refused again and the stop is set again. Resend's dashboard is the final word.
 - A welcome email held back by a limit is counted once per account per day as **held** and is sent on the
   account's next sign-in if that is still within its 48 hours.
-- A send with no clear answer (a network error, a timeout, a 5xx, or a 409 about the key: Resend may have
-  sent it) is counted as **uncertain** and counts toward the limits like a sent email. A later send that goes
+- A send that never connected (connection refused, no such host, no route, connect timeout:
+  `connect_failed`) cannot have reached Resend: it is a **definite** failure and does not count toward the
+  limits, so an outage never blocks sending. It is definite only when every try in that attempt failed this
+  way; one try that may have reached Resend makes the whole attempt unclear.
+- A send with no clear answer (any other network error, a timeout, a 5xx, or a 409 about the key: Resend may
+  have sent it) is counted as **uncertain** and counts toward the limits like a sent email. A later send that goes
   through under the same Idempotency-Key settles it (Resend sent at most one email for all of them), so the
   email is counted once, as sent. Counting it until then keeps us under Resend's real count, which is the one
   that refuses.
@@ -108,7 +122,11 @@ sign-up, so the email goes within seconds.
    and fewer than 3 attempts failed (the next try waits 10 minutes).
 
 **Idempotency.** Key `welcome-<accountId>-<n>`. `n` goes up only after Resend **definitely refused** the email
-(a 4xx answer), because Resend may remember a refused key for 24 hours. A 409 about the key itself
+(a 4xx answer, or no connection at all), because Resend may remember a refused key for 24 hours, and never
+while an earlier try under the key may have sent (the mark's `open` flag; the same rule holds for admin and
+test request ids). A retry under the same key is built from what the first try was built from (address, name,
+sign-in methods, board limits, kept on the welcome mark as `meta`), so its body is identical: a changed
+display name or a PocketBase hiccup can no longer turn a delivered welcome into 409s and a "failed" mark. A 409 about the key itself
 (`concurrent_idempotent_requests`, `invalid_idempotent_request`) is **not** a definite refusal: Resend holds a
 request under that key which may still send, so the key stays. After a timeout or a 5xx the key stays
 the same, so if Resend did send it, the retry cannot send it again. Inside one attempt, up to three tries
@@ -164,6 +182,9 @@ tied to that account, so deletion finds it.
 the test send one per address, until that email is sent. So after a lost answer, going back to editing (or
 typing another address and then the first one again) and sending the same thing reuses the id, and the
 server answers with the send it already made instead of sending twice. A changed message gets a new id.
+When the server answers `request_changed` (the same draft now means another email, say the account's address
+changed), the composer gives the draft a new id and fetches the preview again, so the next Send is a new
+email to what is shown.
 
 **Known accounts** are accounts that signed in while email was on (id, verified address, display name,
 created, first and last seen). The composer cannot reach anyone else except by typing an address.
@@ -228,7 +249,10 @@ The same is true on any other host the app moves to: only `RESEND_API_KEY` and `
    timeout; the API key never on disk; welcome rules (verified, before switch-on, 48 hours, once, across a new
    process, 3 attempts); retention (500 rows, 90 days, 7-day marks, 180-day accounts); deletion; an unreadable
    log, which still lets deletion clear the accounts file, and the docs that say how to fix it; a 409 about the
-   key keeps the key; uncertain sends count toward the limits and are settled by a send under the same key; on
+   key keeps the key; uncertain sends count toward the limits and are settled by a send under the same key;
+   the two senders (welcome from hello@, admin and test from admin@, allowed domains, header injection
+   refused); a send that never connected is definite and uncounted, unless an earlier try may have sent; a
+   welcome retry built from the first try's inputs; a definite refusal after an unclear try keeps the key; on
    an in-process server, a request id bound to its recipient and words (409 `request_changed`, the
    fingerprint in the key) and a test-send retry with the same body and key; the Privacy wording; the contact
    page as a link; template escaping of display names, addresses and ids (HTML and header injection), only the logo
@@ -248,7 +272,8 @@ The same is true on any other host the app moves to: only `RESEND_API_KEY` and `
    failure, the composer from search to sent, no page errors) and the off state at 375; then, with the answer
    lost on the way back (the email did go out), a test send retried after typing another address and the
    first one again, and a composer send retried after going back to editing: each reuses its request id and
-   Resend gets one email, not two.
+   Resend gets one email, not two; after a `request_changed` answer the composer's next Send carries a new
+   valid id and goes out; the card names the sender of each kind.
 
 ## 10. Next
 
