@@ -150,7 +150,7 @@ function Plan({ session, onNavigate, billingConfig }) {
       </div>
       <div className="studio-plan-actions">
         {giftRunning && !billing.manageable
-          ? <a className="studio-button" href="/jam-pass" onClick={go("/jam-pass")}>Keep Jam Pass after your gift</a>
+          ? <a className="studio-button" href="/jam-pass" onClick={go("/jam-pass")}>Subscribe to Jam Pass</a>
           : hasPass || billing?.manageable
           ? <button type="button" className="studio-button" disabled={busy} onClick={manage}>{busy ? "Opening Stripe…" : "Manage billing"}</button>
           : <a className="studio-button is-loud" href="/jam-pass" onClick={go("/jam-pass")}>{config?.display?.monthly ? "Get Jam Pass" : "See Jam Pass"} <span aria-hidden="true">↗</span></a>}

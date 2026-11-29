@@ -16,7 +16,8 @@ function QA({ q, children }) {
 }
 
 export default function FaqPage({ onNavigate }) {
-  // Jam Pass gifts: the answer shows only while gifts are on sale or can be bought.
+  // Jam Pass gifts: the answer shows while gifts are switched on, and says a gift can be bought only while
+  // buying is open (`purchases`); while sales are paused it says so and how to unwrap a code (UX3-1).
   const { gifts } = useGiftConfig();
   return (
     <div className="site-page field-guide">
@@ -65,13 +66,20 @@ export default function FaqPage({ onNavigate }) {
 
         {gifts && !gifts.redeemOnly ? (
           <QA q="Can I give Jam Pass as a gift?">
-            <p>
-              Yes. A grown-up with a Drawesome account can buy 1 month or 1 year of Jam Pass as a gift on
-              the <a href="/gift/buy" onClick={(e) => { e.preventDefault(); onNavigate("/gift/buy"); }}>gift page</a>. You get a code, a link and a card you can share or print; Drawesome doesn’t send any email.
-              The person you give it to opens the link (or goes to drawesome.art/gift and types the code) and unwraps it with their own grown-up account.
-              A gift doesn’t renew and nothing is charged when it ends. If they already have a Jam Pass subscription, the gift waits and starts when their subscription ends.
-              Codes don’t expire and have no cash value. You can see whether your gifts have been unwrapped in My studio.
-            </p>
+            {gifts.purchases === true ? (
+              <p>
+                Yes. A grown-up with a Drawesome account can buy 1 month or 1 year of Jam Pass as a gift on
+                the <a href="/gift/buy" onClick={(e) => { e.preventDefault(); onNavigate("/gift/buy"); }}>gift page</a>. You get a code, a link and a card you can share or print; Drawesome doesn’t send any email.
+                The person you give it to opens the link (or goes to drawesome.art/gift and types the code) and unwraps it with their own grown-up account.
+                A gift doesn’t renew and nothing is charged when it ends. If they already have a Jam Pass subscription, the gift waits and starts when their subscription ends.
+                Codes don’t expire and have no cash value. You can see whether your gifts have been unwrapped in My studio.
+              </p>
+            ) : (
+              <p>
+                Gifts aren’t on sale right now. If someone gave you a Jam Pass gift, open the link they sent (or go to drawesome.art/gift and type the code) and unwrap it with your own grown-up account.
+                Codes don’t expire, so a gift you were given still works.
+              </p>
+            )}
           </QA>
         ) : null}
 

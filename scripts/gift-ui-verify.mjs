@@ -5,7 +5,7 @@
 //   npm run build
 //   TMPDIR=<short folder> node scripts/gift-ui-verify.mjs [--shots <dir>] [part ...]
 //
-// Parts (all by default): buy, thanks, card, print, unwrap, note, motion, share, me, pass, home, privacy, signin, ga, account,
+// Parts (all by default): buy, thanks, card, print, unwrap, note, motion, share, me, pass, home, faq, privacy, signin, ga, account,
 // contrast, off, lockout (last: it locks the browser's address out of code checks for 15 minutes).
 //
 // A cloud build (VITE_PB_URL = an in-process mock account service with JWT-shaped tokens) in a scratch folder,
@@ -33,7 +33,7 @@ import { createGiftStore, giftPaymentKey, giftSessionKey } from '../server/giftS
 import { formatGiftCode } from '../src/data/giftPass.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ALL_PARTS = ['buy', 'thanks', 'card', 'print', 'unwrap', 'note', 'motion', 'share', 'me', 'pass', 'home', 'privacy', 'signin', 'ga', 'account', 'contrast', 'off', 'lockout'];
+const ALL_PARTS = ['buy', 'thanks', 'card', 'print', 'unwrap', 'note', 'motion', 'share', 'me', 'pass', 'home', 'faq', 'privacy', 'signin', 'ga', 'account', 'contrast', 'off', 'lockout'];
 const args = process.argv.slice(2);
 let SHOTS = null;
 const chosen = [];
@@ -665,6 +665,11 @@ try {
       await page.goto(`${BASE}/me`);
       check(`me plan ${name}`, await waitText(page, re));
       if (name !== 'saved') check(`me plan ${name}: no Manage billing for a gift-only pass`, await page.getByRole('button', { name: 'Manage billing' }).count() === 0);
+      // UX3-2: subscribing starts billing now, so the link says so.
+      if (name !== 'saved') {
+        check(`me plan ${name}: the link says Subscribe to Jam Pass`, await page.getByRole('link', { name: 'Subscribe to Jam Pass' }).count() === 1
+          && await page.getByText('Keep Jam Pass after your gift').count() === 0);
+      }
       await shot(page, `me-375-plan-${name}`);
       await context.close();
     }
@@ -687,9 +692,20 @@ try {
         const times = (needle) => card.split(needle).length - 1;
         check(`pass ending ${width}: the end date is said once`, Boolean(date) && times(date) === 1 && times('charged') === 1, JSON.stringify({ date, dates: times(date), charged: times('charged') }));
       }
+      if (name !== 'saved') {
+        // UX3-2: an honest label, and what subscribing does is on the card before any click.
+        const card = await page.locator('#family-membership').innerText();
+        check(`pass ${name} ${width}: the card says subscribing pauses the gift, before any click`, /Subscribing now pauses your gift time/.test(card));
+        check(`pass ${name} ${width}: the button says Subscribe to Jam Pass`, await page.getByRole('button', { name: 'Subscribe to Jam Pass' }).count() === 1
+          && await page.getByText('Keep Jam Pass after your gift').count() === 0);
+      }
       if (name === 'running' && width === 375) {
-        await page.getByRole('button', { name: 'Keep Jam Pass after your gift' }).click();
-        check('pass: keeping Jam Pass explains the pause', await waitText(page, /Subscribing now pauses your gift time/));
+        await page.locator('#family-membership').scrollIntoViewIfNeeded();
+        await shot(page, 'pass-375-running-card');
+        const subscribe = page.getByRole('button', { name: 'Subscribe to Jam Pass' });
+        if (await subscribe.count() === 1) await subscribe.click();
+        check('pass: the buy box is headed Subscribe to Jam Pass and still explains the pause',
+          await page.getByRole('heading', { name: 'Subscribe to Jam Pass' }).count() === 1 && await waitText(page, /Subscribing now pauses your gift time/));
       }
       await page.locator('#family-membership').scrollIntoViewIfNeeded();
       await shot(page, `pass-${width}-${name}`);
@@ -724,6 +740,30 @@ try {
     await sleep(2000);
     check('home: not on sale, no gift link', await page.getByRole('link', { name: 'Give Jam Pass as a gift' }).count() === 0);
     await context.close();
+  }
+
+  // ---- faq (UX3-1: says gifts can be bought only while they can) ----------------------------------------------
+  if (PARTS.has('faq')) {
+    // This server has GIFT_PASS_ENABLED=true and no Stripe settings: gifts are on but not on sale (purchases false).
+    for (const [onSale, name] of [[false, 'not-on-sale'], [true, 'on-sale']]) {
+      const { context, page } = await open({ width: 375, onSale });
+      await page.goto(`${BASE}/faq`);
+      const item = page.locator('details.faq-item', { hasText: 'Can I give Jam Pass as a gift?' });
+      await item.waitFor({ timeout: 15000 }).catch(() => {});
+      const shown = await item.count() === 1;
+      if (shown) await item.locator('summary').click();
+      const answer = shown ? (await item.locator('.faq-answer').innerText()).replace(/\s+/g, ' ').trim() : '';
+      const buyLinks = shown ? await item.getByRole('link', { name: 'gift page' }).count() : 0;
+      if (onSale) {
+        check('faq on sale: a grown-up can buy a gift, with the gift page link', /^Yes\. A grown-up with a Drawesome account can buy/.test(answer) && buyLinks === 1, answer.slice(0, 90));
+      } else {
+        check('faq not on sale: never says a gift can be bought', shown && !/can buy|^Yes\./.test(answer) && buyLinks === 0, answer.slice(0, 120));
+        check('faq not on sale: says gifts aren’t on sale and how to unwrap a code', /aren’t on sale right now/.test(answer) && /drawesome\.art\/gift/.test(answer), answer.slice(0, 160));
+      }
+      if (shown) await item.scrollIntoViewIfNeeded();
+      await shot(page, `faq-375-${name}`);
+      await context.close();
+    }
   }
 
   // ---- privacy --------------------------------------------------------------------------------------------

@@ -364,7 +364,7 @@ pages on time. Delays are capped at 2³¹−1 ms and re-armed (as `watchPaidColo
 | `paidPlanInterval` (`1190`) | unchanged; for gift-only accounts it returns `null`, which Buddy already maps to the smaller of its two caps (`aiBuddy.js:223-229` [read]) |
 | `notifyEntitlementChange` (`396`) | calls `gifts.settle(profileId)` first |
 | `getOperationalStatus` (`480`) | keeps counting subscriptions with `subscriptionStatus`, so gift holders never inflate the admin subscriber counts; gift counts go in the separate `gifts` key |
-| `POST /api/billing/checkout` (`776-800`) | unchanged: it blocks on a Stripe subscription (`findBlockingSubscription`), not on `publicStatus().active`, so a gift holder can still subscribe ("Keep Jam Pass after your gift") [read] |
+| `POST /api/billing/checkout` (`776-800`) | unchanged: it blocks on a Stripe subscription (`findBlockingSubscription`), not on `publicStatus().active`, so a gift holder can still subscribe ("Subscribe to Jam Pass", C-FAM-4) [read] |
 
 Benefits a gift holder gets, all through the existing checks: ad-free in any room and for guests in rooms they host
 (`server.js:4490-4496`, `4582-4590`), postcards, the Jam Pass board limit (`server.js:474`), and for live gifts AI
@@ -1088,8 +1088,8 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-FAM-2 (h2) | Your Jam Pass is a gift |
 | C-FAM-3 | It lasts until {date}. It doesn’t renew, and nothing is charged when it ends. Ending soon: Your gift Jam Pass ends on {date}. It doesn’t renew, and nothing is charged when it ends. |
 | C-FAM-3a (ending soon, below C-FAM-3) | Ending soon. A grown-up can keep Jam Pass going with a subscription. (fixer round 2: the date and the promise once each) |
-| C-FAM-4 (link) | Keep Jam Pass after your gift |
-| C-FAM-5 (under the revealed buy box) | Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost. |
+| C-FAM-4 (button on the gift card; My studio's plan link too) | Subscribe to Jam Pass (focused round 1, UX3-2: was "Keep Jam Pass after your gift", which read like a subscription that starts after the gift; it starts billing now) |
+| C-FAM-5 (on the gift card just above C-FAM-4, so it is read before the click, and again under the revealed buy box, headed C-FAM-4) | Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost. |
 | C-FAM-6 (saved, under the subscription card) | {C-ME-8} To start it sooner, turn off renewal in Manage billing. |
 | C-FAM-7 (link, buy and active cards, when on sale) | Give Jam Pass as a gift |
 | C-HOME-1 (homepage plan card link, when on sale) | Give Jam Pass as a gift |
@@ -1102,6 +1102,11 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-SIGNUP-7 (guest exit) | Back to the gift → (to `/gift#CODE`, a full page load) · Back to the gift choices → (to `/gift/buy?plan=…`); never a room |
 
 ### 10.8 FAQ (shown only while gifts are on)
+
+The answer below shows only while buying is open (`gifts.purchases`). While gifts are on but not on sale (sales
+paused, or the prices or checkout not ready) the answer is instead (focused round 1, UX3-1): "Gifts aren’t on sale
+right now. If someone gave you a Jam Pass gift, open the link they sent (or go to drawesome.art/gift and type the
+code) and unwrap it with your own grown-up account. Codes don’t expire, so a gift you were given still works."
 
 **Q:** Can I give Jam Pass as a gift?
 **A:** Yes. A grown-up with a Drawesome account can buy 1 month or 1 year of Jam Pass as a gift on the

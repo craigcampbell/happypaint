@@ -14,7 +14,7 @@ export default function FamilyPage({ onNavigate }) {
   const [adultConfirmed, setAdultConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  // "Keep Jam Pass after your gift": the buy box, opened from a gift holder's card.
+  // "Subscribe to Jam Pass": the buy box, opened from a gift holder's card.
   const [showGiftBuy, setShowGiftBuy] = useState(false);
 
   useEffect(() => {
@@ -219,13 +219,16 @@ export default function FamilyPage({ onNavigate }) {
                 )}
                 {!giftRunning || billing.manageable
                   ? <button type="button" className="family-manage" disabled={busy} onClick={() => callBilling("/api/billing/portal")}>Manage billing</button> : null}
-                {giftRunning && !billing.manageable && !showGiftBuy
-                  ? <button type="button" className="family-manage" onClick={() => setShowGiftBuy(true)}>Keep Jam Pass after your gift</button> : null}
+                {/* Subscribing starts billing now and pauses the gift, so the card says so before the click (UX3-2). */}
+                {giftRunning && !billing.manageable && !showGiftBuy ? <>
+                  <p className="family-renewal">Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost.</p>
+                  <button type="button" className="family-manage" onClick={() => setShowGiftBuy(true)}>Subscribe to Jam Pass</button>
+                </> : null}
                 {giftLink}
               </>
             ) : (
               <>
-                <h2>{giftRunning ? "Keep Jam Pass after your gift" : "Get a Jam Pass"}</h2>
+                <h2>{giftRunning ? "Subscribe to Jam Pass" : "Get a Jam Pass"}</h2>
                 {giftRunning ? <p>Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost.</p> : null}
                 {price && <>
                   <div className="family-price-toggle" role="group" aria-label="Billing frequency">
