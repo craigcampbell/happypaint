@@ -31,7 +31,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import sharp from 'sharp';
 
@@ -213,8 +213,7 @@ const moduleText = plan => [
 // Checks one finished plan against the format and the budgets, and prints how
 // its round will run. Returns null for a plan that is not valid (it is then
 // not written), otherwise what the caller needs for its own checks.
-function report(plan, text, gzipLimit, rawLimit) {
-  const entry = POSTER_PICTURES.find(candidate => candidate.id === plan.id);
+function report(plan, text, gzipLimit, rawLimit, entry = POSTER_PICTURES.find(candidate => candidate.id === plan.id)) {
   const checked = validatePicturePlan(plan);
   if (!checked.ok) {
     problems.push(`${plan.id}: the plan is not valid (${checked.error}); nothing was written for it`);
@@ -627,6 +626,106 @@ function foldIslands(map, limitOf) {
   return map;
 }
 
+// Paints an ink-target map (one ink index per grid pixel, or -1 for paper that
+// stays bare) the way the Mona Lisa is painted: three passes against a
+// simulated sheet, big marker first. Each pass paints only final colours in
+// their final places: the big marker the insides of big shapes, the medium one
+// the narrower shapes and the rims, the fine one what is left (everywhere in
+// `detail`, only the larger regions outside it). Then a touch-up: one line down
+// the middle of every sliver of paper that is left, in the ink that belongs
+// under it. Returns { jobs, paper, coverage }: jobs[bot][pass] in grid pixels
+// (pass 0 to 2), the ink on every pixel (-1 bare) and the share of the grid
+// still bare after each pass and after the touch-up.
+//   markers, minArea, bridge, minStroke   per pass (MARKER, MIN_AREA, BRIDGE, MIN_STROKE)
+//   fineTouch, fineOutside, join, touchUpArea, touchSpeck   as the Mona Lisa's constants
+function paintTarget(target, {
+  w, h, rand, inkCount, inkBot, detail = () => false,
+  markers = MARKER, minArea = MIN_AREA, bridge = BRIDGE, minStroke = MIN_STROKE,
+  fineTouch = FINE_TOUCH, fineOutside = FINE_OUTSIDE, join = JOIN, touchUpArea = TOUCH_UP_AREA, touchSpeck = TOUCH_SPECK,
+}) {
+  const regionInside = region => detail((region.x0 + region.x1) / 2, (region.y0 + region.y1) / 2);
+  // Is the straight line from a to b on that ink's own ground all the way?
+  const inside = (a, b, ink) => {
+    const steps = Math.max(1, Math.ceil(span(a, b)));
+    for (let i = 0; i <= steps; i += 1) {
+      const x = Math.round(a[0] + ((b[0] - a[0]) * i) / steps);
+      const y = Math.round(a[1] + ((b[1] - a[1]) * i) / steps);
+      if (x < 0 || y < 0 || x >= w || y >= h || target[y * w + x] !== ink) return false;
+    }
+    return true;
+  };
+  const paper = new Int16Array(w * h).fill(-1); // the ink on every pixel; -1 is bare paper
+  const jobs = BOTS.map(() => [[], [], [], []]); // jobs[bot][phase]
+  const coverage = [];
+  const { labels, regions } = components(target, w, h, value => value < 0);
+  for (let phase = 0; phase < 3; phase += 1) {
+    const brush = markers[phase];
+    const bleed = 0.16 * brush;
+    const fresh = [];
+    for (const region of regions) {
+      if (region.area < minArea[phase]) continue;
+      if (phase === 2 && region.area < fineOutside && !regionInside(region)) continue;
+      const crop = regionMask(labels, w, region, 2);
+      // Where is this region still not its own colour?
+      const need = new Uint8Array(crop.w * crop.h);
+      let wrong = 0;
+      for (let y = 0; y < crop.h; y += 1) {
+        for (let x = 0; x < crop.w; x += 1) {
+          if (!crop.mask[y * crop.w + x] || paper[(y + crop.oy) * w + x + crop.ox] === region.value) continue;
+          need[y * crop.w + x] = 1;
+          wrong += 1;
+        }
+      }
+      if (wrong < minArea[phase] / 2) continue;
+      const dist = distanceField(crop.mask, crop.w, crop.h);
+      const strokes = [];
+      // A long region is cut into roundish patches, so the loops stay compact.
+      for (const patch of splitLong(crop.mask, crop.w, crop.h, { brush, rand })) {
+        let lines = contourFill(patch, crop.w, crop.h, brush, { bleed, rand, dist: patch === crop.mask ? dist : undefined });
+        // The fine marker works in long strokes: it stays down across paper
+        // that is already right, and outside the detail areas it does not
+        // bother with a touch shorter than two of its widths.
+        const shortest = phase === 2 && regionInside(region) ? fineTouch : minStroke[phase];
+        if (phase > 0) lines = keepNeeded(lines, need, crop.w, crop.h, brush, { bridge: bridge[phase], minLength: shortest * brush, dots: false });
+        for (const points of lines) strokes.push({ width: brush, points: points.map(([x, y]) => [x + crop.ox, y + crop.oy]) });
+      }
+      if (strokes.length) fresh.push({ ink: region.value, strokes: phase === 2 ? joinStrokes(strokes, join * brush, (a, b) => inside(a, b, region.value)) : strokes });
+    }
+    for (const job of fresh) {
+      for (const stroke of job.strokes) stamp(paper, w, h, stroke.points, stroke.width, job.ink);
+      jobs[inkBot(job.ink)][phase].push(job);
+    }
+    coverage.push(paper.reduce((bare, ink) => bare + (ink < 0 ? 1 : 0), 0) / (w * h));
+  }
+
+  // Touch-up, still with the fine marker: one line down the middle of every
+  // sliver of paper that is left, in the ink that belongs under it.
+  {
+    const bare = Uint8Array.from(paper, (ink, i) => (ink < 0 && target[i] >= 0 ? 1 : 0));
+    const left = components(bare, w, h, value => value === 0);
+    for (const region of left.regions) {
+      if (region.area < touchUpArea) continue;
+      const crop = regionMask(left.labels, w, region, 2);
+      for (const path of tracePaths(thin(crop.mask, crop.w, crop.h), crop.w, crop.h, 2)) {
+        const points = smooth(resample(path, 2.5), 1).map(([x, y]) => [x + crop.ox, y + crop.oy]);
+        if (pathLength(points) < touchSpeck.line && region.area < touchSpeck.area && !detail(points[0][0], points[0][1])) continue;
+        const votes = new Int32Array(inkCount);
+        for (const [x, y] of points) {
+          const ink = target[Math.round(y) * w + Math.round(x)];
+          if (ink >= 0) votes[ink] += 1;
+        }
+        let ink = 0;
+        for (let candidate = 0; candidate < votes.length; candidate += 1) if (votes[candidate] > votes[ink]) ink = candidate;
+        if (!votes[ink]) continue;
+        stamp(paper, w, h, points, markers[2], ink);
+        jobs[inkBot(ink)][2].push({ ink, strokes: [{ width: markers[2], points }] });
+      }
+    }
+    coverage.push(paper.reduce((count, ink) => count + (ink < 0 ? 1 : 0), 0) / (w * h));
+  }
+  return { jobs, paper, coverage };
+}
+
 async function buildMona() {
   checkSource(REFERENCE, SOURCES.mona, 'the Mona Lisa reference', 'Pass --ref <jpg>. ASSET_CREDITS.md says where the photograph came from.');
   const { w, h } = GRID;
@@ -645,85 +744,9 @@ async function buildMona() {
   }
   const target = foldIslands(majority(majority(classify(lab))), region => (regionInDetail(region) ? 4 : 12));
 
-  // Three passes against a simulated sheet, big marker first. Each pass paints
-  // only final colours in their final places: the big marker the insides of
-  // big shapes, the medium one the narrower shapes and the rims, the fine one
-  // what is left in the face and hands.
-  // Is the straight line from a to b on that ink's own ground all the way?
-  const inside = (a, b, ink) => {
-    const steps = Math.max(1, Math.ceil(span(a, b)));
-    for (let i = 0; i <= steps; i += 1) {
-      const x = Math.round(a[0] + ((b[0] - a[0]) * i) / steps);
-      const y = Math.round(a[1] + ((b[1] - a[1]) * i) / steps);
-      if (x < 0 || y < 0 || x >= w || y >= h || target[y * w + x] !== ink) return false;
-    }
-    return true;
-  };
-  const paper = new Int16Array(w * h).fill(-1); // the ink on every pixel; -1 is bare paper
-  const jobs = BOTS.map(() => [[], [], [], []]); // jobs[bot][phase]
-  const coverage = [];
-  const { labels, regions } = components(target, w, h);
-  for (let phase = 0; phase < 3; phase += 1) {
-    const brush = MARKER[phase];
-    const bleed = 0.16 * brush;
-    const fresh = [];
-    for (const region of regions) {
-      if (region.area < MIN_AREA[phase]) continue;
-      if (phase === 2 && region.area < FINE_OUTSIDE && !regionInDetail(region)) continue;
-      const crop = regionMask(labels, w, region, 2);
-      // Where is this region still not its own colour?
-      const need = new Uint8Array(crop.w * crop.h);
-      let wrong = 0;
-      for (let y = 0; y < crop.h; y += 1) {
-        for (let x = 0; x < crop.w; x += 1) {
-          if (!crop.mask[y * crop.w + x] || paper[(y + crop.oy) * w + x + crop.ox] === region.value) continue;
-          need[y * crop.w + x] = 1;
-          wrong += 1;
-        }
-      }
-      if (wrong < MIN_AREA[phase] / 2) continue;
-      const dist = distanceField(crop.mask, crop.w, crop.h);
-      const strokes = [];
-      // A long region is cut into roundish patches, so the loops stay compact.
-      for (const patch of splitLong(crop.mask, crop.w, crop.h, { brush, rand })) {
-        let lines = contourFill(patch, crop.w, crop.h, brush, { bleed, rand, dist: patch === crop.mask ? dist : undefined });
-        // The fine marker works in long strokes: it stays down across paper
-        // that is already right, and outside the face and hands it does not
-        // bother with a touch shorter than two of its widths.
-        const shortest = phase === 2 && regionInDetail(region) ? FINE_TOUCH : MIN_STROKE[phase];
-        if (phase > 0) lines = keepNeeded(lines, need, crop.w, crop.h, brush, { bridge: BRIDGE[phase], minLength: shortest * brush, dots: false });
-        for (const points of lines) strokes.push({ width: brush, points: points.map(([x, y]) => [x + crop.ox, y + crop.oy]) });
-      }
-      if (strokes.length) fresh.push({ ink: region.value, strokes: phase === 2 ? joinStrokes(strokes, JOIN * brush, (a, b) => inside(a, b, region.value)) : strokes });
-    }
-    for (const job of fresh) {
-      for (const stroke of job.strokes) stamp(paper, w, h, stroke.points, stroke.width, job.ink);
-      jobs[inkBot(job.ink)][phase].push(job);
-    }
-    coverage.push(paper.reduce((bare, ink) => bare + (ink < 0 ? 1 : 0), 0) / (w * h));
-  }
-
-  // Touch-up, still with the fine marker: one line down the middle of every
-  // sliver of paper that is left, in the ink that belongs under it.
-  {
-    const bare = Uint8Array.from(paper, ink => (ink < 0 ? 1 : 0));
-    const left = components(bare, w, h, value => value === 0);
-    for (const region of left.regions) {
-      if (region.area < TOUCH_UP_AREA) continue;
-      const crop = regionMask(left.labels, w, region, 2);
-      for (const path of tracePaths(thin(crop.mask, crop.w, crop.h), crop.w, crop.h, 2)) {
-        const points = smooth(resample(path, 2.5), 1).map(([x, y]) => [x + crop.ox, y + crop.oy]);
-        if (pathLength(points) < TOUCH_SPECK.line && region.area < TOUCH_SPECK.area && !inDetail(points[0][0], points[0][1])) continue;
-        const votes = new Int32Array(INK_KEYS.length);
-        for (const [x, y] of points) votes[target[Math.round(y) * w + Math.round(x)]] += 1;
-        let ink = 0;
-        for (let candidate = 0; candidate < votes.length; candidate += 1) if (votes[candidate] > votes[ink]) ink = candidate;
-        stamp(paper, w, h, points, MARKER[2], ink);
-        jobs[inkBot(ink)][2].push({ ink, strokes: [{ width: MARKER[2], points }] });
-      }
-    }
-    coverage.push(paper.reduce((count, ink) => count + (ink < 0 ? 1 : 0), 0) / (w * h));
-  }
+  const { jobs, paper, coverage } = paintTarget(target, {
+    w, h, rand, inkCount: INK_KEYS.length, inkBot, detail: inDetail,
+  });
 
   // The dark lines (eyelids, nose, mouth, fingers): valleys of the lightness,
   // thinned to pen strokes. The mouth gets one pink stroke.
@@ -783,20 +806,495 @@ async function buildMona() {
   });
 }
 
+// ---- holiday pictures (docs/specs/holiday.md 5) --------------------------------
+// Original drawings made for Drawesome: a Christmas tree for the poster, a Santa
+// hat for the Mona Lisa and one for the whale on the Jam Pass postcard. Each is
+// a vector scene: areas are rasterised in order (later over earlier) into an
+// ink-target map and painted by paintTarget like the Mona Lisa; lines and dabs
+// are direct strokes. Every ink has one owner bot.
+
+const TREE_SEED = 20261225;
+const HAT_SEED = 20261224;
+const WHALE_HAT_SEED = 20261226;
+const HOLIDAY_BUDGET = { treeGzip: 12 * KB, treeRaw: 40 * KB, monaHatGzip: 3 * KB, whaleHatGzip: 2.5 * KB };
+
+const TREE_INKS = {
+  sky: { bot: ZED, hex: '#5b34c0' }, // dusk sky, top
+  blue: { bot: MOMO, hex: BOTS[MOMO].inks[0] }, // the lower sky, blue baubles
+  glow: { bot: PIP, hex: '#ffbb5c' }, // the glow along the horizon
+  tree: { bot: FERN, hex: BOTS[FERN].inks[0] }, // the tiers
+  shade: { bot: FERN, hex: '#16865a' }, // their shadow side
+  lime: { bot: FERN, hex: BOTS[FERN].inks[1] }, // their lit edge
+  trunk: { bot: PIP, hex: '#a93a22' },
+  pale: { bot: PIP, hex: '#ffdc9c' }, // moon, garland, the star's heart
+  red: { bot: PIP, hex: BOTS[PIP].inks[0] },
+  gold: { bot: PIP, hex: BOTS[PIP].inks[1] }, // the star
+  violet: { bot: ZED, hex: BOTS[ZED].inks[1] },
+  pink: { bot: ZED, hex: BOTS[ZED].inks[0] },
+  dark: { bot: ZED, hex: '#2d1668' }, // the outlines (the Mona Lisa's detail ink)
+  cyan: { bot: MOMO, hex: BOTS[MOMO].inks[1] },
+  snow: { bot: MOMO, hex: '#bfecf3' }, // snow shadow
+  white: { bot: MOMO, hex: '#fffdf6' }, // snowflakes, fur
+};
+const HAT_INKS = {
+  red: { bot: PIP, hex: BOTS[PIP].inks[0] },
+  fold: { bot: PIP, hex: '#a93a22' },
+  fur: { bot: MOMO, hex: '#fffdf6' },
+  shade: { bot: MOMO, hex: '#bfecf3' },
+  outline: { bot: ZED, hex: '#2d1668' },
+  ink: { bot: ZED, hex: '#181916' },
+};
+
+// ---- vector helpers (grid pixels; a pixel's centre is its whole coordinate) ----
+const rotation = (centre, degrees) => {
+  const a = (degrees * Math.PI) / 180;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return ([x, y]) => [centre[0] + (x - centre[0]) * c - (y - centre[1]) * s, centre[1] + (x - centre[0]) * s + (y - centre[1]) * c];
+};
+const quadratic = (a, c, b, n = 16) => Array.from({ length: n + 1 }, (_, i) => {
+  const t = i / n;
+  const u = 1 - t;
+  return [u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]];
+});
+const oval = (cx, cy, rx, ry, n = 48, from = 0, to = 2 * Math.PI) => Array.from({ length: n }, (_, i) => {
+  const t = from + ((to - from) * i) / (to === 2 * Math.PI ? n : n - 1);
+  return [cx + Math.cos(t) * rx, cy + Math.sin(t) * ry];
+});
+// A wobbly edge: every point pushed along the outline's normal by a seeded bump.
+const bumpy = (points, amount, rand, bumps) => points.map(([x, y], i) => {
+  const a = points[(i - 1 + points.length) % points.length];
+  const b = points[(i + 1) % points.length];
+  const nx = b[1] - a[1];
+  const ny = a[0] - b[0];
+  const n = Math.hypot(nx, ny) || 1;
+  const push = amount * (0.6 * Math.sin((i / points.length) * Math.PI * 2 * bumps) + 0.4 * (rand() * 2 - 1));
+  return [x + (nx / n) * push, y + (ny / n) * push];
+});
+
+// Even-odd fill of a closed polygon; `ink(x, y)` gives the value per pixel.
+function fillPolygon(target, w, h, points, ink) {
+  let y0 = Infinity;
+  let y1 = -Infinity;
+  for (const [, y] of points) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  for (let y = Math.max(0, Math.ceil(y0)); y <= Math.min(h - 1, Math.floor(y1)); y += 1) {
+    const xs = [];
+    for (let i = 0; i < points.length; i += 1) {
+      const [ax, ay] = points[i];
+      const [bx, by] = points[(i + 1) % points.length];
+      if ((ay <= y) !== (by <= y)) xs.push(ax + ((y - ay) / (by - ay)) * (bx - ax));
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      for (let x = Math.max(0, Math.ceil(xs[k])); x <= Math.min(w - 1, Math.floor(xs[k + 1])); x += 1) target[y * w + x] = ink(x, y);
+    }
+  }
+}
+
+// A scene into { target, lines }: target holds ink indexes (-1 = paper), lines
+// are the direct strokes { phase, key, width, points } in grid pixels. A shape:
+//   { area: points, ink: key | (x, y) => key | null }   null leaves paper
+//   { line: points, ink: key, width, phase, raw? }      smoothed unless raw
+//   { dab: [x, y], r, ink, phase }                      a two-loop spiral
+function rasterScene(shapes, w, h, keys) {
+  const target = new Int16Array(w * h).fill(-1);
+  const lines = [];
+  const index = key => (key === null ? -1 : keys.indexOf(key));
+  for (const shape of shapes) {
+    if (shape.area) {
+      const pick = typeof shape.ink === 'function' ? shape.ink : () => shape.ink;
+      fillPolygon(target, w, h, shape.area, (x, y) => index(pick(x, y)));
+    } else if (shape.line) {
+      const points = shape.raw ? shape.line : smooth(resample(shape.line, Math.max(1.2, shape.width * 0.6)), 2);
+      lines.push({ phase: shape.phase, key: shape.ink, width: shape.width, points });
+    } else if (shape.dab) {
+      const [cx, cy] = shape.dab;
+      const turns = 2;
+      const n = 22;
+      const points = Array.from({ length: n + 1 }, (_, i) => {
+        const t = i / n;
+        const a = t * turns * 2 * Math.PI;
+        const r = shape.r * (0.12 + 0.42 * t);
+        return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+      });
+      lines.push({ phase: shape.phase, key: shape.ink, width: shape.r * 0.95, points });
+    }
+  }
+  return { target, lines };
+}
+
+// Paints a scene: areas by paintTarget into passes 0 to 2 (mapped to the
+// scene's own phases by `passPhase`), lines in their phase. Returns
+// jobs[bot][phase] with inks as hex.
+function paintScene(scene, { w, h, keys, inks, rand, phases, passPhase = pass => pass, fill = {} }) {
+  const inkBotOf = index => inks[keys[index]].bot;
+  const jobs = BOTS.map(() => Array.from({ length: phases }, () => []));
+  const { target, lines } = rasterScene(scene, w, h, keys);
+  const painted = paintTarget(target, { w, h, rand, inkCount: keys.length, inkBot: inkBotOf, ...fill });
+  painted.jobs.forEach((passes, bot) => passes.forEach((list, pass) => {
+    for (const job of list) jobs[bot][passPhase(pass)].push({ ink: inks[keys[job.ink]].hex, strokes: job.strokes });
+  }));
+  for (const line of lines) {
+    jobs[inks[line.key].bot][line.phase].push({ ink: inks[line.key].hex, strokes: [{ width: line.width, points: line.points }] });
+  }
+  return { jobs, target, paper: painted.paper, coverage: painted.coverage };
+}
+
+// Orders each bot's jobs, phase by phase, as a tour from where it enters.
+function walk(jobs, w) {
+  return jobs.map((phases, bot) => {
+    let pen = [w * (0.15 + 0.23 * bot), -20];
+    return phases.map((list) => {
+      const walked = tour(list, pen, true);
+      pen = walked.pen;
+      return walked.ordered;
+    });
+  });
+}
+
+// Whole-plan checks shared by the three pictures: every bot paints with its own
+// inks only, and (for the tree) a fair share.
+function holidayChecks(id, scene, lengths, total, inks, minShare) {
+  BOTS.forEach((bot, index) => {
+    const used = new Set(scene.phases.flatMap(perBot => perBot[index].map(job => job.ink)));
+    for (const ink of used) if (!Object.values(inks).some(entry => entry.hex === ink && entry.bot === index)) problems.push(`${id}: ${bot.name} paints with ${ink}, which is not one of its inks`);
+    if (minShare) {
+      const share = lengths[index].reduce((sum, value) => sum + value, 0) / total;
+      if (share < minShare) problems.push(`${id}: ${bot.name} paints only ${percent(share)} of the picture`);
+    }
+  });
+}
+
+// ---- the Christmas tree ----------------------------------------------------------
+// Paper 672 x 1000 plan units, the Mona Lisa's (so the poster places it the same
+// way), worked on her 336 x 500 grid. Fractions of the paper below.
+function treeScene(rand) {
+  const { w, h } = GRID;
+  const X = f => f * w;
+  const Y = f => f * h;
+  const shapes = [];
+  const area = (points, ink) => shapes.push({ area: points, ink });
+  const line = (points, ink, width, phase = 3) => shapes.push({ line: points, ink, width, phase });
+  // Sky: blue below, deep purple above, meeting along a soft wave.
+  area([[-2, Y(0.2)], [w + 2, Y(0.2)], [w + 2, Y(0.76)], [-2, Y(0.76)]], 'blue');
+  const wave = Array.from({ length: 25 }, (_, i) => [X(i / 24), Y(0.33 + 0.016 * Math.sin(i * 0.55 + 0.6))]);
+  area([[-2, -2], [w + 2, -2], ...wave.slice().reverse()], 'sky');
+  // The warm glow along the horizon, behind the hill.
+  const glowTop = Array.from({ length: 25 }, (_, i) => [X(i / 24), Y(0.645 + 0.008 * Math.sin(i * 0.9))]);
+  area([...glowTop, [w + 2, Y(0.8)], [-2, Y(0.8)]], 'glow');
+  // The moon, low in the corner of the sky.
+  area(oval(X(0.83), Y(0.11), X(0.055), X(0.055)), 'pale');
+  // The snowy hill: paper. Its crest is a little higher in the middle.
+  const crest = Array.from({ length: 33 }, (_, i) => {
+    const f = i / 32;
+    return [X(f), Y(0.76 - 0.06 * Math.sin(f * Math.PI) + 0.004 * Math.sin(i * 1.7))];
+  });
+  area([...crest, [w + 2, h + 2], [-2, h + 2]], null);
+  // The snow's shadow under the tree.
+  area(oval(X(0.5), Y(0.865), X(0.31), Y(0.028)), 'snow');
+  // The trunk, then the tiers over it (bottom tier first, the top tier over all).
+  area([[X(0.455), Y(0.66)], [X(0.545), Y(0.66)], [X(0.55), Y(0.8)], [X(0.45), Y(0.8)]], 'trunk');
+  const tiers = [
+    { apex: 0.40, base: 0.70, half: 0.35, scallops: 5 },
+    { apex: 0.27, base: 0.525, half: 0.26, scallops: 4 },
+    { apex: 0.165, base: 0.365, half: 0.17, scallops: 3 },
+  ];
+  const edges = [];
+  for (const tier of tiers) {
+    const cx = X(0.5);
+    const top = [cx, Y(tier.apex)];
+    const left = [cx - X(tier.half), Y(tier.base)];
+    const right = [cx + X(tier.half), Y(tier.base)];
+    const height = Y(tier.base) - Y(tier.apex);
+    // Gently curved flanks, flicking out at the bottom corners.
+    const leftSide = quadratic(top, [cx - X(tier.half) * 0.36, Y(tier.apex) + height * 0.62], left, 18);
+    const rightSide = quadratic(right, [cx + X(tier.half) * 0.36, Y(tier.apex) + height * 0.62], top, 18);
+    // The scalloped hem, left to right, each scallop bulging down.
+    const hem = [];
+    for (let k = 0; k < tier.scallops; k += 1) {
+      const a = [left[0] + ((right[0] - left[0]) * k) / tier.scallops, left[1]];
+      const b = [left[0] + ((right[0] - left[0]) * (k + 1)) / tier.scallops, left[1]];
+      const depth = ((b[0] - a[0]) * 0.32);
+      const arc = quadratic(a, [(a[0] + b[0]) / 2, a[1] + depth * 2], b, 10);
+      hem.push(...(k ? arc.slice(1) : arc));
+    }
+    const outline = [...leftSide, ...hem.slice(1), ...rightSide.slice(1, -1)];
+    // Light from the upper left: a band along the hem (echoing its scallops)
+    // and the right flank are in shadow.
+    const half = y => X(tier.half) * Math.max(0, (y - Y(tier.apex)) / height);
+    const hemAt = (x) => {
+      let best = hem[0];
+      for (const point of hem) if (Math.abs(point[0] - x) < Math.abs(best[0] - x)) best = point;
+      return best[1];
+    };
+    area(outline, (x, y) => (y > hemAt(x) - height * 0.27 || x > cx + 0.42 * half(y) + 2 ? 'shade' : 'tree'));
+    edges.push({ tier, hem, leftSide, cx, height });
+  }
+  // Presents on the snow, each a box with a lid line.
+  const boxes = [
+    { x0: 0.235, x1: 0.385, y0: 0.755, y1: 0.86, ink: 'red', ribbon: 'gold' },
+    { x0: 0.605, x1: 0.725, y0: 0.775, y1: 0.86, ink: 'violet', ribbon: 'pink' },
+    { x0: 0.395, x1: 0.47, y0: 0.805, y1: 0.87, ink: 'cyan', ribbon: 'blue' },
+  ];
+  for (const box of boxes) area([[X(box.x0), Y(box.y0)], [X(box.x1), Y(box.y0)], [X(box.x1), Y(box.y1)], [X(box.x0), Y(box.y1)]], box.ink);
+
+  // ---- phase 3: lines --------------------------------------------------------------
+  // Lit edges along the left flank of each tier.
+  for (const { leftSide } of edges) {
+    const run = leftSide.slice(6, 13).map(([x, y]) => [x + 7, y + 1]);
+    line(run, 'lime', 3.2);
+  }
+  // Garlands swooping across the two lower tiers.
+  const garland = (tier, y0, y1, sag) => {
+    const { apex, base, half } = tiers[tier];
+    const xAt = (y, side) => 0.5 + side * half * ((y - apex) / (base - apex)) * 0.84;
+    const a = [X(xAt(y0, -1)), Y(y0)];
+    const b = [X(xAt(y1, 1)), Y(y1)];
+    line(quadratic(a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + Y(sag) * 2], b, 20), 'pale', 3.4);
+  };
+  garland(1, 0.43, 0.475, 0.03);
+  garland(0, 0.585, 0.645, 0.03);
+  // Baubles, each by the bot whose colour it is.
+  const baubles = [
+    [0.45, 0.30, 'red'], [0.555, 0.335, 'cyan'],
+    [0.40, 0.455, 'pink'], [0.53, 0.405, 'gold'], [0.62, 0.49, 'blue'],
+    [0.33, 0.655, 'gold'], [0.45, 0.575, 'violet'], [0.585, 0.625, 'red'], [0.69, 0.672, 'cyan'],
+  ];
+  for (const [x, y, ink] of baubles) shapes.push({ dab: [X(x), Y(y)], r: X(0.024), ink, phase: 3 });
+  // Ribbons: a cross on each box and a two-loop bow on its lid.
+  for (const box of boxes) {
+    const mx = X((box.x0 + box.x1) / 2);
+    const my = Y((box.y0 + box.y1) / 2);
+    line([[mx, Y(box.y0) + 1], [mx, Y(box.y1) - 1]], box.ribbon, 3, 3);
+    line([[X(box.x0) + 1, my], [X(box.x1) - 1, my]], box.ribbon, 3, 3);
+    const top = Y(box.y0);
+    const loop = side => Array.from({ length: 13 }, (_, i) => {
+      const t = (i / 12) * 2 * Math.PI;
+      return [mx + side * (5 - 5 * Math.cos(t)), top - 4 - 4 * Math.sin(t) * side * -1];
+    });
+    shapes.push({ line: loop(1), ink: box.ribbon, width: 2.6, phase: 3, raw: true });
+    shapes.push({ line: loop(-1), ink: box.ribbon, width: 2.6, phase: 3, raw: true });
+  }
+  // Snowflakes in the sky: three crossing strokes each.
+  const flakes = [[0.12, 0.10, 0.04], [0.30, 0.055, 0.032], [0.21, 0.27, 0.036], [0.08, 0.47, 0.034], [0.70, 0.23, 0.03], [0.91, 0.35, 0.04], [0.80, 0.53, 0.034]];
+  for (const [x, y, size] of flakes) {
+    const r = X(size) / 2;
+    const turn = rand() * Math.PI;
+    for (let k = 0; k < 3; k += 1) {
+      const a = turn + (k * Math.PI) / 3;
+      shapes.push({ line: [[X(x) - Math.cos(a) * r, Y(y) - Math.sin(a) * r], [X(x) + Math.cos(a) * r, Y(y) + Math.sin(a) * r]], ink: 'white', width: 2.2, phase: 3, raw: true });
+    }
+  }
+  // Outlines: each tier's hem, the trunk's sides, the boxes.
+  for (const { hem } of edges) line(hem, 'dark', 2.4);
+  // (from just under the hem: the bottom tier's scallops meet at x 0.43 and 0.57)
+  line([[X(0.452), Y(0.738)], [X(0.45), Y(0.8)]], 'dark', 2.4);
+  line([[X(0.548), Y(0.738)], [X(0.55), Y(0.8)]], 'dark', 2.4);
+  // Soft drifts in the snow.
+  line(quadratic([X(0.06), Y(0.93)], [X(0.2), Y(0.9)], [X(0.36), Y(0.935)], 12), 'snow', 3.4);
+  line(quadratic([X(0.62), Y(0.95)], [X(0.8), Y(0.915)], [X(0.95), Y(0.94)], 12), 'snow', 3.4);
+  for (const box of boxes) {
+    shapes.push({ line: [[X(box.x0), Y(box.y0)], [X(box.x1), Y(box.y0)], [X(box.x1), Y(box.y1)], [X(box.x0), Y(box.y1)], [X(box.x0), Y(box.y0)]], ink: 'dark', width: 2.4, phase: 3, raw: true });
+  }
+  return shapes;
+}
+
+// The star: five points, painted last with loops of gold and a pale heart.
+function starStrokes() {
+  const { w, h } = GRID;
+  const cx = 0.5 * w;
+  const cy = 0.135 * h;
+  const outer = 0.078 * w;
+  const inner = 0.034 * w;
+  const points = Array.from({ length: 10 }, (_, i) => {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 ? inner : outer;
+    return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  });
+  const pad = 4;
+  const x0 = Math.floor(cx - outer) - pad;
+  const y0 = Math.floor(cy - outer) - pad;
+  const cw = Math.ceil(2 * outer) + 2 * pad;
+  const mask = new Uint8Array(cw * cw);
+  fillPolygon(mask, cw, cw, points.map(([x, y]) => [x - x0, y - y0]), () => 1);
+  const brush = 4.5;
+  const rings = contourFill(mask, cw, cw, brush, { bleed: 0.9, rand: seeded(TREE_SEED + 5), spacing: 0.3 });
+  const gold = rings.map(ring => ({ width: brush, points: ring.map(([x, y]) => [x + x0, y + y0]) }));
+  const heart = Array.from({ length: 17 }, (_, i) => {
+    const t = (i / 16) * 2.2 * Math.PI;
+    const r = 1 + 3.2 * (i / 16);
+    return [cx + Math.cos(t) * r, cy + 1 + Math.sin(t) * r];
+  });
+  return [
+    { ink: TREE_INKS.gold.hex, strokes: [{ width: 2.6, points: [...points, points[0]].map(p => p.slice()) }, ...gold] },
+    { ink: TREE_INKS.pale.hex, strokes: [{ width: 3.4, points: heart }] },
+  ];
+}
+
+async function buildTree() {
+  const { w, h } = GRID;
+  const rand = seeded(TREE_SEED);
+  const keys = Object.keys(TREE_INKS);
+  // Every gap is closed: a speck of bare paper in a flat sky reads as a mistake.
+  const { jobs, coverage } = paintScene(treeScene(rand), { w, h, keys, inks: TREE_INKS, rand, phases: 5, fill: { fineOutside: 30, touchUpArea: 6, touchSpeck: { area: 0, line: 0 } } });
+  const bots = walk(jobs, w);
+  // The star after every tour: the very last marks of the picture, Pip's alone.
+  bots[PIP][4].push(...starStrokes());
+  const palette = Object.values(TREE_INKS).map(entry => entry.hex);
+  const plan = { ...encodePlan('xmas-tree', w, h, bots, palette), slowPhase: 4 };
+  const text = moduleText(plan).replace('// Stroke plan only: no photograph or third-party image data is in this file.', '// An original drawing made for Drawesome (TREE_SCENE in scripts/poster/build.mjs).');
+  const { XMAS_TREE } = await import('../../src/holiday/pictures.js');
+  const result = report(plan, text, HOLIDAY_BUDGET.treeGzip, HOLIDAY_BUDGET.treeRaw, XMAS_TREE);
+  if (!result) return;
+  say(`  paper still bare after block-in ${percent(coverage[0])}, shapes ${percent(coverage[1])}, details ${percent(coverage[2])}, touch-up ${percent(coverage[3])} (the snowy hill stays paper)`);
+  const { scene, lengths, total } = result;
+  if (scene.phases.length !== 5 || scene.slowPhase !== 4) problems.push(`xmas-tree: ${scene.phases.length} phases (slowPhase ${scene.slowPhase}), expected 5 with slowPhase 4`);
+  if (scene.phases[4].some((list, bot) => bot !== PIP && list.length)) problems.push('xmas-tree: only Pip paints in the star phase');
+  holidayChecks('xmas-tree', scene, lengths, total, TREE_INKS, BUDGET.botShare);
+  say(`  wrote ${writeOut('src/data/poster/xmasTree.js', text)}`);
+}
+
+// ---- the Santa hats ----------------------------------------------------------------
+// The Mona Lisa's, in her plan units / 2 (her 336 x 500 grid): sits on her crown,
+// tilted with her head. Measured on her render: the top of her hair at y 56, the
+// hairline at 150, the brows from 205 and the eye dabs at 233 (plan units).
+// No mark (marker width included) comes below plan y 178.
+const MONA_HAT = { centre: [339, 142], tilt: -5, rise: 85, trim: { left: 226, right: 452, top: 114, bottom: 160, bow: 9 }, pompom: [496, 118, 23] };
+// The whale's, in postcard px / 2 (a 540 x 360 grid over the 1080 x 720 postcard).
+// Its trim sits on the whale's head just behind the forehead (the back runs
+// from (258, 190) to (352, 173), the eye is at (372, 218)); the tip flops back
+// towards the tail and the pompom hangs left of the sun's edge.
+const WHALE_HAT = { centre: [305, 178], tilt: -10, scale: 1.18, rise: 68, trim: { left: 256, right: 354, top: 168, bottom: 188, bow: 3 }, pompom: [366, 122, 12] };
+
+// One hat as shapes in grid pixels (plan units / 2). `hat` gives the trim and
+// pompom in plan units; the body and the flop are shaped from them.
+function hatScene(hat, rand, { lineWidth, foldWidth, outlineInk, fine }) {
+  const k = 0.5; // plan units to grid pixels
+  const s = hat.scale || 1;
+  const turn = rotation(hat.centre, hat.tilt);
+  const place = ([x, y]) => turn([hat.centre[0] + (x - hat.centre[0]) * s, hat.centre[1] + (y - hat.centre[1]) * s]).map(v => v * k);
+  const { left, right, top, bottom, bow } = hat.trim;
+  const width = right - left;
+  const height = bottom - top;
+  const [px, py, pr] = hat.pompom;
+  // The body: from the trim's top up to a rounded crown, the tip flopping right and down.
+  const crownX = left + width * 0.42;
+  const r = hat.rise / 1.85; // the body's vertical measure (the trim's height on the Mona Lisa)
+  const crownY = top - hat.rise;
+  const body = [
+    ...quadratic([left + width * 0.03, top + r * 0.3], [left + width * 0.08, top - r * 0.9], [crownX - width * 0.13, crownY + r * 0.25], 14),
+    ...quadratic([crownX - width * 0.13, crownY + r * 0.25], [crownX + width * 0.02, crownY - r * 0.32], [crownX + width * 0.2, crownY + r * 0.05], 10).slice(1),
+    ...quadratic([crownX + width * 0.2, crownY + r * 0.05], [px - pr * 0.6, crownY - r * 0.2], [px - pr * 0.2, py - pr * 0.7], 16).slice(1),
+    ...quadratic([px - pr * 0.2, py - pr * 0.7], [px - pr * 1.3, py - pr * 0.1], [px - pr * 1.25, py + pr * 0.1], 6).slice(1),
+    ...quadratic([px - pr * 1.25, py + pr * 0.1], [crownX + width * 0.42, crownY + r * 0.9], [right - width * 0.2, top - r * 0.35], 14).slice(1),
+    ...quadratic([right - width * 0.2, top - r * 0.35], [right - width * 0.05, top - r * 0.1], [right - width * 0.03, top + r * 0.3], 8).slice(1),
+  ];
+  const trimEdge = (y, sag) => Array.from({ length: 25 }, (_, i) => {
+    const f = i / 24;
+    return [left + width * f, y + sag * Math.sin(f * Math.PI)];
+  });
+  const trimTop = trimEdge(top, bow);
+  const trimBottom = trimEdge(bottom, bow);
+  const trim = bumpy([...trimTop, ...trimBottom.slice().reverse()], height * 0.09, rand, 9);
+  const pompom = bumpy(oval(px, py, pr, pr, 30), pr * 0.12, rand, 7);
+  const shapes = [
+    { area: body.map(place), ink: 'red' },
+    { area: trim.map(place), ink: 'fur' },
+    { area: pompom.map(place), ink: 'fur' },
+  ];
+  // Folds on the underside of the flop.
+  const fold = (a, c, b) => ({ line: quadratic(a, c, b, 10).map(place), ink: 'fold', width: foldWidth, phase: 1 });
+  shapes.push(fold([crownX + width * 0.16, crownY + r * 0.8], [crownX + width * 0.3, crownY + r * 0.35], [crownX + width * 0.45, crownY + r * 0.3]));
+  shapes.push(fold([right - width * 0.3, top - r * 0.2], [right - width * 0.22, top - r * 0.75], [crownX + width * 0.5, crownY + r * 0.95]));
+  // The trim's shade along its lower edge and a shade arc on the pompom.
+  shapes.push({ line: trimBottom.slice(2, -2).map(([x, y]) => [x, y - height * 0.16]).map(place), ink: 'shade', width: lineWidth * 1.4, phase: 1 });
+  shapes.push({ line: oval(px, py, pr * 0.62, pr * 0.62, 12, 0.2, 1.9).map(place), ink: 'shade', width: lineWidth * 1.4, phase: 1 });
+  // The outline: round the body (not where the trim covers it), the trim's lower edge, the pompom.
+  const above = body.filter(([, y]) => y < top + height * 0.05);
+  shapes.push({ line: above.map(place), ink: outlineInk, width: lineWidth, phase: 2 });
+  shapes.push({ line: bumpy(trimBottom, height * 0.06, rand, 9).map(place), ink: outlineInk, width: lineWidth, phase: 2 });
+  shapes.push({ line: [...pompom, pompom[0]].map(place), ink: outlineInk, width: lineWidth, phase: 2, raw: !fine });
+  return shapes;
+}
+
+// The red body (pass 0 to 2 into hat phase 0), the fur (into phase 1), the folds and shade (phase 1), the outline (phase 2).
+function paintHat(shapes, { w, h, rand, markers, minArea }) {
+  const keys = Object.keys(HAT_INKS);
+  const fill = { markers, minArea, fineOutside: 0, touchUpArea: 6, touchSpeck: { area: 0, line: 0 } };
+  const furKeys = new Set(['fur']);
+  const redShapes = shapes.map(shape => (shape.area && furKeys.has(shape.ink) ? { ...shape, ink: null } : shape)).filter(shape => !shape.line);
+  const furShapes = shapes.filter(shape => shape.area).map(shape => (furKeys.has(shape.ink) ? shape : { ...shape, ink: null }));
+  const jobs = BOTS.map(() => [[], [], []]);
+  const red = paintScene(redShapes, { w, h, keys, inks: HAT_INKS, rand, phases: 3, passPhase: () => 0, fill });
+  const fur = paintScene([...furShapes, ...shapes.filter(shape => shape.line)], { w, h, keys, inks: HAT_INKS, rand, phases: 3, passPhase: () => 1, fill });
+  for (const painted of [red, fur]) painted.jobs.forEach((phases, bot) => phases.forEach((list, phase) => jobs[bot][phase].push(...list)));
+  return walk(jobs, w);
+}
+
+async function buildHats() {
+  const palette = Object.values(HAT_INKS).map(entry => entry.hex);
+  // The Mona Lisa's hat, on her grid.
+  {
+    const { w, h } = GRID;
+    const rand = seeded(HAT_SEED);
+    const shapes = hatScene(MONA_HAT, rand, { lineWidth: 2.4, foldWidth: 2.6, outlineInk: 'outline', fine: true });
+    const bots = paintHat(shapes, { w, h, rand, markers: [16, 8, 4.5], minArea: [120, 30, 10] });
+    const plan = encodePlan('mona-hat', w, h, bots, palette);
+    const text = moduleText(plan).replace('// Stroke plan only: no photograph or third-party image data is in this file.', '// An original drawing made for Drawesome (MONA_HAT in scripts/poster/build.mjs).');
+    const { MONA_HAT_SECONDS, mergeHat } = await import('../../src/holiday/pictures.js');
+    const mona = (await import(pathToFileURL(join(ROOT, 'src/data/poster/monaLisa.js')).href)).default;
+    const result = report(plan, text, HOLIDAY_BUDGET.monaHatGzip, 0, { seconds: 6, finale: 1 });
+    if (result) {
+      holidayChecks('mona-hat', result.scene, result.lengths, result.total, HAT_INKS, 0);
+      // Nothing below plan y 178, marker included.
+      let lowest = 0;
+      for (const perBot of result.scene.phases) for (const list of perBot) for (const job of list) for (const stroke of job.strokes) for (const [, y] of stroke.points) lowest = Math.max(lowest, y + stroke.width / 2);
+      within('mona-hat', 'lowest mark (plan y, marker included)', Math.round(lowest), 178);
+      // The round's length, so the portrait keeps its pace: 32 s x merged / plain makespan.
+      const entry = POSTER_PICTURES.find(candidate => candidate.id === 'mona-lisa');
+      const merged = decodePicture(mergeHat(mona, plan));
+      const plain = decodePicture(mona);
+      for (const unit of [0.4, 0.55, 0.75]) {
+        const a = pictureTimeline(plain, { finale: entry.finale, unit: unit * plain.w }).makespan;
+        const b = pictureTimeline(merged, { finale: entry.finale, unit: unit * plain.w }).makespan;
+        say(`  Mona Lisa with the hat at unit ${unit} of the paper: ${(entry.seconds * b / a).toFixed(1)} s keeps her pace (pictures.js says ${MONA_HAT_SECONDS} s)`);
+      }
+      say(`  wrote ${writeOut('src/data/poster/monaHat.js', text)}`);
+    }
+  }
+  // The whale's hat, on a half-size grid over the postcard.
+  {
+    const w = 540;
+    const h = 360;
+    const rand = seeded(WHALE_HAT_SEED);
+    const shapes = hatScene(WHALE_HAT, rand, { lineWidth: 2.2, foldWidth: 2.2, outlineInk: 'ink', fine: false });
+    const bots = paintHat(shapes, { w, h, rand, markers: [9, 5, 3], minArea: [40, 12, 5] });
+    const plan = encodePlan('whale-hat', w, h, bots, palette);
+    const text = moduleText(plan).replace('// Stroke plan only: no photograph or third-party image data is in this file.', '// An original drawing made for Drawesome (WHALE_HAT in scripts/poster/build.mjs).');
+    const result = report(plan, text, HOLIDAY_BUDGET.whaleHatGzip, 0, { seconds: 5, finale: 1 });
+    if (result) {
+      holidayChecks('whale-hat', result.scene, result.lengths, result.total, HAT_INKS, 0);
+      say(`  wrote ${writeOut('src/data/poster/whaleHat.js', text)}`);
+    }
+  }
+}
+
 // ---- main -------------------------------------------------------------------
 
 const [command, which] = args;
-const wanted = command === 'all' ? ['mona', 'snail', 'whale']
-  : command === 'mona' ? ['mona']
+const wanted = command === 'all' ? ['mona', 'snail', 'whale', 'tree', 'hats']
+  : command === 'mona' || command === 'tree' || command === 'hats' ? [command]
     : command === 'sheet' && SHEETS[which] ? [which]
       : null;
 if (!wanted) {
-  console.error('usage: node scripts/poster/build.mjs mona [--ref <jpg>] | sheet snail|whale [--library <dir>] | all [--library <dir>]   (add --out <dir> to write elsewhere)');
+  console.error('usage: node scripts/poster/build.mjs mona [--ref <jpg>] | sheet snail|whale [--library <dir>] | tree | hats | all [--library <dir>]   (add --out <dir> to write elsewhere)');
   process.exit(2);
 }
 try {
   for (const name of wanted) {
     if (name === 'mona') await buildMona();
+    else if (name === 'tree') await buildTree();
+    else if (name === 'hats') await buildHats();
     else await buildSheet(name);
   }
 } catch (error) {

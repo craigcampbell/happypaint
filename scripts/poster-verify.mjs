@@ -12,6 +12,12 @@
 //   COLORING_DIR=<dir>       a real coloring library (only read) for the caption
 //                            link checks, instead of the two-sheet stand-in the
 //                            script makes from the committed line art
+//   HOLIDAY=1                run in the Christmas season (today's date, no season
+//                            override): a smoke test of the poster with the holiday
+//                            lights, tree and hat (docs/specs/holiday.md 9.2). By
+//                            default the faked clock starts on 2027-01-12 12:00 local
+//                            and every server has the season override "off", so the
+//                            real-clock checks see the poster as it is off season.
 //
 // Nothing leaves this machine: every request that is not for the test server
 // is aborted. The admin key is generated in memory for the Curator check.
@@ -48,6 +54,8 @@ await mkdir(shots, { recursive: true });
 const only = process.env.ONLY ? new Set(process.env.ONLY.split(',').map(item => item.trim())) : null;
 const wanted = (...items) => !only || items.some(item => only.has(String(item)));
 const adminKey = randomBytes(24).toString('hex');
+const HOLIDAY = process.env.HOLIDAY === '1';
+const CLOCK_START = HOLIDAY ? undefined : new Date(2027, 0, 12, 12, 0, 0);
 
 const HOLD_MS = 9000;
 const PHONE = { width: 375, height: 812 };
@@ -92,7 +100,16 @@ async function startServer(name, extra = {}, fixedPort = 0) {
   child.stderr.on('data', (data) => { entry.logs += data; });
   servers.push(entry);
   for (let i = 0; i < 200; i += 1) {
-    try { if ((await fetch(base + '/healthz')).ok) return entry; } catch { /* starting */ }
+    let up = false;
+    try { up = (await fetch(base + '/healthz')).ok; } catch { /* starting */ }
+    if (up) {
+      // Off season for every page, real clock included (docs/specs/holiday.md 9.2).
+      if (!HOLIDAY) {
+        const res = await fetch(base + '/api/admin/advent/season', { method: 'PUT', headers: { 'x-admin-key': adminKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ override: 'off' }) });
+        assert.equal(res.status, 200, 'the season override is set off');
+      }
+      return entry;
+    }
     if (child.exitCode !== null) break;
     await new Promise(done => setTimeout(done, 50));
   }
@@ -177,7 +194,9 @@ async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion =
   if (admin) await context.addInitScript(token => sessionStorage.setItem('drawesome:adminsession:v1', JSON.stringify({ token, expiresAt: Date.now() + 3600000 })), adminKey);
   const page = await context.newPage();
   page.on('pageerror', error => seen.errors.push(String(error)));
-  if (clock) await page.clock.install();
+  // (An admin page keeps today's date: its session, stamped by an init script, would read as expired in 2027.
+  // Every server has the season override off, so it is off season either way.)
+  if (clock) await page.clock.install(CLOCK_START && !admin ? { time: CLOCK_START } : undefined);
   await page.goto(base + path, { waitUntil: 'domcontentloaded' });
   return { page, context, seen };
 }

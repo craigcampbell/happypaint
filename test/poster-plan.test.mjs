@@ -964,6 +964,33 @@ test('5. no stippling: few short strokes, and no pen goes down more than 16 time
   }
 });
 
+// The Christmas season's plans (docs/specs/holiday.md 3.5, 5.2): within their
+// budgets, with no stippling. Their own checks are in test/holiday.test.mjs.
+test('5b. the holiday plans: small, valid, and no pen goes down more than 16 times a second', async () => {
+  const { XMAS_TREE, MONA_HAT_SECONDS, mergeHat } = await import('../src/holiday/pictures.js');
+  const budgets = [['xmasTree', 12 * KB, 40 * KB], ['monaHat', 3 * KB, 8 * KB], ['whaleHat', 2.5 * KB, 8 * KB]];
+  for (const [name, gzip, raw] of budgets) {
+    const text = readFileSync(repoFile(`src/data/poster/${name}.js`), 'utf8');
+    assert.ok(gzipSync(text, { level: 9 }).length <= gzip, `${name}: ${gzipSync(text, { level: 9 }).length} B gzip`);
+    assert.ok(Buffer.byteLength(text) <= raw, `${name}: ${Buffer.byteLength(text)} B`);
+    const plan = (await import(`../src/data/poster/${name}.js`)).default;
+    assert.deepEqual(validatePicturePlan(plan), { ok: true }, name);
+    const scene = decodePicture(plan);
+    assert.ok(shortStrokeShare(scene) <= 0.08, `${name}: ${(shortStrokeShare(scene) * 100).toFixed(1)}% short strokes`);
+    for (const perBot of scene.phases) for (const jobs of perBot) for (const job of jobs) for (const stroke of job.strokes) assert.equal(scanTriples(stroke.points, stroke.width), 0, `${name}: a scan fill`);
+  }
+  const tree = decodePicture((await XMAS_TREE.load()).default);
+  assert.ok(penDownRate(pictureTimeline(tree, { finale: XMAS_TREE.finale }), XMAS_TREE.seconds) <= 16);
+  const mona = POSTER_PICTURES.find(entry => entry.id === 'mona-lisa');
+  const merged = decodePicture(mergeHat((await mona.load()).default, (await import('../src/data/poster/monaHat.js')).default));
+  const timeline = pictureTimeline(merged, { finale: mona.finale });
+  assert.ok(penDownRate(timeline, MONA_HAT_SECONDS) <= 16);
+  // The portrait keeps its pace: the hat round's seconds follow the makespans (within 3%).
+  const plain = pictureTimeline(decodePicture((await mona.load()).default), { finale: mona.finale });
+  const fair = (mona.seconds * timeline.makespan) / plain.makespan;
+  assert.ok(Math.abs(MONA_HAT_SECONDS - fair) / fair <= 0.03, `the hat round lasts ${MONA_HAT_SECONDS} s, the pace asks ${fair.toFixed(1)} s`);
+});
+
 test('picturePhases: a decoded picture becomes the painters\' jobs on its sheet of paper', async () => {
   const [mona, snail] = (await committed()).map(({ plan }) => decodePicture(plan));
   const box = { x: 68, y: 7, w: 226, h: 336 };

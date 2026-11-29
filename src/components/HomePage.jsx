@@ -4,6 +4,7 @@ import SeasonBanner from './SeasonBanner';
 import JumpBackIn from './JumpBackIn';
 import useCuratorContent from '../hooks/useCuratorContent';
 import useHomeDrawingPrompts from '../hooks/useHomeDrawingPrompts';
+import { useHoliday } from '../hooks/useSeason';
 import { drawingIdeaPath } from '../utils/drawingPrompts';
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
@@ -29,6 +30,7 @@ function FeedNotice({ status, empty, onRetry }) {
 export default function HomePage({ onNavigate }) {
   const content = useCuratorContent('home');
   const prompts = useHomeDrawingPrompts();
+  const xmas = useHoliday(); // the holiday chunk, in season only (docs/specs/holiday.md 2.2)
   const [feeds, setFeeds] = useState({
     art: { status: "loading", items: [] },
     books: { status: "loading", items: [] },
@@ -150,6 +152,7 @@ export default function HomePage({ onNavigate }) {
             <DiscoveryLink href="/rooms" onNavigate={onNavigate}>Pick a room <span aria-hidden="true">↗</span></DiscoveryLink>
           </div>
           <div className="plan plan-pass">
+            {xmas && <xmas.PassWrap />}
             <p className="plan-name">Jam Pass</p>
             <p className="plan-price">{plans?.display?.monthly
               ? <><strong>{plans.display.monthly.split('/')[0]}</strong><span>/month{plans.display.yearly ? ` or ${plans.display.yearly}` : ''}</span></>

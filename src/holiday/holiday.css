@@ -1,0 +1,86 @@
+/* The Christmas season's decorations (docs/specs/holiday.md). Loaded with the
+   lazy holiday chunk only, so none of it exists off season. Every layer is
+   absolutely positioned: nothing here moves the page. */
+
+/* ---- lights: the poster's and the postcard's -------------------------------- */
+/* No z-index on these layers: they come after what they cover, and a z-index over the poster's
+   ever-changing canvases made every frame's compositor commit several times dearer on a phone. */
+.xmas-poster { position: absolute; left: 0; right: 0; top: calc(-1 * var(--lift, 0px)); height: 0; pointer-events: none; }
+.jam-poster-stage[data-fading="true"] .xmas-poster .xmas-lights { opacity: 1; }
+.xmas-postcard { position: absolute; pointer-events: none; }
+.xmas-postcard canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+canvas.xmas-glows { position: absolute; inset: 0 0 auto; width: 100%; opacity: 0; transition: none; }
+.jam-poster-stage[data-fading="true"] [data-lights="lit"] > .xmas-glows, [data-lights="lit"] > .xmas-glows { opacity: .3; animation: xmas-twinkle var(--d) ease-in-out var(--t) infinite; }
+[data-still] > .xmas-glows { animation-play-state: paused; }
+[data-calm] > .xmas-glows { animation: none; }
+@keyframes xmas-twinkle { 0%, 100% { opacity: .22; } 50% { opacity: .78; } }
+
+/* The bots' name tags over the Jam Pass block (the poster's own .jam-tag). */
+.xmas-bots { position: absolute; inset: -70px 0; pointer-events: none; overflow: hidden; }
+.family-example, .family-card { position: relative; }
+
+/* ---- the present: ribbon, bow, gift tag ------------------------------------- */
+.plan-pass { isolation: isolate; }
+.xmas-pass {
+  inset: 0; pointer-events: none;
+  --rw: 12px; --rx: 9px; --ry: 9px; --knot: 32px; --bow: 64px; --string: 55px; --string-turn: -14.8deg; --tag-turn: -4deg;
+}
+.xmas-card-flakes { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.xmas-ribbon {
+  position: absolute;
+  --stripe: #181916 0 1.5px, #c93a22 1.5px calc(50% - 1.5px), #e7472d calc(50% - 1.5px) calc(50% + 1.5px), #c93a22 calc(50% + 1.5px) calc(100% - 1.5px), #181916 calc(100% - 1.5px);
+}
+/* Each band turns round the box at the end away from the bow, in a darker red. */
+.xmas-ribbon-x {
+  left: -6px; right: 0; top: calc(var(--ry) - var(--rw) / 2); height: var(--rw);
+  background: linear-gradient(90deg, #8e2616 0 6px, transparent 6px), linear-gradient(var(--stripe));
+}
+.xmas-ribbon-y {
+  top: 0; bottom: -6px; right: calc(var(--rx) - var(--rw) / 2); width: var(--rw);
+  background: linear-gradient(0deg, #8e2616 0 6px, transparent 6px), linear-gradient(90deg, var(--stripe));
+}
+.xmas-bow {
+  position: absolute; width: var(--bow); height: calc(var(--bow) * .717); overflow: visible;
+  right: calc(var(--knot) - var(--bow) / 2); top: calc(var(--ky, var(--ry)) - var(--bow) * .333);
+  transform: rotate(-8deg); transform-origin: 50% 46.5%;
+}
+.xmas-pass[data-tied] .xmas-bow { animation: xmas-bow-tie .65s ease-out both; }
+@keyframes xmas-bow-tie {
+  0% { transform: scale(.7) rotate(-14deg); }
+  60% { transform: scale(1.06) rotate(-6deg); }
+  100% { transform: scale(1) rotate(-8deg); }
+}
+/* A paper tag hanging from the knot by a cream string, its hole end towards the bow. */
+.xmas-tag {
+  position: absolute; top: 1px; right: calc(var(--knot) + var(--bow) / 2 + 10px); margin: 0; padding: 4px 20px 5px 10px;
+  z-index: 1; background: #fffdf0; color: #181916; transform: rotate(var(--tag-turn)); transform-origin: 100% 50%;
+  clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 11px, 100% calc(100% - 11px), calc(100% - 11px) 100%, 0 100%);
+}
+.xmas-tag::after {
+  content: ''; position: absolute; right: 7px; top: calc(50% - 4px); width: 8px; height: 8px; border-radius: 50%;
+  border: 1.5px solid #181916; box-sizing: border-box; background: #181916;
+  box-shadow: inset 0 0 0 1.5px #fffdf0;
+}
+.xmas-tag b { display: block; font: 400 .92rem/1.05 'Anton', sans-serif; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap; }
+.xmas-tag span { display: block; font: 650 .78rem/1.2 var(--body-font); color: #a52f1b; white-space: nowrap; }
+
+.xmas-string {
+  position: absolute; right: var(--knot); top: var(--ky, var(--ry)); width: var(--string); height: 1.5px; background: #fffdf0;
+  transform: rotate(var(--string-turn)); transform-origin: 100% 50%;
+}
+@media (min-width: 601px) {
+  .xmas-pass { --rw: 14px; --rx: 10px; --ry: 10px; --knot: 36px; --bow: 70px; --string: 58px; --string-turn: -14deg; }
+  .xmas-tag b { font-size: 1.02rem; }
+}
+@media (min-width: 861px) {
+  /* The top band runs just above the JAM PASS label; the bow sits on the card's corner, over the
+     crossing, without reaching up to the big heading above the sheet. */
+  .plan-pass > .xmas-pass { --rw: 16px; --rx: 44px; --ry: calc(clamp(20px, 3vw, 38px) - 11px); --ky: 30px; --knot: 44px; --bow: 76px; --string: 57px; --string-turn: 5deg; }
+  .xmas-pass-family { --rw: 16px; --rx: 14px; --ry: 13px; --knot: 40px; --bow: 76px; }
+  .xmas-tag { top: 2px; right: calc(var(--knot) + var(--bow) / 2 + 8px); padding: 5px 22px 6px 12px; }
+  .xmas-tag b { font-size: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-lights="lit"] > .xmas-glows { animation: none; }
+  .xmas-pass[data-tied] .xmas-bow { animation: none; }
+}

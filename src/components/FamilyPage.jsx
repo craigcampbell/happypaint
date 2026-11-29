@@ -4,6 +4,7 @@ import SiteFooter from "./SiteFooter";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { createInviteCode } from "../utils/social";
 import { isCanceled } from "../utils/cancellation";
+import { useHoliday, useSeasonActive } from "../hooks/useSeason";
 
 export default function FamilyPage({ onNavigate }) {
   const [session, setSession] = useState(null);
@@ -14,6 +15,10 @@ export default function FamilyPage({ onNavigate }) {
   const [adultConfirmed, setAdultConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  // The Christmas season (docs/specs/holiday.md 2.4): the two gift lines from the
+  // first render, the ribbon, bow and postcard decorations once the chunk is in.
+  const seasonOn = useSeasonActive();
+  const xmas = useHoliday();
 
   useEffect(() => {
     let active = true;
@@ -135,6 +140,7 @@ export default function FamilyPage({ onNavigate }) {
           </div>
           <figure className="family-example">
             <img src="/media/family-postcard.webp" width="960" height="640" alt="A blue whale rises above ocean waves on a postcard with a note for Nana." />
+            {xmas && <xmas.PostcardDecor />}
             <figcaption>From a shared canvas to a postcard.</figcaption>
           </figure>
         </section>
@@ -170,6 +176,7 @@ export default function FamilyPage({ onNavigate }) {
           </div>
 
           <div className="family-card" id="family-membership">
+            {xmas && <xmas.CardWrap />}
             {billing?.active || billing?.manageable ? (
               <>
                 <span className="family-active-badge">{billing.active ? "Pass active" : "Billing needs attention"}</span>
@@ -201,6 +208,10 @@ export default function FamilyPage({ onNavigate }) {
             ) : (
               <>
                 <h2>Get a Jam Pass</h2>
+                {seasonOn && <>
+                  <p className="family-gift">A gift for the whole family’s drawing time: no ads for you in any room, no ads for your signed-in guests in the Art Jams you host, and art postcards of the pictures you paint together.</p>
+                  <p className="family-gift-note" style={{ fontSize: ".86rem" }}>A grown-up buys Jam Pass for their own account. There are no gift cards or gift codes.</p>
+                </>}
                 {price && <>
                   <div className="family-price-toggle" role="group" aria-label="Billing frequency">
                     <button type="button" aria-pressed={interval === "monthly"} className={interval === "monthly" ? "is-on" : ""} onClick={() => setInterval("monthly")}>Monthly</button>

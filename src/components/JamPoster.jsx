@@ -22,6 +22,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { BOTS } from '../data/bots';
 import { selectPosterPictures } from '../data/posterPictures';
+import { localParts } from '../data/advent';
+import { readSeasonOverride, seasonActive } from '../data/season';
 import { QUANTUM, curvePoint, flattenPainter, nextPicture, schedulePainters } from '../utils/posterPlan';
 import { boxSpiral, clipBand, distanceField, layeredFill, pathLength, seeded, smooth } from '../utils/posterStrokes';
 import { sheetFullUrl } from '../utils/sheetAssets';
@@ -502,8 +504,9 @@ function fillerJobs(view, rand, unit) {
   return fillers;
 }
 
-function headlineJobs(view, seed, tagWidths) {
-  const { bots, barriers } = painters(view, [], fillerJobs(view, seeded(seed), view.mean), view.mean, tagWidths);
+// x: the holiday adapter (docs/specs/holiday.md 2.3), whose lights are a headline round's phases.
+function headlineJobs(view, seed, tagWidths, x) {
+  const { bots, barriers } = painters(view, x?.lights(view) || [], fillerJobs(view, seeded(seed), view.mean), view.mean, tagWidths);
   return { bots, barriers, rate: Math.max(1, view.mean * PACE) };
 }
 
@@ -552,7 +555,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     if (!fillCtx || !topCtx) return undefined;
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const headlines = [text.split('\n'), ...MORE_HEADLINES];
-    const pictures = preview ? NO_PICTURES : pagePictures();
+    let pictures = preview ? NO_PICTURES : pagePictures();
     // n counts rounds (odd ones are picture slots); round names what the
     // current one shows and cursor which picture is next; clock is the marker
     // travel spent in this round and rate its speed in px per second; barriers
@@ -693,7 +696,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
             const next = segment.ctrl
               ? curvePoint(segment.from, segment.ctrl, segment.to, t)
               : [segment.from[0] + (segment.to[0] - segment.from[0]) * t, segment.from[1] + (segment.to[1] - segment.from[1]) * t];
-            if (segment.draw) stroke(segment.layer === 'fill' ? fillCtx : topCtx, bot.at, next, segment.color, segment.width);
+            if (segment.draw) stroke(segment.layer === 'fill' ? fillCtx : segment.layer === 'top' ? topCtx : state.x.ctx, bot.at, next, segment.color, segment.width);
             bot.at = next;
             bot.used += take;
             room -= take;
@@ -738,7 +741,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
           }
         }
         release();
-        const planned = view.picture ? pictureJobs(view, state.seed, tagWidths, state.unit) : headlineJobs(view, state.seed, tagWidths);
+        const planned = view.picture ? pictureJobs(view, state.seed, tagWidths, state.unit) : headlineJobs(view, state.seed, tagWidths, state.x);
         state.bots = planned.bots;
         state.barriers = planned.barriers;
         state.rate = planned.rate;
@@ -919,6 +922,11 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     // Wait for the poster face so the first frame is not drawn in a fallback.
     const fonts = document.fonts?.load ? document.fonts.load(`400 100px Anton`).catch(() => {}) : Promise.resolve();
     Promise.race([fonts, new Promise(resolve => window.setTimeout(resolve, 1800))]).then(begin);
+    // In season, the holiday chunk's adapter adds the lights (docs/specs/holiday.md 2.3);
+    // replay starts the current round again, fast-forwarded to where it is.
+    if (!preview && seasonActive(localParts(), readSeasonOverride())) {
+      import('../holiday/holiday.js').then(m => { if (!state.disposed) state.x = m.poster({ host, state, paused: pausedRef, pictures, setPictures: list => { pictures = list; }, replay: () => start(state.elapsed) }); }).catch(() => {});
+    }
 
     const resize = new ResizeObserver(() => {
       motionChanged();

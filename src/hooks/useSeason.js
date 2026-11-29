@@ -50,3 +50,16 @@ export default function useSeason() {
 export function useSeasonActive() {
   return useClockValue(computeActive);
 }
+
+// The holiday chunk (docs/specs/holiday.md 2.1): one import() site, fetched only in season.
+let holidayLoad = null;
+export const loadHoliday = () => holidayLoad
+  || (computeActive() ? (holidayLoad = import("../holiday/holiday.js").catch(() => null)) : null);
+
+// The holiday module while the season is on for this visitor, else null.
+export function useHoliday() {
+  const on = useSeasonActive();
+  const [mod, setMod] = useState(null);
+  useEffect(() => { if (on) loadHoliday()?.then(setMod); }, [on]);
+  return on ? mod : null;
+}

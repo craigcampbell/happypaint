@@ -17,6 +17,10 @@ export const PEN_LIFT = 0.05;
 // Each bot is a list of 1 to 4 phases, each phase a list of jobs in painting
 // order, each job [inkIndex, stroke, ...] and each stroke
 // [width, x0, y0, dx1, dy1, ...], all whole numbers in plan units (w x h).
+// A plan may also carry `slowPhase`, the index of the phase that the picture's
+// `finale` slows down (default: the last one); with it a bot may have up to 8
+// phases (the Mona Lisa with a Santa hat painted after her eyes, the Christmas
+// tree with its star; docs/specs/holiday.md 4.3).
 // It is checked like any other input before a round is built on it. A marker
 // may pass the paper's edge by at most 3% of the paper's width, half the
 // marker's own width included: picture strokes land on every opaque pixel of
@@ -29,8 +33,10 @@ function readPlan(plan) {
   const whole = Number.isInteger;
   const isList = Array.isArray;
   const fail = (what) => { throw new Error(what); };
-  if (!plan || typeof plan !== 'object' || Object.keys(plan).sort().join() !== 'bots,h,id,inks,v,w') fail('keys');
-  const { v, id, w, h, inks, bots } = plan;
+  const keys = plan && typeof plan === 'object' ? Object.keys(plan).sort().join() : '';
+  if (keys !== 'bots,h,id,inks,v,w' && keys !== 'bots,h,id,inks,slowPhase,v,w') fail('keys');
+  const { v, id, w, h, inks, bots, slowPhase } = plan;
+  const most = slowPhase === undefined ? 4 : 8;
   if (v !== 1) fail('version');
   if (typeof id !== 'string' || !/^[a-z0-9-]{1,32}$/.test(id)) fail('id');
   if (!whole(w) || !whole(h) || w < 16 || h < 16 || w > 4096 || h > 4096) fail('size');
@@ -42,7 +48,7 @@ function readPlan(plan) {
   let strokes = 0;
   let points = 0;
   bots.forEach((list, bot) => {
-    if (!isList(list) || !list.length || list.length > 4) fail('phases');
+    if (!isList(list) || !list.length || list.length > most) fail('phases');
     list.forEach((phase, p) => {
       if (!isList(phase)) fail('phase');
       while (phases.length <= p) phases.push([[], [], [], []]);
@@ -75,12 +81,15 @@ function readPlan(plan) {
     });
   });
   if (!jobs) fail('empty');
-  return { id, w, h, inks, phases };
+  if (slowPhase === undefined) return { id, w, h, inks, phases };
+  if (!whole(slowPhase) || slowPhase < 0 || slowPhase >= phases.length) fail('slowPhase');
+  return { id, w, h, inks, phases, slowPhase };
 }
 
 // { ok: true } or { ok: false, error }, where error names what is wrong:
 // keys, version, id, size, inks, bots, phases, phase, job, stroke, width,
-// paper (a marker leaves the paper), jobs, strokes or points (too many), empty.
+// paper (a marker leaves the paper), jobs, strokes or points (too many), empty,
+// slowPhase.
 // Never throws.
 export function validatePicturePlan(plan) {
   try {
@@ -91,9 +100,9 @@ export function validatePicturePlan(plan) {
   }
 }
 
-// { id, w, h, inks, phases } with phases[p][bot] = [{ ink: '#rrggbb',
-// strokes: [{ width, points }] }] in plan units; every phase has an entry for
-// every bot. Throws when the plan is not valid.
+// { id, w, h, inks, phases } (and slowPhase when the plan has it) with
+// phases[p][bot] = [{ ink: '#rrggbb', strokes: [{ width, points }] }] in plan
+// units; every phase has an entry for every bot. Throws when the plan is not valid.
 export function decodePicture(plan) {
   return readPlan(plan);
 }
@@ -102,15 +111,15 @@ export function decodePicture(plan) {
 // scaled onto its sheet of paper: phases[p][bot] = [job], with `box` the paper
 // in stage pixels. Every job takes its `bulge` and `pause` from the round's
 // seeded generator. `finale`, for a picture of more than one phase, is how
-// many times slower the last phase is drawn (the Mona Lisa's dark lines and
-// eyes would otherwise flash by), and each painter's last `beats` jobs of that
-// phase get a rest of BEAT before them (the two eyes are dotted one at a time,
+// many times slower the last phase (or the plan's slowPhase) is drawn (the Mona
+// Lisa's dark lines and eyes would otherwise flash by), and each painter's last
+// `beats` jobs of that phase get a rest of BEAT before them (the two eyes are dotted one at a time,
 // not in one twitch). Every pen-down costs PEN_LIFT. A marker is never thinner
 // than 1.4 px.
 const BEAT = 0.6; // in type sizes of the page headline: about a quarter of a second
 export function picturePhases(scene, box, finale, rand, beats = 0) {
   const k = box.w / scene.w;
-  const last = scene.phases.length > 1 && finale ? scene.phases.length - 1 : -1;
+  const last = scene.phases.length > 1 && finale ? (scene.slowPhase ?? scene.phases.length - 1) : -1;
   return scene.phases.map((perBot, phase) => perBot.map(jobs => jobs.map(({ ink, strokes }, index) => ({
     layer: 'fill', color: ink, picture: true, bulge: rand(), pause: rand(), slow: phase === last ? finale : 1, lift: PEN_LIFT * box.w,
     ...(phase === last && index >= jobs.length - beats ? { beat: BEAT } : null),

@@ -718,3 +718,60 @@ Checked and left as written:
   the card's right side clear, so the bow and tag fit there. On phones the card stacks under Free, and the 20 px
   padding takes the ribbon. H15 asserts both.
 
+
+---
+
+## Builder notes (2026-11-29)
+
+Built on `wip/holiday` as specified, with these departures (each measured, not guessed):
+
+1. **Chunk entry `src/holiday/holiday.js`** (not `index.js`): Rolldown names a chunk after its entry file, so this
+   gives `holiday-*.js` / `holiday-*.css` (what H1/H14 look for) instead of a second `index-*.js`. It re-exports
+   `poster` (`posterLights.js`) and the three components, which live in `card.jsx` (a file exporting only
+   components, for the lint's fast-refresh rule); the season's picture list is `pictures.js`, the glows `glow.js`.
+2. **JamPoster has its own `import()` site.** Importing `loadHoliday` from `useSeason.js` in `JamPoster.jsx` made
+   Rolldown move `useSeason.js` out of the entry into the NavDoodles shared chunk (+500 B gzip on its own). JamPoster
+   instead runs the same test inline (`seasonActive(localParts(), readSeasonOverride())`, both already in shared
+   chunks) and imports the chunk itself; `useSeason.js` keeps `loadHoliday`/`useHoliday` for HomePage and FamilyPage.
+   The module system loads the chunk once. Entry growth against `7c6f5d8`: **+269 B gzip** (cap 380; H13).
+   **No wait for the chunk (2.3 step 1 replaced).** Waiting for it before the first round left the stage at its
+   150 px placeholder until the chunk came, and sizing it then shifted the page (H11: CLS 0.069 at 375 px with the
+   chunk 2 s late, against 0 for `7c6f5d8`). The poster starts on the font exactly as before; the adapter, when it
+   arrives, puts the lights in the round being planned, or, when round 0 began less than a second ago, starts round 0
+   again with them through a `replay` callback (the resize fast-forward); later than that, they come with the next
+   headline round. H2 covers all three.
+3. **Cut (4) taken from the start**: the card engine (`cardPaint.js`) has its own small scheduler (phases with
+   barriers, snowflakes in the slack, a park), so the chunk imports nothing from the entry (React comes from the
+   shared jsx-runtime chunk, bots/season/advent from their own chunks). The snow preference reader and the seeded
+   generator are copies in the chunk (`calm.js`, `geometry.js`).
+4. **Glows**: three canvases (a third of the bulbs each, twinkling out of step like a chaser string) instead of one
+   span per bulb, and the poster's lights layer is only the band the lights hang in, with **no z-index**. A trace at
+   4x CPU throttle showed the 12 animated spans plus `z-index: 1` over the poster's ever-changing canvases made each
+   compositor commit 3 to 4 times dearer (59 long tasks in 9 s against 11 for `7c6f5d8`); now it is close to the
+   baseline (see H12 below).
+5. **Lift**: `posterLightsSize(width, unit, room)` keeps the layer out of the room above the stage (up to the
+   masthead kicker, less 2 px), never below what the tie loops need. At 1280 px the rotated kicker reaches 2.5 px
+   into the spec's 17 px lift.
+6. **Gift tag and bow placement**: the tag's notch and hole are at its right end, towards the bow, with a cream
+   string to the knot (`.xmas-string`); it hangs left end down (-4 deg). On wide screens (861 px and up) the top band
+   runs just above the JAM PASS label (`--ry: clamp(...) - 11px`) and the bow sits on the card's corner (knot at 30 px,
+   76 px wide), reaching at most about 6 px above the card: the heading's own text box ("Better with a pass.", Anton
+   at up to 5.4 rem) comes within 7 to 8 px of the card's top at 861 to 1280 px, so a bow 22 px up would sit on it.
+7. **Tree**: the scene's areas go through `paintTarget` (the Mona Lisa's three marker passes, phases 0 to 2); the lines
+   and dabs (lit edges, garlands, baubles, ribbons, snowflakes, outlines, two snow drifts) are phase 3; the star is
+   phase 4, Pip's alone. Stroke share: Pip 15%, Fern 26%, Momo 27%, Zed 32%; 5.96 KB gzip.
+8. **Hats**: the whale's hat is scaled 1.18 about the trim centre (the legibility floor: its trim is 36 CSS px wide at
+   339 px); its trim centre lands 6 to 8 postcard px from (305, 178) at every width (H5). Mona's hat: lowest mark at
+   plan y 177.
+9. **`MONA_HAT_SECONDS` = 36.7**: the plans' makespans gave 36.3 s; in the browser the portrait's barriers then came
+   1.3% early (letters fill the hat phases' slack), so 36.7 s. H4 measures 0.987 to 0.995 of the off-season times.
+10. **poster-verify**: every server it starts gets the season override `off`, and its fake clock starts on
+    2027-01-12 12:00 local, except on admin pages (their session, stamped by an init script with the real date, read
+    as expired in 2027). `HOLIDAY=1` skips both.
+11. **H12 as written cannot hold for the page**: `7c6f5d8` itself, in season, has long tasks over 50 ms on a 4x slowed
+    CPU at 2.625 DPR (compositor commits of the poster's canvases and the advent snow). The check compares medians of
+    three runs against `7c6f5d8` with the season on: no long task at all while the bots paint the Jam Pass block, and
+    at most two more (none longer than the baseline's longest + 30 ms) while the page starts and round 0 plays.
+    Animation-frame callbacks are measured as specified (median well under 1 ms).
+12. **Verify clocks**: wall-clock times are converted to instants in each case's time zone (a plain `new Date(...)` is
+    read in the test machine's zone, which put "2026-11-27 23:59 Tokyo" in season).
