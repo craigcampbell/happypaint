@@ -360,7 +360,11 @@ const NATURAL_DABS = {
   "watercolor-wet": {
     spacing: 0.11,
     minSize: 0.36,
-    flow: 0.16,
+    // 0.16 -> 0.11 (wwedge, owner: "more translucent"): the body is ~22%
+    // thinner, about main's pre-wclook Wet Wash. No live field gives the
+    // darker outer edge band the owner also asked for (wetEdge is a one-sided
+    // offset shadow that darkens the whole body), so that needs an engine pass.
+    flow: 0.11,
     shape: "wash",
     sprite: "washSoft",
     scatter: 0.015,

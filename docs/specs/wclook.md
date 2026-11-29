@@ -33,7 +33,7 @@ the rings; it is needed to get a soft edge without them.
 |---|---|---|
 | `sprite` | (none) -> `"washSoft"` | (none) -> `"washSoft"` |
 | `spacing` | 0.13 -> 0.11 | 0.12 -> 0.11 |
-| `flow` | 0.17 -> 0.12 | 0.22 -> 0.16 |
+| `flow` | 0.17 -> 0.12 | 0.22 -> 0.16 -> 0.11 (wwedge, below) |
 | `scatter` | 0.09 -> 0.015 | 0.08 -> 0.015 |
 | `sizeJitter` | 0.22 -> 0.03 | 0.22 -> 0.03 |
 | `flowJitter` | 0.35 -> 0.1 | 0.3 -> 0.1 |
@@ -105,6 +105,22 @@ at the pressure peak of the ramp (the stroke is widest there and the width has a
 `sizeJitter`, `scatter`, `spacingJitter` or `rotJitter` at zero. Spacing 0.09 smooths it slightly but costs 22% more
 dabs and raises pop, so it was not taken.
 
+## Follow-up: wwedge (owner review, 2026-11-28)
+The owner: "The watercolor and wet wash are way better. Just one thing on wet wash it needs to be more translucent but
+slightly more opaque at the edges." Preset-only answer (branch `wip/wwedge-presets`): Wet Wash `flow` 0.16 -> 0.11.
+Watercolor is unchanged.
+- **Translucent: done.** Mean centre darkness (straight stroke on white, pressure 0.75) 0.223 -> 0.178 at size 30,
+  0.329 -> 0.256 at size 90 (about main's pre-wclook Wet Wash, 0.177 / 0.255). Pen-up pop (stroke-mean, worst of 2)
+  0.0135 / 0.0227 / 0.0253 -> 0.0108 / 0.0195 / 0.0233 at size 12 / 32 / 80, so Wet Wash now meets the 0.024 cap.
+  Dry yellow over blue hue 72.9 -> 72.5; wet vivid red over blue chroma 0.101 -> 0.088. Flow 0.10 read hue 70.9 and
+  chroma 0.084, too close to the gates. Rings unchanged (ringStats and renders).
+- **Darker outer edge: not possible with live fields.** The edge-to-centre darkness ratio (outer band 0.6..0.95 of the
+  half-width over the centre band) stays 0.68..0.78 for every combination tried. `wetEdge` stamps a darkened copy at
+  (+1.5, +1.5) inside the stroke's alpha, so it darkens the whole body and leaves a lighter crescent on one side; it adds
+  21-33% to the commit on the software raster (size 32 / 80) with no edge gain. `bleed` draws copies behind the stroke,
+  which thickens the middle more than the edge. A pooled edge needs a new commit pass that knows where the stroke's
+  boundary is (an engine deploy and a new 48 h clock).
+
 ## Renders
 (`scratchpad` = `/tmp/claude-1000/-home-craig-Projects-happypaint-release-20260929/e4e7232e-d5e0-496d-a699-fe562b939ce8/scratchpad`)
 - Before/after, dry: `scratchpad/wclook/polish/before-after.png` (wet-mode pass and 3x zoom in `scratchpad/wclook/polish/render/`)
@@ -113,8 +129,9 @@ dabs and raises pop, so it was not taken.
 
 ## Tests and golden
 - Golden group `v4-wclook` (appended): frozen literals in `scripts/lab/golden-wclook-dabs.json`, which equal the final
-  presets plus B2's `wetBlend: "over"`. It was re-frozen once, before the preset switch shipped, when grain and the
-  jitters were tuned (hash `49e2212580ba` -> `943cbac7fd54`; `golden.json` `appends[]` records both). Never refresh it
+  presets plus B2's `wetBlend: "over"`. It was re-frozen before the preset switch shipped, when grain and the
+  jitters were tuned (hash `49e2212580ba` -> `943cbac7fd54`), and again for the wwedge Wet Wash flow 0.16 -> 0.11
+  (`943cbac7fd54` -> `ce01e63baa2d`); `golden.json` `appends[]` records each. Once the switch ships, never refresh it
   again: a later preset change needs a new appended group.
 - Every other golden group is byte-identical. The three known machine drifts (`v2-catalog`, `v3-natural-wet`, `text`)
   are as before; run `node scripts/brush-lab.mjs --golden --allow-baseline-drift v2-catalog,v3-natural-wet,text`.
