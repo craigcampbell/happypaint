@@ -120,6 +120,9 @@ Watercolor is unchanged.
   21-33% to the commit on the software raster (size 32 / 80) with no edge gain. `bleed` draws copies behind the stroke,
   which thickens the middle more than the edge. A pooled edge needs a new commit pass that knows where the stroke's
   boundary is (an engine deploy and a new 48 h clock).
+- **Darker outer edge, round 2 (engine): `wip/wwedge-engine2`**, spec `docs/specs/wwedge.md`. The inline dab field
+  `edgePool` (a commit-time band from the whole stroke's coverage, shown live under the buffer, so no pen-up pop), and
+  Wet Wash `edgePool: 0.6`. v4-wclook re-frozen once more for it (with an overflow stroke, `wcWashSeam`).
 
 ## Renders
 (`scratchpad` = `/tmp/claude-1000/-home-craig-Projects-happypaint-release-20260929/e4e7232e-d5e0-496d-a699-fe562b939ce8/scratchpad`)

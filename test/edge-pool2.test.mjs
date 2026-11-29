@@ -58,8 +58,12 @@ test("only a wash renderer with the field gets edge-pool state; its cell is roun
 test("drawEdgePoolPreview is a no-op for every stroke without the field (no ctx call at all)", () => {
   const trap = new Proxy({}, { get: (_, key) => { throw new Error(`ctx.${String(key)} touched`); } });
   const buf = { has: () => true, bounds: () => ({ x0: 0, y0: 0, w: 512, h: 512 }) };
-  const plain = makeStrokeRenderer({ brush: "watercolor-wet", color: "#3366cc", size: 40, seed: 7, v: 3, dab: getAuthoringDab("watercolor-wet").dab });
+  const plainDab = { ...getAuthoringDab("watercolor-wet").dab };
+  delete plainDab.edgePool; // a Wet Wash stroke saved before the field (every stored op)
+  const plain = makeStrokeRenderer({ brush: "watercolor-wet", color: "#3366cc", size: 40, seed: 7, v: 3, dab: plainDab });
   drawEdgePoolPreview(trap, plain, buf);
+  const water = makeStrokeRenderer({ brush: "watercolor", color: "#3366cc", size: 40, seed: 7, v: 3, dab: getAuthoringDab("watercolor").dab });
+  drawEdgePoolPreview(trap, water, buf);
   drawEdgePoolPreview(trap, null, buf);
   drawEdgePoolPreview(trap, { edge: null }, buf);
   const wet = makeStrokeRenderer({ brush: "watercolor-wet", color: "#3366cc", size: 40, seed: 7, v: 3, dab: { ...getAuthoringDab("watercolor-wet").dab, edgePool: 0.6 } });
@@ -96,4 +100,15 @@ test("every preview path draws the edge band before the live buffer", () => {
   const lab = fs.readFileSync(new URL("../scripts/lab/index.html", import.meta.url), "utf8");
   assert.match(lab, /previewEdgePool\(sctx, buf, renderer, settings\.opacity\);[^\n]*\n\s*buf\.commit\(sctx, settings\.opacity\)/);
   assert.match(lab, /previewEdgePool\(sctx, buf, renderer, opacity\);/);
+});
+
+test("the presets: Wet Wash writes edgePool 0.6, Watercolor and every other brush none; v4-wclook freezes it", () => {
+  assert.equal(getAuthoringDab("watercolor-wet").dab.edgePool, 0.6);
+  for (const id of ["watercolor", "marker", "pencil", "crayon", "paint", "gouache", "oil", "knife", "acrylic", "glow"]) {
+    const authoring = getAuthoringDab(id);
+    assert.equal(!!authoring && "edgePool" in authoring.dab, false, id);
+  }
+  const frozen = JSON.parse(fs.readFileSync(new URL("../scripts/lab/golden-wclook-dabs.json", import.meta.url), "utf8"));
+  assert.equal(frozen["watercolor-wet"].edgePool, 0.6);
+  assert.equal("edgePool" in frozen.watercolor, false);
 });
