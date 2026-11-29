@@ -1,4 +1,4 @@
-/* global document, window, localStorage, getComputedStyle, PerformanceObserver, Event */
+/* global document, window, localStorage, getComputedStyle, PerformanceObserver, Event, NodeFilter */
 // The Advent Calendar in a real browser (docs/specs/advent.md 8.4), against the built
 // app and an isolated server.js: an OS-assigned port, a scratch data folder, no
 // accounts, no paid services, placeholder pages (ADVENT_PLACEHOLDERS=on) plus one
@@ -93,9 +93,11 @@ const adminApi = async (path, method = 'GET', body) => {
 };
 
 let browser;
-async function context({ viewport, timezoneId = 'America/New_York', time, reducedMotion = 'no-preference', advent = null }) {
+async function context({ viewport, timezoneId = 'America/New_York', time, reducedMotion = 'no-preference', advent = null, running = false }) {
   const ctx = await browser.newContext({ viewport, serviceWorkers: 'block', timezoneId, reducedMotion, isMobile: viewport.width < 500, hasTouch: viewport.width < 500 });
-  await ctx.clock.setFixedTime(new Date(time));
+  // running: a fake clock the case moves on with ctx.clock.runFor (timers fire); otherwise time stands still.
+  if (running) await ctx.clock.install({ time: new Date(time) });
+  else await ctx.clock.setFixedTime(new Date(time));
   await ctx.addInitScript((stored) => {
     localStorage.setItem('happypaint:welcomed:v1', '1');
     if (stored && !sessionStorage.getItem('advent-seeded')) { localStorage.setItem('drawesome:advent:v1', stored); sessionStorage.setItem('advent-seeded', '1'); }
@@ -526,6 +528,152 @@ try {
     const L = (h) => { const [r, g, bl] = hex(h); return 0.2126 * r + 0.7152 * g + 0.0722 * bl; };
     const tagRatio = (L(TAG_FILL) + 0.05) / (L(TAG_INK) + 0.05);
     check(`13: door tag number contrast ${tagRatio.toFixed(1)}:1 >= 4.5:1`, tagRatio >= 4.5);
+    await ctx.close();
+  }
+
+  // ---- 15. Focus round 1 (advent-focus-defects F1-F4, V1S-1, V1S-2) ------------------------------
+  // F1 / V1S-1: a homepage left open across local midnight on January 1 loses the banner,
+  // the snow, its button and the nav link, with no reload.
+  {
+    const { ctx, page, errors } = await context({ viewport: VIEWPORTS[0], time: '2027-01-01T04:59:20Z', running: true }); // Dec 31 23:59:20 New York
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
+    await ctx.clock.runFor(5000);
+    await page.waitForSelector('.season-snow-toggle', { timeout: 10000 }).catch(() => null);
+    const state = () => page.evaluate(() => ({
+      banner: !!document.querySelector('.season-banner'),
+      snow: !!document.querySelector('canvas.season-snow'),
+      button: !!document.querySelector('.season-snow-toggle'),
+      navLink: [...document.querySelectorAll('nav a[href="/advent"]')].length,
+      attr: document.documentElement.hasAttribute('data-snow-button'),
+    }));
+    const before = await state();
+    check('15 F1: Dec 31 23:59 New York: banner, snow, its button and the nav link are there', before.banner && before.snow && before.button && before.navLink === 1 && before.attr, JSON.stringify(before));
+    await ctx.clock.runFor(90_000);
+    await delay(500);
+    const after = await state();
+    check('15 F1: the same tab after midnight Jan 1: no banner, no snow, no button, no nav link', !after.banner && !after.snow && !after.button && after.navLink === 0 && !after.attr, JSON.stringify(after));
+    await shot(page, 'focus-home-open-across-jan1-375');
+    check('15 F1: no page errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+
+  // F2: /advent/1 open in UTC+14 across the release instant recovers by itself (D2 refetch),
+  // and a reload right after midnight does not stay on the browser's cached "not yet" copy.
+  {
+    const title1 = (await adminApi('/api/admin/advent')).body?.days?.[0]?.title || 'Snowman Says Hello';
+    setClock('2026-11-30T09:59:50Z');
+    let { ctx, page, errors } = await context({ viewport: VIEWPORTS[0], timezoneId: 'Pacific/Kiritimati', time: '2026-11-30T09:59:50Z', running: true });
+    await page.goto(`${BASE}/advent/1`, { waitUntil: 'networkidle' });
+    const t0 = await page.locator('.advent-day-lead').innerText();
+    setClock('2026-11-30T10:00:20Z');
+    await ctx.clock.runFor(30_000);
+    await delay(300);
+    const t1 = await page.locator('.advent-day-lead').innerText().catch(() => '');
+    await ctx.clock.runFor(65_000);
+    await page.waitForSelector('.advent-day.is-ready h1', { timeout: 5000 }).catch(() => null);
+    const h = await page.locator('.advent-day h1').innerText();
+    check('15 F2: /advent/1 open across midnight in UTC+14 shows the page without a reload', t0 === 'Day 1 opens tomorrow. No peeking!' && t1 === 'Opening soon.' && h === title1, JSON.stringify({ t0, t1, h }));
+    await ctx.close();
+    setClock('2026-11-30T09:59:50Z');
+    ({ ctx, page, errors } = await context({ viewport: VIEWPORTS[0], timezoneId: 'Pacific/Kiritimati', time: '2026-11-30T09:59:50Z', running: true }));
+    const fresh = [];
+    page.on('request', (r) => { if (r.url().endsWith('/api/advent')) fresh.push(r.headers()['cache-control'] || ''); });
+    await page.goto(`${BASE}/advent/1`, { waitUntil: 'networkidle' }); // the "not yet" JSON is now in this browser's 60 s cache
+    setClock('2026-11-30T10:00:20Z');
+    await ctx.clock.runFor(30_000);
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForSelector('.advent-day.is-ready h1', { timeout: 5000 }).catch(() => null);
+    const h2 = await page.locator('.advent-day h1').innerText();
+    check('15 F2: a reload 30 s after midnight shows the page at once (no stale cached copy)', h2 === title1, JSON.stringify({ h2, requests: fresh }));
+    check('15 F2: no page errors', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+    setClock('2026-12-07T09:00:00Z');
+  }
+
+  // F3: the countdown wraps only between whole units at 375 px (never "0 / min").
+  {
+    // Each countdown unit ("0 min", "until Christmas") must sit on one line.
+    const splitUnits = (root) => {
+      const el = document.querySelector(root);
+      if (!el) return ['missing'];
+      const nodes = [];
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let text = '';
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) { nodes.push({ n, start: text.length }); text += n.data; }
+      const at = (i) => { const hit = [...nodes].reverse().find((x) => x.start <= i); return [hit.n, i - hit.start]; };
+      const bad = [];
+      for (const m of text.matchAll(/\d+ (?:days?|hrs?|min)|until Christmas/g)) {
+        const range = document.createRange();
+        range.setStart(...at(m.index));
+        range.setEnd(...at(m.index + m[0].length - 1));
+        range.setEnd(range.endContainer, range.endOffset + 1);
+        const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+        if (tops.size > 1) bad.push(m[0]);
+      }
+      return text.trim() ? bad : ['empty'];
+    };
+    for (const [time, name] of [['2026-12-03T17:00:00Z', 'dec03'], ['2026-12-13T17:00:00Z', 'dec13'], ['2026-12-02T05:01:00Z', 'dec02']]) {
+      const { ctx, page } = await context({ viewport: VIEWPORTS[0], time });
+      await page.goto(`${BASE}/`, { waitUntil: 'load' });
+      await page.locator('.season-banner').waitFor();
+      const bad = await page.evaluate(splitUnits, '.season-banner-count [aria-hidden="true"]');
+      const words = await page.locator('.season-banner-count [aria-hidden="true"]').innerText();
+      check(`15 F3: 375 px ${name}: the banner countdown "${words}" wraps only between whole units`, bad.length === 0, bad.join(', '));
+      await page.locator('.season-banner').screenshot({ path: join(OUT, `focus-banner-${name}-375.png`) });
+      await page.goto(`${BASE}/advent`, { waitUntil: 'load' });
+      await page.locator('.advent-count time').waitFor();
+      const badHero = await page.evaluate(splitUnits, '.advent-count time [aria-hidden="true"]');
+      check(`15 F3: 375 px ${name}: the /advent countdown wraps only between whole units`, badHero.length === 0, badHero.join(', '));
+      await ctx.close();
+    }
+  }
+
+  // F4: on the 3-column phone grid door 25 is the big one: about two columns wide, centered.
+  for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
+    const { ctx, page } = await context({ viewport, timezoneId: 'America/Los_Angeles', time: '2026-12-07T09:00:00Z' });
+    await page.goto(`${BASE}/advent`, { waitUntil: 'load' });
+    await page.locator('.advent-doors > li:nth-child(25) .adv-door').waitFor();
+    const g = await page.evaluate(() => {
+      const box = (n) => document.querySelector(`.advent-doors > li:nth-child(${n}) .adv-door`).getBoundingClientRect();
+      const grid = document.querySelector('.advent-doors').getBoundingClientRect();
+      const [d24, d25] = [box(24), box(25)];
+      return { ratio: d25.width / d24.width, off: Math.abs((d25.left + d25.right) / 2 - (grid.left + grid.right) / 2), below: d25.top >= d24.bottom - 1, scroll: document.documentElement.scrollWidth <= document.documentElement.clientWidth };
+    });
+    if (viewport.width < 600) {
+      check('15 F4: 375 px: door 25 is about two doors wide and centered in its row', g.ratio >= 1.8 && g.off <= 2 && g.below && g.scroll, JSON.stringify(g));
+      await page.locator('.advent-doors > li:nth-child(25)').scrollIntoViewIfNeeded();
+      await shot(page, 'focus-advent-door25-375');
+    } else {
+      check(`15 F4: ${viewport.width} px: door 25 keeps its place on the 5-column grid`, Math.abs(g.ratio - 1) < 0.02, JSON.stringify(g));
+    }
+    await ctx.close();
+  }
+
+  // V1S-2: at the end of a snowy page the snow button covers no text (the footer makes room).
+  for (const path of ['/contact', '/advent', '/advent/20', '/']) {
+    const { ctx, page } = await context({ viewport: VIEWPORTS[0], timezoneId: 'America/Los_Angeles', time: '2026-12-07T09:00:00Z' });
+    await page.goto(`${BASE}${path}`, { waitUntil: 'load' });
+    await page.waitForSelector('.season-snow-toggle', { timeout: 6000 }).catch(() => null);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await delay(400);
+    const hit = await page.evaluate(() => {
+      const button = document.querySelector('.season-snow-toggle');
+      if (!button) return ['no button'];
+      const b = button.getBoundingClientRect();
+      const covered = [];
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        if (!n.data.trim() || n.parentElement.closest('.season-snow-toggle, .page-ink-tray, .season-visually-hidden, [aria-hidden="true"]')) continue;
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        for (const r of range.getClientRects()) {
+          if (r.width && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom) { covered.push(n.data.trim().slice(0, 40)); break; }
+        }
+      }
+      return covered;
+    });
+    check(`15 V1S-2: 375 px ${path} scrolled to the end: the snow button covers no text`, hit.length === 0, hit.join(' | '));
+    if (path === '/contact') await shot(page, 'focus-contact-end-375');
     await ctx.close();
   }
 
