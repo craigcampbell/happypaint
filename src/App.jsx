@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   brushCatalog,
   drawBrushSegment,
+  drawEdgePoolPreview,
   getAuthoringDab,
   getStrokeDab,
   getTexture,
@@ -2647,6 +2648,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         context.save();
         context.globalAlpha = entry.opacity;
         context.globalCompositeOperation = entry.composite;
+        drawEdgePoolPreview(context, entry.renderer, entry.buf); // Wet Wash's edge band, under the buffer (no-op otherwise)
         context.drawImage(entry.buf.canvas, entry.buf.x0, entry.buf.y0);
         context.restore();
       }
@@ -2792,13 +2794,18 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         context.globalAlpha = stroke.opacity * active.opacity;
         context.globalCompositeOperation = stroke.composite;
         // Branch instead of allocating a one-element array per frame.
+        // drawEdgePoolPreview: Wet Wash's edge band (wwedge), drawn under the
+        // buffer the way the commit bakes it, so pen-up does not pop it in;
+        // a no-op for every other stroke.
         if (stroke.copies) {
           for (const part of stroke.copies) {
             if (part.buf.has()) {
+              drawEdgePoolPreview(context, part.renderer, part.buf);
               context.drawImage(part.buf.canvas, part.buf.x0, part.buf.y0);
             }
           }
         } else if (stroke.buf.has()) {
+          drawEdgePoolPreview(context, stroke.renderer, stroke.buf);
           context.drawImage(stroke.buf.canvas, stroke.buf.x0, stroke.buf.y0);
         }
         context.restore();

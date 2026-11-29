@@ -1,0 +1,580 @@
+<!doctype html>
+<!--
+  Wet Wash edge lab (wwedge, round 2): renders Wet Wash CURRENT (the wclook
+  preset, 7dc73be, flow 0.16), TRANSLUCENT (1ae8865, flow 0.11) and NEW (the
+  live authoring dab, with the commit-time edge pool) through the engine's
+  real path (makeStrokeEntryCore -> addPoints -> prepareStrokeCommit ->
+  buf.commit), and measures the cross-section (body darkness, edge-to-centre
+  ratio), the ring metric (wclook.html's), the pen-up pop (the lab's
+  measurePenUpPop), the cost, and determinism probes.
+  window.ww.extra = { ... } overrides NEW's dab fields for sweeps.
+-->
+<html lang="en">
+<head><meta charset="utf-8" /><title>wwedge2</title></head>
+<body>
+<script type="module">
+  const brushes = await import("/src/utils/brushes.js");
+  const { getAuthoringDab, makeStrokeEntryCore, prepareStrokeCommit } = brushes;
+
+  const BRUSH = "watercolor-wet";
+  // wip/wclook-sprite @ 7dc73be NATURAL_DABS["watercolor-wet"], verbatim.
+  const CURRENT = { spacing: 0.11, minSize: 0.36, flow: 0.16, shape: "wash", sprite: "washSoft", scatter: 0.015, rotJitter: 0.5, sizeJitter: 0.03, flowJitter: 0.1, spacingJitter: 0.2, bloom: 0, dry: 0.4, startFlow: 1.5, bleed: 0.3, granulation: 0.45, grain: 0.15, wetEdge: 0, blend: "multiply", mixModel: "vivid", mix: 0, pickup: 0.55, drag: 0.2, charge: 60, diffuse: 0.35, pool: 0.65 };
+  // wip/wwedge-presets @ 1ae8865: flow 0.16 -> 0.11.
+  const TRANSLUCENT = { ...CURRENT, flow: 0.11 };
+  const q4 = (v) => Math.round(v * 4) / 4;
+  const ww = { extra: null, ready: false };
+
+  const dabFor = (which) => {
+    if (which === "current") return CURRENT;
+    if (which === "translucent") return TRANSLUCENT;
+    const base = getAuthoringDab(BRUSH).dab;
+    return ww.extra ? { ...base, ...ww.extra } : base;
+  };
+
+  const paint = (ctx, which, points, { color, size, wet = false, seed = 1, batch = 1 }) => {
+    const settings = { brush: BRUSH, color, size, opacity: 1, variation: 0, seed, v: 3, dab: dabFor(which) };
+    if (wet) settings.wet = true;
+    const { buf, renderer, fx, pad } = makeStrokeEntryCore(settings);
+    const t0 = performance.now();
+    let overflows = 0;
+    const cuts = [];
+    for (let i = 0; i < points.length; i += batch) {
+      const slice = points.slice(i, i + batch);
+      for (const p of slice) {
+        if (buf.ensure(p.x, p.y, pad).overflow) {
+          overflows += 1;
+          cuts.push([p.x, p.y]);
+          prepareStrokeCommit(buf, renderer, fx, false);
+          buf.commit(ctx, 1);
+          buf.reset();
+          buf.ensure(p.x, p.y, pad);
+        }
+      }
+      renderer.addPoints(buf.getCtx(), slice, buf.base());
+    }
+    buf.getCtx().getImageData(0, 0, 1, 1);
+    ctx.getImageData(0, 0, 1, 1);
+    const t1 = performance.now();
+    prepareStrokeCommit(buf, renderer, fx);
+    buf.commit(ctx, 1);
+    ctx.getImageData(0, 0, 1, 1);
+    const t2 = performance.now();
+    buf.dispose();
+    return { addMs: t1 - t0, commitMs: t2 - t1, overflows, cuts };
+  };
+
+  const line = (x0, y0, x1, y1, step, pressure) => {
+    const n = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0) / step));
+    const pts = [];
+    for (let i = 0; i <= n; i += 1) {
+      const t = i / n;
+      pts.push({ x: q4(x0 + (x1 - x0) * t), y: q4(y0 + (y1 - y0) * t), pressure: typeof pressure === "function" ? Math.round(pressure(t) * 1000) / 1000 : pressure });
+    }
+    return pts;
+  };
+  const wave = (x0, x1, y, amp, waves, step, pressure) => {
+    const pts = [];
+    const n = Math.round((x1 - x0) / step);
+    for (let i = 0; i <= n; i += 1) {
+      const t = i / n;
+      pts.push({ x: q4(x0 + (x1 - x0) * t), y: q4(y + amp * Math.sin(t * Math.PI * 2 * waves)), pressure });
+    }
+    return pts;
+  };
+  const zigzag = (x0, x1, y, amp, teeth, step, pressure) => {
+    const pts = [];
+    const corners = [];
+    for (let k = 0; k <= teeth; k += 1) corners.push([x0 + ((x1 - x0) * k) / teeth, y + (k % 2 ? amp : -amp)]);
+    for (let k = 0; k < corners.length - 1; k += 1) {
+      const seg = line(corners[k][0], corners[k][1], corners[k + 1][0], corners[k + 1][1], step, pressure);
+      pts.push(...(k ? seg.slice(1) : seg));
+    }
+    return pts;
+  };
+
+  const onWhite = (src) => {
+    const c = document.createElement("canvas");
+    c.width = src.width;
+    c.height = src.height;
+    const x = c.getContext("2d");
+    x.fillStyle = "#fff";
+    x.fillRect(0, 0, c.width, c.height);
+    x.drawImage(src, 0, 0);
+    return c;
+  };
+
+  // The wwedge presets compare strokes (same seeds), plus a size-90 stroke.
+  const CELL_W = 560;
+  const CELL_H = 760;
+  const cell = (which, { wet = false } = {}) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = CELL_W;
+    canvas.height = CELL_H;
+    const ctx = canvas.getContext("2d");
+    const opt = { wet };
+    paint(ctx, which, line(40, 60, 520, 60, 2, 0.75), { ...opt, color: "#e8a0a8", size: 30, seed: 11 });
+    paint(ctx, which, wave(40, 520, 150, 32, 1.5, 3, 0.8), { ...opt, color: "#d4901c", size: 40, seed: 12 });
+    paint(ctx, which, zigzag(40, 520, 250, 26, 8, 14, 0.7), { ...opt, color: "#d9b98c", size: 20, seed: 13 });
+    paint(ctx, which, line(150, 15, 330, 115, 2.5, 0.75), { ...opt, color: "#6b9bd1", size: 30, seed: 14 });
+    paint(ctx, which, line(40, 350, 520, 350, 2.5, (t) => 0.08 + 0.92 * t), { ...opt, color: "#c0504d", size: 44, seed: 15 });
+    paint(ctx, which, line(60, 450, 500, 450, 2.5, 0.8), { ...opt, color: "#2f6fd6", size: 60, seed: 16 });
+    paint(ctx, which, line(60, 560, 380, 560, 2.5, 0.8), { ...opt, color: "#4f9a5a", size: 40, seed: 17 });
+    paint(ctx, which, line(220, 590, 500, 540, 2.5, 0.8), { ...opt, color: "#4f9a5a", size: 40, seed: 18 });
+    paint(ctx, which, line(70, 690, 490, 690, 2.5, 0.75), { ...opt, color: "#3f8f6a", size: 90, seed: 19 });
+    return canvas;
+  };
+
+  // The judge's scrub (wwedge round 1): a size-40 stroke colouring in back and
+  // forth, passes 18 px apart, and a size-30 circle scribble.
+  const scrubPts = () => {
+    const pts = [];
+    let dir = 1;
+    for (let row = 0; row < 9; row++) {
+      const y = 40 + row * 18;
+      for (let i = 0; i <= 120; i++) {
+        const t = i / 120;
+        const x = dir > 0 ? 60 + 440 * t : 500 - 440 * t;
+        pts.push({ x: q4(x), y: q4(y), pressure: 0.75 });
+      }
+      dir = -dir;
+    }
+    return pts;
+  };
+  const scribblePts = () => {
+    const pts = [];
+    for (let i = 0; i <= 700; i++) {
+      const t = (i / 700) * Math.PI * 2 * 5;
+      pts.push({ x: q4(280 + (150 * t) / 31 + 50 * Math.cos(t)), y: q4(320 + 45 * Math.sin(t)), pressure: 0.75 });
+    }
+    return pts.map((p) => ({ ...p, x: q4(p.x - 100) }));
+  };
+  // Circling: one stroke going round and round the same ring (a kid filling a
+  // circle by circling), size 36.
+  const circlePts = () => {
+    const pts = [];
+    for (let i = 0; i <= 900; i++) {
+      const t = (i / 900) * Math.PI * 2 * 4;
+      const r = 70 - 9 * (i / 900) * 4;
+      pts.push({ x: q4(440 + r * Math.cos(t)), y: q4(320 + r * Math.sin(t)), pressure: 0.75 });
+    }
+    return pts;
+  };
+  const scrubCell = (which) => {
+    const c = document.createElement("canvas");
+    c.width = 560;
+    c.height = 420;
+    const x = c.getContext("2d");
+    paint(x, which, scrubPts(), { color: "#5a7fd6", size: 40, seed: 31 });
+    paint(x, which, scribblePts(), { color: "#d4901c", size: 30, seed: 32 });
+    paint(x, which, circlePts(), { color: "#c0504d", size: 36, seed: 33 });
+    return onWhite(c);
+  };
+
+  // Seam: one stroke longer than the 2048 px buffer cap (2200 px), so it banks
+  // an overflow chunk; a size-60 line and a size-30 wave.
+  const seamCell = (which) => {
+    const c = document.createElement("canvas");
+    c.width = 2300;
+    c.height = 300;
+    const x = c.getContext("2d");
+    const a = paint(x, which, line(50, 80, 2250, 80, 2.5, 0.8), { color: "#2f6fd6", size: 60, seed: 41 });
+    const b = paint(x, which, wave(50, 2250, 210, 40, 3, 3, 0.75), { color: "#c0504d", size: 30, seed: 42 });
+    return { png: onWhite(c).toDataURL(), overflows: [a.overflows, b.overflows], cuts: [a.cuts, b.cuts] };
+  };
+
+  // Cross-section of a lone straight stroke: darkness (1 - luminance on white)
+  // per row, averaged over x 200..840. Two edge metrics:
+  //   ratio (round 1's): the peak in 0.45..1.05 hw over the centre (|dy| <= 0.12 hw),
+  //          hw = where the darkness falls under 12% of the centre row
+  //   band  (the presets round's): the mean over 0.6..0.95 hw25 over the centre
+  //          band |d| < 0.3, hw25 = where it falls under 25%
+  const profile = (which, { size = 30, color = "#e8a0a8", seed = 21, wet = false, pressure = 0.75 } = {}) => {
+    const W = 900;
+    const H = 300;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const y = 150;
+    paint(canvas.getContext("2d"), which, line(40, y, 860, y, 2, pressure), { color, size, seed, wet });
+    const img = onWhite(canvas).getContext("2d").getImageData(0, 0, W, H).data;
+    const rowDark = [];
+    for (let yy = 0; yy < H; yy += 1) {
+      let s = 0;
+      for (let x = 200; x < 840; x += 1) {
+        const i = (yy * W + x) * 4;
+        s += 1 - (0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]) / 255;
+      }
+      rowDark.push(s / 640);
+    }
+    const c0 = rowDark[y];
+    let hwT = 0;
+    let hwB = 0;
+    for (let d = 1; d < 140; d += 1) if (!hwT && rowDark[y - d] < 0.12 * c0) hwT = d;
+    for (let d = 1; d < 140; d += 1) if (!hwB && rowDark[y + d] < 0.12 * c0) hwB = d;
+    const hw = (hwT + hwB) / 2;
+    let cs = 0;
+    let cn = 0;
+    for (let d = -Math.floor(0.12 * hw); d <= Math.floor(0.12 * hw); d += 1) { cs += rowDark[y + d]; cn += 1; }
+    const centre = cs / cn;
+    const peak = (sgn) => { let m = 0; for (let d = Math.floor(0.45 * hw); d <= Math.ceil(1.05 * hw); d += 1) m = Math.max(m, rowDark[y + sgn * d]); return m; };
+    const edge = (peak(-1) + peak(1)) / 2;
+    // presets-round band metric
+    const cm0 = (rowDark[y - 1] + rowDark[y] + rowDark[y + 1]) / 3;
+    let top = y;
+    let bot = y;
+    while (top > 0 && rowDark[top - 1] > cm0 * 0.25) top -= 1;
+    while (bot < H - 1 && rowDark[bot + 1] > cm0 * 0.25) bot += 1;
+    const hw25 = (bot - top) / 2;
+    let cS = 0, cN = 0, eS = 0, eN = 0;
+    for (let yy = top; yy <= bot; yy += 1) { const d = Math.abs(yy - y) / hw25; if (d < 0.3) { cS += rowDark[yy]; cN += 1; } if (d >= 0.6 && d <= 0.95) { eS += rowDark[yy]; eN += 1; } }
+    const band = eS / eN / (cS / cN);
+    // inner-line detector: the largest second difference of the profile inside
+    // 0.2..0.9 hw (a crisp inner boundary shows as a spike), over the centre
+    let crisp = 0;
+    for (let d = Math.floor(0.2 * hw); d <= Math.ceil(0.9 * hw); d += 1) {
+      for (const sgn of [-1, 1]) {
+        const v = Math.abs(rowDark[y + sgn * (d - 1)] - 2 * rowDark[y + sgn * d] + rowDark[y + sgn * (d + 1)]);
+        if (v > crisp) crisp = v;
+      }
+    }
+    const prof = [];
+    for (let d = -Math.ceil(hw * 1.3); d <= Math.ceil(hw * 1.3); d += 1) prof.push(+rowDark[y + d].toFixed(4));
+    return { centre: +centre.toFixed(4), edge: +edge.toFixed(4), ratio: +(edge / centre).toFixed(3), band: +band.toFixed(3), crisp: +(crisp / centre).toFixed(4), hw, prof };
+  };
+
+  // wclook.html's ringStats, verbatim apart from the variant lookup.
+  const ringStats = (which, { size = 30, color = "#e8a0a8", seed = 21, wet = false } = {}) => {
+    const W = 900;
+    const H = 200;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    const y = 100;
+    paint(ctx, which, line(40, y, 860, y, 2, 0.75), { color, size, seed, wet });
+    const img = onWhite(canvas).getContext("2d").getImageData(0, 0, W, H).data;
+    const lum = (x, yy) => {
+      const i = (yy * W + x) * 4;
+      return (0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2]) / 255;
+    };
+    const dab = dabFor(which);
+    const dabSize = size * (dab.minSize + (1 - dab.minSize) * Math.pow(0.75, 1.35));
+    const rows = {};
+    const x0 = 200;
+    const x1 = 840;
+    for (const frac of [0, 0.5, 0.8]) {
+      const yy = Math.round(y + frac * dabSize * 0.5);
+      const s = [];
+      for (let x = x0; x < x1; x += 1) s.push(1 - lum(x, yy));
+      const mean = s.reduce((a, b) => a + b, 0) / s.length;
+      const win = Math.max(3, Math.round(dabSize * 1.0));
+      const hp = s.map((v, i) => {
+        let a = 0;
+        let n = 0;
+        for (let k = i - win; k <= i + win; k += 1) if (k >= 0 && k < s.length) { a += s[k]; n += 1; }
+        return v - a / n;
+      });
+      const bp = hp.map((v, i) => (hp[i - 1] ?? v) * 0.25 + v * 0.5 + (hp[i + 1] ?? v) * 0.25);
+      const rms = Math.sqrt(bp.reduce((a, b) => a + b * b, 0) / bp.length);
+      const N = bp.length;
+      let band = 0;
+      let total = 0;
+      for (let k = 1; k < N / 4; k += 1) {
+        let re = 0;
+        let im = 0;
+        for (let n = 0; n < N; n += 1) {
+          const a = (2 * Math.PI * k * n) / N;
+          re += bp[n] * Math.cos(a);
+          im -= bp[n] * Math.sin(a);
+        }
+        const p = re * re + im * im;
+        const period = N / k;
+        total += p;
+        if (period >= dabSize * 0.25 && period <= dabSize * 1.5) band += p;
+      }
+      rows[`d${frac}`] = { meanDark: +mean.toFixed(4), relRms: +(rms / Math.max(mean, 1e-6)).toFixed(4), bandShare: +(band / Math.max(total, 1e-12)).toFixed(3) };
+    }
+    const centre = rows.d0.meanDark;
+    const edge = [];
+    for (let x = x0; x < x1; x += 1) {
+      let prev = 1 - lum(x, y);
+      let e = y;
+      for (let yy = y - 1; yy > 2; yy -= 1) {
+        const v = 1 - lum(x, yy);
+        if (v < centre * 0.5) {
+          e = yy + (centre * 0.5 - v) / Math.max(prev - v, 1e-6);
+          break;
+        }
+        prev = v;
+      }
+      edge.push(e);
+    }
+    const ew = Math.round(dabSize);
+    const ehp = edge.map((v, i) => {
+      let a = 0;
+      let n = 0;
+      for (let k = i - ew; k <= i + ew; k += 1) if (k >= 0 && k < edge.length) { a += edge[k]; n += 1; }
+      return v - a / n;
+    });
+    const edgeRms = Math.sqrt(ehp.reduce((a, b) => a + b * b, 0) / ehp.length);
+    return { c: rows.d0.relRms, h: rows["d0.5"].relRms, n: rows["d0.8"].relRms, e: +edgeRms.toFixed(3), dark: rows.d0.meanDark, bs: [rows.d0.bandShare, rows["d0.5"].bandShare, rows["d0.8"].bandShare] };
+  };
+
+  // Timing: wclook.html's long wavy stroke, N reps, median add / commit.
+  const timing = (which, reps = 9, size = 40) => {
+    const adds = [];
+    const commits = [];
+    for (let r = 0; r < reps; r += 1) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1400;
+      canvas.height = 500;
+      const t = paint(canvas.getContext("2d"), which, wave(60, 1340, 250, 120, 2, 3, 0.8), { color: "#d4901c", size, seed: 100 + r });
+      adds.push(t.addMs);
+      commits.push(t.commitMs);
+    }
+    const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    return { addMs: +med(adds).toFixed(2), commitMs: +med(commits).toFixed(2) };
+  };
+  // Interleaved timing of several variants (the machine load drifts: compare
+  // within one run).
+  const timingAB = (whichs, reps = 9, size = 40) => {
+    const res = Object.fromEntries(whichs.map((w) => [w, { adds: [], commits: [] }]));
+    for (let r = 0; r < reps; r += 1) {
+      for (const w of r % 2 ? whichs.slice().reverse() : whichs) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1400;
+        canvas.height = 500;
+        const t = paint(canvas.getContext("2d"), w, wave(60, 1340, 250, 120, 2, 3, 0.8), { color: "#d4901c", size, seed: 100 + r });
+        res[w].adds.push(t.addMs);
+        res[w].commits.push(t.commitMs);
+        canvas.width = 0;
+      }
+    }
+    const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    return Object.fromEntries(whichs.map((w) => [w, { addMs: +med(res[w].adds).toFixed(2), commitMs: +med(res[w].commits).toFixed(2) }]));
+  };
+
+  // Pen-up pop, the lab's measurePenUpPop on one stroke: preview = the raw
+  // buffer committed over a copy of the target, after = the real commit; mean
+  // |delta| / 255 over the RGB bytes the stroke touched.
+  // frames: like the App, run the live preview every `frames` points during
+  // the stroke (onto a scratch frame), so the band the last frame showed is
+  // what the pen-up compares against (the preview throttles its updates).
+  const frameCanvas = document.createElement("canvas");
+  frameCanvas.width = 64;
+  frameCanvas.height = 64;
+  const pop = (which, points, { color, size, seed = 1, wet = false, target: tIn = null, frames = 0 } = {}) => {
+    let tctx = tIn;
+    if (!tctx) {
+      const c = document.createElement("canvas");
+      c.width = 1000;
+      c.height = 700;
+      tctx = c.getContext("2d");
+    }
+    const target = tctx.canvas;
+    const W = target.width;
+    const H = target.height;
+    const settings = { brush: BRUSH, color, size, opacity: 1, variation: 0, seed, v: 3, dab: dabFor(which) };
+    if (wet) settings.wet = true;
+    const { buf, renderer, fx, pad } = makeStrokeEntryCore(settings);
+    points.forEach((p, i) => {
+      if (buf.ensure(p.x, p.y, pad).overflow) {
+        prepareStrokeCommit(buf, renderer, fx, false);
+        buf.commit(tctx, 1);
+        buf.reset();
+        buf.ensure(p.x, p.y, pad);
+      }
+      renderer.addPoints(buf.getCtx(), [p], buf.base());
+      if (frames && i % frames === frames - 1) brushes.drawEdgePoolPreview(frameCanvas.getContext("2d"), renderer, buf);
+    });
+    const b = buf.bounds();
+    const x = Math.max(0, b.x0);
+    const y = Math.max(0, b.y0);
+    const rect = { x, y, w: Math.min(W, b.x0 + b.w) - x, h: Math.min(H, b.y0 + b.h) - y };
+    const bytes = (c, r) => {
+      const d = c.getImageData(r.x, r.y, r.w, r.h).data;
+      const out = new Uint8ClampedArray((d.length / 4) * 3);
+      for (let i = 0, o = 0; i < d.length; i += 4, o += 3) {
+        const a = d[i + 3] / 255;
+        out[o] = d[i] * a + 255 * (1 - a);
+        out[o + 1] = d[i + 1] * a + 255 * (1 - a);
+        out[o + 2] = d[i + 2] * a + 255 * (1 - a);
+      }
+      return out;
+    };
+    const before = bytes(tctx, rect);
+    const snap = document.createElement("canvas");
+    snap.width = rect.w;
+    snap.height = rect.h;
+    const sctx = snap.getContext("2d");
+    sctx.drawImage(target, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    sctx.setTransform(1, 0, 0, 1, -rect.x, -rect.y);
+    if (!ww.noPreview) {
+      // The App's live preview (renderStrokeFrame): the edge band under the
+      // buffer, at the stroke's opacity and composite.
+      sctx.save();
+      sctx.globalAlpha = 1;
+      sctx.globalCompositeOperation = buf.composite;
+      brushes.drawEdgePoolPreview(sctx, renderer, buf);
+      sctx.restore();
+    }
+    buf.commit(sctx, 1);
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    const preview = bytes(sctx, { x: 0, y: 0, w: rect.w, h: rect.h });
+    prepareStrokeCommit(buf, renderer, fx);
+    buf.commit(tctx, 1);
+    buf.dispose();
+    const after = bytes(tctx, rect);
+    let sumStroke = 0;
+    let strokePx = 0;
+    let signed = 0;
+    for (let p = 0; p < before.length; p += 3) {
+      const d = Math.abs(preview[p] - after[p]) + Math.abs(preview[p + 1] - after[p + 1]) + Math.abs(preview[p + 2] - after[p + 2]);
+      if (preview[p] !== before[p] || preview[p + 1] !== before[p + 1] || preview[p + 2] !== before[p + 2] || after[p] !== before[p] || after[p + 1] !== before[p + 1] || after[p + 2] !== before[p + 2]) {
+        strokePx += 1;
+        sumStroke += d;
+        signed += (preview[p] - after[p]) + (preview[p + 1] - after[p + 1]) + (preview[p + 2] - after[p + 2]);
+      }
+    }
+    return { pop: +(sumStroke / (strokePx * 3) / 255).toFixed(5), signed: +(signed / (strokePx * 3) / 255).toFixed(5), px: strokePx };
+  };
+  // The lab `strokes` scenario's S-curve (scripts/lab/index.html makeStroke,
+  // 900 x 600 tile, 600 points, pressure ramp, a stationary duplicate every 97).
+  const sCurve = (flip = false) => {
+    const points = [];
+    const w = 900;
+    const h = 600;
+    const left = w * 0.09;
+    const right = w * 0.91;
+    const midY = h * 0.5;
+    const amp = h * 0.27;
+    for (let i = 0; i < 600; i += 1) {
+      const t = i / 599;
+      const x = left + (right - left) * t;
+      const y = midY + (flip ? -1 : 1) * amp * Math.sin(t * Math.PI * 2);
+      const p = t < 0.55 ? 0.15 + 0.85 * (t / 0.55) : 1 - 0.7 * ((t - 0.55) / 0.45);
+      const point = { x: q4(x), y: q4(y), pressure: Math.round(p * 1000) / 1000 };
+      points.push(point);
+      if (i > 0 && i % 97 === 0) points.push({ x: point.x, y: point.y, pressure: Math.min(1, point.pressure + 0.02) });
+    }
+    return points;
+  };
+  // The lab's two pop strokes per size (blue S, then the red mirrored S over
+  // it), worst of the two, as the `strokes` scenario reports.
+  const popPair = (which, size, frames = 0) => {
+    const W = 900;
+    const H = 600;
+    const target = document.createElement("canvas");
+    target.width = W;
+    target.height = H;
+    const tctx = target.getContext("2d");
+    const a = pop(which, sCurve(false), { color: "#2f6fd6", size, seed: 0x1234abcd, target: tctx, frames });
+    const b = pop(which, sCurve(true), { color: "#e04b2a", size, seed: 0x0badf00d, target: tctx, frames });
+    return { a, b, worst: Math.max(a.pop, b.pop) };
+  };
+
+  // Determinism probe: the same stroke painted twice, in different point
+  // batches, and from a different buffer origin, must hash the same.
+  const strokeBytes = (which, { size = 40, wet = false, batch = 1, pre = null, long = false } = {}) => {
+    const W = long ? 2400 : 700;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = 300;
+    const ctx = canvas.getContext("2d");
+    const settings = { brush: BRUSH, color: "#4466cc", size, opacity: 1, variation: 0, seed: 5, v: 3, dab: dabFor(which) };
+    if (wet) settings.wet = true;
+    const { buf, renderer, fx, pad } = makeStrokeEntryCore(settings);
+    const pts = long ? wave(40, 2360, 150, 60, 3, 3, 0.8) : wave(40, 660, 150, 60, 1.2, 3, 0.8);
+    if (pre) for (const q of pre) buf.ensure(q[0], q[1], pad);
+    for (let i = 0; i < pts.length; i += batch) {
+      const chunk = pts.slice(i, i + batch);
+      for (const p of chunk) {
+        if (buf.ensure(p.x, p.y, pad).overflow) {
+          prepareStrokeCommit(buf, renderer, fx, false);
+          buf.commit(ctx, 1);
+          buf.reset();
+          buf.ensure(p.x, p.y, pad);
+        }
+      }
+      renderer.addPoints(buf.getCtx(), chunk, buf.base());
+    }
+    prepareStrokeCommit(buf, renderer, fx);
+    buf.commit(ctx, 1);
+    buf.dispose();
+    const d = ctx.getImageData(0, 0, W, 300).data;
+    let h = 2166136261;
+    for (let i = 0; i < d.length; i += 1) { h ^= d[i]; h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16);
+  };
+
+  const rampPng = (which, size = 90, color = "#2f6fd6") => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1000;
+    canvas.height = 380;
+    const pts = [];
+    for (let i = 0; i < 400; i += 1) {
+      const t = i / 399;
+      const p = t < 0.55 ? 0.15 + 0.85 * (t / 0.55) : 1 - 0.7 * ((t - 0.55) / 0.45);
+      pts.push({ x: q4(80 + 840 * t), y: q4(190 + 100 * Math.sin(t * Math.PI * 2)), pressure: Math.round(p * 1000) / 1000 });
+    }
+    paint(canvas.getContext("2d"), which, pts, { color, size, seed: 77 });
+    return onWhite(canvas).toDataURL();
+  };
+
+  const loadImg = (url) => new Promise((res) => { const i = new Image(); i.onload = () => res(i); i.src = url; });
+  const grid = async (rowLabels, colLabels, urls, scale = 1) => {
+    const imgs = await Promise.all(urls.map((r) => Promise.all(r.map(loadImg))));
+    const cw = imgs[0][0].width * scale;
+    const ch = imgs[0][0].height * scale;
+    const L = rowLabels.some((t) => t) ? 150 : 0;
+    const T = 34;
+    const c = document.createElement("canvas");
+    c.width = L + colLabels.length * (cw + 8);
+    c.height = T + rowLabels.length * (ch + 8);
+    const x = c.getContext("2d");
+    x.fillStyle = "#ddd";
+    x.fillRect(0, 0, c.width, c.height);
+    x.imageSmoothingEnabled = false;
+    x.fillStyle = "#111";
+    x.font = "bold 18px sans-serif";
+    colLabels.forEach((t, j) => x.fillText(t, L + j * (cw + 8) + 8, 24));
+    rowLabels.forEach((t, i) => {
+      x.fillText(t, 8, T + i * (ch + 8) + 24);
+      imgs[i].forEach((im, j) => x.drawImage(im, L + j * (cw + 8), T + i * (ch + 8), cw, ch));
+    });
+    return c.toDataURL();
+  };
+  const crop = async (url, sx, sy, sw, sh, scale) => {
+    const im = await loadImg(url);
+    const c = document.createElement("canvas");
+    c.width = sw * scale;
+    c.height = sh * scale;
+    const x = c.getContext("2d");
+    x.imageSmoothingEnabled = false;
+    x.drawImage(im, sx, sy, sw, sh, 0, 0, sw * scale, sh * scale);
+    return c.toDataURL();
+  };
+
+  Object.assign(ww, {
+    ready: true,
+    brushes,
+    cellPng: (which, opts) => onWhite(cell(which, opts)).toDataURL(),
+    scrubPng: (which) => scrubCell(which).toDataURL(),
+    seamCell,
+    profile,
+    ringStats,
+    timing,
+    timingAB,
+    pop,
+    popPair,
+    sCurve,
+    strokeBytes,
+    rampPng,
+    grid,
+    crop,
+    dab: dabFor,
+  });
+  window.ww = ww;
+</script>
+</body>
+</html>

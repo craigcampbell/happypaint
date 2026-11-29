@@ -219,7 +219,7 @@
     // Timing: addMs stops only after flushGpu on the buffer (where the dabs
     // landed) AND the target (overflow banks), commitMs after a flush of the
     // target, both are real raster time, not queue time.
-    // Hooks: `beforeCommit(buf, settings, fx)` runs after the last point and
+    // Hooks: `beforeCommit(buf, settings, fx, renderer)` runs after the last point and
     // before prepareStrokeCommit (the pen-up-pop probe); `composite`
     // overrides the commit's blend mode (default: the stroke's own, from
     // getStrokeComposite via the shared entry core, multiply for the v3
@@ -296,7 +296,7 @@
       flushGpu(targetCtx);
       const t1 = performance.now();
       absorb();
-      if (opts.beforeCommit) opts.beforeCommit(buf, settings, fx);
+      if (opts.beforeCommit) opts.beforeCommit(buf, settings, fx, renderer);
       const t1b = performance.now();
       prepareStrokeCommit(buf, renderer, fx);
       buf.commit(targetCtx, settings.opacity); // the buffer's own composite
@@ -333,13 +333,26 @@
     // = the same over pixels the stroke actually touched, plus the max and
     // the fraction of stroke pixels that moved by more than 2/255. Same opts
     // as paintStroke; the stroke is painted onto targetCtx as a side effect.
+    // The App's live preview draws a Wet Wash edge band (wwedge, a dab with
+    // edgePool) under the buffer, at the stroke's opacity and composite, before
+    // the buffer itself (renderStrokeFrame / paintRemoteStrokeOverlays); the
+    // pen-up probes model the same frame. A no-op for every other stroke.
+    const previewEdgePool = (ctx, buf, renderer, opacity) => {
+      if (!engine.drawEdgePoolPreview || !renderer || !renderer.edge) return;
+      ctx.save();
+      ctx.globalAlpha = opacity;
+      ctx.globalCompositeOperation = buf.composite;
+      engine.drawEdgePoolPreview(ctx, renderer, buf);
+      ctx.restore();
+    };
+
     const measurePenUpPop = (targetCtx, brushId, points, opts = {}) => {
       let before = null;
       let preview = null;
       let rect = null;
       const r = paintStroke(targetCtx, brushId, points, {
         ...opts,
-        beforeCommit: (buf, settings) => {
+        beforeCommit: (buf, settings, fx, renderer) => {
           if (!buf.has()) return;
           const b = buf.bounds();
           const target = targetCtx.canvas;
@@ -356,6 +369,7 @@
           const sctx = snap.getContext("2d");
           sctx.drawImage(target, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
           sctx.setTransform(1, 0, 0, 1, -rect.x, -rect.y); // world coords, like the display path
+          previewEdgePool(sctx, buf, renderer, settings.opacity); // App's preview draws the edge band first (wwedge)
           buf.commit(sctx, settings.opacity); // the stroke's composite, like the live preview
           sctx.setTransform(1, 0, 0, 1, 0, 0);
           preview = onWhiteBytes(sctx, { x: 0, y: 0, w: rect.w, h: rect.h });
@@ -1215,11 +1229,12 @@
     // The app's live preview of a stroke: the document so far plus the RAW
     // buffer at the stroke's composite and opacity (App.jsx renderStrokeFrame).
     // buf.commit would run the floor, which the preview never does.
-    const rawPreview = (work, buf, opacity) => {
+    const rawPreview = (work, buf, opacity, renderer) => {
       const snap = makeCanvas(work.width, work.height);
       const sctx = snap.getContext("2d");
       sctx.drawImage(work, 0, 0);
       if (buf.has()) {
+        previewEdgePool(sctx, buf, renderer, opacity); // App's preview draws the edge band first (wwedge)
         sctx.globalAlpha = opacity;
         sctx.globalCompositeOperation = buf.composite;
         sctx.drawImage(buf.canvas, buf.x0, buf.y0);
@@ -1664,9 +1679,9 @@
               let preview = null;
               paintStroke(ctx, brushId, mixPath({ ...box, along: false }), {
                 color: WETOVER_COLORS[b], size, seed: SEED_B, wet: true, mix, dab: MODELS[model],
-                beforeCommit: (buf, settings) => {
+                beforeCommit: (buf, settings, fx, renderer) => {
                   before = onWhiteBytes(ctx, rect);
-                  const snap = rawPreview(work, buf, settings.opacity == null ? 1 : settings.opacity);
+                  const snap = rawPreview(work, buf, settings.opacity == null ? 1 : settings.opacity, renderer);
                   preview = onWhiteBytes(snap.getContext("2d"), rect);
                   snap.width = 0;
                 },
