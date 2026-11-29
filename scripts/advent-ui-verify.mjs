@@ -439,13 +439,13 @@ try {
       chip: document.querySelector('.advent-chip')?.textContent,
       img: (() => { const i = document.querySelector('.advent-picture img'); return { w: i.getAttribute('width'), h: i.getAttribute('height'), alt: i.alt }; })(),
       download: (() => { const a = [...document.querySelectorAll('.advent-secondary a')].find((x) => x.textContent.includes('Download')); return a ? { href: a.getAttribute('href'), name: a.getAttribute('download') } : null; })(),
-      ai: document.querySelector('.advent-ai')?.textContent || '',
+      aiLine: [...document.querySelectorAll('main p')].some((p) => /AI image tool/.test(p.textContent)) || /AI image tool/.test(document.body.innerText),
       docTitle: document.title,
     }));
     check('8: title, idea and style chip', day.title === 'Fox in the Snow' && day.idea.startsWith('Try warm oranges') && day.chip === 'Geometric animals', JSON.stringify(day));
     check('8: the picture has width/height and a describing alt', day.img.w === '1536' && day.img.h === '1024' && day.img.alt === 'Coloring page: Fox in the Snow', JSON.stringify(day.img));
     check('8: Download PNG link', day.download && /\/api\/advent\/days\/7\/page\.png\?v=\d+&download=1$/.test(day.download.href) && day.download.name === 'drawesome-advent-2026-day-07.png', JSON.stringify(day.download));
-    check('8: the AI line on an AI page', day.ai.startsWith('Drawn with an AI image tool'), day.ai);
+    check('8: no AI-tool line on the day page (owner, 2026-11-29)', day.aiLine === false, String(day.aiLine));
     check('8: the tab title names the day', day.docTitle === 'Day 7: Fox in the Snow | Drawesome Advent Calendar', day.docTitle);
     await page.getByRole('button', { name: /Color it/ }).click();
     const choices = await page.locator('#advent-color-panel .advent-choice').allInnerTexts();

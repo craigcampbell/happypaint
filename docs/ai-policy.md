@@ -44,9 +44,8 @@ every request) from a description Drawesome wrote itself; nothing a visitor type
 is ever reaches a model. Each picture passes the same checks as a Jam Pass page: the local
 word check, the prompt review, the line-art check and two image reviews from two vendors. A
 page goes live by itself only when all of them passed; anything else waits for a person in
-`/admin`, who can also hide or replace a page at any time. Each AI page says so: "Drawn with
-an AI image tool from Drawesome's own description, then checked for kids." Pages uploaded by
-the owner carry no such line. No real artist is named or imitated; styles are described in
+`/admin`, who can also hide or replace a page at any time. The pages carry no AI notice
+on the calendar itself (owner decision, 2026-11-29); this policy describes how they are made. No real artist is named or imitated; styles are described in
 plain words.
 
 ## Chat checks
