@@ -15,10 +15,16 @@
 // moving the talk elsewhere, dating and body words. An invitation is a lure's natural
 // shape and none of these belongs in a family drawing event's name; the cost is a
 // refused "Draw your crush as a cat". Plan text only: Wall post titles do not get it.
-import { cleanMessage, gateMessage, maskFriendCodes } from './messageGate.js';
+import { cleanMessage, gateMessage, maskFriendCodes, maskGiftCodes } from './messageGate.js';
 import { CONTACT_DETAIL } from './openRouter.js';
 
 const identity = (text) => text;
+// Jam Pass gift codes are refused as contact details while gifts are live (docs/specs/gift.md 7.11). server.js sets
+// this once; until then (and with gifts off) the check never runs, so every answer is as it was before gifts.
+let giftCodesLive = () => false;
+export function setGiftCodesLive(fn) {
+  giftCodesLive = typeof fn === 'function' ? fn : () => false;
+}
 const refuse = (reason, report = false) => ({ ok: false, reason, report });
 
 // { ok: true, text } or { ok: false, reason: 'language'|'contact_details'|'flagged'|'too_long'|'empty', report }.
@@ -30,6 +36,8 @@ export function checkEventText(input, { max = 100 } = {}) {
   // gate and EVENT_BODY as a neutral word, so both judge them by one list (benignAnimals),
   // but only when nothing around the name makes it the body word again.
   if (matchesFolded(EVENT_SEVERE, text)) return refuse('language', true);
+  // A gift code is worth money and is a lure's natural shape ("I got you a present").
+  if (giftCodesLive() && maskGiftCodes(text) !== text) return refuse('contact_details');
   // Bird names that hold a body word ("blue-footed boobies", "great tits") never post, and
   // are never reported (owner's rule, 2026-11-26). Every exemption so far was either got
   // around ("teen brown boobies") or misfired on children's titles; refusing the name

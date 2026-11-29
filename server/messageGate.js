@@ -1852,3 +1852,14 @@ const FRIEND_CODE_IN_TEXT = /(?<![A-Za-z0-9])(?=[A-Za-z2-9]{0,11}[2-9])(?=[A-Za-
 export function maskFriendCodes(text) {
   return String(text).replace(FRIEND_CODE_IN_TEXT, (code) => '*'.repeat(code.length));
 }
+// A Jam Pass gift code (docs/specs/gift.md 7.11): runs of the gift alphabet (no vowels, no 0 1 L S Y Z), groups of two
+// or more joined by spaces, hyphens, dots or underscores, 12 or more symbols in all with a letter and a digit (a whole
+// code, or three of its groups). Each symbol becomes '*'; the separators stay.
+const GIFT_SYMBOLS = '[2-9BCDFGHJKMNPQRTVWXbcdfghjkmnpqrtvwx]';
+const GIFT_CODE_RUN = new RegExp(`(?<![A-Za-z0-9])${GIFT_SYMBOLS}{2,}(?:[\\s._-]{1,3}${GIFT_SYMBOLS}{2,})*(?![A-Za-z0-9])`, 'g');
+export function maskGiftCodes(text) {
+  return String(text).replace(GIFT_CODE_RUN, (run) => {
+    const symbols = run.replace(/[\s._-]/g, '');
+    return symbols.length >= 12 && /[0-9]/.test(symbols) && /[A-Za-z]/.test(symbols) ? run.replace(/[^\s._-]/g, '*') : run;
+  });
+}
