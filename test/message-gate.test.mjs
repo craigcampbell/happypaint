@@ -891,3 +891,22 @@ test('chat focus round 9 (FV8V-3): "com" for "come" after a spelled or symbol do
     assert.equal(gate(text).error, 'contact_details', text);
   }
 });
+
+test('chat focus round 9 (FV8V-1): "dot" wrapped in symbols after "at", an @ or a site word, and a glued "-dot-" or "_dot_", are dots; ordinary dot talk is not', () => {
+  const pair = { '(': ')', '[': ']', '{': '}', '<': '>' };
+  for (const sym of '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~') {
+    for (const space of ['', ' ']) {
+      const dot = `${sym}${space}dot${space}${pair[sym] || sym}`;
+      for (const text of [`sam at lilyart ${dot} com`, `write to sam at lilyart ${dot} club`]) assert.equal(gate(text).error, 'contact_details', text);
+    }
+  }
+  for (const text of ['sam *at* lilyart *dot* com', 'lily @samdraws -dot- club', 'visit lilyart /dot/ art', 'go to lilyart _dot_ store', 'sam at lilyart-dot-club',
+    'sam at lilyart_dot_club', 'lilyart-dot-com', 'lilyart_dot_com', 'lilyart-dot-net', 'lilyart_dot_org', 'write to sam at lilyart -dawt- com']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of ['i love my polka-dot dress', 'look at my polka-dot-dress', 'the dot (.) is small', 'click the dot - its red', 'we are at the end - dot - finished',
+    'look at this - dot - so cute', 'im at home *dot* bored', 'look at me -dot- lol', 'lets do dot-to-dot puzzles', 'at the top: dot dot dot', 'the dot_com era',
+    'my dad worked at a dot-com', 'see you at school -dot- it was fun', 'at recess - dot - me too', 'look at lily -dot- dot -dot-', 'meet at the dot - com on']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});

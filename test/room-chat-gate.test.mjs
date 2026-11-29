@@ -892,6 +892,22 @@ test('a friend whose name is a contact detail on its own never gets the sender c
   }
 });
 
+test('"dot" wrapped in symbols after "at", and a glued "-dot-" or "_dot_", are refused and counted in every room and state (focus round 9, FV8V-1)', async () => {
+  const nobody = ['Velvet Lynx'];
+  for (const line of ['sam at lilyart -dot- com', 'sam at lilyart - dot - com', 'sam at lilyart *dot* com', "sam at lilyart 'dot' com", 'sam at lilyart /dot/ com',
+    'write to sam at lilyart _dot_ club', 'sam *at* lilyart *dot* com', 'lilyart-dot-com', 'lilyart_dot_com']) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+      }
+    }
+  }
+  for (const line of ['i love my polka-dot dress', 'look at this - dot - so cute', 'lets do dot-to-dot puzzles', 'my dad worked at a dot-com']) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { delivered: line }, line);
+  }
+});
+
 // The round-8 reader (focus round 8, FV7V-1, FV7V-2): the round-7 reader with Greek accented vowels, the middle-dot l, emoji
 // and square dots (test/fixtures/lookalike-oracle.mjs), parenthesized letters, a glued "dot" before an ending, the spelled dot
 // words dawt, dott, doht and "full stop", "kom" for "com", "gee mail" and app names split by a space. It reads the swap
