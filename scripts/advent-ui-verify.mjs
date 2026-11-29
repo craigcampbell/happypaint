@@ -1,4 +1,4 @@
-/* global document, window, localStorage, getComputedStyle, PerformanceObserver, Event, NodeFilter */
+/* global document, window, localStorage, getComputedStyle, PerformanceObserver, Event, NodeFilter, MutationObserver */
 // The Advent Calendar in a real browser (docs/specs/advent.md 8.4), against the built
 // app and an isolated server.js: an OS-assigned port, a scratch data folder, no
 // accounts, no paid services, placeholder pages (ADVENT_PLACEHOLDERS=on) plus one
@@ -125,6 +125,55 @@ async function context({ viewport, timezoneId = 'America/New_York', time, reduce
 const shot = (page, name, full = false) => page.screenshot({ path: join(OUT, `${name}.png`), fullPage: full });
 const frames = (page) => page.evaluate(() => Number(document.querySelector('canvas.season-snow')?.dataset.frames || -1));
 const label = (page, day) => page.locator('.advent-doors > li').nth(day - 1).locator('.adv-door').getAttribute('aria-label');
+// Each countdown unit ("0 min", "until Christmas") must sit on one line.
+const splitUnits = (root) => {
+  const el = document.querySelector(root);
+  if (!el) return ['missing'];
+  const nodes = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let text = '';
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) { nodes.push({ n, start: text.length }); text += n.data; }
+  const at = (i) => { const hit = [...nodes].reverse().find((x) => x.start <= i); return [hit.n, i - hit.start]; };
+  const bad = [];
+  for (const m of text.matchAll(/\d+ (?:days?|hrs?|min)|until Christmas/g)) {
+    const range = document.createRange();
+    range.setStart(...at(m.index));
+    range.setEnd(...at(m.index + m[0].length - 1));
+    range.setEnd(range.endContainer, range.endOffset + 1);
+    const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
+    if (tops.size > 1) bad.push(m[0]);
+  }
+  return text.trim() ? bad : ['empty'];
+};
+// Where the homepage banner sits against the poster masthead (run in the page). `clipped`: words
+// drawn outside the banner's box (visually hidden words for the link's name do not count).
+const placement = () => {
+  const main = document.querySelector('main');
+  const b = main.querySelector('.season-banner');
+  const mast = main.querySelector('.curated-header');
+  const [bb, mb, kb, sb, btn] = [b, mast, main.querySelector('.jam-kicker'), main.querySelector('.jam-poster-stage'), main.querySelector('.jam-masthead .artwall-draw')].map((n) => n?.getBoundingClientRect());
+  const centre = bb && document.elementFromPoint((bb.left + bb.right) / 2, (bb.top + bb.bottom) / 2);
+  const clipped = [];
+  if (b) {
+    const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.data.trim() || n.parentElement.closest('.season-visually-hidden') || getComputedStyle(n.parentElement).clipPath === 'inset(50%)') continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      if ([...range.getClientRects()].some((r) => r.width && (r.left < bb.left - 0.5 || r.right > bb.right + 0.5 || r.top < bb.top - 0.5 || r.bottom > bb.bottom + 0.5))) clipped.push(n.data.trim());
+    }
+  }
+  return {
+    first: !!b && main.firstElementChild === b,
+    above: !!bb && bb.bottom <= mb.top + 1,
+    inCorner: !!bb && bb.top >= mb.top && bb.bottom <= sb.top && bb.left >= kb.right && bb.right <= document.documentElement.clientWidth,
+    onTop: !!centre?.closest('.season-banner'),
+    clipped,
+    stageTop: Math.round(sb.top * 10) / 10,
+    buttonBottom: Math.round(btn.bottom * 10) / 10,
+    banner: bb ? [bb.left, bb.top, bb.right, bb.bottom].map(Math.round) : null,
+  };
+};
 
 try {
   for (let i = 0; i < 150; i += 1) {
@@ -148,13 +197,6 @@ try {
     await page.goto(`${BASE}/`, { waitUntil: 'load' });
     const banner = page.locator('main .season-banner');
     await banner.waitFor();
-    const order = await page.evaluate(() => {
-      const main = document.querySelector('main');
-      const b = main.querySelector('.season-banner');
-      const mast = main.querySelector('.curated-header');
-      return { first: main.firstElementChild === b, above: b.getBoundingClientRect().bottom <= mast.getBoundingClientRect().top + 1 };
-    });
-    check(`${tag} 1: banner is first in <main>, above the masthead`, order.first && order.above, JSON.stringify(order));
     const text = await banner.innerText();
     check(`${tag} 1: countdown reads 21 days 12 hrs 0 min (noon Dec 3, New York)`, text.includes('21 days 12 hrs 0 min until Christmas'), text);
     const hidden = await banner.locator('.season-visually-hidden').innerText();
@@ -171,6 +213,15 @@ try {
     await delay(1500);
     const { cls, adventCls } = await page.evaluate(() => ({ cls: window.__cls, adventCls: window.__adventCls }));
     await shot(page, `home-dec03-${viewport.width}`);
+    // Measured once the poster has its fonts and size (the Jan 2 page below gets the same wait).
+    const order = await page.evaluate(placement);
+    if (viewport.width < 600) {
+      // Phones: the poster stays the hero and keeps its place; the banner is a sticker in the
+      // masthead's empty corner beside the kicker (checked against Jan 2 below).
+      check(`${tag} 1: banner is first in <main>, a sticker inside the masthead beside the kicker, above the stage`, order.first && order.inCorner && order.onTop && order.clipped.length === 0, JSON.stringify(order));
+    } else {
+      check(`${tag} 1: banner is first in <main>, above the masthead`, order.first && order.above, JSON.stringify(order));
+    }
     // The same homepage on Jan 2 (no banner). The homepage's own poster already shifts
     // (about 0.1 from 768 px up, before the advent existed), so the advent's part is the
     // shift whose sources lie in the banner or the snow; the totals are printed as INFO.
@@ -178,6 +229,10 @@ try {
     await jan.page.goto(`${BASE}/`, { waitUntil: 'load' });
     await delay(2500);
     const baseCls = await jan.page.evaluate(() => window.__cls);
+    if (viewport.width < 600) {
+      const janPoster = await jan.page.evaluate(placement);
+      check(`${tag} 1: the poster's stage and button are where they are on Jan 2 (no banner)`, janPoster.stageTop === order.stageTop && janPoster.buttonBottom === order.buttonBottom, JSON.stringify({ dec3: order, jan2: janPoster }));
+    }
     check(`${tag} 1: layout shift from the banner and snow ${adventCls.toFixed(4)} <= 0.02`, adventCls <= 0.02);
     info(`${tag} 1: whole-page layout shift ${cls.toFixed(4)} on Dec 3, ${baseCls.toFixed(4)} on Jan 2 (no advent)`);
     await jan.ctx.close();
@@ -592,26 +647,6 @@ try {
 
   // F3: the countdown wraps only between whole units at 375 px (never "0 / min").
   {
-    // Each countdown unit ("0 min", "until Christmas") must sit on one line.
-    const splitUnits = (root) => {
-      const el = document.querySelector(root);
-      if (!el) return ['missing'];
-      const nodes = [];
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      let text = '';
-      for (let n = walker.nextNode(); n; n = walker.nextNode()) { nodes.push({ n, start: text.length }); text += n.data; }
-      const at = (i) => { const hit = [...nodes].reverse().find((x) => x.start <= i); return [hit.n, i - hit.start]; };
-      const bad = [];
-      for (const m of text.matchAll(/\d+ (?:days?|hrs?|min)|until Christmas/g)) {
-        const range = document.createRange();
-        range.setStart(...at(m.index));
-        range.setEnd(...at(m.index + m[0].length - 1));
-        range.setEnd(range.endContainer, range.endOffset + 1);
-        const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top)));
-        if (tops.size > 1) bad.push(m[0]);
-      }
-      return text.trim() ? bad : ['empty'];
-    };
     for (const [time, name] of [['2026-12-03T17:00:00Z', 'dec03'], ['2026-12-13T17:00:00Z', 'dec13'], ['2026-12-02T05:01:00Z', 'dec02']]) {
       const { ctx, page } = await context({ viewport: VIEWPORTS[0], time });
       await page.goto(`${BASE}/`, { waitUntil: 'load' });
@@ -675,6 +710,125 @@ try {
     check(`15 V1S-2: 375 px ${path} scrolled to the end: the snow button covers no text`, hit.length === 0, hit.join(' | '));
     if (path === '/contact') await shot(page, 'focus-contact-end-375');
     await ctx.close();
+  }
+
+  // ---- 16. Focus round 2: the poster stays the hero on phones (poster-verify item 4) -------------
+  // With the season on, the poster's stage and primary button are exactly where they are on Jan 2
+  // (at 390 x 844 the button ends above the fold); the banner is a sticker in the masthead's corner
+  // beside the kicker, on top, inside the first screen, every visible word inside it, countdown
+  // units never split, and the link's name still carries all the words. Also on a phone on its side.
+  for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }, { width: 320, height: 640 }, { width: 667, height: 375 }]) {
+    const jan = await context({ viewport, time: '2027-01-02T17:00:00Z' });
+    await jan.page.goto(`${BASE}/`, { waitUntil: 'load' });
+    await delay(1500);
+    const base = await jan.page.evaluate(placement);
+    await jan.ctx.close();
+    for (const [time, day, words] of [
+      ['2026-11-29T15:00:00Z', 'nov29', ['Advent calendar', 'The first door opens December 1', '25 days, 14 hours and 0 minutes until Christmas', 'See the calendar']],
+      ['2026-12-03T17:00:00Z', 'dec03', ['Advent calendar', '21 days, 12 hours and 0 minutes until Christmas', 'A new coloring page behind a wrapped door every day.', 'Open today’s door']],
+      ['2026-12-25T15:00:00Z', 'dec25', ['Advent calendar', 'Merry Christmas!', 'Door 25 is open: the big one.', 'Open door 25']],
+      ['2026-12-28T15:00:00Z', 'dec28', ['Advent calendar', 'All 25 advent pages are open', 'Color them any time.', 'See the calendar']],
+    ]) {
+      const tag = `${viewport.width} x ${viewport.height} ${day}`;
+      const { ctx, page, errors } = await context({ viewport, time });
+      await page.goto(`${BASE}/`, { waitUntil: 'load' });
+      await page.locator('.season-banner').waitFor();
+      await delay(1500);
+      const at = await page.evaluate(placement);
+      check(`16 fold: ${tag}: the poster's stage and button stay where they are on Jan 2 (button ends at ${at.buttonBottom})`,
+        at.stageTop === base.stageTop && at.buttonBottom === base.buttonBottom && (viewport.width !== 390 || at.buttonBottom <= 844), JSON.stringify({ at, base }));
+      check(`16 fold: ${tag}: the banner is a sticker beside the kicker, on top, in the first screen, no word outside it`,
+        at.first && at.inCorner && at.onTop && at.clipped.length === 0 && at.banner[3] <= viewport.height, JSON.stringify(at));
+      const named = await page.getByRole('link', { name: new RegExp(words.map((w) => w.replace(/[.!]/g, '\\$&')).join('.*')) }).count();
+      check(`16 fold: ${tag}: the link's name still has every word`, named === 1, words.join(' | '));
+      if (day !== 'dec25' && day !== 'dec28') {
+        const bad = await page.evaluate(splitUnits, '.season-banner-count [aria-hidden="true"]');
+        check(`16 fold: ${tag}: the countdown wraps only between whole units`, bad.length === 0, bad.join(', '));
+      }
+      check(`16 fold: ${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+      if (day === 'dec03' || viewport.width === 390) await shot(page, `fold-${day}-${viewport.width}x${viewport.height}`);
+      await ctx.close();
+    }
+  }
+
+  // ---- 17. Focus round 3: the poster's start-up is left alone (poster-verify item 20) -------------
+  // FV1-1: between the poster's font being ready and its first cursor move, poster-verify allows at
+  // most one task over 50 ms (1280 px, 4x CPU throttle). The advent added two: the snow chunk and its
+  // start landed there on an idle gap, and the gift's animationstart (handled by React's root
+  // listener) landed in the poster's first frame. Now the snow is fetched only after the poster's
+  // first move and at least 1.4 s after its first round was planned, and no animation inside the
+  // banner starts before that move. FV1-2: at 320 and 340 px every word and the pill stay inside
+  // the sticker's border (measured unrotated).
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 375, height: 667 }]) {
+    const tag = `${viewport.width}px`;
+    const { ctx, page, errors } = await context({ viewport, time: '2026-12-03T17:00:00Z' });
+    await ctx.addInitScript(() => {
+      const log = { released: 0, moved: 0, snow: 0, chunk: 0, starts: [] };
+      window.__startup = log;
+      // An observer, not getEntries(): the homepage can fill the 250-entry resource buffer first.
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) if (/SeasonSnow-[^/]+\.js/.test(e.name) && !log.chunk) log.chunk = e.startTime;
+      }).observe({ type: 'resource', buffered: true });
+      const tags = () => [...document.querySelectorAll('.jam-tag')].map((n) => n.style.transform).join('|');
+      let placed = null;
+      new MutationObserver((records) => {
+        const t = performance.now();
+        for (const r of records) {
+          const node = r.target;
+          if (r.type === 'childList') {
+            for (const added of r.addedNodes) if (added.nodeType === 1 && added.matches('canvas.season-snow') && !log.snow) log.snow = t;
+          } else if (node.classList.contains('jam-poster-stage') && r.attributeName === 'data-waiting' && !node.hasAttribute('data-waiting') && !log.released) {
+            log.released = t;
+            placed = tags();
+          } else if (node.classList.contains('jam-tag') && placed !== null && !log.moved && tags() !== placed) log.moved = t;
+        }
+      }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-waiting', 'style'] });
+      document.addEventListener('animationstart', (e) => { if (e.target.closest?.('.season-banner')) log.starts.push(performance.now()); }, true);
+    });
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
+    await page.waitForSelector('canvas.season-snow', { timeout: 10000 }).catch(() => null);
+    await page.waitForFunction(() => window.__startup.moved > 0, null, { timeout: 10000 }).catch(() => null);
+    await page.waitForFunction(() => window.__startup.chunk > 0, null, { timeout: 5000 }).catch(() => null);
+    const seen = await page.evaluate(() => ({ ...window.__startup, gift: !!document.querySelector('.season-banner-gift') }));
+    const round = (v) => Math.round(v);
+    const detail = JSON.stringify({ released: round(seen.released), moved: round(seen.moved), chunk: round(seen.chunk), snow: round(seen.snow), starts: seen.starts.map(round) });
+    check(`17 FV1-1: ${tag} Dec 3: the poster planned its round and moved, then the snow came`, seen.released > 0 && seen.moved > 0 && seen.snow > 0, detail);
+    check(`17 FV1-1: ${tag}: the snow chunk is fetched after the poster's first move and >= 1.4 s after its round was planned`,
+      seen.chunk > 0 && seen.chunk >= seen.moved && seen.chunk >= seen.released + 1400, detail);
+    check(`17 FV1-1: ${tag}: no animation in the banner starts before the poster's first move`,
+      seen.gift && seen.moved > 0 && seen.starts.every((t) => t > seen.moved), detail);
+    check(`17 FV1-1: ${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+    await ctx.close();
+  }
+  for (const viewport of [{ width: 320, height: 568 }, { width: 320, height: 640 }, { width: 340, height: 640 }]) {
+    for (const [time, day] of [['2026-11-29T15:00:00Z', 'nov29'], ['2026-12-03T17:00:00Z', 'dec03'], ['2026-12-25T15:00:00Z', 'dec25'], ['2026-12-28T15:00:00Z', 'dec28']]) {
+      const tag = `${viewport.width} x ${viewport.height} ${day}`;
+      const { ctx, page } = await context({ viewport, time });
+      await page.goto(`${BASE}/`, { waitUntil: 'load' });
+      await page.locator('.jam-poster-stage').waitFor();
+      await delay(300);
+      const out = await page.evaluate(() => {
+        const b = document.querySelector('.season-banner');
+        b.style.rotate = '0deg';
+        const bb = b.getBoundingClientRect();
+        const cs = getComputedStyle(b);
+        const inner = { left: bb.left + parseFloat(cs.borderLeftWidth), right: bb.right - parseFloat(cs.borderRightWidth) };
+        const outside = [];
+        const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (!n.data.trim() || n.parentElement.closest('.season-visually-hidden') || getComputedStyle(n.parentElement).clipPath === 'inset(50%)') continue;
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          for (const r of range.getClientRects()) if (r.width && (r.left < inner.left - 0.5 || r.right > inner.right + 0.5)) outside.push(`${n.data.trim()} ${r.left.toFixed(1)}-${r.right.toFixed(1)}`);
+        }
+        const cta = b.querySelector('.season-banner-cta').getBoundingClientRect();
+        if (cta.left < inner.left - 0.5 || cta.right > inner.right + 0.5) outside.push(`pill ${cta.left.toFixed(1)}-${cta.right.toFixed(1)}`);
+        b.style.rotate = '';
+        return { outside, inner: [inner.left, inner.right].map((v) => +v.toFixed(1)) };
+      });
+      check(`17 FV1-2: ${tag}: every word and the pill stay inside the sticker's border`, out.outside.length === 0, `${out.outside.join(' | ')} (inside ${out.inner.join('-')})`);
+      await ctx.close();
+    }
   }
 
   // ---- 14. Performance ---------------------------------------------------------------------------

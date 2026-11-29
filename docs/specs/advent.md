@@ -619,6 +619,19 @@ All responses `Cache-Control: no-store`. Writes require `Content-Type: applicati
 - Layout: a full-width band, `min-height: 96px` (phone) / `120px` (≥ 768 px), a 64 px inline SVG easel with a wrapped
   canvas and bow on the left, text in the middle, a CTA link on the right (below the text on phones). The whole band is
   one `<a href="/advent">` (`onNavigate` on plain clicks), so there is one tab stop.
+- Phones (≤ 599 px wide, or ≤ 760 px wide and ≤ 500 px tall), when the next element is the poster masthead
+  (`.jam-masthead`): the poster stays the hero and keeps its exact place (on Jan 2 its primary button ends at 841.8 of
+  844 at 390 × 844, so nothing can sit above it). The banner becomes a sticker in the masthead's empty top-right corner
+  beside the kicker, out of the page flow (`position: absolute`, static top), above the stage: the 24 px easel (hidden
+  below 360 px), the countdown (or the phase's line) and a small red CTA pill. The kicker, the sub sentence and, before
+  Dec 1, "The first door opens December 1" are visually hidden there, so the link's name keeps every word. A curated
+  masthead without the poster keeps the card above it. Release gate: `scripts/poster-verify.mjs` item 4 (fold check)
+  with the season on; checked in `scripts/advent-ui-verify.mjs` items 1 and 16. Below 360 px the sticker's padding and
+  pill are slightly smaller so every word stays inside its border at 320 px (item 17). Known limit: with the root text
+  enlarged (about 150 %), or a long Curator kicker, the sticker can cover the kicker's end and clip its pill's arrow;
+  CSS cannot see an enlarged root size set by the page, and the card above would push the poster button below the fold.
+- The easel's gift sways (±2°) only from 4 s after the banner appears (tilted until then), so its `animationstart`,
+  which React's root listener handles, never lands in the poster's start-up window (`poster-verify.mjs` item 20).
 - Copy (exact):
   - before Dec 1 (local): kicker "Advent calendar", line "The first door opens December 1", countdown line, CTA "See the calendar".
   - Dec 1 to Dec 24: kicker "Advent calendar", countdown line, sub "A new coloring page behind a wrapped door every day.", CTA "Open today's door".
@@ -794,7 +807,10 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
   `navigator.connection?.saveData`. If the stored `snow` preference is `false` it renders **only the toggle** (no snow
   chunk is fetched), so a visitor who paused snow can turn it back on after a reload. Otherwise, after `load` and a
   `requestIdleCallback` (timeout 2,000 ms; `setTimeout(1500)` where missing), it does
-  `import('./components/SeasonSnow')` and renders it. It listens to the reduced-motion media query and unmounts the snow
+  `import('./components/SeasonSnow')` and renders it. When the page has the poster (`.jam-poster-stage`, the homepage),
+  it first waits until the stage drops `data-waiting` (its first round is planned; polled every 250 ms, at most 8 s
+  after `load`) and then 1.5 s more, so the snow's fetch and start never fall between the poster's font and its first
+  cursor move (`poster-verify.mjs` item 20 allows one task over 50 ms there at 1280 px and 4x CPU throttle). It listens to the reduced-motion media query and unmounts the snow
   if it flips on.
 - `SNOW_PATHS`: exact `/`, `/advent`, `/about`, `/faq`, `/privacy`, `/safety`, `/parents`, `/contact`, `/news`,
   `/events`, plus the pattern `/advent/<anything>`. Never: `/draw`, `/studio*`, `/join*`, `/watch*`, `/live*`, `/admin*`,
@@ -1016,7 +1032,8 @@ scratch `DATA_DIR`, `ADVENT_PLACEHOLDERS=on`, `ADVENT_CLOCK_FILE`), Playwright C
 **768 × 1024** and **1280 × 800**, `timezoneId` per item, `page.clock.install({ time })` matching the server clock.
 Screenshots to `scratchpad/pw/advent/<role>/shots/`. PASS/FAIL per item.
 
-1. Homepage Dec 3 (America/New_York): banner visible above the masthead, countdown text matches the computed value,
+1. Homepage Dec 3 (America/New_York): banner visible above the masthead (on phones: the sticker inside the masthead's
+   corner, and the poster's stage and button exactly where they are on Jan 2), countdown text matches the computed value,
    link goes to `/advent`; snow canvas appears within 4 s, `pointer-events: none`, `aria-hidden`; layout-shift sum
    (`PerformanceObserver` type `layout-shift`, buffered) ≤ 0.02 and not larger than the Jan 2 baseline + 0.01; three
    viewports screenshotted.
@@ -1055,6 +1072,11 @@ Screenshots to `scratchpad/pw/advent/<role>/shots/`. PASS/FAIL per item.
     from `19d3f00` in a scratch worktree and passed as `--baseline-dist <dir>` (without that flag the script prints the
     sizes as INFO, never PASS); the snow chunk ≤ 4 KB gzip and is requested only after `load`; no long task ≥ 50 ms
     after `load` attributable to the snow (Long Tasks observer, 10 s window).
+- Script section 17 (sections 15 and 16 hold the earlier focus-round checks). Poster start-up (1280 × 800 and
+    375 × 667, Dec 3): the snow chunk is requested after the poster's first cursor move
+    and ≥ 1.4 s after its stage dropped `data-waiting`; no `animationstart` inside the banner before that move. At
+    320 × 568, 320 × 640 and 340 × 640, on Nov 29, Dec 3, Dec 25 and Dec 28, every visible word and the pill of the
+    unrotated sticker end inside its border.
 
 ### 8.5 Existing suites to re-run
 

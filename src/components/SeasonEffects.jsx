@@ -4,7 +4,7 @@
 // is a snowy one (the homepage, /advent and the info pages; never a canvas),
 // the season is on for this visitor, and neither reduced motion nor Save-Data
 // asks for calm. The snow itself (SeasonSnow) is a separate chunk fetched only
-// after the page has loaded and gone idle. A visitor who paused the snow keeps
+// after the page has loaded (and, on the homepage, the poster has started) and gone idle. A visitor who paused the snow keeps
 // the button (and no snow chunk is fetched), so they can turn it back on.
 import { useEffect, useState } from "react";
 import { useSeasonActive } from "../hooks/useSeason";
@@ -52,11 +52,19 @@ export default function SeasonEffects({ path }) {
       if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(fetchSnow, { timeout: 2000 });
       else timer = window.setTimeout(fetchSnow, 1500);
     };
-    if (document.readyState === "complete") whenIdle();
-    else window.addEventListener("load", whenIdle, { once: true });
+    // The homepage poster's start-up (its font ready to its first move) has a budget of its own
+    // (scripts/poster-verify.mjs item 20): the snow waits until the poster's first round is
+    // planned (its stage drops data-waiting), then 1.5 s more; never longer than about 8 s.
+    let polls = 0;
+    const afterPoster = () => {
+      const stage = document.querySelector(".jam-poster-stage");
+      timer = stage?.dataset.waiting && ++polls < 32 ? window.setTimeout(afterPoster, 250) : window.setTimeout(whenIdle, stage ? 1500 : 0);
+    };
+    if (document.readyState === "complete") afterPoster();
+    else window.addEventListener("load", afterPoster, { once: true });
     return () => {
       cancelled = true;
-      window.removeEventListener("load", whenIdle);
+      window.removeEventListener("load", afterPoster);
       if (idle) window.cancelIdleCallback?.(idle);
       window.clearTimeout(timer);
     };
