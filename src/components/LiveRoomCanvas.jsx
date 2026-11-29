@@ -121,7 +121,7 @@ export default function LiveRoomCanvas({
         if (entry.buf) {
           prepareStrokeCommit(entry.buf, entry.renderer, entry.fx);
           entry.buf.commit(offCtx, entry.opacity);
-          mix.markDirty(entry.buf.bounds());
+          mix.markDirty(entry.buf.dirtyBounds()); // + a Wet Wash edge band laid outside the buffer (wwedge)
           entry.buf.dispose();
         }
         strokes.delete(id);
@@ -532,7 +532,7 @@ export default function LiveRoomCanvas({
           if (entry.buf) {
             prepareStrokeCommit(entry.buf, entry.renderer, entry.fx);
             entry.buf.commit(offCtx, entry.opacity);
-            mix.markDirty(entry.buf.bounds());
+            mix.markDirty(entry.buf.dirtyBounds()); // + a Wet Wash edge band laid outside the buffer (wwedge)
             entry.buf.dispose();
           }
           strokes.delete(id);

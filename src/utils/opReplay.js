@@ -194,7 +194,7 @@ export function applyOp(ctx, op, lastMap, strokes, onImage, mix, deferred, docW 
         // / grain), then the single opacity-stamped commit (legacy: no-op).
         prepareStrokeCommit(entry.buf, entry.renderer, entry.fx);
         entry.buf.commit(dest, entry.opacity);
-        mix.markDirty(entry.buf.bounds()); // paper changed under the wet-mix mirror
+        mix.markDirty(entry.buf.dirtyBounds()); // paper changed under the wet-mix mirror (+ a Wet Wash edge band laid outside the buffer, wwedge)
         entry.buf.dispose();
       }
       strokes.delete(op.strokeId);

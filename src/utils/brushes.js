@@ -45,6 +45,10 @@ export { prebuildBrushSprites, releaseBrushSprites } from "./brushSprites";
 //   sprite    : "washSoft" (wash only, wclook): stamp the rimless washSoft
 //                atlas instead of the wash one, so the dabs sum to one film;
 //                absent = the wash atlas (every op before it)
+//   edgePool  : wash only (wwedge): strength (0..1) of a denser band of the
+//                stroke's own paint along the outer edge of its whole wet
+//                area, fading inward (makeEdgePool: laid at the stroke's
+//                commit, shown live by drawEdgePoolPreview); absent = none
 //   aspect, sprite stretch along the tangent (x:y); aspectJitter adds a
 //                per-dab roll on top
 //   sizeJitter / flowJitter, per-dab size / alpha rolls (wash: stop cells tiling)
@@ -588,6 +592,12 @@ export function normalizeInlineDab(dab) {
   // no stored op changes shape.
   if (shape === "wash" && dab.sprite === "washSoft") {
     out.sprite = "washSoft";
+  }
+  // edgePool (wwedge): a wash stroke's pigment pools along the outer edge of
+  // the whole wet area, see makeEdgePool. Copied only for a wash dab carrying
+  // a positive number, so no other dab and no stored op changes shape.
+  if (shape === "wash" && Number(dab.edgePool) > 0) {
+    out.edgePool = clampNumber(dab.edgePool, 0, 0, 1);
   }
   if (shape === "stamp") {
     const stampId = typeof dab.stampId === "string" && dab.stampId.length <= 48
@@ -1557,6 +1567,12 @@ export function makeStrokeRenderer(settings, getMix) {
     }
   }
 
+  // --- Edge pool (wwedge, a wash dab with edgePool > 0): see makeEdgePool ---
+  // The overflow chunks the final commit bands and the live preview's bands,
+  // fed every dab's world rect by inkAdd. null for every other stroke, so
+  // nothing below changes for them.
+  const edge = isWash && dab.edgePool > 0 ? makeEdgePool(size, dab.edgePool, () => walked) : null;
+
   // --- Ink bbox (world px) ---
   // A SUPERSET of every non-transparent pixel this renderer has stamped
   // since the last resetInk(), kept with four compares per dab, so the
@@ -1588,6 +1604,9 @@ export function makeStrokeRenderer(settings, getMix) {
     legacyReachK = Math.hypot(dab.roundness || 1, 1); // a rotated roundness x 1 square: its half-diagonal
   }
   const inkAdd = (cx, cy, reach) => {
+    if (edge) {
+      edge.dirty(cx - reach, cy - reach, cx + reach, cy + reach); // wwedge: the band's tiles and the live preview
+    }
     if (cx - reach < inkX0) {
       inkX0 = cx - reach;
     }
@@ -2476,7 +2495,7 @@ export function makeStrokeRenderer(settings, getMix) {
     }
     : null;
 
-  return { addPoints, stamp, end, inkBounds, resetInk, chargeLeft };
+  return { addPoints, stamp, end, inkBounds, resetInk, chargeLeft, edge };
 }
 
 // ---------------------------------------------------------------------------
@@ -3653,6 +3672,570 @@ function applyGranulation(ctx, rect, strength, thinOnly = false) {
   ctx.restore();
 }
 
+// ---------------------------------------------------------------------------
+// Edge pool (wwedge, dab.edgePool > 0, Wet Wash): as a wash dries, pigment
+// migrates to the outer edge of the WHOLE wet area and settles there as a
+// slightly denser band that fades smoothly inward. The band comes from the
+// stroke's own coverage, never from a dab (a per-dab rim is what drew the
+// chain of circles wclook removed), and from the WHOLE stroke at its end, so
+// colouring in back and forth or circling leaves no band inside the filled
+// area: only the outline of the wet area, and the rims of holes left in it.
+//
+// The band is more of the stroke's own paint (its colors, more alpha):
+//   S    the stroke's raw paint on a fine grid of f = round(size / 8) px cells
+//        (2..4, world-aligned; bilinear, 1/f), every part of it (overflow
+//        chunks and the buffer) drawn in, in paint order
+//   M    the wet area: S's alpha on a mask grid of m = size / 8 px cells
+//        (world multiples of m; not a whole number), x 8 (three "lighter"
+//        self-doublings): ~1 wherever the stroke laid a film, even the thin
+//        seams between rows of a stroke colouring in as it runs dry
+//   B    M through EDGE_POOL_PASSES half-cell 2 x 2 box passes (each ONE
+//        bilinear draw, alternately +1/2 and -1/2 so it stays centered): how
+//        much of the neighbourhood is wet, a smooth field
+//   E    min(1, 4 (1 - B))^2: 0 where the wet area is wide all round (the
+//        middle of a stroke, any coloured-in area), rising smoothly toward its
+//        outline (no cut-out core, no inner line, no steep power); back on the
+//        fine grid (bilinear)
+//   band S x E, then over itself (1 - (1 - b)^2: about twice as much, the
+//        colors kept, never past 1), laid at the dab's edgePool strength
+// Its texture is the paint's on a 2..4 px grid, so it never outruns the paint
+// (no scallops from a coarse cell), and its size factor E is a blurred field
+// (no steps on a pressure ramp). A light touch, a narrow line, is mostly edge
+// and comes out a little denser all over.
+//
+// Where it lands (prepareStrokeCommit, first of the commit passes, on the raw
+// paint, never mid-stroke):
+// - The cells wholly inside the stroke's buffer (inside its ink rect, where
+//   the wet floor works, for a wetBlend "over" stroke): under its paint
+//   (destination-over), before the frozen bleed -> wet edge -> impasto ->
+//   granulation -> grain passes, and committed with the buffer's own
+//   composite (and floor).
+// - Overflow chunks (the 2048 px buffer cap): a chunk's band depends on paint
+//   the stroke lays down after it (colouring in comes back alongside it), so a
+//   chunk bakes NO band. It keeps its S (`sheet`, fine cells, made at once;
+//   EDGE_POOL_SHEET_BUDGET caps the memory) and the final commit bands the
+//   whole stroke; what falls outside that goes to the buffer's
+//   commit (strokeBuffer extra), which lays it on the target with multiply
+//   (more of the same pigment, never lighter) just before the buffer.
+//   buf.dirtyBounds() covers it for the wet-mix mirror.
+// The full-resolution draws only touch the tiles (EDGE_POOL_TILE fine cells)
+// the stroke's dabs touched, one clipped draw per run of tiles.
+//
+// The live preview (drawEdgePoolPreview, every preview path, right before the
+// live buffer): the same band, rebuilt around the cells new dabs dirtied every
+// EDGE_POOL_PREVIEW_STEP x size of walked path, over the buffer's extent with
+// the buffer's composite, plus the last EDGE_POOL_RETAIN chunks' with
+// multiply. So the pen-up commit lands where the preview already was.
+//
+// Determinism (spec P3): every grid is world-aligned, every part is drawn at
+// an exact world -> cell transform, shifts are exact half cells (bilinear
+// weights 1/2), no filter, no readback, no JS per pixel, nothing in the
+// guarded dab path. The committed band is a pure function of the stroke's raw
+// paint (its buffer and its chunks' sheets), its tiles and the op, worked the
+// same way by every consumer; the preview never feeds it.
+// FROZEN once edgePool ops exist.
+const EDGE_POOL_FINE_DIV = 8;
+const EDGE_POOL_FINE_MIN = 2;
+const EDGE_POOL_FINE_MAX = 4;
+const EDGE_POOL_MASK_DIV = 8;
+const EDGE_POOL_PASSES = 3;
+const EDGE_POOL_MASK_DOUBLINGS = 3;
+const EDGE_POOL_GAIN_DOUBLINGS = 2;
+const EDGE_POOL_TILE = 16; // fine cells: the tiles a part's dabs touched (where its band can be)
+const EDGE_POOL_WINDOW = 1024; // fine cells: the final commit bands the stroke in windows of at most this square
+const EDGE_POOL_SHEET_BUDGET = 1 << 22; // fine cells of chunk sheets one stroke keeps (16 MB)
+const EDGE_POOL_PREVIEW_STEP = 1; // x size of walked path between live preview updates (display only)
+const EDGE_POOL_RETAIN = 2; // overflow chunks whose band the live preview keeps showing (display only)
+
+// The grids for a stroke size: f (fine cell, px), m (mask cell, px: size / 8,
+// not a whole number), n (box passes) and reach (fine cells: how far a cell's
+// band reads the wet area around it: the blur, the resamplings, a cell spare).
+export function edgePoolGrid(size) {
+  const f = clamp(Math.round(size / EDGE_POOL_FINE_DIV), EDGE_POOL_FINE_MIN, EDGE_POOL_FINE_MAX);
+  const m = Math.max(f, size / EDGE_POOL_MASK_DIV);
+  const n = EDGE_POOL_PASSES;
+  const reach = Math.ceil(((Math.ceil((n + 1) / 2) + 2) * m) / f) + 1;
+  return { f, m, n, reach };
+}
+function edgeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  return c;
+}
+function edgeContext(c) {
+  const x = c.getContext("2d");
+  x.imageSmoothingEnabled = true;
+  x.imageSmoothingQuality = "low";
+  return x;
+}
+// c = min(1, 2^times x c), premultiplied (the colors stay): "lighter" self-draws.
+function edgeDouble(c, times) {
+  const x = c.getContext("2d");
+  x.globalCompositeOperation = "lighter";
+  for (let i = 0; i < times; i += 1) {
+    x.drawImage(c, 0, 0);
+  }
+  x.globalCompositeOperation = "source-over";
+}
+function edgeRect(x0, y0, x1, y1) {
+  return { x0, y0, x1, y1 };
+}
+// Fine cells covering a world rect.
+function edgeCells(x0, y0, x1, y1, f) {
+  return edgeRect(Math.floor(x0 / f), Math.floor(y0 / f), Math.ceil(x1 / f), Math.ceil(y1 / f));
+}
+function edgeMeet(a, b) {
+  const r = edgeRect(Math.max(a.x0, b.x0), Math.max(a.y0, b.y0), Math.min(a.x1, b.x1), Math.min(a.y1, b.y1));
+  return r.x1 > r.x0 && r.y1 > r.y0 ? r : null;
+}
+function edgeGrow(r, by) {
+  return edgeRect(r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by);
+}
+function edgeUnion(a, b) {
+  return edgeRect(Math.min(a.x0, b.x0), Math.min(a.y0, b.y0), Math.max(a.x1, b.x1), Math.max(a.y1, b.y1));
+}
+
+// The band over the fine-cell window `win` ({x0, y0, x1, y1}, ends
+// exclusive), from the stroke's parts: { canvas, x0, y0, s, cells }, a canvas
+// whose pixel (i, j) covers world (x0 + i s, y0 + j s) (the buffer: s = 1; an
+// overflow chunk's sheet: s = f), with paint only inside the fine cells
+// `cells`, in paint order. Returns { canvas, x0, y0 }: fine cells from (x0,
+// y0), exact inside `win`, not in the reach around it.
+function edgePoolBuild(g, win, parts) {
+  const { f, m, n } = g;
+  const grid = edgeGrow(win, g.reach);
+  const gw = grid.x1 - grid.x0;
+  const gh = grid.y1 - grid.y0;
+  // S: the parts' paint on the fine grid (source-over, in paint order;
+  // bilinear, 1/f; a chunk sheet is fine cells already: an exact copy)
+  const sheet = edgeCanvas(gw, gh);
+  const sx = edgeContext(sheet);
+  for (const p of parts) {
+    if (edgeMeet(p.cells, grid)) {
+      const k = p.s / f;
+      sx.setTransform(k, 0, 0, k, p.x0 / f - grid.x0, p.y0 / f - grid.y0);
+      sx.drawImage(p.canvas, 0, 0);
+    }
+  }
+  sx.setTransform(1, 0, 0, 1, 0, 0);
+  // M: the wet area, S's alpha on the mask grid (whole mask cells, world
+  // multiples of m, around the fine one; bilinear), x 8
+  const mx = Math.floor((grid.x0 * f) / m) - 1;
+  const my = Math.floor((grid.y0 * f) / m) - 1;
+  const mw = Math.ceil((grid.x1 * f) / m) + 1 - mx;
+  const mh = Math.ceil((grid.y1 * f) / m) + 1 - my;
+  const wet = edgeCanvas(mw, mh);
+  const wc = edgeContext(wet);
+  wc.setTransform(f / m, 0, 0, f / m, (grid.x0 * f) / m - mx, (grid.y0 * f) / m - my);
+  wc.drawImage(sheet, 0, 0);
+  wc.setTransform(1, 0, 0, 1, 0, 0);
+  edgeDouble(wet, EDGE_POOL_MASK_DOUBLINGS);
+  // B = M through n half-cell 2 x 2 box passes (each ONE bilinear draw,
+  // alternately +1/2 and -1/2 so it stays centered); the last pass lands as
+  // destination-out on an opaque fill: 1 - B. Then
+  // E = min(1, 4 (1 - B))^2, all on the mask grid.
+  // (two canvases: M is not needed once the first pass has read it)
+  const ta = edgeCanvas(mw, mh);
+  let from = wet;
+  let to = ta;
+  for (let i = 0; i < n - 1; i += 1) {
+    const x = edgeContext(to);
+    if (i > 0) {
+      x.clearRect(0, 0, mw, mh); // a reused canvas (not "copy": engines differ on what it clears)
+    }
+    const o = i % 2 ? -0.5 : 0.5;
+    x.drawImage(from, o, o);
+    const next = from;
+    from = to;
+    to = next;
+  }
+  const env = to; // filled opaque below: whatever it held is gone
+  const ex = edgeContext(env);
+  ex.fillStyle = "#000";
+  ex.fillRect(0, 0, mw, mh);
+  ex.globalCompositeOperation = "destination-out";
+  const o = (n - 1) % 2 ? -0.5 : 0.5;
+  ex.drawImage(from, o, o);
+  ex.globalCompositeOperation = "source-over";
+  edgeDouble(env, EDGE_POOL_GAIN_DOUBLINGS);
+  ex.globalCompositeOperation = "destination-in";
+  ex.drawImage(env, 0, 0);
+  ex.globalCompositeOperation = "source-over";
+  // band = S x E (E back on the fine grid, bilinear), in place on S, then over itself.
+  // The passes shift alternately +1/2, -1/2, ..., so an odd count leaves E half a
+  // mask cell down-right of where it belongs: `back` puts it back.
+  const back = n % 2 ? 0.5 : 0;
+  sx.globalCompositeOperation = "destination-in";
+  sx.setTransform(m / f, 0, 0, m / f, ((mx - back) * m) / f - grid.x0, ((my - back) * m) / f - grid.y0);
+  sx.drawImage(env, 0, 0);
+  sx.setTransform(1, 0, 0, 1, 0, 0);
+  sx.globalCompositeOperation = "source-over";
+  sx.drawImage(sheet, 0, 0); // band over itself: 1 - (1 - band)^2, more of it, colors kept, never over 1
+  wet.width = 0; // free the backing stores now (iOS)
+  ta.width = 0;
+  return { canvas: sheet, x0: grid.x0, y0: grid.y0 };
+}
+
+// The tiles (EDGE_POOL_TILE fine cells square) a part's dabs touched: the
+// band is 0 outside them, so its full-resolution draws only pay for them.
+function edgeTileKey(tx, ty) {
+  return (tx + 4096) * 8192 + (ty + 4096);
+}
+// The touched tiles as runs: { x0, y0, x1, y1 } fine cells, one per run of a
+// column's consecutive tiles.
+function edgeTileRuns(tiles) {
+  const keys = Array.from(tiles).sort((a, b) => a - b);
+  const T = EDGE_POOL_TILE;
+  const runs = [];
+  let i = 0;
+  while (i < keys.length) {
+    const tx = Math.floor(keys[i] / 8192) - 4096;
+    const ty = (keys[i] % 8192) - 4096;
+    let j = i + 1;
+    while (j < keys.length && keys[j] === keys[j - 1] + 1) {
+      j += 1;
+    }
+    runs.push(edgeRect(tx * T, ty * T, (tx + 1) * T, (ty + j - i) * T));
+    i = j;
+  }
+  return runs;
+}
+function edgeInside(a, b) {
+  return a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1;
+}
+// A rect minus another: up to four rects (the band above, below, left and
+// right of the hole), none when the hole covers it.
+function edgeMinus(r, h) {
+  const m = edgeMeet(r, h);
+  if (!m) {
+    return [r];
+  }
+  const out = [];
+  if (r.y0 < m.y0) out.push(edgeRect(r.x0, r.y0, r.x1, m.y0));
+  if (m.y1 < r.y1) out.push(edgeRect(r.x0, m.y1, r.x1, r.y1));
+  if (r.x0 < m.x0) out.push(edgeRect(r.x0, m.y0, m.x0, m.y1));
+  if (m.x1 < r.x1) out.push(edgeRect(m.x1, m.y0, r.x1, m.y1));
+  return out;
+}
+// Draw a band ({ canvas, x0, y0 }: fine cells from (x0, y0)) into a
+// world-coordinate ctx, upscaled x f (bilinear), over the cells of `win`
+// inside the tile runs, minus the cells of each of `holes`. Each piece is one
+// draw of whole cells, a cell wider than the piece on every side and clipped
+// to it (one rect), so no engine's edge sampling can seam the pieces.
+function edgeDrawBand(ctx, band, f, win, runs, holes) {
+  const all = edgeRect(band.x0, band.y0, band.x0 + band.canvas.width, band.y0 + band.canvas.height);
+  for (const run of runs) {
+    const r = edgeMeet(run, win);
+    if (!r) {
+      continue;
+    }
+    let pieces = [r];
+    for (const h of holes) {
+      pieces = pieces.flatMap((p) => edgeMinus(p, h));
+    }
+    for (const p of pieces) {
+      const src = edgeMeet(edgeGrow(p, 1), all);
+      if (!src) {
+        continue;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(p.x0 * f, p.y0 * f, (p.x1 - p.x0) * f, (p.y1 - p.y0) * f);
+      ctx.clip();
+      ctx.drawImage(band.canvas, src.x0 - band.x0, src.y0 - band.y0, src.x1 - src.x0, src.y1 - src.y0, src.x0 * f, src.y0 * f, (src.x1 - src.x0) * f, (src.y1 - src.y0) * f);
+      ctx.restore();
+    }
+  }
+}
+// A 1 x 1 canvas a chunk sheet is drawn into once, so its pixels are made now
+// (while the buffer it reads still exists), not when the final commit reads it.
+let edgeTouchCanvas = null;
+function edgeTouch(c) {
+  if (!edgeTouchCanvas) {
+    edgeTouchCanvas = edgeCanvas(1, 1);
+  }
+  edgeTouchCanvas.getContext("2d").drawImage(c, 0, 0, 1, 1);
+}
+
+// The stroke's edge-pool state (makeStrokeRenderer, a wash dab with
+// edgePool > 0): the overflow chunks the final commit bands, and the live
+// preview. `walked` reads the renderer's walked path (the preview's update
+// clock). Fed every dab's world rect by the renderer's inkAdd.
+function makeEdgePool(size, strength, walked) {
+  const g = edgePoolGrid(size);
+  const f = g.f;
+  const pad = 2 * f + 1; // world px the band reaches past its paint (two resamplings)
+  // The overflow chunks, oldest first: { sheet, cells, pv, pvRect, shown }
+  const chunks = [];
+  let sheetCells = 0;
+  const tiles = new Set(); // the tiles the stroke's dabs touched (every chunk's and the buffer's)
+  let runs = []; // the preview's: edgeTileRuns(tiles) when it had runsOf tiles
+  let runsOf = -1;
+  // The live preview: pv is the band over the buffer's extent (fine cells
+  // pvRect), `shown` the cells it has banded, `dirtied` the world rect dabs
+  // dirtied since its last update.
+  let pv = null;
+  let pvRect = null;
+  let fresh = false;
+  let lastWalk = 0;
+  const shown = edgeRect(Infinity, Infinity, -Infinity, -Infinity);
+  const dirtied = edgeRect(Infinity, Infinity, -Infinity, -Infinity);
+  const grow = (r, b) => {
+    if (b.x0 < r.x0) r.x0 = b.x0;
+    if (b.y0 < r.y0) r.y0 = b.y0;
+    if (b.x1 > r.x1) r.x1 = b.x1;
+    if (b.y1 > r.y1) r.y1 = b.y1;
+  };
+  const empty = (r) => {
+    r.x0 = Infinity;
+    r.y0 = Infinity;
+    r.x1 = -Infinity;
+    r.y1 = -Infinity;
+  };
+  const chunkPart = (c) => ({ canvas: c.sheet, x0: c.cells.x0 * f, y0: c.cells.y0 * f, s: f, cells: c.cells });
+  const bufferPart = (buf, cells) => {
+    const b = buf.bounds();
+    return { canvas: buf.canvas, x0: b.x0, y0: b.y0, s: 1, cells };
+  };
+  const partsNear = (win, buf, bufCells) => {
+    const grid = edgeGrow(win, g.reach);
+    const parts = chunks.filter((c) => edgeMeet(c.cells, grid)).map(chunkPart);
+    parts.push(bufferPart(buf, bufCells));
+    return parts;
+  };
+  // Copy a band's cells inside `win` into a preview canvas over the fine
+  // cells `at`; returns the cells copied, or null.
+  const copyBand = (dst, at, band, win) => {
+    const inDst = edgeMeet(win, at);
+    const r = inDst && edgeMeet(inDst, edgeRect(band.x0, band.y0, band.x0 + band.canvas.width, band.y0 + band.canvas.height));
+    if (!r) {
+      return null;
+    }
+    const dc = dst.getContext("2d");
+    dc.clearRect(r.x0 - at.x0, r.y0 - at.y0, r.x1 - r.x0, r.y1 - r.y0);
+    dc.drawImage(band.canvas, r.x0 - band.x0, r.y0 - band.y0, r.x1 - r.x0, r.y1 - r.y0, r.x0 - at.x0, r.y0 - at.y0, r.x1 - r.x0, r.y1 - r.y0);
+    return r;
+  };
+  // A new buffer (overflow) keeps the dirty rect: the cells the last update
+  // missed are banded by the next one.
+  const dropPreview = (all) => {
+    if (pv) {
+      pv.width = 0; // free the backing store now (iOS)
+      pv = null;
+    }
+    fresh = false;
+    empty(shown);
+    if (all) {
+      empty(dirtied);
+    }
+  };
+
+  return {
+    strength,
+    grid: g,
+    dirty(x0, y0, x1, y1) {
+      grow(dirtied, edgeRect(x0, y0, x1, y1));
+      const T = EDGE_POOL_TILE * f;
+      for (let tx = Math.floor((x0 - pad) / T); tx <= Math.floor((x1 + pad) / T); tx += 1) {
+        for (let ty = Math.floor((y0 - pad) / T); ty <= Math.floor((y1 + pad) / T); ty += 1) {
+          tiles.add(edgeTileKey(tx, ty));
+        }
+      }
+    },
+
+    // The commit's share (runCommitPasses, first: on the raw paint).
+    commit(buf, rect, final) {
+      const cells = edgeCells(rect.x0, rect.y0, rect.x0 + rect.w, rect.y0 + rect.h, f);
+      if (!final) {
+        // An overflow chunk: no band now (the stroke may come back alongside
+        // it). Keep its S for the final commit, and the band the preview was
+        // showing for it.
+        const w = cells.x1 - cells.x0;
+        const h = cells.y1 - cells.y0;
+        if (sheetCells + w * h <= EDGE_POOL_SHEET_BUDGET) {
+          sheetCells += w * h;
+          const sheet = edgeCanvas(w, h);
+          const b = buf.bounds();
+          const sc = edgeContext(sheet);
+          sc.setTransform(1 / f, 0, 0, 1 / f, b.x0 / f - cells.x0, b.y0 / f - cells.y0);
+          sc.drawImage(buf.canvas, 0, 0);
+          edgeTouch(sheet);
+          const chunk = { sheet, cells, pv: null, pvRect: null, shown: null };
+          if (pv && shown.x0 < shown.x1) {
+            chunk.pv = pv;
+            chunk.pvRect = pvRect;
+            chunk.shown = { ...shown };
+            pv = null;
+          }
+          chunks.push(chunk);
+          const kept = chunks.filter((c) => c.pv);
+          for (let i = 0; i < kept.length - EDGE_POOL_RETAIN; i += 1) {
+            kept[i].pv.width = 0;
+            kept[i].pv = null;
+          }
+        }
+        dropPreview(false);
+        return;
+      }
+      // The final commit: the band of the whole stroke (every chunk and this
+      // buffer), window by window, for the buffer's commit to lay on the
+      // target (multiply) just before its paint.
+      const all = chunks.reduce((u, c) => edgeUnion(u, c.cells), cells);
+      const overflowed = chunks.length > 0;
+      const laid = [];
+      const W = EDGE_POOL_WINDOW;
+      for (let y = all.y0; y < all.y1; y += W) {
+        for (let x = all.x0; x < all.x1; x += W) {
+          const win = edgeRect(x, y, Math.min(x + W, all.x1), Math.min(y + W, all.y1));
+          laid.push({ band: edgePoolBuild(g, win, partsNear(win, buf, cells)), win });
+        }
+      }
+      for (const c of chunks) {
+        c.sheet.width = 0;
+        if (c.pv) {
+          c.pv.width = 0;
+        }
+      }
+      chunks.length = 0;
+      sheetCells = 0;
+      dropPreview(true);
+      // Inside the buffer: under its paint (destination-over), before bleed,
+      // like the paint's own, and committed with the buffer's composite. On
+      // the cells wholly inside it; for a stroke under the wet floor (wetBlend
+      // "over"), only those inside its ink rect, where the floor works (on a
+      // multiply stroke, band in the buffer and band laid on the target with
+      // multiply are the same paint) ...
+      const laidRuns = edgeTileRuns(tiles);
+      tiles.clear();
+      const b = buf.bounds();
+      const lay = buf.floor ? rect : { x0: b.x0, y0: b.y0, w: b.w, h: b.h };
+      const inBuf = edgeRect(Math.ceil(lay.x0 / f), Math.ceil(lay.y0 / f), Math.floor((lay.x0 + lay.w) / f), Math.floor((lay.y0 + lay.h) / f));
+      const ctx = buf.getCtx();
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "low";
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.globalAlpha = strength;
+      for (const l of laid) {
+        const win = edgeMeet(l.win, inBuf);
+        if (win) {
+          edgeDrawBand(ctx, l.band, f, win, laidRuns, []);
+        }
+      }
+      ctx.restore();
+      // ... and, after an overflow, outside it (the chunks, already on the
+      // target): laid on the target with multiply (more of the same pigment,
+      // never lighter), just before the buffer. Without one, all that is
+      // outside is the faint fringe of the ink rect's last partial cells.
+      const out = overflowed ? laid.filter((l) => !edgeInside(l.win, inBuf)) : [];
+      if (!out.length) {
+        for (const l of laid) {
+          l.band.canvas.width = 0; // free the backing stores now (iOS)
+        }
+        return;
+      }
+      const r = edgeUnion(edgeRect(all.x0 * f, all.y0 * f, all.x1 * f, all.y1 * f), edgeRect(b.x0, b.y0, b.x0 + b.w, b.y0 + b.h));
+      buf.extra = {
+        rect: { x0: r.x0, y0: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 },
+        draw: (target, opacity) => {
+          target.save();
+          target.imageSmoothingEnabled = true;
+          target.imageSmoothingQuality = "low";
+          target.globalCompositeOperation = "multiply";
+          target.globalAlpha = opacity * strength;
+          for (const l of out) {
+            edgeDrawBand(target, l.band, f, l.win, laidRuns, [inBuf]);
+          }
+          target.restore();
+          for (const l of laid) {
+            l.band.canvas.width = 0; // free the backing stores now (iOS)
+          }
+        },
+      };
+    },
+
+    // The live preview (drawEdgePoolPreview).
+    preview(ctx, buf) {
+      const b = buf.bounds();
+      const bc = edgeCells(b.x0, b.y0, b.x0 + b.w, b.y0 + b.h, f);
+      if (!pv || pvRect.x0 !== bc.x0 || pvRect.y0 !== bc.y0 || pvRect.x1 !== bc.x1 || pvRect.y1 !== bc.y1) {
+        // First call, or the buffer grew: the same world cells, a new extent.
+        const next = edgeCanvas(bc.x1 - bc.x0, bc.y1 - bc.y0);
+        if (pv) {
+          next.getContext("2d").drawImage(pv, pvRect.x0 - bc.x0, pvRect.y0 - bc.y0);
+          pv.width = 0;
+        }
+        pv = next;
+        pvRect = bc;
+      }
+      // An update rebuilds the band around the cells new dabs dirtied (a
+      // dozen small draws), at most once per EDGE_POOL_PREVIEW_STEP x size of
+      // walked path (and on the first call of a buffer), not every frame.
+      const now = walked();
+      if (dirtied.x0 <= dirtied.x1 && (!fresh || now - lastWalk >= EDGE_POOL_PREVIEW_STEP * size)) {
+        fresh = true;
+        lastWalk = now;
+        const win = edgeGrow(edgeCells(dirtied.x0, dirtied.y0, dirtied.x1, dirtied.y1, f), g.reach);
+        empty(dirtied);
+        const band = edgePoolBuild(g, win, partsNear(win, buf, bc));
+        const r = copyBand(pv, pvRect, band, win);
+        if (r) {
+          grow(shown, r);
+        }
+        for (const c of chunks) {
+          const cr = c.pv && copyBand(c.pv, c.pvRect, band, win);
+          if (cr) {
+            grow(c.shown, cr);
+          }
+        }
+        band.canvas.width = 0;
+      }
+      // Each cell from one canvas: the buffer's extent from pv (under the
+      // buffer, with its composite: the commit's), the rest from the newest
+      // retained chunk that has it (multiply: on the layer, like the commit's
+      // lay). Only the touched tiles banded so far: drawing whole extents
+      // upscaled every frame would cost pixels for nothing.
+      ctx.save();
+      ctx.globalAlpha *= strength;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "low";
+      const op = ctx.globalCompositeOperation;
+      ctx.globalCompositeOperation = "multiply";
+      if (runsOf !== tiles.size) {
+        runsOf = tiles.size;
+        runs = edgeTileRuns(tiles);
+      }
+      const kept = chunks.filter((c) => c.pv);
+      kept.forEach((c, i) => {
+        const holes = [pvRect, ...kept.slice(i + 1).map((o) => o.pvRect)];
+        edgeDrawBand(ctx, { canvas: c.pv, x0: c.pvRect.x0, y0: c.pvRect.y0 }, f, c.shown, runs, holes);
+      });
+      ctx.globalCompositeOperation = op;
+      if (shown.x0 < shown.x1) {
+        edgeDrawBand(ctx, { canvas: pv, x0: pvRect.x0, y0: pvRect.y0 }, f, shown, runs, []);
+      }
+      ctx.restore();
+    },
+  };
+}
+
+// The live preview of the band (display only, never persisted): every preview
+// path (App renderStrokeFrame for the local stroke and its symmetry copies,
+// paintRemoteStrokeOverlays for peers, the brush lab's pen-up probes) calls
+// this right BEFORE drawing the live buffer, with the buffer's own alpha and
+// composite set on ctx (world coordinates). It updates the band over the
+// cells new dabs dirtied (the same function the commit bakes with) and draws
+// it, so the pen-up commit lands where the preview already was. No-op for
+// every stroke without edgePool.
+export function drawEdgePoolPreview(ctx, renderer, buf) {
+  const edge = renderer && renderer.edge;
+  if (!edge || !buf || !buf.has()) {
+    return;
+  }
+  edge.preview(ctx, buf);
+}
+
 // The world rect a commit pass works on: the renderer's ink bbox grown by
 // `reach` (the pass's own offset + resampling footprint), clipped to the
 // buffer, or the whole buffer when no ink bbox is known (renderer-less
@@ -3713,7 +4296,7 @@ export function prepareStrokeCommit(buf, renderer, fx, final = true) {
       renderer.end(buf.getCtx());
     }
     if (fx) {
-      runCommitPasses(buf, renderer ? renderer.inkBounds() : null, fx, renderer);
+      runCommitPasses(buf, renderer ? renderer.inkBounds() : null, fx, renderer, final);
     }
   }
   if (renderer && !final) {
@@ -3721,7 +4304,7 @@ export function prepareStrokeCommit(buf, renderer, fx, final = true) {
   }
 }
 
-function runCommitPasses(buf, ink, fx, renderer) {
+function runCommitPasses(buf, ink, fx, renderer, final) {
   buf.floorRect = null;
   if (ink && !(ink.w > 0 && ink.h > 0)) {
     return; // nothing stamped into this buffer: every pass is a no-op on transparent pixels
@@ -3729,6 +4312,9 @@ function runCommitPasses(buf, ink, fx, renderer) {
   const ctx = buf.getCtx();
   const bounds = buf.bounds();
   let grow = 0; // how far past the ink bbox the passes so far have put pixels
+  if (fx.edgePool > 0 && renderer && renderer.edge && passRect(bounds, ink, 0)) {
+    renderer.edge.commit(buf, PASS_RECT, final); // wwedge: see makeEdgePool
+  }
   if (fx.bleed > 0) {
     const b = bleedOffset(clamp(fx.size || 24, 1, 160));
     // Stage 5 charge: a wash bleeds while it's wet, so the fringe scales with
