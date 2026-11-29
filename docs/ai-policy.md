@@ -36,6 +36,19 @@ stores approved outlines and saved coloring versions in the creator’s private 
 the submitted description. The free library and local AI Assist keep their
 existing access and consent rules. [Deployment and allowances](../MONETIZATION.md#custom-coloring-pages)
 
+## Advent calendar pages
+
+The December 2026 advent calendar (`/advent`) shows one coloring page a day. Every page is
+drawn by an AI image model (through OpenRouter, with the same no-data-collection setting as
+every request) from a description Drawesome wrote itself; nothing a visitor types, draws or
+is ever reaches a model. Each picture passes the same checks as a Jam Pass page: the local
+word check, the prompt review, the line-art check and two image reviews from two vendors. A
+page goes live by itself only when all of them passed; anything else waits for a person in
+`/admin`, who can also hide or replace a page at any time. Each AI page says so: "Drawn with
+an AI image tool from Drawesome's own description, then checked for kids." Pages uploaded by
+the owner carry no such line. No real artist is named or imitated; styles are described in
+plain words.
+
 ## Chat checks
 
 When the operator sets the dedicated key (`CHAT_CHECK_OPENROUTER_API_KEY`), every

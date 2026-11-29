@@ -189,7 +189,7 @@ A *series* is one yearly (or one-off) event; an *occurrence* is one dated instan
   more: ['...'],              // 0..3 extra ideas, 1..120 each
   note: null,                 // 0..160: "Begins at sundown the evening before." etc.
   room: 'EVENTS',             // null or one of CALENDAR_ROOMS (4.5)
-  path: null,                 // null, or a link-out from LINK_PATHS (only '/inktober' in v1): the row links
+  path: null,                 // null, or a link-out from LINK_PATHS ('/inktober', and '/advent' since the advent calendar): the row links
                               // there and there is no /events/<id> page
   sourceUrl: null,            // null or an https URL (≤ 200), shown as "Learn more ↗"; public-domain book days
                               // link to the free text (Project Gutenberg); film weeks keep it null (D15)
@@ -1840,3 +1840,12 @@ neither work branch, and the anonymous path is intact. Planning (steps 9 to 12) 
 - `src/App.jsx` and `server.js` are shared with `wip/bugs`, whose 200-line insertion will shift every later line
   number; build by content anchors.
 - A plan link posted publicly still opens a private room to any signed-in stranger, as a room link does today.
+
+
+## Addendum (2026-11-29): the advent calendar
+
+`LINK_PATHS` is now `['/inktober', '/advent']`, and the seed has one more link-out series,
+`advent-calendar` (`kind: 'drawesome'`, `rule: { type: 'once', start: '2026-12-01' }`, 25 days,
+`path: '/advent'`, published). Like every link-out it has no `/events/<id>` page and is not
+in the events sitemap; `/advent` is in the site sitemap through `PAGE_META`. Pinned counts in
+the tests moved from 48 to 49 series (44 published). See [advent.md](advent.md) D17.
