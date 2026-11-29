@@ -190,7 +190,7 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
     <>
       <header className="advent-hero">
         <div className="advent-hero-inner">
-          <p className="advent-kicker">{archive ? "Drawesome · December 2026" : "Free coloring pages · No account needed"}</p>
+          <p className="advent-kicker">{archive ? "Holidays 2026 · Free coloring pages" : "Free coloring pages · No account needed"}</p>
           <h1>{heading}</h1>
           <p className="advent-lead">{sub}</p>
           {!archive && phase === "christmas" ? <p className="advent-count is-merry">Merry Christmas!</p> : null}

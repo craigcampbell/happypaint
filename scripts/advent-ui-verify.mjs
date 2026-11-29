@@ -195,20 +195,22 @@ try {
     await ctx.close();
   }
 
-  // ---- 3. January 1: exactly the old homepage -------------------------------------------------
-  {
-    const { ctx, page, requests } = await context({ viewport: VIEWPORTS[2], time: '2027-01-01T05:00:00Z' });
+  // ---- 3. December 31: exactly the old homepage, plus "Holidays 2026" under Explore -------------
+  for (const [time, name] of [['2026-12-31T05:00:00Z', 'dec31'], ['2027-01-01T05:00:00Z', 'jan01']]) {
+    const { ctx, page, requests } = await context({ viewport: VIEWPORTS[2], time });
     await page.goto(`${BASE}/`, { waitUntil: 'load' });
     await delay(3500);
     const state = await page.evaluate(() => ({
       banner: !!document.querySelector('.season-banner'),
       snow: !!document.querySelector('.season-snow, .season-snow-toggle'),
       navLink: [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Advent calendar'),
+      holidays: [...document.querySelectorAll('nav [data-group="explore"] a[href="/advent"]')].map((a) => a.textContent.trim()),
       first: document.querySelector('main').firstElementChild?.classList.contains('curated-header'),
     }));
-    check('3: Jan 1 00:00 local: no banner, no snow, no nav link, the masthead is first', !state.banner && !state.snow && !state.navLink && state.first, JSON.stringify(state));
-    check('3: Jan 1: no /api/advent request and no snow chunk', !requests.some((r) => r.url.includes('/api/advent') || /SeasonSnow/.test(r.url)));
-    await shot(page, 'home-jan01-1280');
+    check(`3: ${name} 00:00 local: no banner, no snow, no "Advent calendar" link, the masthead is first`, !state.banner && !state.snow && !state.navLink && state.first, JSON.stringify(state));
+    check(`3: ${name}: Explore has exactly one /advent link, "Holidays 2026"`, state.holidays.length === 1 && state.holidays[0] === 'Holidays 2026', JSON.stringify(state.holidays));
+    check(`3: ${name}: no /api/advent request and no snow chunk`, !requests.some((r) => r.url.includes('/api/advent') || /SeasonSnow/.test(r.url)));
+    await shot(page, `home-${name}-1280`);
     await ctx.close();
   }
 
@@ -219,14 +221,24 @@ try {
     let { ctx, page } = await context({ viewport: VIEWPORTS[0], time: '2026-12-03T17:00:00Z' });
     await page.goto(`${BASE}/`, { waitUntil: 'load' });
     await delay(3000);
+    const exploreLinks = () => page.evaluate(() => [...document.querySelectorAll('nav [data-group="explore"] a[href="/advent"]')].map((a) => a.textContent.trim()));
     const off = await page.evaluate(() => ({ attr: document.documentElement.getAttribute('data-season-override'), banner: !!document.querySelector('.season-banner'), snow: !!document.querySelector('.season-snow, .season-snow-toggle') }));
     check('4: override off: Dec 3 homepage has no banner and no snow', off.attr === 'off' && !off.banner && !off.snow, JSON.stringify(off));
+    let links = await exploreLinks();
+    check('4: override off: Dec 3 Explore has no seasonal link (no "Holidays 2026" before Dec 31)', links.length === 0, JSON.stringify(links));
+    await ctx.close();
+    ({ ctx, page } = await context({ viewport: VIEWPORTS[0], time: '2026-12-31T17:00:00Z' }));
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
+    links = await exploreLinks();
+    check('4: override off: Dec 31 Explore has "Holidays 2026"', links.length === 1 && links[0] === 'Holidays 2026', JSON.stringify(links));
     await ctx.close();
     res = await adminApi('/api/admin/advent/season', 'PUT', { override: 'on' });
     ({ ctx, page } = await context({ viewport: VIEWPORTS[0], time: '2027-01-05T17:00:00Z' }));
     await page.goto(`${BASE}/`, { waitUntil: 'load' });
     const on = await page.locator('.season-banner').innerText().catch(() => '');
     check('4: override on: Jan 5 shows the banner (after-Christmas words)', on.includes('All 25 advent pages are open'), on);
+    links = await exploreLinks();
+    check('4: override on: Jan 5 Explore has "Advent calendar", not "Holidays 2026"', links.length === 1 && links[0] === 'Advent calendar', JSON.stringify(links));
     await ctx.close();
     await adminApi('/api/admin/advent/season', 'PUT', { override: 'auto' });
   }
@@ -532,10 +544,10 @@ try {
   }
 
   // ---- 15. Focus round 1 (advent-focus-defects F1-F4, V1S-1, V1S-2) ------------------------------
-  // F1 / V1S-1: a homepage left open across local midnight on January 1 loses the banner,
-  // the snow, its button and the nav link, with no reload.
+  // F1 / V1S-1: a homepage left open across local midnight on December 31 loses the banner,
+  // the snow, its button and the "Advent calendar" link, and gains "Holidays 2026", with no reload.
   {
-    const { ctx, page, errors } = await context({ viewport: VIEWPORTS[0], time: '2027-01-01T04:59:20Z', running: true }); // Dec 31 23:59:20 New York
+    const { ctx, page, errors } = await context({ viewport: VIEWPORTS[0], time: '2026-12-31T04:59:20Z', running: true }); // Dec 30 23:59:20 New York
     await page.goto(`${BASE}/`, { waitUntil: 'load' });
     await ctx.clock.runFor(5000);
     await page.waitForSelector('.season-snow-toggle', { timeout: 10000 }).catch(() => null);
@@ -543,16 +555,21 @@ try {
       banner: !!document.querySelector('.season-banner'),
       snow: !!document.querySelector('canvas.season-snow'),
       button: !!document.querySelector('.season-snow-toggle'),
-      navLink: [...document.querySelectorAll('nav a[href="/advent"]')].length,
+      navLink: [...document.querySelectorAll('nav a[href="/advent"]')].map((a) => a.textContent.trim()),
       attr: document.documentElement.hasAttribute('data-snow-button'),
     }));
     const before = await state();
-    check('15 F1: Dec 31 23:59 New York: banner, snow, its button and the nav link are there', before.banner && before.snow && before.button && before.navLink === 1 && before.attr, JSON.stringify(before));
+    check('15 F1: Dec 30 23:59 New York: banner, snow, its button and the "Advent calendar" link are there', before.banner && before.snow && before.button && before.navLink.join() === 'Advent calendar' && before.attr, JSON.stringify(before));
     await ctx.clock.runFor(90_000);
     await delay(500);
     const after = await state();
-    check('15 F1: the same tab after midnight Jan 1: no banner, no snow, no button, no nav link', !after.banner && !after.snow && !after.button && after.navLink === 0 && !after.attr, JSON.stringify(after));
-    await shot(page, 'focus-home-open-across-jan1-375');
+    check('15 F1: the same tab after midnight Dec 31: no banner, no snow, no button; the only /advent nav link is "Holidays 2026"', !after.banner && !after.snow && !after.button && after.navLink.join() === 'Holidays 2026' && !after.attr, JSON.stringify(after));
+    await page.locator('.site-nav-toggle').click();
+    await page.getByRole('link', { name: 'Holidays 2026' }).waitFor({ timeout: 3000 }).catch(() => null);
+    check('15 F1: the open menu shows "Holidays 2026" without a reload', await page.getByRole('link', { name: 'Holidays 2026' }).isVisible());
+    await ctx.clock.runFor(1000);
+    await delay(600); // let the sheet finish sliding in before the screenshot
+    await shot(page, 'focus-home-open-across-dec31-375');
     check('15 F1: no page errors', errors.length === 0, errors.join(' | '));
     await ctx.close();
   }
@@ -675,6 +692,79 @@ try {
     check(`15 V1S-2: 375 px ${path} scrolled to the end: the snow button covers no text`, hit.length === 0, hit.join(' | '));
     if (path === '/contact') await shot(page, 'focus-contact-end-375');
     await ctx.close();
+  }
+
+  // ---- 16. After the season: the Explore menu and the /advent archive on Dec 31 -------------------
+  // The season runs through Dec 30. On Dec 31 Explore carries "Holidays 2026" (not "Advent
+  // calendar") in the desktop dropdown and the phone/tablet sheet; on Dec 15 it is the other way
+  // round. The link opens /advent as the archive: every door open, a page to color and print,
+  // no snow.
+  {
+    setClock('2026-12-31T05:00:00Z');
+    await fetch(`${BASE}/api/advent`); // placeholders for the days released since
+    const menu = async (page, viewport) => {
+      if (viewport.width >= 900) await page.locator('[data-group="explore"] .sn-group-btn').click();
+      else await page.locator('.site-nav-toggle').click();
+      await delay(400);
+      return page.locator('[data-group="explore"] .sn-pop a').evaluateAll((as) => as.filter((a) => a.getClientRects().length > 0).map((a) => a.textContent.trim()));
+    };
+    for (const [time, name, want, not] of [['2026-12-31T17:00:00Z', 'dec31', 'Holidays 2026', 'Advent calendar'], ['2026-12-15T17:00:00Z', 'dec15', 'Advent calendar', 'Holidays 2026']]) {
+      for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
+        const { ctx, page, errors } = await context({ viewport, time });
+        await page.goto(`${BASE}/`, { waitUntil: 'load' });
+        const links = await menu(page, viewport);
+        check(`16: ${viewport.width}px ${name}: Explore shows "${want}" and not "${not}"`, links.includes(want) && !links.includes(not), JSON.stringify(links));
+        if (want === 'Holidays 2026') check(`16: ${viewport.width}px ${name}: "Holidays 2026" sits right after Inktober`, links.indexOf('Holidays 2026') === links.indexOf('Inktober') + 1, JSON.stringify(links));
+        else check(`16: ${viewport.width}px ${name}: "Advent calendar" is first under Explore`, links[0] === 'Advent calendar', JSON.stringify(links));
+        await shot(page, `explore-${name}-${viewport.width}`);
+        check(`16: ${viewport.width}px ${name}: no page errors`, errors.length === 0, errors.join(' | '));
+        await ctx.close();
+      }
+    }
+    for (const [timezoneId, time] of [['Pacific/Kiritimati', '2026-12-30T10:00:30Z'], ['Pacific/Pago_Pago', '2026-12-31T11:00:30Z'], ['America/New_York', '2026-12-31T17:00:00Z']]) {
+      const wide = timezoneId === 'America/New_York';
+      const viewport = wide ? VIEWPORTS[2] : VIEWPORTS[0];
+      const { ctx, page, errors, requests } = await context({ viewport, timezoneId, time });
+      await page.goto(`${BASE}/`, { waitUntil: 'load' });
+      await menu(page, viewport);
+      await page.getByRole('link', { name: 'Holidays 2026' }).click();
+      await page.waitForURL(/\/advent$/);
+      await page.locator('.advent-doors > li:nth-child(25) a.adv-door').waitFor({ timeout: 5000 }).catch(() => null);
+      await delay(3000);
+      const arch = await page.evaluate(() => ({
+        h1: document.querySelector('.advent-hero h1')?.textContent,
+        kicker: document.querySelector('.advent-kicker')?.textContent,
+        links: document.querySelectorAll('.advent-doors > li a.adv-door').length,
+        buttons: document.querySelectorAll('.advent-doors > li button.adv-door').length,
+        count: !!document.querySelector('.advent-count'),
+        snow: !!document.querySelector('.season-snow, .season-snow-toggle'),
+        nav: [...document.querySelectorAll('nav a[href="/advent"]')].map((a) => a.textContent.trim()),
+      }));
+      const tag = `16: ${timezoneId} Dec 31 00:00+`;
+      check(`${tag}: "Holidays 2026" opens the /advent archive with all 25 doors open, no countdown, no snow`,
+        arch.h1 === 'Advent Calendar 2026' && arch.links === 25 && arch.buttons === 0 && !arch.count && !arch.snow && arch.nav.join() === 'Holidays 2026', JSON.stringify(arch));
+      check(`${tag}: no snow chunk was fetched`, !requests.some((r) => /SeasonSnow/.test(r.url)));
+      if (wide) {
+        await shot(page, 'advent-dec31-1280', true);
+        await page.locator('.advent-doors > li:nth-child(25) a.adv-door').click();
+        await page.waitForURL(/\/advent\/25$/);
+        await page.waitForSelector('.advent-picture img', { timeout: 5000 }).catch(() => null);
+        await page.evaluate(() => { window.__prints = 0; window.print = () => { window.__prints += 1; }; });
+        await page.getByRole('button', { name: /Print/ }).click();
+        await page.waitForFunction(() => window.__prints > 0, null, { timeout: 7000 }).catch(() => null);
+        const printed = await page.evaluate(() => window.__prints);
+        await page.getByRole('button', { name: /Color it/ }).click();
+        const choices = await page.locator('#advent-color-panel .advent-choice').count();
+        const own = await page.locator('#advent-color-panel .advent-choice').first().getAttribute('href').catch(() => null);
+        check(`${tag}: day 25 in the archive shows its picture, prints and offers Color it`, printed === 1 && choices === 3, JSON.stringify({ printed, choices, own }));
+        await shot(page, 'advent-dec31-day25-1280', true);
+      } else {
+        await shot(page, `advent-dec31-${timezoneId.split('/')[1].toLowerCase()}-375`);
+      }
+      check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+      await ctx.close();
+    }
+    setClock('2026-12-07T09:00:00Z');
   }
 
   // ---- 14. Performance ---------------------------------------------------------------------------

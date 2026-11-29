@@ -1,16 +1,20 @@
 // The winter season switch (docs/specs/advent.md 6.1.1, 7.2). One config drives
-// the homepage advent banner, the Christmas countdown, the falling snow and the
-// nav link. Everything is decided from the visitor's LOCAL date, so on January 1
-// the homepage goes back to exactly what it was, with no deploy and no request.
-// An admin override (auto / on / off) arrives as <html data-season-override>,
-// written by the server into the page shell (absent means auto).
+// the homepage advent banner, the Christmas countdown, the falling snow, the nav
+// link and every other seasonal decoration (they all ask seasonActive, through
+// useSeasonActive). Everything is decided from the visitor's LOCAL date: the
+// season runs through December 30, so at local midnight on December 31 the site
+// goes back to exactly what it was, with no deploy and no request. The one thing
+// left behind is the Explore menu's "Holidays 2026" link to the /advent archive
+// (seasonNavLink). An admin override (auto / on / off) arrives as
+// <html data-season-override>, written by the server into the page shell
+// (absent means auto).
 //
 // Pure: no imports, safe in the browser and in Node.
 
 export const SEASON = Object.freeze({
   id: 'winter-2026',
   startsOn: '2026-11-28',
-  endsOn: '2026-12-31',
+  endsOn: '2026-12-30', // the last seasonal day; from Dec 31 00:00 local the site is back to normal
   christmas: Object.freeze({ y: 2026, m: 12, d: 25 }),
 });
 
@@ -47,11 +51,23 @@ export function seasonActive(parts, override = 'auto') {
   return cmp(parts, START) >= 0 && cmp(parts, END) <= 0;
 }
 
+// After the season by date (from the day after endsOn, so local Dec 31 on):
+// /advent is the archive (every door open, no countdown), whatever the override.
 export function isArchive(parts) {
-  return cmp(parts, { y: SEASON.christmas.y + 1, m: 1, d: 1 }) >= 0;
+  return cmp(parts, END) > 0;
 }
 
-// 'before' | 'advent' | 'christmas' | 'after' | 'archive'
+// Which seasonal link the Explore menu carries: 'advent' ("Advent calendar")
+// while the season is on, 'holidays' ("Holidays 2026", to the /advent archive)
+// once it is over by date and not forced on, else null (before the season, or
+// forced off before it ends). The override 'on' keeps the advent link; 'off'
+// drops it and shows the holidays link only from Dec 31.
+export function seasonNavLink(parts, override = 'auto') {
+  if (seasonActive(parts, override)) return 'advent';
+  return isArchive(parts) ? 'holidays' : null;
+}
+
+// 'before' | 'advent' | 'christmas' | 'after' (Dec 26 to 30) | 'archive' (from Dec 31)
 export function seasonPhase(parts) {
   if (isArchive(parts)) return 'archive';
   const { y } = SEASON.christmas;

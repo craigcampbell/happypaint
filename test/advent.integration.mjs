@@ -127,7 +127,7 @@ test('1-2. no flags: nothing before release, the UTC+14 instant, coming soon aft
   assert.equal(doc.days.length, 25);
   assert.equal(doc.eventId, 'advent-calendar');
   assert.equal(doc.allReleased, false);
-  assert.deepEqual(doc.season, { startsOn: '2026-11-28', endsOn: '2026-12-31', override: 'auto' });
+  assert.deepEqual(doc.season, { startsOn: '2026-11-28', endsOn: '2026-12-30', override: 'auto' });
   assert.equal(doc.days.some((d) => d.released), false);
   const text = JSON.stringify(doc);
   for (const word of ['"title"', '"idea"', '"style"', 'Snowman', 'images']) assert.equal(text.includes(word), false, word);
@@ -240,10 +240,15 @@ test('3, 7, 8, 12. placeholders: released days serve four images; WS sheet guard
   s.setClock('2026-12-26T00:00:00Z');
   let late = await (await s.get('/api/advent')).json();
   assert.equal(late.allReleased, true);
-  s.setClock('2027-01-02T00:00:00Z');
-  late = await (await s.get('/api/advent')).json();
-  assert.equal(late.allReleased, true);
-  assert.equal(late.days.filter((d) => d.status === 'ready').length, 25);
+  // Dec 31 is the first day back to normal (the season ends Dec 30): the /advent archive
+  // behind the "Holidays 2026" link serves every ready day, and so it does in January.
+  for (const at of ['2026-12-30T10:00:00Z', '2027-01-02T00:00:00Z']) {
+    s.setClock(at);
+    late = await (await s.get('/api/advent')).json();
+    assert.equal(late.allReleased, true, at);
+    assert.equal(late.season.endsOn, '2026-12-30', at);
+    assert.equal(late.days.filter((d) => d.status === 'ready').length, 25, at);
+  }
   assert.equal((await s.get('/api/advent/days/25/view.webp')).status, 200);
 });
 
