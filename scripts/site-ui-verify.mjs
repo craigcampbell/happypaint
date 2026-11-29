@@ -861,7 +861,8 @@ async function partHome() {
     window.__shift = [];
     const tick = () => {
       const h = document.getElementById('room-picks-title');
-      const head = document.querySelector('#main-content > :first-child');
+      // The masthead: main's first child, after the seasonal advent banner when there is one.
+      const head = document.querySelector('#main-content > .curated-header') || document.querySelector('#main-content > :first-child');
       if (h && head) {
         window.__shift.push({
           rel: Math.round(h.getBoundingClientRect().top - head.getBoundingClientRect().bottom),

@@ -17,6 +17,7 @@ import { NavInkMark } from "./NavDoodles";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import { useInboxCount } from "../hooks/useInboxCount";
+import { useSeasonActive } from "../hooks/useSeason";
 import "../seasonal.css";
 
 // Always-visible destinations (top level at desktop, first rows in the sheet).
@@ -53,10 +54,19 @@ const GROUPS = [
   },
 ];
 
+const ADVENT_LINK = { href: "/advent", label: "Advent calendar" };
+
 // The sheet is used below this width; keep in sync with site-nav.css.
 const DESKTOP_QUERY = "(min-width: 900px)";
 
 export default function SiteNav({ onNavigate, current }) {
+  // The winter season adds the advent calendar first under Explore, by this visitor's own
+  // date (or the admin override on <html>), re-checked every 30 s so a page left open
+  // across January 1 loses the link. From January 1 the nav is exactly as before.
+  const seasonOn = useSeasonActive();
+  const groups = seasonOn
+    ? GROUPS.map((group) => (group.id === "explore" ? { ...group, links: [ADVENT_LINK, ...group.links] } : group))
+    : GROUPS;
   const [session, setSession] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false); // the mobile/tablet sheet
   const [openGroup, setOpenGroup] = useState(null); // a desktop dropdown id
@@ -186,7 +196,7 @@ export default function SiteNav({ onNavigate, current }) {
             ) : null}
           </div>
 
-          {GROUPS.map((group) => {
+          {groups.map((group) => {
             const isOpen = openGroup === group.id;
             const hasCurrent = group.links.some((link) => link.href === current);
             const popId = `${menuId}-${group.id}`;

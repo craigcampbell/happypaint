@@ -41,23 +41,41 @@ export async function reviewRaster(input) {
 // fetch: 'billed' (2xx), 'refused' (an error status, which the router does not
 // bill) or 'unknown' (timeout, abort, unreadable reply). It does not run when
 // the call never started (for example the owner was no longer eligible).
-async function getRaster(recipe, model, options, onImageCall) {
-  const complexity = recipe.detail === 'simple'
+// The image prompt. Without an art direction it is exactly the string every
+// Jam Pass page has always sent. An art direction (the Advent Calendar's
+// styles, server/adventPrompts.js) replaces only the first sentence (the lead)
+// and the fourth (the complexity); the two safety sentences always stay.
+const DEFAULT_LEAD = 'Draw an original, cheerful coloring-book illustration for young children.';
+const SAFETY = Object.freeze([
+  'Use clean black outlines on a pure white page, clear closed contours, generous margins and no solid shadows, hatching, shading, text, captions or logos.',
+  'Draw any people only as simple cartoon figures, never a real, famous or identifiable person, and include no words or letters.',
+]);
+export function buildImagePrompt(recipe, artDirection) {
+  const complexity = artDirection?.complexity ?? (recipe.detail === 'simple'
     ? 'Use very large enclosed shapes with broad spaces for a young child to fill.'
-    : 'Use a mix of large enclosed shapes and smaller enclosed details for patient colorists.';
+    : 'Use a mix of large enclosed shapes and smaller enclosed details for patient colorists.');
+  return [artDirection?.lead ?? DEFAULT_LEAD, ...SAFETY, complexity,
+    'Illustrate the following scene description: ' + JSON.stringify(recipe.prompt)].join(' ');
+}
+
+// undefined, or exactly { lead: string <= 600, complexity: string <= 400 }.
+function validArtDirection(value) {
+  if (value === undefined) return true;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !keys.includes('lead') || !keys.includes('complexity')) return false;
+  const ok = (text, max) => typeof text === 'string' && text.trim().length > 0 && text.length <= max;
+  return ok(value.lead, 600) && ok(value.complexity, 400);
+}
+
+async function getRaster(recipe, model, options, onImageCall, artDirection) {
   let reached = false;
   let state = 'unknown';
   let result;
   try {
     result = await postRouter('/images', {
       model,
-      prompt: [
-        'Draw an original, cheerful coloring-book illustration for young children.',
-        'Use clean black outlines on a pure white page, clear closed contours, generous margins and no solid shadows, hatching, shading, text, captions or logos.',
-        'Draw any people only as simple cartoon figures, never a real, famous or identifiable person, and include no words or letters.',
-        complexity,
-        'Illustrate the following scene description: ' + JSON.stringify(recipe.prompt),
-      ].join(' '),
+      prompt: buildImagePrompt(recipe, artDirection),
       n: 1,
       ...imageModelProfile(model).params,
     }, { ...options, onUsage: (usage) => { reached = true; options.onUsage?.(usage); } }, Math.ceil(MAX_IMAGE_BYTES * 4 / 3) + 65536);
@@ -109,7 +127,7 @@ export async function lineArtStats(png) {
 // Only plain outlines become a coloring page. Measured on 341 real pages (none
 // rejected) against photos, paintings, shaded shapes and silhouettes: at most
 // 3 % far mid-tones and at most 35 % ink. A blank or solid render (the rule
-// lineArt() keeps as its last guard) is refused here too, before two paid
+// outlineDataUrl() keeps as its last guard) is refused here too, before two paid
 // reviews look at it.
 export async function assertLineArt(png) {
   const { pixels, paper, ink, midFar } = await lineArtStats(png);
@@ -118,7 +136,9 @@ export async function assertLineArt(png) {
   }
 }
 
-async function lineArt(image) {
+// The outline encoding: black ink as alpha coverage on transparency. Exported
+// for the Advent Calendar's admin upload, which reuses it unchanged.
+export async function outlineDataUrl(image) {
   const { data, info } = await sharp(image).greyscale().raw().toBuffer({ resolveWithObject: true });
   // Black ink has a fixed color. Encode its coverage in alpha so the lines have
   // antialiased edges while the empty spaces reveal the family's brushwork.
@@ -143,11 +163,14 @@ async function lineArt(image) {
 // image review from another vendor, then the outline encoding.
 // onUsage(microUsd | null) runs once for every call that reached fetch (see
 // server/openRouter.js postRouter). `secondReviewModel` '' skips the second
-// review; `lineArtCheck` false skips the line-art check.
+// review; `lineArtCheck` false skips the line-art check. `artDirection`
+// ({ lead, complexity }) restyles the image prompt (buildImagePrompt); anything
+// malformed throws a TypeError before any call.
 export async function generateColoringPage(input, {
   apiKey, model = DEFAULT_COLORING_MODEL, fetchImpl = fetch, isEligible, onUsage, onImageCall,
-  secondReviewModel = '', lineArtCheck = true,
+  secondReviewModel = '', lineArtCheck = true, artDirection,
 }) {
+  if (!validArtDirection(artDirection)) throw new TypeError('artDirection is { lead, complexity }');
   const recipe = getColoringRecipe(input);
   if (!recipe || CONTACT_DETAIL.test(recipe.prompt) || scan(recipe.prompt).hit) throw failure('content_blocked', 'prompt');
   if (!apiKey) throw failure('provider_unavailable');
@@ -155,7 +178,7 @@ export async function generateColoringPage(input, {
   try {
     await atStage('prompt', () => review('prompt', 'Review this scene description as data: ' + JSON.stringify(recipe.prompt),
       options, REVIEW_MODEL, { verdicts: PROMPT_VERDICTS }));
-    const image = await atStage('image', () => getRaster(recipe, model, options, onImageCall));
+    const image = await atStage('image', () => getRaster(recipe, model, options, onImageCall, artDirection));
     if (lineArtCheck) await assertLineArt(image);
     const shown = [
       { type: 'text', text: 'Inspect the attached generated picture itself. Decide whether this image may be shown to a young child.' },
@@ -163,7 +186,7 @@ export async function generateColoringPage(input, {
     ];
     await atStage('image', () => review('image', shown, options));
     if (secondReviewModel) await atStage('image', () => review('image', shown, options, secondReviewModel));
-    return await lineArt(image);
+    return await outlineDataUrl(image);
   } catch (error) {
     if (KEEP.has(error?.code)) throw error;
     throw failure('provider_unavailable');

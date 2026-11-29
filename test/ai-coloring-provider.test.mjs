@@ -10,7 +10,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 
 import {
-  DEFAULT_COLORING_MODEL as PROVIDER_DEFAULT, generateColoringPage,
+  DEFAULT_COLORING_MODEL as PROVIDER_DEFAULT, buildImagePrompt, generateColoringPage, outlineDataUrl,
 } from '../server/aiColoringProvider.js';
 import {
   DEFAULT_COLORING_MODEL, DEFAULT_SECOND_REVIEW_MODEL, IMAGE_MODEL_PROFILES, imageModelProfile, reserveMicroUsdFor,
@@ -223,4 +223,55 @@ test('local words and contact details still stop the pipeline with no call', asy
   const { fetchImpl, calls } = scripted();
   await rejects(generateColoringPage({ prompt: SCENE }, { apiKey: '', fetchImpl }), { code: 'provider_unavailable' });
   assert.equal(calls.length, 0);
+});
+
+// ---- The Advent Calendar's art direction (docs/specs/advent.md 5.3) ----------------
+// Pinned strings: the prompt every Jam Pass page sent before buildImagePrompt existed.
+const TODAY_SIMPLE = 'Draw an original, cheerful coloring-book illustration for young children. Use clean black outlines on a pure white page, clear closed contours, generous margins and no solid shadows, hatching, shading, text, captions or logos. Draw any people only as simple cartoon figures, never a real, famous or identifiable person, and include no words or letters. Use very large enclosed shapes with broad spaces for a young child to fill. Illustrate the following scene description: ' + JSON.stringify(SCENE);
+const TODAY_DETAILED = 'Draw an original, cheerful coloring-book illustration for young children. Use clean black outlines on a pure white page, clear closed contours, generous margins and no solid shadows, hatching, shading, text, captions or logos. Draw any people only as simple cartoon figures, never a real, famous or identifiable person, and include no words or letters. Use a mix of large enclosed shapes and smaller enclosed details for patient colorists. Illustrate the following scene description: ' + JSON.stringify(SCENE);
+const SAFETY_ONE = 'Use clean black outlines on a pure white page, clear closed contours, generous margins and no solid shadows, hatching, shading, text, captions or logos.';
+const SAFETY_TWO = 'Draw any people only as simple cartoon figures, never a real, famous or identifiable person, and include no words or letters.';
+const DIRECTION = { lead: 'Draw an original snowy test lead.', complexity: 'Use a test complexity sentence.' };
+
+test('buildImagePrompt without an art direction is byte-identical to the old prompt', async () => {
+  assert.equal(buildImagePrompt({ prompt: SCENE, detail: 'simple' }), TODAY_SIMPLE);
+  assert.equal(buildImagePrompt({ prompt: SCENE, detail: 'detailed' }), TODAY_DETAILED);
+  // And the request a Jam Pass page sends still carries exactly that string.
+  const { fetchImpl, calls } = scripted(verdict('ALLOW'), image(), verdict('ALLOW'));
+  await run(fetchImpl).promise;
+  assert.equal(calls[1].body.prompt, TODAY_SIMPLE);
+});
+
+test('an art direction replaces the first and fourth sentences and keeps both safety sentences', () => {
+  const text = buildImagePrompt({ prompt: SCENE, detail: 'detailed' }, DIRECTION);
+  assert.equal(text, [DIRECTION.lead, SAFETY_ONE, SAFETY_TWO, DIRECTION.complexity, 'Illustrate the following scene description: ' + JSON.stringify(SCENE)].join(' '));
+  assert.ok(!text.includes('cheerful coloring-book illustration for young children'));
+});
+
+test('a malformed art direction throws before any call', async () => {
+  const bad = [null, 'lead', [], {}, { lead: 'x' }, { lead: 'x', complexity: 'y', extra: 'z' }, { lead: '', complexity: 'y' },
+    { lead: 'x'.repeat(601), complexity: 'y' }, { lead: 'x', complexity: 'y'.repeat(401) }, { lead: 1, complexity: 'y' }];
+  for (const artDirection of bad) {
+    const { fetchImpl, calls } = scripted();
+    await assert.rejects(generateColoringPage({ prompt: SCENE, detail: 'simple' }, { apiKey: KEY, fetchImpl, artDirection }), TypeError);
+    assert.equal(calls.length, 0, JSON.stringify(artDirection));
+  }
+});
+
+test('a full run with an art direction sends the new prompt and still runs both image reviewers', async () => {
+  const { fetchImpl, calls } = scripted(verdict('ALLOW'), image(), verdict('ALLOW'), verdict('ALLOW'));
+  const { promise, usage } = run(fetchImpl, { secondReviewModel: HAIKU, artDirection: DIRECTION });
+  const page = await promise;
+  assert.match(page, /^data:image\/png;base64,/);
+  assert.deepEqual(calls.map((c) => c.kind), ['review', 'image', 'review', 'review:' + HAIKU]);
+  assert.ok(calls[1].body.prompt.startsWith(DIRECTION.lead + ' ' + SAFETY_ONE + ' ' + SAFETY_TWO + ' ' + DIRECTION.complexity));
+  assert.equal(usage.length, 4);
+});
+
+test('outlineDataUrl is the outline encoding: ink as alpha on transparency', async () => {
+  const url = await outlineDataUrl(drawing);
+  assert.match(url, /^data:image\/png;base64,/);
+  const meta = await sharp(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')).metadata();
+  assert.equal(meta.hasAlpha, true);
+  await rejects(outlineDataUrl(blank), { code: 'unusable_page' });
 });

@@ -47,6 +47,9 @@ COPY server ./server
 COPY src/data ./src/data
 # Replay source is fingerprinted and reused by the optional trusted worker.
 COPY src/utils ./src/utils
+# The Advent Calendar page generator, run by hand inside the container as the node user
+# (docker compose exec -u node app node scripts/advent-generate.mjs). Imports server/ and src/ only.
+COPY scripts/advent-generate.mjs ./scripts/advent-generate.mjs
 EXPOSE 8787
 # The server runs as the unprivileged `node` user. The container still STARTS as
 # root, for one job: a bind-mounted ./app_data arrives owned by whoever made it

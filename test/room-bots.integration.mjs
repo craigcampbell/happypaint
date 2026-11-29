@@ -803,8 +803,8 @@ test("11. Public switch: off by default; an admin flips it live; bots never move
     assert.equal(botOpsOf(host).length, hostSettled);
     host.sendBots("doodle_on");
     assert.deepEqual(await host.waitFor((message) => message.type === "bots_denied", { label: "refused while paused" }), { type: "bots_denied", action: "doodle_on", reason: "paused" });
-    // What was saved is two booleans in the data folder.
-    assert.deepEqual(JSON.parse(readFileSync(join(server.dataDir, ".site-settings.json"), "utf8")), { version: 1, publicRoomBots: false, botsPaused: true });
+    // What was saved is the two bot booleans (and the advent season override, auto) in the data folder.
+    assert.deepEqual(JSON.parse(readFileSync(join(server.dataDir, ".site-settings.json"), "utf8")), { version: 1, publicRoomBots: false, botsPaused: true, seasonOverride: "auto" });
     // Lifted: the room's own toggle is still on, so its bots come back.
     const back = nextBotsState(host, (message) => message.bots.length > 0, "bots back after the pause");
     await adminFetch(server, "/api/admin/bots", { method: "PUT", body: { botsPaused: false } });

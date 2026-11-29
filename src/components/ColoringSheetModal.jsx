@@ -178,6 +178,10 @@ function SheetLibrary({ onClose, onApply }) {
             <button type="button" onClick={onClose}>
               Cancel
             </button>
+            {/* A one-page print of this sheet, in a new tab (the canvas stays as it is). */}
+            <button type="button" onClick={() => window.open(`/print/sheet/${encodeURIComponent(selected.id)}`, "_blank", "noopener")}>
+              Print
+            </button>
             <button type="button" className="primary-action" onClick={() => onApply(selected)}>
               Use this sheet
             </button>

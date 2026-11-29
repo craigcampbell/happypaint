@@ -1,0 +1,181 @@
+/* The Advent Calendar page (AdventPage.jsx, AdventDoor.jsx). A painted winter
+   evening above a warm cream gallery wall of 25 easels. Mobile first (375 px),
+   3 doors a row on phones, 5 from 600 px. Every print rule is scoped to
+   html.advent-print-ready, which exists only while a ready day page is on
+   screen (this CSS stays loaded after leaving the route). */
+.site-page.advent-page { --adv-ink: #23281f; --adv-pine: #1f4d3a; --adv-red: #c8372d; --adv-gold: #e3b23c; --adv-wall: #f7f0e1;
+  background: var(--adv-wall); color: var(--adv-ink); min-height: 100vh; }
+.adv-defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+.advent-main { display: block; padding: 0 0 64px; }
+.advent-page :is(a, button):focus-visible { outline: 3px solid var(--adv-pine); outline-offset: 2px; box-shadow: 0 0 0 2px #fff; }
+
+/* ---- Hero: a painted winter evening ------------------------------------------------------ */
+.advent-hero { position: relative; overflow: hidden; color: #fdf7ec; padding: clamp(34px, 7vw, 76px) 16px clamp(64px, 9vw, 104px);
+  background:
+    radial-gradient(70% 60% at 15% 10%, rgba(130, 170, 210, .35), transparent 70%),
+    radial-gradient(60% 50% at 60% 100%, rgba(180, 140, 190, .35), transparent 70%),
+    linear-gradient(180deg, #1b2f52 0%, #2f5683 52%, #5f8db5 100%);
+  background-color: #2a4b76; }
+.advent-hero::before { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .7;
+  background:
+    radial-gradient(1.6px 1.6px at 12% 20%, #fff 98%, transparent), radial-gradient(1.2px 1.2px at 28% 12%, #fff 98%, transparent),
+    radial-gradient(1.8px 1.8px at 47% 26%, #fff 98%, transparent), radial-gradient(1.2px 1.2px at 63% 8%, #fff 98%, transparent),
+    radial-gradient(1.4px 1.4px at 71% 40%, #fff 98%, transparent), radial-gradient(1.2px 1.2px at 92% 48%, #fff 98%, transparent),
+    radial-gradient(1.5px 1.5px at 6% 52%, #fff 98%, transparent), radial-gradient(1.1px 1.1px at 38% 46%, #fff 98%, transparent); }
+/* The moon: behind the words, in the top-right corner on phones so it never sits under text. */
+.advent-hero::after { content: ""; position: absolute; right: 9%; top: 12%; width: 170px; height: 170px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 249, 226, .97) 0 27%, rgba(255, 246, 214, .55) 36%, rgba(255, 236, 180, .16) 54%, transparent 70%); }
+@media (max-width: 599px) {
+  .advent-hero::after { right: -26px; top: -26px; width: 104px; height: 104px; }
+  .advent-kicker { max-width: 24ch; }
+}
+.advent-hero-inner { position: relative; z-index: 1; width: min(1040px, 100%); margin: 0 auto; }
+.advent-kicker { margin: 0 0 10px; color: #f3d27a; font: 800 .8rem/1.3 var(--body-font); letter-spacing: .12em; text-transform: uppercase; }
+.advent-hero h1 { margin: 0; max-width: 15ch; color: #fffaf0; font: 780 clamp(2.2rem, 7.4vw, 4.6rem)/1.02 var(--display-font); letter-spacing: -.035em;
+  text-shadow: 0 2px 0 rgba(15, 30, 55, .35); text-wrap: balance; }
+.advent-lead { max-width: 36ch; margin: 14px 0 0; color: #eef3f8; font: 500 clamp(1.02rem, 2.2vw, 1.25rem)/1.45 var(--body-font); }
+.advent-count { display: inline-block; margin: 18px 0 0; padding: 10px 16px 11px; border-radius: 16px 20px 14px 22px; color: #fffaf0;
+  background: rgba(16, 32, 56, .45); font: 760 clamp(1rem, 2.4vw, 1.3rem)/1.2 var(--display-font); font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .25); }
+.advent-count.is-merry { background: var(--adv-red); box-shadow: 0 3px 0 #8e231c; }
+/* Snowy hills painted along the bottom edge of the sky. */
+.advent-hills { position: absolute; left: -2%; right: -2%; bottom: -1px; height: clamp(48px, 9vw, 92px); pointer-events: none;
+  background:
+    radial-gradient(55% 140% at 18% 100%, #fbf6ea 60%, transparent 61%),
+    radial-gradient(48% 120% at 64% 100%, #f2ead9 60%, transparent 61%),
+    radial-gradient(40% 110% at 98% 100%, #fbf6ea 60%, transparent 61%),
+    linear-gradient(transparent 70%, var(--adv-wall) 70%); }
+
+/* ---- The gallery wall of doors ------------------------------------------------------------ */
+.advent-wall { width: min(1040px, calc(100% - 32px)); margin: 0 auto; padding-top: 18px; }
+.advent-note, .advent-error { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; background: #fff8e6; border: 1.5px solid #e1c98a; font-weight: 600; }
+.advent-error { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; background: #fdecea; border-color: #e6a59e; }
+.advent-error p { margin: 0; }
+.advent-error button, .advent-secondary :is(button, a) { min-height: 44px; padding: 8px 16px; border: 2px solid var(--adv-ink); border-radius: 999px;
+  background: #fffdf7; color: var(--adv-ink); font: 750 .95rem/1 var(--body-font); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; }
+.advent-doors { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (min-width: 600px) { .advent-doors { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px 12px; } }
+/* Door 25, the big one: on the 3-column phone grid it is alone in the last row, so it
+   takes the middle of that row at two columns wide (5 columns from 600 px fit 25 exactly). */
+@media (max-width: 599px) {
+  .advent-doors > .adv-slot:nth-child(25) { grid-column: 1 / -1; justify-self: center; width: min(calc((200% - 12px) / 3), 280px); }
+}
+.adv-slot { min-width: 0; }
+.adv-door { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 100%; min-height: 44px; margin: 0;
+  padding: 8px 4px 10px; border: 0; border-radius: 18px 22px 16px 20px; background: transparent; color: var(--adv-ink); font: inherit; text-decoration: none;
+  cursor: pointer; -webkit-tap-highlight-color: transparent; transition: transform .16s ease, background-color .16s ease; }
+.adv-door:hover { background: rgba(255, 252, 240, .85); transform: translateY(-2px); }
+.adv-door:focus-visible { outline: 3px solid var(--adv-pine); outline-offset: 2px; box-shadow: 0 0 0 2px #fff; }
+.adv-door-art { position: relative; display: block; width: 100%; aspect-ratio: 120 / 132; }
+.adv-door-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.adv-tag-num { font: 800 17px/1 var(--display-font, system-ui); letter-spacing: -.02em; }
+.adv-door.is-big .adv-tag-num { font-size: 18px; }
+.adv-thumb { position: absolute; left: 12.5%; top: 16.667%; width: 75%; height: 45.455%; object-fit: cover; border-radius: 2px;
+  background: #fffdf6; box-shadow: 0 1px 0 rgba(0, 0, 0, .12), 0 3px 8px rgba(40, 30, 10, .15); }
+.adv-caption { display: block; max-width: 100%; margin-top: 2px; font: 750 .78rem/1.2 var(--body-font); color: #4f5145; text-align: center; }
+.adv-caption-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--adv-ink); font-weight: 700; }
+.adv-caption-ready { color: var(--adv-red); font-weight: 850; }
+.adv-caption-days { color: #6b6d60; }
+@media (max-width: 359px) { .adv-caption-days { display: none; } }
+.adv-door.is-locked .adv-door-art, .adv-door.is-waiting .adv-door-art { filter: saturate(.78) brightness(.97); opacity: .86; }
+.adv-door.is-locked { cursor: default; }
+.adv-door.is-locked:hover { transform: none; background: rgba(255, 252, 240, .5); }
+/* Today: a gold ring, a ribbon, a gentle wiggle. */
+.adv-door.is-today { background: rgba(255, 250, 232, .92); box-shadow: 0 0 0 3px var(--adv-gold), 0 10px 22px rgba(227, 178, 60, .32); }
+.adv-today { position: absolute; z-index: 2; top: -7px; left: 50%; transform: translateX(-50%) rotate(-4deg); padding: 3px 10px 4px; border-radius: 6px 8px 5px 9px;
+  background: var(--adv-red); color: #fff; font: 850 .72rem/1 var(--body-font); letter-spacing: .06em; text-transform: uppercase; box-shadow: 0 2px 0 #8e231c; white-space: nowrap; }
+.adv-door.is-today.is-ready .adv-wrap { transform-origin: 60px 82px; animation: adv-wiggle 6s ease-in-out infinite; }
+@keyframes adv-wiggle { 0%, 50%, 100% { transform: rotate(0); } 8% { transform: rotate(-3deg); } 16% { transform: rotate(3deg); } 24% { transform: rotate(-2deg); } 32% { transform: rotate(2deg); } 40% { transform: rotate(-1deg); } }
+.adv-door.is-shaking .adv-door-art { animation: adv-shake .5s ease-in-out; }
+@keyframes adv-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-4px) rotate(-1.5deg); } 40% { transform: translateX(4px) rotate(1.5deg); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
+
+/* ---- Unwrapping: bow lifts, ribbons slide out, the paper splits and falls (700 ms) ---- */
+.adv-door.is-unwrapping { cursor: default; }
+/* (.advent-doors raises these above today's wiggle rule) */
+.advent-doors .adv-door.is-unwrapping .adv-wrap { animation: none; }
+.adv-door.is-unwrapping .adv-bow { animation: adv-bow-off .2s ease-in forwards; }
+.adv-door.is-unwrapping .adv-ribbon { animation: adv-ribbon-off .25s .1s ease-in forwards; }
+.adv-door.is-unwrapping .adv-paper > rect { animation: adv-fade-out .2s .25s linear forwards; }
+.adv-door.is-unwrapping .adv-paper-left { transform-origin: 15px 82px; animation: adv-paper-left-off .45s .25s cubic-bezier(.55, .05, .8, .45) forwards; }
+.adv-door.is-unwrapping .adv-paper-right { transform-origin: 105px 82px; animation: adv-paper-right-off .45s .25s cubic-bezier(.55, .05, .8, .45) forwards; }
+@keyframes adv-bow-off { to { transform: translateY(-16px) scale(1.15); opacity: 0; } }
+@keyframes adv-ribbon-off { to { transform: translateY(-26px); opacity: 0; } }
+@keyframes adv-fade-out { to { opacity: 0; } }
+@keyframes adv-paper-left-off { to { transform: translate(-10px, 34px) rotate(-12deg); opacity: 0; } }
+@keyframes adv-paper-right-off { to { transform: translate(10px, 34px) rotate(12deg); opacity: 0; } }
+@keyframes adv-fade-off { to { opacity: 0; } }
+.adv-sparkles { position: absolute; left: 50%; top: 38%; width: 0; height: 0; pointer-events: none; }
+.adv-sparkles i { position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--adv-gold); opacity: 0;
+  box-shadow: 0 0 6px rgba(255, 220, 120, .9); animation: adv-spark .7s .2s ease-out forwards; }
+.adv-sparkles i:nth-child(1) { --dx: -38px; --dy: -30px; }
+.adv-sparkles i:nth-child(2) { --dx: 36px; --dy: -34px; background: #fff; }
+.adv-sparkles i:nth-child(3) { --dx: -46px; --dy: 6px; background: #f39b92; }
+.adv-sparkles i:nth-child(4) { --dx: 44px; --dy: 10px; }
+.adv-sparkles i:nth-child(5) { --dx: -10px; --dy: -46px; background: #9cc3e6; }
+.adv-sparkles i:nth-child(6) { --dx: 14px; --dy: -44px; background: #fff; }
+@keyframes adv-spark { 0% { opacity: 1; transform: translate(0, 0) scale(.6); } 100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.2); } }
+@media (prefers-reduced-motion: reduce) {
+  .adv-door, .adv-door:hover { transition: none; transform: none; }
+  .adv-door.is-today.is-ready .adv-wrap, .adv-door.is-shaking .adv-door-art { animation: none; }
+  .adv-door.is-unwrapping :is(.adv-bow, .adv-ribbon, .adv-paper > rect, .adv-paper-left, .adv-paper-right) { animation: none; }
+  .advent-doors .adv-door.is-unwrapping .adv-wrap { animation: adv-fade-off .15s linear forwards; }
+  .adv-sparkles { display: none; }
+}
+.advent-live { min-height: 1.4em; margin: 18px 0 0; text-align: center; font-weight: 750; color: var(--adv-red); }
+.advent-footnote { margin: 22px auto 0; max-width: 60ch; text-align: center; font-size: .9rem; color: #5d5f53; }
+
+/* ---- A day page ----------------------------------------------------------------------------- */
+.advent-page.is-day .advent-main { padding-top: clamp(18px, 4vw, 40px); }
+.advent-day { width: min(1180px, calc(100% - 32px)); margin: 0 auto; display: grid; gap: 22px; align-items: start; }
+.advent-day-door { width: min(260px, 70%); margin: 4px auto 0; }
+.advent-day-panel h1 { margin: 0; color: var(--adv-ink); font: 780 clamp(2rem, 6vw, 3.3rem)/1.04 var(--display-font); letter-spacing: -.03em; text-wrap: balance; }
+.advent-day-panel h1:focus { outline: none; }
+.advent-day-panel h1:focus-visible { outline: 3px solid var(--adv-pine); outline-offset: 4px; }
+.advent-day-kicker { margin: 0 0 6px; color: var(--adv-red); font: 850 .8rem/1.2 var(--body-font); letter-spacing: .1em; text-transform: uppercase; }
+.advent-day-lead { margin: 12px 0 0; font: 650 1.12rem/1.45 var(--body-font); }
+.advent-day-idea { margin: 12px 0 0; font: 500 1.08rem/1.5 var(--body-font); color: #3c3f35; max-width: 46ch; }
+.advent-day.is-locked, .advent-day.is-coming { text-align: center; justify-items: center; }
+.advent-day.is-locked .advent-day-idea, .advent-day.is-coming .advent-day-idea { margin-inline: auto; }
+.advent-chip { display: inline-block; margin: 12px 0 0; padding: 5px 12px; border-radius: 999px; background: #e8efe6; color: var(--adv-pine); font: 800 .8rem/1.2 var(--body-font); }
+.advent-picture { margin: 0; padding: clamp(8px, 1.6vw, 14px); background: #fff; border-radius: 6px 8px 5px 9px; box-shadow: 0 1px 0 rgba(0, 0, 0, .1), 0 14px 34px rgba(60, 45, 20, .16);
+  transform: rotate(-.4deg); }
+.advent-picture img { display: block; width: 100%; height: auto; background: #fff; }
+.advent-actions { display: grid; gap: 12px; margin-top: 20px; }
+.advent-primary { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 54px; padding: 12px 26px; border: 0; border-radius: 999px;
+  background: var(--adv-red); color: #fff; font: 850 1.15rem/1 var(--body-font); cursor: pointer; box-shadow: 0 4px 0 #8e231c; }
+.advent-primary:hover { background: #b52f26; }
+.advent-primary[aria-expanded="true"] { box-shadow: 0 2px 0 #8e231c; transform: translateY(2px); }
+.advent-secondary { display: flex; flex-wrap: wrap; gap: 10px; }
+.advent-secondary :is(button, a) { flex: 1 1 140px; justify-content: center; }
+.advent-secondary button:disabled { opacity: .7; cursor: progress; }
+.advent-choices { display: grid; gap: 10px; padding: 12px; border-radius: 16px; background: #fffaf0; border: 1.5px solid #e4d8bd; }
+.advent-choice { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: 56px; padding: 12px 14px; border: 1.5px solid #cfc2a3; border-radius: 12px;
+  background: #fff; color: var(--adv-ink); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.advent-choice:hover { border-color: var(--adv-pine); background: #f6fbf7; }
+.advent-choice:disabled { cursor: progress; opacity: .75; }
+.advent-choice > span:last-child { display: grid; gap: 2px; }
+.advent-choice strong { font: 800 1.02rem/1.2 var(--body-font); }
+.advent-choice strong + span { font: 500 .92rem/1.35 var(--body-font); color: #55584c; }
+.advent-choice-icon { font-size: 1.4rem; line-height: 1; padding-top: 2px; }
+.advent-choice-note { margin: 0; color: #9a2a21; font-weight: 700; }
+.advent-ai { margin: 16px 0 0; font-size: .9rem; color: #5d5f53; }
+.advent-steps { display: flex; justify-content: space-between; gap: 12px; margin-top: 22px; }
+.advent-step, .advent-back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--adv-pine); font: 800 1rem/1 var(--body-font); text-decoration: none; }
+.advent-step:hover, .advent-back:hover { text-decoration: underline; text-underline-offset: 4px; }
+.advent-back { margin-top: 10px; }
+@media (min-width: 900px) {
+  .advent-day.is-ready { grid-template-columns: minmax(0, 720px) minmax(300px, 1fr); gap: 40px; }
+  .advent-day.is-ready .advent-day-panel { position: sticky; top: 96px; }
+}
+
+/* The site-wide button:hover / :active rules (0,2,1) restyle every button; these keep
+   the advent's own look (doors, the Color it button, the choices). */
+.advent-page .adv-door:is(:hover, :active) { border-color: transparent; box-shadow: none; }
+.advent-page .adv-door:hover { background: rgba(255, 252, 240, .85); transform: translateY(-2px); }
+.advent-page .adv-door.is-today:is(:hover, :active) { background: rgba(255, 250, 232, .92); box-shadow: 0 0 0 3px var(--adv-gold), 0 10px 22px rgba(227, 178, 60, .32); }
+.advent-page .adv-door.is-locked:is(:hover, :active) { background: rgba(255, 252, 240, .5); transform: none; }
+.advent-page .advent-primary:is(:hover, :active):not(:disabled) { border-color: transparent; background: #b52f26; box-shadow: 0 4px 0 #8e231c; transform: none; }
+.advent-page .advent-primary[aria-expanded="true"]:is(:hover, :active, :focus) { box-shadow: 0 2px 0 #8e231c; transform: translateY(2px); }
+.advent-page .advent-choice:is(:hover, :active):not(:disabled) { border-color: var(--adv-pine); background: #f6fbf7; box-shadow: none; transform: none; }
+.advent-page :is(.advent-secondary, .advent-error) button:is(:hover, :active):not(:disabled) { border-color: var(--adv-ink); background: #fff3da; box-shadow: none; transform: none; }
+@media (prefers-reduced-motion: reduce) { .advent-page .adv-door:hover { transform: none; } }

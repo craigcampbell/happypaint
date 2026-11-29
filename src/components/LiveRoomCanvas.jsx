@@ -23,7 +23,8 @@ import { CANVAS_WIDTH, CANVAS_HEIGHT } from "../utils/layers";
 // the production film renderer, one parity-tested replay path for both.
 import { applyOp, replayFillPlanFor } from "../utils/opReplay";
 import { orderedFrameDecoder, supportsGzipFrames } from "../utils/wsInflate";
-import { sheetFullUrl } from "../utils/sheetAssets";
+import { adventSheetUrl, sheetFullUrl } from "../utils/sheetAssets";
+import { adventSheetDay } from "../data/advent";
 import { FULL_PAGE, createContentTracker, cropFor, lerpCrop, nextCrop } from "../utils/liveCrop";
 
 // Strokes whose end-op never arrives are committed by the idle sweep after this long.
@@ -320,6 +321,11 @@ export default function LiveRoomCanvas({
         };
         img.src = src;
       };
+      const adventDay = adventSheetDay(id);
+      if (adventDay) {
+        apply(adventSheetUrl(adventDay));
+        return;
+      }
       if (id.startsWith("lib:")) {
         apply(sheetFullUrl(id.slice(4)));
         return;

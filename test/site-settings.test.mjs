@@ -24,14 +24,14 @@ const stored = (dir) => JSON.parse(readFileSync(join(dir, ".site-settings.json")
 
 test("every switch is off when the file is missing, unreadable or the wrong shape", (t) => {
   const missing = scratch(t);
-  assert.deepEqual(createSiteSettings({ dataDir: missing }).get(), { publicRoomBots: false, botsPaused: false });
+  assert.deepEqual(createSiteSettings({ dataDir: missing }).get(), { publicRoomBots: false, botsPaused: false, seasonOverride: "auto" });
   assert.deepEqual(readdirSync(missing), [], "reading the switches writes nothing");
 
   const warn = t.mock.method(console, "warn", () => {});
   for (const text of ["{not json", "[]", "null", "\"on\"", "7"]) {
     const dir = scratch(t);
     writeFileSync(join(dir, ".site-settings.json"), text);
-    assert.deepEqual(createSiteSettings({ dataDir: dir }).get(), { publicRoomBots: false, botsPaused: false }, text);
+    assert.deepEqual(createSiteSettings({ dataDir: dir }).get(), { publicRoomBots: false, botsPaused: false, seasonOverride: "auto" }, text);
   }
   assert.equal(warn.mock.callCount(), 5, "a bad file is mentioned once each time");
   for (const call of warn.mock.calls) assert.equal(String(call.arguments[0]).includes(tmpdir()), false, "without a path");
@@ -39,48 +39,48 @@ test("every switch is off when the file is missing, unreadable or the wrong shap
   // Only the value true switches something on.
   const odd = scratch(t);
   writeFileSync(join(odd, ".site-settings.json"), JSON.stringify({ version: 1, publicRoomBots: "yes", botsPaused: 1 }));
-  assert.deepEqual(createSiteSettings({ dataDir: odd }).get(), { publicRoomBots: false, botsPaused: false });
+  assert.deepEqual(createSiteSettings({ dataDir: odd }).get(), { publicRoomBots: false, botsPaused: false, seasonOverride: "auto" });
   const on = scratch(t);
   writeFileSync(join(on, ".site-settings.json"), JSON.stringify({ version: 1, publicRoomBots: true, botsPaused: true }));
-  assert.deepEqual(createSiteSettings({ dataDir: on }).get(), { publicRoomBots: true, botsPaused: true });
+  assert.deepEqual(createSiteSettings({ dataDir: on }).get(), { publicRoomBots: true, botsPaused: true, seasonOverride: "auto" });
 });
 
 test("set saves first, survives a new instance, and tells its listener once per change", (t) => {
   const dir = scratch(t);
   const heard = [];
   const settings = createSiteSettings({ dataDir: dir, onChange: (state) => heard.push(state) });
-  assert.deepEqual(settings.set({ publicRoomBots: true }), { publicRoomBots: true, botsPaused: false });
-  assert.deepEqual(stored(dir), { version: 1, publicRoomBots: true, botsPaused: false });
+  assert.deepEqual(settings.set({ publicRoomBots: true }), { publicRoomBots: true, botsPaused: false, seasonOverride: "auto" });
+  assert.deepEqual(stored(dir), { version: 1, publicRoomBots: true, botsPaused: false, seasonOverride: "auto" });
   assert.equal(statSync(join(dir, ".site-settings.json")).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(dir), [".site-settings.json"], "no temp file is left behind");
-  assert.deepEqual(heard, [{ publicRoomBots: true, botsPaused: false }]);
+  assert.deepEqual(heard, [{ publicRoomBots: true, botsPaused: false, seasonOverride: "auto" }]);
 
   // The same value again: nothing changes, nobody is told.
   settings.set({ publicRoomBots: true });
   assert.equal(heard.length, 1);
   settings.set({ botsPaused: true, publicRoomBots: false });
-  assert.deepEqual(heard[1], { publicRoomBots: false, botsPaused: true });
+  assert.deepEqual(heard[1], { publicRoomBots: false, botsPaused: true, seasonOverride: "auto" });
   assert.equal(heard.length, 2);
 
   // What get() hands out is a copy.
   settings.get().botsPaused = false;
   assert.equal(settings.get().botsPaused, true);
-  assert.deepEqual(createSiteSettings({ dataDir: dir }).get(), { publicRoomBots: false, botsPaused: true });
+  assert.deepEqual(createSiteSettings({ dataDir: dir }).get(), { publicRoomBots: false, botsPaused: true, seasonOverride: "auto" });
 
   // Only booleans, only as an object.
   for (const bad of [null, [], "on", { botsPaused: "yes" }, { publicRoomBots: 1 }]) {
     assert.throws(() => settings.set(bad), TypeError);
   }
-  assert.deepEqual(settings.get(), { publicRoomBots: false, botsPaused: true });
+  assert.deepEqual(settings.get(), { publicRoomBots: false, botsPaused: true, seasonOverride: "auto" });
   assert.equal(heard.length, 2);
   // A key it does not know is not a switch: ignored, never stored.
   settings.set({ somethingElse: true, botsPaused: false });
-  assert.deepEqual(stored(dir), { version: 1, publicRoomBots: false, botsPaused: false });
+  assert.deepEqual(stored(dir), { version: 1, publicRoomBots: false, botsPaused: false, seasonOverride: "auto" });
 
   // A listener that throws does not undo a saved change.
   const error = t.mock.method(console, "error", () => {});
   const loud = createSiteSettings({ dataDir: dir, onChange: () => { throw new Error("listener"); } });
-  assert.deepEqual(loud.set({ publicRoomBots: true }), { publicRoomBots: true, botsPaused: false });
+  assert.deepEqual(loud.set({ publicRoomBots: true }), { publicRoomBots: true, botsPaused: false, seasonOverride: "auto" });
   assert.equal(stored(dir).publicRoomBots, true);
   assert.equal(error.mock.callCount(), 1);
 });
@@ -89,9 +89,49 @@ test("a key the module does not know is kept when it writes", (t) => {
   const dir = scratch(t);
   writeFileSync(join(dir, ".site-settings.json"), JSON.stringify({ version: 1, botsPaused: true, connectOpen: { beta: [1, 2] }, wallBanner: "hello" }));
   const settings = createSiteSettings({ dataDir: dir });
-  assert.deepEqual(settings.get(), { publicRoomBots: false, botsPaused: true });
+  assert.deepEqual(settings.get(), { publicRoomBots: false, botsPaused: true, seasonOverride: "auto" });
   settings.set({ publicRoomBots: true });
-  assert.deepEqual(stored(dir), { version: 1, connectOpen: { beta: [1, 2] }, wallBanner: "hello", publicRoomBots: true, botsPaused: true });
+  assert.deepEqual(stored(dir), { version: 1, connectOpen: { beta: [1, 2] }, wallBanner: "hello", publicRoomBots: true, botsPaused: true, seasonOverride: "auto" });
+});
+
+test("seasonOverride: auto by default, only its three values, and onChange names what changed", (t) => {
+  // A stored value outside the list loads as auto (and the booleans as before).
+  const odd = scratch(t);
+  writeFileSync(join(odd, ".site-settings.json"), JSON.stringify({ version: 1, seasonOverride: "maybe", botsPaused: true }));
+  assert.deepEqual(createSiteSettings({ dataDir: odd }).get(), { publicRoomBots: false, botsPaused: true, seasonOverride: "auto" });
+  for (const value of ["on", "off", "auto"]) {
+    const dir = scratch(t);
+    writeFileSync(join(dir, ".site-settings.json"), JSON.stringify({ version: 1, seasonOverride: value }));
+    assert.equal(createSiteSettings({ dataDir: dir }).get().seasonOverride, value);
+  }
+  for (const value of [true, 1, "ON", null, ["on"]]) {
+    const dir = scratch(t);
+    writeFileSync(join(dir, ".site-settings.json"), JSON.stringify({ version: 1, seasonOverride: value }));
+    assert.equal(createSiteSettings({ dataDir: dir }).get().seasonOverride, "auto", JSON.stringify(value));
+  }
+
+  const dir = scratch(t);
+  writeFileSync(join(dir, ".site-settings.json"), JSON.stringify({ version: 1, connectOpen: { beta: [1] } }));
+  const heard = [];
+  const settings = createSiteSettings({ dataDir: dir, onChange: (state, changed) => heard.push({ state, changed }) });
+  for (const bad of ["yes", true, "ON", "", null, 2]) {
+    assert.throws(() => settings.set({ seasonOverride: bad }), TypeError, JSON.stringify(bad));
+  }
+  assert.throws(() => settings.set({ seasonOverride: "on", botsPaused: "yes" }), TypeError, "one bad key refuses the whole patch");
+  assert.equal(settings.get().seasonOverride, "auto", "a refused patch changes nothing");
+  assert.equal(settings.get().botsPaused, false);
+  assert.deepEqual(heard, []);
+
+  assert.deepEqual(settings.set({ seasonOverride: "off" }), { publicRoomBots: false, botsPaused: false, seasonOverride: "off" });
+  assert.deepEqual(heard, [{ state: { publicRoomBots: false, botsPaused: false, seasonOverride: "off" }, changed: ["seasonOverride"] }]);
+  assert.deepEqual(stored(dir), { version: 1, connectOpen: { beta: [1] }, publicRoomBots: false, botsPaused: false, seasonOverride: "off" }, "unknown keys are still kept");
+  settings.set({ seasonOverride: "off" });
+  assert.equal(heard.length, 1, "the same value again tells nobody");
+  settings.set({ botsPaused: true, seasonOverride: "on" });
+  assert.deepEqual(heard[1].changed, ["botsPaused", "seasonOverride"]);
+  settings.set({ publicRoomBots: true });
+  assert.deepEqual(heard[2].changed, ["publicRoomBots"]);
+  assert.equal(createSiteSettings({ dataDir: dir }).get().seasonOverride, "on", "survives a new instance");
 });
 
 test("a failed write throws and leaves memory as it was", (t) => {
@@ -101,7 +141,7 @@ test("a failed write throws and leaves memory as it was", (t) => {
   writeFileSync(join(dir, "a-file"), "x");
   const settings = createSiteSettings({ dataDir: join(dir, "a-file", "data"), onChange: (state) => heard.push(state) });
   assert.throws(() => settings.set({ botsPaused: true }));
-  assert.deepEqual(settings.get(), { publicRoomBots: false, botsPaused: false });
+  assert.deepEqual(settings.get(), { publicRoomBots: false, botsPaused: false, seasonOverride: "auto" });
   assert.deepEqual(heard, []);
 });
 
@@ -162,7 +202,7 @@ test("GET and PUT /api/admin/bots: admins only; the switches are saved and the e
     assert.equal(refused.status, 401);
     assert.deepEqual(await refused.json(), { error: "unauthorized" });
   }
-  assert.deepEqual(f.settings.get(), { publicRoomBots: false, botsPaused: false });
+  assert.deepEqual(f.settings.get(), { publicRoomBots: false, botsPaused: false, seasonOverride: "auto" });
 
   const first = await f.request("GET");
   assert.equal(first.status, 200);
@@ -211,7 +251,7 @@ test("PUT /api/admin/bots refuses any other body, and says so when the file cann
   }
   const none = await f.request("PUT");
   assert.equal(none.status, 400);
-  assert.deepEqual(f.settings.get(), { publicRoomBots: false, botsPaused: false });
+  assert.deepEqual(f.settings.get(), { publicRoomBots: false, botsPaused: false, seasonOverride: "auto" });
 
   // The data folder goes away and a file takes its place: nothing can be saved.
   rmSync(f.dir, { recursive: true, force: true });
@@ -220,7 +260,7 @@ test("PUT /api/admin/bots refuses any other body, and says so when the file cann
   const failed = await f.request("PUT", { publicRoomBots: true });
   assert.equal(failed.status, 503);
   assert.deepEqual(await failed.json(), { error: "persistence_failed" });
-  assert.deepEqual(f.settings.get(), { publicRoomBots: false, botsPaused: false }, "memory is unchanged");
+  assert.deepEqual(f.settings.get(), { publicRoomBots: false, botsPaused: false, seasonOverride: "auto" }, "memory is unchanged");
   assert.equal(f.room.bots.size, 0, "and no bot was started");
   assert.deepEqual((await (await f.request("GET")).json()).settings, { publicRoomBots: false, botsPaused: false });
 });

@@ -287,7 +287,7 @@ test('public routes: range rules, the feed and one event file', async (t) => {
   assert.equal(body.to, '2027-12-31');
   assert.equal(body.today, '2026-12-01');
   assert.equal(body.planning, false);
-  assert.equal(body.occurrences.length, 48);
+  assert.equal(body.occurrences.length, 49); // with the advent calendar (2026-12-01..25)
   for (const [query, status] of [
     ['?from=2027-01-01&to=2027-01-31', 200], ['?from=2027-01-01', 200], ['?from=2026-01-01&to=2027-02-04', 200],
     ['?from=2026-01-01&to=2027-02-05', 400], ['?from=2027-02-01&to=2027-01-31', 400], ['?from=2025-12-31&to=2026-01-31', 400],
@@ -328,7 +328,7 @@ test('crawl helpers: seoFor, sitemap, landing HTML and the upcoming list', async
   assert.equal(f.calendar.seoFor('/events/inktober'), null);
   assert.equal(f.calendar.isPublicPath('/events/not-a-real-event'), false);
   const paths = f.calendar.sitemapPaths();
-  assert.equal(paths.length, 43); // every published series has a page (the one link-out, inktober, is a draft)
+  assert.equal(paths.length, 43); // every published series has a page, except link-outs (inktober, a draft; the advent calendar, /advent)
   const html = f.calendar.renderLanding('/events/valentines-day', [
     { id: 'wp_abc', title: '<b>Card</b>', artist: 'Ana', calendarEvent: 'valentines-day' },
     { id: 'wp_other', title: 'Not this one', artist: 'Bo', calendarEvent: 'earth-day' },

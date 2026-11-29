@@ -134,6 +134,43 @@ card and confirm the serving provider is a zero-retention one and the latency is
 near 0.9 s. The boot log has one `[chat-check]` line with the gate mode, the models
 and the budget.
 
+## Advent Calendar (December 2026)
+
+`/advent` shows 25 wrapped doors; each day's coloring page lives under `DATA_DIR/advent/`.
+The homepage banner, countdown and snow follow each visitor's own date from November 28
+through December 31 and disappear by themselves on January 1. `/admin` → Overview →
+**Seasonal homepage** switches them Auto / On / Off at once (no deploy). `/admin` → **Advent**
+shows every day, the budget, and Generate / Approve / Reject / Upload replacement / Hide.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ADVENT_AI_ENABLED` | unset (off) | `true` lets the server make missing pages itself (today + 2 days, every 15 minutes; needs `OPENROUTER_API_KEY`). |
+| `ADVENT_BUDGET_USD` | `15` | The spend cap for the whole event, CLI runs included. |
+| `ADVENT_MODEL` | `AI_COLORING_MODEL` | The image model for advent pages. |
+| `ADVENT_AUTO_PUBLISH` | on | `off`: every new page waits for Approve. |
+| `ADVENT_PLACEHOLDERS` | off | Tests and staging only. Never in production. |
+
+A page publishes by itself only when every automated check passed, the second image
+reviewer ran (`AI_COLORING_SECOND_REVIEW_MODEL` not empty) and the day has no page yet.
+
+**Make the pages with the CLI** (inside the app container, as the `node` user so the server
+can read the files; dry run first, it sends nothing):
+
+```bash
+docker compose exec -u node app node scripts/advent-generate.mjs --days 1-25          # dry run: prompts + cost
+docker compose exec -u node app node scripts/advent-generate.mjs --days 1-25 --live   # spends (about $0.04 a page)
+```
+
+Run `--live` only while `ADVENT_AI_ENABLED` is unset. Pages land in `DATA_DIR/advent/inbox/`
+and the server imports them within 15 minutes (or at once when `/admin` → Advent is open).
+`--hold` keeps them waiting for Approve; `--model ID` tries another model; failed attempts are
+still counted against the cap.
+
+**Take a page down:** `/admin` → Advent → **Hide** (instant for new requests). Images are
+cached for up to 5 minutes; for an urgent takedown purge the Cloudflare cache for
+`drawesome.art/api/advent/days/<N>/*` in your Cloudflare dashboard (Caching → Purge by URL),
+then upload a replacement or generate a new one.
+
 ## Admin sign-in (two-factor)
 
 `/admin`, `/admin/*` and `/watch/*` sign in with the admin key **and** a 6-digit

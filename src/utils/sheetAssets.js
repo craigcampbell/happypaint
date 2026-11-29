@@ -16,3 +16,9 @@ export function sheetFullUrl(id) {
 export function sheetThumbUrl(id) {
   return `/coloring-sheets/thumbs/${encodeURIComponent(id)}.webp?v=${SHEET_ASSET_VERSION}`;
 }
+
+// Advent Calendar pages (sheet id "advent:N"): the server serves the outline only
+// once day N is released, published and not hidden (server/advent.js).
+export function adventSheetUrl(day) {
+  return `/api/advent/days/${day}/sheet.png`;
+}

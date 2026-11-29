@@ -1,10 +1,12 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useState } from "react";
 import HomePage from "./components/HomePage";
 import PageInkWorkspace from "./components/PageInkWorkspace";
+import SeasonEffects from "./components/SeasonEffects";
 import { adminRoomCode } from "./utils/adminRoomCode";
 import { getCommunityEvent } from "./data/communityEvents";
 import { getPageSeo } from "./data/discoverySeo";
 import { posterSheetId } from "./data/posterPictures";
+import { adventSheetId, parseAdventDay } from "./data/advent";
 import inktober from "./data/inktober2026.json";
 
 // Visiting a guide or the homepage should not download the drawing studio,
@@ -49,6 +51,21 @@ const CalendarEventPage = lazy(() => import("./components/CalendarEventPage"));
 const PlannedEventPage = lazy(() => import("./components/PlannedEventPage"));
 const MessyBotsStartPage = lazy(() => import("./components/MessyBotsStartPage"));
 const NewsPage = lazy(() => import("./components/NewsPage"));
+const AdventPage = lazy(() => import("./components/AdventPage"));
+const PrintSheetPage = lazy(() => import("./components/PrintSheetPage"));
+
+// The seasonal snow must never take a page down with it: on any error it just goes away.
+class QuietBoundary extends Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
 
 class RouteErrorBoundary extends Component {
   state = { failed: false };
@@ -97,7 +114,7 @@ export default function Router() {
     // Dynamic artwork pages keep their server-provided share metadata on a
     // direct load. On SPA navigation they still get their own canonical URL.
     if (!meta) {
-      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits)(?:\/|$)/.test(path);
+      const privatePath = /^\/(?:admin|watch|join|sketchbook|me|plan|credits|print)(?:\/|$)/.test(path);
       const canonical = document.querySelector('[data-seo="canonical"]');
       canonical?.setAttribute("href", `https://drawesome.art${privatePath ? "/" : path}`);
       return;
@@ -115,7 +132,7 @@ export default function Router() {
 
   let page;
   const drawing = path === "/draw" || (path.startsWith("/studio") && !path.startsWith("/studios")) || path.startsWith("/join");
-  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox"].some(prefix => path.startsWith(prefix));
+  const pageInk = !drawing && !["/admin", "/watch", "/live", "/planet", "/paintjar", "/coloring-book", "/credits", "/contact", "/me", "/messages", "/inbox", "/print/"].some(prefix => path.startsWith(prefix));
   if (path === "/draw") {
     const params = new URLSearchParams(window.location.search);
     const event = getCommunityEvent(params.get("event"));
@@ -131,7 +148,10 @@ export default function Router() {
     } else {
       // Only an official event prompt may override the public invitation's default.
       const dailyInk = event?.id === "inktober-2026" && inktober.prompts.some((entry) => entry.prompt === prompt);
-      page = <StudioApp initialLocal initialEvent={event?.id || ""} initialPrompt={dailyInk ? prompt : event?.prompt || ""} initialSheet={posterSheetId(params.get("sheet"))} />;
+      // /draw?advent=7: a private canvas with that advent page (the server serves it only once released).
+      const adventDay = parseAdventDay(params.get("advent") || "");
+      page = <StudioApp initialLocal initialEvent={event?.id || ""} initialPrompt={dailyInk ? prompt : event?.prompt || ""}
+        initialSheet={posterSheetId(params.get("sheet")) || (adventDay ? adventSheetId(adventDay) : "")} />;
     }
   } else if (path.startsWith("/studio") && !path.startsWith("/studios")) {
     const prompt = (new URLSearchParams(window.location.search).get("prompt") || "").slice(0, 180);
@@ -140,7 +160,8 @@ export default function Router() {
     const code = (path.split("/")[2] || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) || "MAIN";
     // A new room must get a fresh canvas, socket, and undo history.
     page = <StudioApp key={`room-${code}`} initialJoinCode={code} initialColoring={new URLSearchParams(window.location.search).get("color") === "1"}
-      initialBookOutline={window.history.state?.bookOutline} initialMakePage={window.history.state?.makePage === true} />;
+      initialBookOutline={window.history.state?.bookOutline} initialMakePage={window.history.state?.makePage === true}
+      initialAdventDay={parseAdventDay(String(window.history.state?.adventDay ?? "")) || null} />;
   } else if (path.startsWith("/watch")) {
     // The admin glass-room. Not a drawing route: no studio bundle, no canvas
     // tools, the watch view is read-only by construction.
@@ -239,11 +260,20 @@ export default function Router() {
     page = <MessyBotsStartPage onNavigate={navigate} />;
   } else if (path === "/news" || path === "/news/") {
     page = <NewsPage onNavigate={navigate} />;
+  } else if (path === "/advent" || path === "/advent/" || /^\/advent\/[^/]+\/?$/.test(path)) {
+    // Never startsWith("/advent"): that would catch /adventure.
+    page = <AdventPage onNavigate={navigate} day={path.split("/")[2] || ""} />;
+  } else if (path.startsWith("/print/sheet/")) {
+    // One coloring page laid out for printing (the sheet picker's Print button).
+    let sheetId = "";
+    try { sheetId = decodeURIComponent(path.split("/")[3] || "").slice(0, 130); } catch { sheetId = ""; }
+    page = <PrintSheetPage sheetId={sheetId} />;
   } else {
     page = <HomePage onNavigate={navigate} />;
   }
 
   return (
+    <>
     <RouteErrorBoundary key={locKey}>
       <Suspense fallback={(
         <main className="route-status" role="status" aria-live="polite">
@@ -255,5 +285,7 @@ export default function Router() {
         {pageInk ? <PageInkWorkspace>{page}</PageInkWorkspace> : page}
       </Suspense>
     </RouteErrorBoundary>
+    <QuietBoundary><SeasonEffects path={path} /></QuietBoundary>
+    </>
   );
 }

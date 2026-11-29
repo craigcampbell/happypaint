@@ -296,13 +296,30 @@ trail is never touched). All paths share `wipeMural`.
 Client hook: `src/hooks/useMultiplayer.js` (`useMultiplayer(roomId, onMessage,
 token)`), returns `send*` emitters + `disconnect()`.
 
+### Advent Calendar 2026 and the winter season
+
+`server/advent.js` (routes, release guard, generation queue + 15-minute tick, inbox
+import, publish/hide/replace, SEO for `/advent/N`, the season attribute on `<html>`),
+`server/adventStore.js` (`DATA_DIR/advent/`), `server/adventPrompts.js` + the
+owner-editable `server/advent2026.json` (25 days; server only, never imported under
+`src/`), `scripts/advent-generate.mjs` (CLI, dry run by default). Client: `/advent` and
+`/advent/<day>` (`AdventPage`, `AdventDoor`, `adventWraps`), the homepage `SeasonBanner`,
+`SeasonEffects` + lazy `SeasonSnow` (homepage, `/advent` and info pages only), all driven
+by `src/data/season.js` and `src/data/advent.js`. Rule: the server never sends anything
+about day N before Dec N 00:00 in UTC+14 (`releaseAtMs`); doors open on the visitor's
+local date. Studio sheet id `advent:N` (`/api/advent/days/N/sheet.png`), refused by
+`set_sheet`/`wipe_request` until the day is released, published and not hidden.
+Generation reuses `generateColoringPage` with an `artDirection` and both image reviews;
+`ADVENT_AI_ENABLED`, `ADVENT_BUDGET_USD` (default $15), `ADVENT_MODEL`. Spec:
+[docs/specs/advent.md](docs/specs/advent.md).
+
 ### Paint bots and Messy Bots
 
 `server/roomBots.js` (engine: one ticker, job runner, `enqueueBotPainting`),
 `server/messyBots.js` (the round), `server/botCanvas.js` (occupancy grid),
 `server/botDoodles.js` (doodle and mess shapes), `server/siteSettings.js`
 (admin switches in `DATA_DIR/.site-settings.json`: `publicRoomBots`,
-`botsPaused`), `src/utils/botIdentity.js`. Bots live in `room.bots` (an
+`botsPaused`, and the advent's `seasonOverride` auto/on/off, which never reaches the bots), `src/utils/botIdentity.js`. Bots live in `room.bots` (an
 ephemeral `Map`, never in `room.users`) with author ids `bot:<id>` and
 `bot:<id>:messy`; `userId.startsWith('bot:')` is the only bot test, and stroke
 ids starting with `bot-` are a bot's alone. Persisted room key: `botPrefs`
@@ -469,6 +486,13 @@ everything:
   reason, the expiry and any CyberTipline report number. Exempt from account
   erasure by design; deleted by a daily sweep when they expire (a year for a
   CyberTipline report).
+- `advent/` (0700; files 0600), the Advent Calendar 2026 (`server/adventStore.js`):
+  `state.json` (the one index: per-day status, published revision, candidates, hidden,
+  and the event's spend ledger with a crash-safe reservation), `pages/` (four files per
+  published revision: `sheet.png`, `page.png`, `view.webp`, `thumb.webp`), `candidates/`
+  (outlines waiting for review, at most 8 a day) and `inbox/` (the drop folder of
+  `scripts/advent-generate.mjs`; the server imports it on every tick). Site-authored, no
+  identity and no account rows, so nothing to cascade on account erasure.
 - `.chatlog/<CODE>.jsonl`, the moderation audit log of room chat, now trimmed to
   the last 90 days per line in every room. A line refused for personal
   information or contact details is written with `message: null`.

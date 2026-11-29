@@ -126,6 +126,15 @@ AGENTS.md wording for credit purchases; a legal review of chat checking
 
 ## In-flight / next ⏳
 (Tracked in the session task list; pick up here.)
+- **Advent Calendar 2026 (built on `wip/advent`, not deployed yet)**: `/advent` with 25
+  gift-wrapped canvases on easels, a coloring page a day from December 1 to 25 (print,
+  download, color it alone / with friends / in a public room), a homepage banner with a
+  Christmas countdown, painterly falling snow on the homepage and info pages, and the
+  whole season switching itself off on January 1 (admin override in `/admin`). Pages come
+  from 25 owner-written scenes in four styles through the AI coloring pipeline and its two
+  image reviews, $15 cap. Must be deployed and day 1 published before 2026-11-30 10:00 UTC
+  (Dec 1 in UTC+14). Spec: [docs/specs/advent.md](docs/specs/advent.md); operator steps in
+  RUNNING.md ("Advent Calendar").
 - **Gallery autosave + live cross-device verify**, the signed-in `snapshots`
   sync is wired but needs verification against a live PocketBase + a "My Gallery"
   view and autosave-on-save polish. (#36)
