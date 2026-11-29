@@ -1448,7 +1448,8 @@ today's code. Otherwise, in order:
      determiner and a spelled dot before an everyday-word ending with no address word ("sam at my dot art", "lily at the dot
      party lol"); "me" with a plain or glued full stop before an everyday-word ending other than item 54's when more words
      follow ("sam at me.art hi"); a space before a spelled dot glued to an internationalised ending ("sam at lilyart dotрф");
-     and round 11's list. The AI check reads every delivered line.
+     a bare name and an ellipsis before an ending with no "at", @ or site word ("lilyart... com", which "wait... com on"
+     cannot be told from); and round 11's list. The AI check reads every delivered line.
    - **(a2) A bare @word (focus round 1, owner).** An `at`-rule refusal whose only contact-like part is an @word that
      names nobody here (every @ starts a word, no @word is shaped like an account name, no "add/follow/dm me", no app
      name, no other contact detail, alert or flag in the line) is marked `atOnly` by the worker. It is still refused

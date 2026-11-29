@@ -731,7 +731,8 @@ art email me" is refused), an ellipsis or a full stop with a space after it befo
 word ("sam at my dot art"), "me" and a full stop before one when more words follow
 ("sam at me.art hi"), \u24DE and \u00BA for a dot after a name that is no mail provider
 (NFKC makes them the letter o, so the line reads "sam at me o com"; "sam at gmail\u00BA
-com" is refused), "dot" between spaced
+com" is refused), a bare name and an ellipsis before an ending with no "at", @ or site
+word ("lilyart... com", which "wait... com on" cannot be told from), "dot" between spaced
 symbols ("- - dot - -") or in a chain of glued ones ("lilyart -dot-co-dot-uk"), a bare glued
 "dot" before an everyday-word ending ("lilyart-dot-club"),
 dot words the filters do not know ("doot", "dotte", "dot komm", "nokta", "\u0442\u043E\u0447\u043A\u0430",
