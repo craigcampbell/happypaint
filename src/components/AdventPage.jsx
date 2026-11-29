@@ -16,7 +16,7 @@ import AdventDoor from "./AdventDoor";
 import PrintSheet from "./PrintSheet";
 import { printWhenDecoded } from "../utils/printSheet";
 import { ADVENT_DAYS, daysUntil, localDoorPhase, localParts, parseAdventDay } from "../data/advent";
-import { christmasCountdown, countdownLong, isArchive, seasonPhase } from "../data/season";
+import { christmasCountdown, countdownLong, isArchive, readSeasonOverride, seasonActive, seasonPhase } from "../data/season";
 import { CountdownShort } from "./SeasonBanner";
 import { markDoorOpened, openedDoors } from "../utils/adventLocal";
 import { getSession, isCloudConfigured } from "../utils/auth";
@@ -116,6 +116,44 @@ function doorLabel(day, state, { parts, serverDay, today }) {
   return `Day ${day}. Open the page.`;
 }
 
+// The bots' snow day (docs/specs/advent-snow.md): the box is reserved in the first
+// paint (CSS height, the old hills as its background); the scene itself is a lazy
+// chunk fetched after the page has loaded and gone idle, like the falling snow.
+const SNOWFIELD_LABEL = "Pip, Fern, Momo and Zed the bots paint snowy pine trees and snow forts, throw snowballs and hang ornaments.";
+
+function SnowfieldBox() {
+  const box = useRef(null);
+  const [Scene, setScene] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    let idle = 0;
+    let timer = 0;
+    const fetchScene = () => {
+      import("./AdventSnowfield").then((module) => { if (!cancelled) setScene(() => module.default); }).catch(() => {});
+    };
+    // A second after load, then idle time: the page's own first moments come first.
+    const whenIdle = () => {
+      timer = window.setTimeout(() => {
+        if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(fetchScene, { timeout: 2000 });
+        else timer = window.setTimeout(fetchScene, 500);
+      }, 1000);
+    };
+    if (document.readyState === "complete") whenIdle();
+    else window.addEventListener("load", whenIdle, { once: true });
+    return () => {
+      cancelled = true;
+      window.removeEventListener("load", whenIdle);
+      if (idle) window.cancelIdleCallback?.(idle);
+      window.clearTimeout(timer);
+    };
+  }, []);
+  return (
+    <div ref={box} className="advent-snowfield" role="img" aria-label={SNOWFIELD_LABEL}>
+      {Scene ? <Scene boxRef={box} /> : null}
+    </div>
+  );
+}
+
 // The painterly filter and the paper sheen, defined once for every door.
 function SharedDefs() {
   return (
@@ -143,6 +181,8 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
   const [message, setMessage] = useState("");
   const [unwrapping, setUnwrapping] = useState(0);
   const [shaking, setShaking] = useState(0);
+  // Decided once, so the scene never appears or disappears under a visitor (spec 5.5).
+  const [snowfield] = useState(() => seasonActive(localParts(), readSeasonOverride()));
   const loaded = status === "ready" && !!doc;
   const byDay = useMemo(() => new Map((doc?.days || []).map((d) => [d.day, d])), [doc]);
   const states = DAYS.map((day) => doorState(day, { parts, serverDay: byDay.get(day), opened, archive, loaded }));
@@ -188,7 +228,7 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
     : "A new coloring page every day from December 1 to 25. Open today’s door!";
   return (
     <>
-      <header className="advent-hero">
+      <header className={`advent-hero${snowfield ? " has-snowfield" : ""}`}>
         <div className="advent-hero-inner">
           <p className="advent-kicker">{archive ? "Drawesome · December 2026" : "Free coloring pages · No account needed"}</p>
           <h1>{heading}</h1>
@@ -203,7 +243,7 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
             </p>
           ) : null}
         </div>
-        <div className="advent-hills" aria-hidden="true" />
+        {snowfield ? <SnowfieldBox /> : <div className="advent-hills" aria-hidden="true" />}
       </header>
       <section className="advent-wall" aria-labelledby="advent-doors-title">
         <h2 id="advent-doors-title" className="season-visually-hidden">The 25 doors</h2>
