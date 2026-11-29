@@ -80,7 +80,8 @@
 
 /* ---- Unwrapping: bow lifts, ribbons slide out, the paper splits and falls (700 ms) ---- */
 .adv-door.is-unwrapping { cursor: default; }
-.adv-door.is-unwrapping .adv-wrap { animation: none; }
+/* (.advent-doors raises these above today's wiggle rule) */
+.advent-doors .adv-door.is-unwrapping .adv-wrap { animation: none; }
 .adv-door.is-unwrapping .adv-bow { animation: adv-bow-off .2s ease-in forwards; }
 .adv-door.is-unwrapping .adv-ribbon { animation: adv-ribbon-off .25s .1s ease-in forwards; }
 .adv-door.is-unwrapping .adv-paper > rect { animation: adv-fade-out .2s .25s linear forwards; }
@@ -106,7 +107,7 @@
   .adv-door, .adv-door:hover { transition: none; transform: none; }
   .adv-door.is-today.is-ready .adv-wrap, .adv-door.is-shaking .adv-door-art { animation: none; }
   .adv-door.is-unwrapping :is(.adv-bow, .adv-ribbon, .adv-paper > rect, .adv-paper-left, .adv-paper-right) { animation: none; }
-  .adv-door.is-unwrapping .adv-wrap { animation: adv-fade-off .15s linear forwards; }
+  .advent-doors .adv-door.is-unwrapping .adv-wrap { animation: adv-fade-off .15s linear forwards; }
   .adv-sparkles { display: none; }
 }
 .advent-live { min-height: 1.4em; margin: 18px 0 0; text-align: center; font-weight: 750; color: var(--adv-red); }
@@ -165,3 +166,15 @@
   .advent-print-sheet img { display: block; margin: 0 auto; width: 100%; max-width: 255mm; max-height: 170mm; object-fit: contain; }
   .advent-print-sheet p { font: 8pt/1.2 system-ui, sans-serif; color: #555; margin: 3mm 0 0; }
 }
+
+/* The site-wide button:hover / :active rules (0,2,1) restyle every button; these keep
+   the advent's own look (doors, the Color it button, the choices). */
+.advent-page .adv-door:is(:hover, :active) { border-color: transparent; box-shadow: none; }
+.advent-page .adv-door:hover { background: rgba(255, 252, 240, .85); transform: translateY(-2px); }
+.advent-page .adv-door.is-today:is(:hover, :active) { background: rgba(255, 250, 232, .92); box-shadow: 0 0 0 3px var(--adv-gold), 0 10px 22px rgba(227, 178, 60, .32); }
+.advent-page .adv-door.is-locked:is(:hover, :active) { background: rgba(255, 252, 240, .5); transform: none; }
+.advent-page .advent-primary:is(:hover, :active):not(:disabled) { border-color: transparent; background: #b52f26; box-shadow: 0 4px 0 #8e231c; transform: none; }
+.advent-page .advent-primary[aria-expanded="true"]:is(:hover, :active, :focus) { box-shadow: 0 2px 0 #8e231c; transform: translateY(2px); }
+.advent-page .advent-choice:is(:hover, :active):not(:disabled) { border-color: var(--adv-pine); background: #f6fbf7; box-shadow: none; transform: none; }
+.advent-page :is(.advent-secondary, .advent-error) button:is(:hover, :active):not(:disabled) { border-color: var(--adv-ink); background: #fff3da; box-shadow: none; transform: none; }
+@media (prefers-reduced-motion: reduce) { .advent-page .adv-door:hover { transform: none; } }
