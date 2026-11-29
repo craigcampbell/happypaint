@@ -910,3 +910,16 @@ test('chat focus round 9 (FV8V-1): "dot" wrapped in symbols after "at", an @ or 
     assert.equal(gate(text).ok, true, text);
   }
 });
+
+test('chat focus round 9 (FV8V-4): the stop button, fisheye, large circle and circled bullet as dots, "full-stop", a glued "dawt" or "dotkom", and "dlscord"', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  for (const text of [`sam at lilyart ${c(0x23F9)} com`, `sam at lilyart ${c(0x25C9)} com`, `sam at lilyart ${c(0x25EF)} com`, `sam at lilyart ${c(0x29BF)} com`,
+    `lilyart${c(0x25C9)}com`, `visit lilyart${c(0x29BF)}art`, 'sam at lilyart full-stop com', 'lilyartdawtcom', 'lilyartdotkom', 'sam at lilyartdawtclub',
+    'my dlscord is samdraws', 'add me on dlscord']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of [`look at this ${c(0x25C9)} com`, `my eye ${c(0x25C9)} is blue`, `stop ${c(0x23F9)} the music`, `draw a ${c(0x25EF)} here`, 'put a full-stop at the end',
+    'the full-stop key is broken', 'i said no full-stop', 'the antidote is blue', 'look at the anecdotes']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
