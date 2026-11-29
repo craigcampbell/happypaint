@@ -405,12 +405,12 @@ type PublicPage = {
 | `GET /api/sketchbook/config` | optional | none | `{ enabled, accounts, publicPages, myHandle }` (`myHandle` only with a valid token, else `null`) | none |
 | `GET /api/sketchbook/me` | owner | none | `{ book: OwnerBook }` (a book with `handle: null` and no pages when the account never started one; nothing is written by a GET) | 401, 403 |
 | `GET /api/sketchbook/me/handle-suggestions` | owner | none | `{ suggestions: string[3] }` all valid and free right now | 401, 403, 429 |
-| `GET /api/sketchbook/handle-check?h=` | owner | query `h` | `{ ok: true, available: boolean, reason: null \| 'invalid' \| 'reserved' \| 'taken' \| 'language' \| 'contact_details' }` | 401, 429 |
+| `GET /api/sketchbook/handle-check?h=` | owner | query `h` | `{ ok: true, available: boolean, reason: null \| 'invalid' \| 'reserved' \| 'taken' \| 'language' \| 'contact_details' \| 'lure' \| 'personal_info' }` | 401, 429 |
 | `POST /api/sketchbook/me/handle` | owner | `{ handle }` | `{ ok: true, book: OwnerBook }` | 400 `invalid_handle` (+`reason`), 409 `handle_taken`, 409 `handle_change_too_soon` (+`retryAt`), 429 |
-| `POST /api/sketchbook/me/settings` | owner | any of `{ title?: string, showInktober?: boolean, consent?: true }` | `{ ok: true, book }` | 400 `bad_settings`, 400 `language` / `contact_details` / `lure` / `too_long` (title), 409 `handle_required` |
+| `POST /api/sketchbook/me/settings` | owner | any of `{ title?: string, showInktober?: boolean, consent?: true }` | `{ ok: true, book }` | 400 `bad_settings`, 400 `language` / `contact_details` / `lure` / `personal_info` / `too_long` (title), 409 `handle_required` |
 | `POST /api/sketchbook/me/uploads` | owner | raw body, `Content-Type` `image/jpeg`, `image/png` or `image/webp`, at most 10 MiB | `201 { ok: true, page: OwnerPage, limits }` | 400 `bad_image`, 400 `too_small`, 400 `bad_shape`, 409 `handle_required`, 409 `book_full`, 413 `too_large`, 415 `unsupported_type`, 429 `slow_down` / `daily_limit`, 507 `storage_full` / `account_storage_full`, 503 `busy` |
 | `POST /api/sketchbook/me/pages/from-art` | owner | `{ artId }` | `201 { ok: true, page, limits }` | 404 `art_not_found`, 409 `already_added`, plus the upload errors |
-| `PATCH /api/sketchbook/me/pages/:id` | owner | any of `{ title?: string, caption?: string }` (`""` clears) | `{ ok: true, page }` | 404 `not_found`, 400 `language` / `contact_details` / `lure` / `too_long` (+`field`) |
+| `PATCH /api/sketchbook/me/pages/:id` | owner | any of `{ title?: string, caption?: string }` (`""` clears) | `{ ok: true, page }` | 404 `not_found`, 400 `language` / `contact_details` / `lure` / `personal_info` / `too_long` (+`field`) |
 | `POST /api/sketchbook/me/pages/:id/visibility` | owner | `{ public: boolean }` | `{ ok: true, page }` | 400 `bad_visibility`, 404, 409 `handle_required`, 409 `consent_required`, 409 `public_off`, 409 `check_blocked`, 409 `moderated`, 409 `book_hidden` |
 | `POST /api/sketchbook/me/pages/:id/recheck` | owner | none | `{ ok: true, page }` (only for state `unavailable`) | 404, 409 `not_waiting`, 429 |
 | `POST /api/sketchbook/me/order` | owner | `{ ids: string[] }` a permutation of every page id | `{ ok: true, book }` | 400 `bad_order` |
@@ -447,7 +447,10 @@ Text fields (book title, page title, caption) and handles pass `checkPlanText` f
 grown-ups", secrets, "text me"/"my server", meeting up, money, dating and body words). A personal,
 link-shared page next to a child's handle is exactly the shape that rule was built for. Mapping:
 `language`/`flagged` → `language`; `contact_details` → `contact_details`; `lure` → `lure`;
-`too_long` → `too_long`; `empty` is allowed for title and caption (it clears them). When the result
+`too_long` → `too_long`; `empty` is allowed for title and caption (it clears them). Text the shared
+rule passes is then refused as `personal_info` when it holds a street address with a short street
+word ("42 Oak St"), a named school ("Lincoln Elementary School", "at Maple Primary") or a full name
+after "my name is" (fixer V1-S2; the AI checks still decide what goes public). When the result
 carries `report: true` the server files an automatic report like the Wall does (`room:
 '@SKETCHBOOK'`, `source: 'auto'`, reporterName `sketchbook-filter`, the refused text quoted, at most
 120 chars).
@@ -494,6 +497,7 @@ tomorrow!" · `slow_down` "Slow down a little, then try again." · `handle_taken
 has that name." · `invalid_handle` (by reason) · `language` "Please choose different words." ·
 `contact_details` "Please leave out contact details like emails, numbers or usernames." ·
 `lure` "Please leave out ages, meeting up, secrets, money and dating words." ·
+`personal_info` "Please leave out real names, schools and addresses." ·
 `public_off` "Public pages are switched off right now." · `check_blocked` "This picture can't be
 public." · `moderated` "A moderator hid this page." · `accounts_required` "Sign in to keep a
 sketchbook." · offline "You're offline. Check your connection."
@@ -1257,6 +1261,12 @@ enums checked, unknown keys dropped, at most `SKETCHBOOK_MAX_PAGES` pages, dupli
   - reserved words (exact or as an underscore-separated part): `ist`, `me`, `api`, `admin`,
     `sketchbook`, `drawesome`, `official`, `support`, `help`, `mod`, `staff`, `null`, `undefined`,
     `root`, `system`, `everyone`, `here` → `reserved`
+  - added by the fixer (V1-S2), all leet-folded per part (`n4zi` → `nazi`) and also matched over
+    runs of neighbouring parts (`na_zi`): hate words as a part (`nazi`, `hitler`, `swastika`,
+    `kkk`, `sieg_heil`, …; long ones anywhere) → `language`; an age split over parts
+    (`ten_years_old`) → `lure`; a brand look-alike within one edit of `drawesome` anywhere
+    (`drawsome`, `drawasome`) or the exact handles `owner` / `founder` → `reserved`; school words
+    as a part or run (`elementary`, `academy`, `kindergarten`, `high_school`, …) → `personal_info`
   - taken by another account or in quarantine → `taken`
 - One handle per account. Changing it: at most once per 30 days (`handle_change_too_soon`); the old
   handle goes into quarantine for 90 days and old links 404 (no redirect, so a new name is not tied

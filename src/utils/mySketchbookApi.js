@@ -82,6 +82,7 @@ const ERROR_TEXT = {
   language: "Please choose different words.",
   contact_details: "Please leave out contact details like emails, numbers or usernames.",
   lure: "Please leave out ages, meeting up, secrets, money and dating words.",
+  personal_info: "Please leave out real names, schools and addresses.",
   too_long: "That’s a bit long. Try fewer words.",
   public_off: "Public pages are switched off right now.",
   check_blocked: "This picture can’t be public.",
@@ -108,6 +109,7 @@ export const HANDLE_REASON_TEXT = {
   language: "Please choose different words.",
   contact_details: "Names can’t hold contact details or other apps’ names.",
   lure: "Names can’t hold ages, school years or meet-up words.",
+  personal_info: "Names can’t hold a school or other personal details.",
 };
 
 const BLOCK_TEXT = {

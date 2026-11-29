@@ -74,6 +74,46 @@ test('validateHandle: valid names and every refusal reason', () => {
   assert.equal(validateHandle(split).reason, 'language', split);
 });
 
+test('validateHandle: hate words, brand look-alikes, split ages and schools (fixer V1-S2)', () => {
+  const cases = {
+    language: ['nazi_art', 'n4zi_art', 'na_zi_art', 'neonazi', 'hitler_fan', 'swastika_king', 'kkk_club', 'sieg_heil'],
+    reserved: ['drawsome', 'drawsome_fan', 'drawesom_art', 'drawasome', 'drawesomee', 'owner'],
+    lure: ['ten_years_old', 'nine_year_old', 'six_yrs_old'],
+    personal_info: ['lincoln_elementary', 'maple_academy', 'oak_high_school', 'pine_middle_school', 'my_kindergarten'],
+  };
+  for (const [reason, list] of Object.entries(cases)) {
+    for (const handle of list) assert.equal(validateHandle(handle).reason, reason, handle);
+  }
+  assert.equal(validateHandle('dr4wsome').ok, false, 'a leet look-alike is refused too');
+  // No false alarms on ordinary art names, names that merely contain a listed word, or plain words.
+  for (const handle of ['sunny_otter_42', 'brave_comet_17', 'nazia_paints', 'nazir_draws', 'aryan_art', 'draw_awesome',
+    'awesome_draws', 'primary_colors', 'middle_earth_fan', 'high_flyer', 'old_oak_tree', 'years_of_art', 'old_school_doodles',
+    'cat_owner_7', 'drawing_squad', 'school_bus_yellow']) {
+    assert.deepEqual(validateHandle(handle), { ok: true, handle }, handle);
+  }
+});
+
+test('checkSketchbookText refuses street addresses, named schools and full names (fixer V1-S2)', () => {
+  // Long street words were already refused by the shared gate (contact_details); the short ones were not.
+  for (const text of ['123 Maple Avenue', '7 Elm Road']) assert.equal(checkSketchbookText('caption', text).error, 'contact_details', text);
+  for (const text of ['42 Oak St Springfield', '9 Birch Ln', 'I go to Lincoln Elementary School',
+    'Room 4 at Maple Primary', 'We made this at Sunny Hills Academy.', 'Lincoln Elementary', 'my name is Emma Johnson',
+    'My full name is Emma Rose']) {
+    const refused = checkSketchbookText('caption', text);
+    assert.equal(refused.ok, false, text);
+    assert.equal(refused.error, 'personal_info', text);
+    assert.equal(refused.report, false, text);
+  }
+  assert.equal(checkSketchbookText('title', 'Lincoln Elementary').error, 'personal_info');
+  assert.equal(checkSketchbookText('bookTitle', 'Maple Primary School art').error, 'personal_info');
+  for (const text of ['I drew 2 cats on the way home', 'Three primary colours', 'made from three primary colours and glitter',
+    'look at the primary colors', 'My middle school art class', 'my name is Emma and I love cats', 'Route 66 road trip',
+    'An elementary drawing', 'drawn at sunset high above the sea', 'High school musical fan art', 'It’s elementary, my dear Watson',
+    '3 little pigs', 'Crayons and a little bit of glitter.', 'Rocket to the moon 2']) {
+    assert.equal(checkSketchbookText('caption', text).ok, true, text);
+  }
+});
+
 test('suggestions are valid, free and three', () => {
   const taken = new Set();
   const out = suggestHandles(Math.random, (h) => !taken.has(h));

@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { checkPlanText } from './eventText.js';
 import { isReservedName } from './friends.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
-import { scan } from './moderation/textFilter.js';
+import { normalize as foldText, scan } from './moderation/textFilter.js';
 import { handleShapeOk, istUrl } from '../src/utils/istUrl.js';
 import { SKETCHBOOK_ADJECTIVES, SKETCHBOOK_NOUNS } from '../src/data/mySketchbookWords.js';
 
@@ -47,9 +47,20 @@ export const RESERVED_HANDLE_WORDS = Object.freeze([
 const FRIEND_CODE_SHAPE = /^[A-HJ-NP-Z2-9]{12}$/;
 // Parts that state an age or a school year ("age_nine", "grade_4", "born_2016"): the lure rule's
 // age targeting, which the event text rule only sees with digits.
-const AGE_PARTS = new Set(['age', 'aged', 'ages', 'yo', 'yrs', 'yearsold', 'grade', 'born', 'bday', 'birthday', 'teen', 'preteen', 'tween', 'grader']);
+const AGE_PARTS = new Set(['age', 'aged', 'ages', 'yo', 'yrs', 'yearsold', 'yearold', 'yrsold', 'grade', 'born', 'bday', 'birthday', 'teen', 'preteen', 'tween', 'grader']);
 // Parts that turn a handle into an email address or a web address ("bob_gmail_com").
 const EMAIL_PARTS = new Set(['gmail', 'yahoo', 'hotmail', 'outlook', 'icloud', 'aol', 'proton', 'protonmail', 'email', 'mail', 'com', 'net', 'org', 'dot', 'at', 'www', 'http', 'https']);
+// Fixer V1-S2 (defence in depth; the AI name check still decides before anything is public).
+// Hate words the site's word list does not hold, as a whole part or a run of neighbouring parts
+// ("nazi_art", "na_zi_art", "n4zi"), never inside a longer word (Nazia, Nazir are names).
+const HATE_PARTS = new Set(['nazi', 'nazis', 'neonazi', 'neonazis', 'hitler', 'swastika', 'swastikas', 'kkk', 'siegheil', 'heilhitler', 'whitepower', 'whitepride']);
+// Long, unambiguous ones are refused anywhere in the joined handle ("hitlerfan").
+const HATE_ANYWHERE = ['hitler', 'swastika', 'siegheil', 'whitepower', 'kkk'];
+// Exact handles that pose as the people who run the site.
+const RESERVED_EXACT = new Set(['owner', 'founder', 'theowner']);
+// School words, as a part or a run ("lincoln_elementary", "oak_high_school").
+const SCHOOL_PARTS = new Set(['elementary', 'academy', 'kindergarten', 'preschool', 'highschool', 'middleschool', 'primaryschool', 'gradeschool', 'juniorhigh', 'prepschool']);
+const BRAND = 'drawesome';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -64,7 +75,43 @@ export function userKeyFor(profileId) {
 
 // ---- Handles ----------------------------------------------------------------------------------
 
-// handle -> { ok: true, handle } or { ok: false, reason: 'invalid'|'reserved'|'language'|'contact_details'|'lure' }.
+// Every run of neighbouring parts joined up, the single parts included: a_b_c -> a, b, c, ab, bc, abc.
+function partRuns(parts) {
+  const out = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    for (let j = i; j < parts.length; j += 1) out.push(parts.slice(i, j + 1).join(''));
+  }
+  return out;
+}
+
+// Edit distance, capped: true when a and b differ by at most one insert, delete or change.
+function withinOneEdit(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i += 1; j += 1; continue; }
+    edits += 1;
+    if (edits > 1) return false;
+    if (a.length > b.length) i += 1;
+    else if (b.length > a.length) j += 1;
+    else { i += 1; j += 1; }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+// A brand look-alike anywhere in the joined handle ("drawsome", "drawesom", "drawasome").
+function looksLikeBrand(joined) {
+  for (let len = BRAND.length - 1; len <= BRAND.length + 1; len += 1) {
+    for (let at = 0; at + len <= joined.length; at += 1) {
+      if (withinOneEdit(joined.slice(at, at + len), BRAND)) return true;
+    }
+  }
+  return false;
+}
+
+// handle -> { ok: true, handle } or { ok: false, reason: 'invalid'|'reserved'|'language'|'contact_details'|'lure'|'personal_info' }.
 // "taken" is the store's call (it knows the index and the quarantine).
 export function validateHandle(input) {
   const handle = typeof input === 'string' ? input.normalize('NFKC').trim().toLowerCase().replace(/^@/, '') : '';
@@ -93,10 +140,18 @@ export function validateHandle(input) {
   if (FRIEND_CODE_SHAPE.test(handle.toUpperCase())) return { ok: false, reason: 'contact_details' };
   if (parts.some((part) => EMAIL_PARTS.has(part))) return { ok: false, reason: 'contact_details' };
   if (parts.some((part) => AGE_PARTS.has(part.replace(/\d+/g, '')) && part.replace(/\d+/g, '') !== '')) return { ok: false, reason: 'lure' };
-  if (isReservedName(spaced) || joined.includes('drawesome')) return { ok: false, reason: 'reserved' };
+  // Leet folded ("n4zi" -> "nazi"), one part at a time so a digit never glues two parts.
+  const folded = parts.map((part) => foldText(part));
+  const runs = partRuns(folded);
+  const foldedJoined = folded.join('');
+  if (runs.some((run) => HATE_PARTS.has(run)) || HATE_ANYWHERE.some((word) => foldedJoined.includes(word))) return { ok: false, reason: 'language' };
+  // An age split over parts ("ten_years_old").
+  if (partRuns(parts.map((part) => part.replace(/\d+/g, ''))).some((run) => run !== '' && AGE_PARTS.has(run))) return { ok: false, reason: 'lure' };
+  if (isReservedName(spaced) || joined.includes(BRAND) || looksLikeBrand(foldedJoined) || RESERVED_EXACT.has(joined)) return { ok: false, reason: 'reserved' };
   if (RESERVED_HANDLE_WORDS.includes(handle) || parts.some((part) => RESERVED_HANDLE_WORDS.includes(part))) {
     return { ok: false, reason: 'reserved' };
   }
+  if (runs.some((run) => SCHOOL_PARTS.has(run))) return { ok: false, reason: 'personal_info' };
   return { ok: true, handle };
 }
 
@@ -124,15 +179,33 @@ export function suggestHandles(rand = Math.random, isFree = () => true, count = 
 
 const TEXT_MAX = { title: TITLE_MAX, caption: CAPTION_MAX, bookTitle: BOOK_TITLE_MAX };
 
+// Personal details the shared text rule does not see (fixer V1-S2): a street address with a
+// short street word ("42 Oak St"; the message gate already refuses "Road", "Avenue" and the
+// like), a named school ("Lincoln Elementary School", "at Maple Primary", "Lincoln Elementary")
+// and a full name after "my name is". Defence in depth: the AI page and name checks still decide.
+// A word that is never the name in front of a street or school word.
+const NOT_A_NAME = '(?:the|a|an|my|your|ur|our|his|her|their|its|this|that|these|those|some|any|of|on|by|in|at|to|for|from|and|or|with|near|into|onto|over|under|is|was|go|goes|went|new|old|big|little|one|two|three|four|five|six|seven|eight|nine|ten|hours?|minutes?|miles?|days?|weeks?|cars?|houses?|trees?|people|kids|dogs?|cats?)';
+const STREET_SHORT = new RegExp(`\\b\\d{1,5}\\s+(?:(?!${NOT_A_NAME}\\b)[a-z]+\\s+){1,3}(?:st|ln|dr|ct|pl|blvd|pkwy|hwy|terrace|crescent|cres)\\b`, 'i');
+const SCHOOL_NAMED = [
+  new RegExp(`(?<![a-z'’])(?!${NOT_A_NAME}\\b)[a-z]+\\s+(?:elementary|primary|middle|high|junior|grammar|secondary|public|catholic|christian|montessori|prep|preparatory|community|charter)\\s+school\\b`, 'i'),
+  new RegExp(`\\b(?:at|go to|goes to|went to|attend|attends|from)\\s+(?:(?!${NOT_A_NAME}\\b)[a-z]+\\s+){1,2}(?:elementary|primary|academy)\\b(?!\\s+[a-z])`, 'i'),
+  new RegExp(`(?<![a-z'’])(?!${NOT_A_NAME}\\b)[a-z]+\\s+elementary\\b(?!\\s+[a-z])`, 'i'),
+];
+const FULL_NAME = new RegExp(`\\bmy\\s+(?:full\\s+|real\\s+)?name\\s+is\\s+[a-z]+\\s+(?!${NOT_A_NAME}\\b|(?:i|im|but|so|because|age|aged)\\b)[a-z]{2,}`, 'i');
+function personalDetail(text) {
+  const plain = String(text || '').normalize('NFKC');
+  return STREET_SHORT.test(plain) || SCHOOL_NAMED.some((re) => re.test(plain)) || FULL_NAME.test(plain);
+}
+
 // field: 'title' | 'caption' | 'bookTitle'. "" (or only spaces) clears the field.
-// -> { ok: true, text } or { ok: false, error: 'language'|'contact_details'|'lure'|'too_long', field, report }
+// -> { ok: true, text } or { ok: false, error: 'language'|'contact_details'|'lure'|'personal_info'|'too_long', field, report }
 export function checkSketchbookText(field, input) {
   const max = TEXT_MAX[field] || TITLE_MAX;
   if (typeof input !== 'string') return { ok: false, error: 'bad_text', field, report: false };
   if (!input.trim()) return { ok: true, text: '' };
   if ([...input].length > max * 2) return { ok: false, error: 'too_long', field, report: false };
   const checked = checkPlanText(input, { max });
-  if (checked.ok) return { ok: true, text: checked.text };
+  if (checked.ok) return personalDetail(checked.text) ? { ok: false, error: 'personal_info', field, report: false } : { ok: true, text: checked.text };
   const map = { language: 'language', flagged: 'language', contact_details: 'contact_details', lure: 'lure', too_long: 'too_long' };
   if (checked.reason === 'empty') return { ok: true, text: '' };
   return { ok: false, error: map[checked.reason] || 'language', field, report: checked.report === true };

@@ -221,12 +221,15 @@ test('3. handles: claim, conflict, reasons, change limit, quarantine', async () 
   assert.equal(book.shareUrl, 'https://drawesome.test/ist?=sunny_otter_42');
   const taken = await call(A, '/api/sketchbook/me/handle', { token: tok('h2'), method: 'POST', body: { handle: 'sunny_otter_42' } });
   assert.deepEqual([taken.status, taken.json.error], [409, 'handle_taken']);
-  for (const [handle, reason] of [['ab', 'invalid'], ['admin_art', 'reserved'], ['girls_only', 'lure'], ['bob_gmail_com', 'contact_details']]) {
+  for (const [handle, reason] of [['ab', 'invalid'], ['admin_art', 'reserved'], ['girls_only', 'lure'], ['bob_gmail_com', 'contact_details'],
+    ['nazi_art', 'language'], ['drawsome', 'reserved'], ['ten_years_old', 'lure'], ['lincoln_elementary', 'personal_info']]) {
     const r = await call(A, '/api/sketchbook/me/handle', { token: tok('h2'), method: 'POST', body: { handle } });
     assert.deepEqual([r.status, r.json.error, r.json.reason], [400, 'invalid_handle', reason], handle);
   }
   const check = await call(A, '/api/sketchbook/handle-check?h=sunny_otter_42', { token: tok('h2') });
   assert.deepEqual(check.json, { ok: true, available: false, reason: 'taken' });
+  const school = await call(A, '/api/sketchbook/handle-check?h=lincoln_elementary', { token: tok('h2') });
+  assert.deepEqual(school.json, { ok: true, available: false, reason: 'personal_info' }, 'fixer V1-S2');
   assert.equal((await call(A, '/api/sketchbook/handle-check?h=x', {})).status, 401, 'handle-check needs a token');
   const suggestions = await call(A, '/api/sketchbook/me/handle-suggestions', { token: tok('h2') });
   assert.equal(suggestions.json.suggestions.length, 3);
@@ -603,6 +606,13 @@ test('12b. the name check, lure words and an oversized upload', async () => {
   }
   const t = await call(A, '/api/sketchbook/me/settings', { token: tok('nm1'), method: 'POST', body: { title: 'meet me at the park' } });
   assert.equal(t.status, 400);
+  // Fixer V1-S2: a short street word, a named school and a full name are refused before any check.
+  for (const [field, text] of [['caption', '42 Oak St Springfield'], ['caption', 'I go to Lincoln Elementary School'], ['title', 'Room 4 at Maple Primary'], ['caption', 'my name is Emma Johnson']]) {
+    const r = await call(A, `/api/sketchbook/me/pages/${pageId}`, { token: tok('nm1'), method: 'PATCH', body: { [field]: text } });
+    assert.deepEqual([r.status, r.json.error, r.json.field], [400, 'personal_info', field], text);
+  }
+  const school = await call(A, '/api/sketchbook/me/settings', { token: tok('nm1'), method: 'POST', body: { title: 'Lincoln Elementary' } });
+  assert.deepEqual([school.status, school.json.error, school.json.field], [400, 'personal_info', 'title']);
   // A declared Content-Length over 10 MiB: 413 JSON, not an HTML page.
   const big = await upload(A, 'nm1', Buffer.alloc(10 * 1024 * 1024 + 1, 7));
   assert.equal(big.status, 413);
