@@ -453,11 +453,19 @@ word ("42 Oak St"), a named school ("Lincoln Elementary School", "at Maple Prima
 after "my name is" (fixer V1-S2; the AI checks still decide what goes public). One exception in
 the other direction (focus fixer V2-S2): in titles and captions (not handles) a plain "secret" that
 names a thing ("My Secret Garden", "The Secret Life of Pets", the daily prompt "A secret door in
-your school") is not a lure. It must come right before the thing; that word and the next may not be
-a way to talk, meet, swap pictures, pay or be someone's friend (also when split up: "secret clu b");
-no "our", "keep", "tell", "between" or the like may stand just in front; no shushing; disguised
-spellings stay refused; and the rest of the text must still pass the lure rule
-(`checkSketchbookText`, `onlySecretThings`). When the result
+your school") is not a lure. It must come right before one of a fixed list of things a drawing can
+call secret (`SECRET_THINGS`: garden, door, passage, tunnel, lab, lair, base, hideout, castle,
+kingdom, island, forest, world, map, treasure, potion, spell, power, ingredient, recipe, sauce,
+agent, weapon, level, identity, life, santa and their plurals), so "secret note", "secret visit",
+"secret trade" or "secret buddy" stay refused (focus round 2, FV1-S2R: a list of bad words let
+these through by missing them). Nowhere in the text may there be a secrecy, only-you, alone, time,
+meeting, talking, swapping, gift, friend or grown-up cue (`SECRET_CUES`: "tell no one", "nobody
+knows", "just you and me", "for you only", "alone", "tonight", "after school", "at 8", "visit",
+"facetime", "trade", "mom", "our", "keep" ... and 🤐 🙊 🤫 😉, shushing), read folded and unmasked
+(leet, look-alikes, spaced letters) with one to four pieces joined ("to night", "no body");
+disguised spellings of "secret" stay refused; and the rest of the text must still pass the lure
+rule (`checkSketchbookText`, `onlySecretThings`). "Secret garden at night" is allowed; "at 8",
+"tonight" and "at midnight" are not. When the result
 carries `report: true` the server files an automatic report like the Wall does (`room:
 '@SKETCHBOOK'`, `source: 'auto'`, reporterName `sketchbook-filter`, the refused text quoted, at most
 120 chars).

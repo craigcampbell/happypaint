@@ -145,6 +145,42 @@ test('checkSketchbookText: "secret" may name a thing, secrecy is still refused (
   assert.equal(validateHandle('secret_garden_12').ok, false);
 });
 
+test('checkSketchbookText: "secret" + a thing is refused with secrecy, only-you, alone, time or meeting cues (focus 2, FV1-S2R)', () => {
+  // The focus verifier's strings: refused as lure at 89e4e27, saved at ac45b54. "secret" was the only
+  // thing catching them ("just you and me", "tell no one", "nobody knows" alone pass the shared rule).
+  const verifier = ['secret cave only for you', 'secret note to you', 'secret facetime', 'secret trade', 'secret swap', 'secret visit',
+    'secret treehouse tonight', 'no one knows secret garden', 'secret garden alone', 'secret gardens with me alone', 'secret garden 🤐',
+    'secret garden, tell no one', 'secret buddy, just you and me', 'secret note: just you and me', 'secret letter for you only',
+    'secret visit tonight', 'secret garden, nobody knows', 'secret garden tell nobody', 'secret garden mums the word', 'secret garden 🙊',
+    'secret buddy', 'secret pal', 'secret mail', 'secret letter', 'secret thing', 'secret stuff', 'secret clubhouse', 'secret path home',
+    'secret door in my bedroom', 'secret garden keep', 'secret garden after school'];
+  // More of the same, also spaced out, with digits for letters, split up or with a winking face.
+  const more = ['secret garden just us', 'secret door, only for you', 'secret garden for your eyes only', 'secret garden tonite',
+    'secret garden 2nite', 'secret garden to night', 'secret garden a l o n e', 'secret garden al0ne', 'secret garden, no body knows',
+    'secret garden for u', 'secret recipe, you and me', 'secret recipe just between you and me', 'secret garden, mom doesnt know',
+    'secret garden, your parents dont need to know', 'secret base, visit me', 'secret base, come see', 'secret garden 😉',
+    'secret garden facetime', 'secret level trade', 'secret weapon swap', 'secret garden at 8pm', 'secret garden at 8',
+    'secret garden, delete after', 'secret garden, private', 'secret agent meet up', 'secret garden in my room', 'secret garden club',
+    'secret garden party', 'secret garden 🔒', 'secret garden 🤭', 'secret recipe gift for you', 'secret door, our place',
+    'secret garden with you', 'secret hideout, bring a friend', 'secret garden, call me later', 'secret base this weekend',
+    'secret garden, send pics', 'my secret garden, love you'];
+  for (const text of [...verifier, ...more]) {
+    for (const field of ['title', 'caption', 'bookTitle']) {
+      const refused = checkSketchbookText(field, text);
+      assert.equal(refused.ok, false, `${field}: ${text}`);
+      assert.ok(['lure', 'language', 'contact_details'].includes(refused.error), `${field}: ${text} -> ${refused.error}`);
+    }
+  }
+  // Still saved: a known thing that can be secret, with nothing around it that makes it a secret between people.
+  for (const text of ['My Secret Garden', 'secret garden', 'SECRET GARDEN', 'the secret-garden gate', 'The Secret Life of Pets fan art',
+    'A secret door in your school', 'Secret door', 'secret recipe', 'Grandma’s secret recipe', 'secret ingredient', 'SECRET AGENT',
+    'secret weapon', 'secret level', 'My secret identity', 'secret base', 'The secret base under my bed', 'my secret hideout in the woods',
+    'Secret Santa elves', 'secret garden at night', 'My secret garden ❤️', 'The secret garden in spring', 'A secret passage behind the bookshelf',
+    'secret tunnel under the castle', 'my secret potion', 'the secret map to the treasure']) {
+    assert.deepEqual(checkSketchbookText('caption', text), { ok: true, text }, text);
+  }
+});
+
 test('suggestions are valid, free and three', () => {
   const taken = new Set();
   const out = suggestHandles(Math.random, (h) => !taken.has(h));

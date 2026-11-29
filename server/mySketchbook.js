@@ -9,7 +9,7 @@
 // and the routes live in their own modules.
 import { createHash } from 'node:crypto';
 
-import { benignAnimals, checkEventText, checkPlanText, lurePattern } from './eventText.js';
+import { benignAnimals, checkEventText, checkPlanText, foldForLure, lurePattern, unmaskForLure } from './eventText.js';
 import { isReservedName } from './friends.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { normalize as foldText, scan } from './moderation/textFilter.js';
@@ -203,63 +203,80 @@ function personalDetail(text) {
   return STREET_SHORT.test(plain) || SCHOOL_NAMED.some((re) => re.test(plain)) || FULL_NAME.test(plain);
 }
 
-// "secret" naming a thing in a drawing's title (focus fixer V2-S2): "My Secret Garden", "The
-// Secret Life of Pets", the site's own daily prompt "A secret door in your school". The shared
-// lure rule refuses the bare word everywhere, which stays right for events and plans. In a
-// sketchbook title or caption the plain word may stay when it comes right before the thing that
-// is secret, that thing (or the word after it) is not a way to talk, meet, swap pictures, pay or
-// be someone's friend, nothing just in front says whose secret it is ("our", "keep", "tell",
-// "between") and there is no shushing. The rest of the text must still pass the lure rule
-// ("Secret garden, don't tell" is refused), and the AI page and name checks still read it.
-// Disguised spellings ("s3cret", "se cret", look-alike letters) are never let through.
+// "secret" naming a thing in a drawing's title (focus fixer V2-S2, tightened in focus round 2
+// FV1-S2R): "My Secret Garden", "The Secret Life of Pets", the site's own daily prompt "A secret
+// door in your school". The shared lure rule refuses the bare word everywhere, which stays right
+// for events and plans. In a sketchbook title or caption the plain word may stay only when:
+// - the word right after it is one of SECRET_THINGS, things a drawing can call secret (an
+//   allowlist: a new word for talking, meeting, swapping or a pal, "secret note", "secret visit",
+//   "secret trade", "secret buddy", is never let through by being missing from a list);
+// - nowhere in the text is there a secrecy, only-you, alone, time, meeting, talking, swapping,
+//   gift or grown-up cue (SECRET_CUES, SECRET_MARKS, SECRET_TIME): "secret garden, tell no one",
+//   "secret garden alone", "secret treehouse tonight", "no one knows secret garden",
+//   "secret garden 🤐" stay refused, as they were before the exception;
+// - the text with those words softened still passes the lure rule ("secret door, dm me").
+// Disguised spellings of "secret" ("s3cret", "se cret", look-alike letters) are never let
+// through; the cues are read folded and unmasked too (leet, look-alikes, spaced letters), one to
+// four pieces joined ("to night", "no body", "just you and me"). The AI page and name checks
+// still read every title and caption.
 const SECRET_WORD = /(?<![\p{L}\p{N}])[sS][eE][cC][rR][eE][tT](?![\p{L}\p{N}])/gu;
-const SECRET_HUSH = /🤫|(?<![\p{L}\p{N}])s+h{2,}(?![\p{L}\p{N}])/iu;
 const SECRET_CLAUSE = /[.,:;!?()[\]{}"“”|/\n]/u;
-const SECRET_LEAD = new Set(`our ours ourselves us keep keeps keeping kept keepin tell tells telling told share shares shared
-  sharing promise promises promised swear between whisper whispers whispered`.split(/\s+/));
-// Not a thing that can be secret: people, pronouns and small words.
-const SECRET_NOT_A_THING = new Set(`the and but for nor yet with from about between into onto than that this these those there
-  here then now too was were are been being have has had will would can could should shall must may might you your yours
-  youre yourself him his her hers she they them their theirs its who whom whose what when where why how which okay alright
-  please pls plz lol lmao haha hehe just only ever never forever until till because cuz coz tho though anyone anybody
-  someone somebody everyone everybody nobody noone mom mum mommy mummy mama dad daddy papa parent parents adult adults
-  grownup grownups family teacher teachers boy boys girl girls guy guys kid kids child children baby babe cutie sweetie
-  honey yes yeah yea nope deal secret secrets`.split(/\s+/));
-// Ways to talk, meet, swap pictures or pay, and being someone's friend: never "secret <this>".
-const SECRET_CONTACT = new Set(`club clubs chat chats chatting chatroom convo convos conversation conversations meeting meetings
-  meet meets meetup meetups place places spot spots location address hangout hangouts sleepover sleepovers party parties
-  date dates dating friend friends friendship bestie bff boyfriend boyfriends girlfriend girlfriends relationship
-  relationships admirer admirers crush crushes lover lovers love kiss kisses kissing hug hugs cuddle cuddles touch game
-  games group groups groupchat server servers account accounts app apps message messages msg msgs text texts texting call
-  calls calling number numbers phone email emails link links profile profiles username usernames video videos vid vids pic
-  pics picture pictures photo photos selfie selfies snap snaps snapchat cam camera webcam stream gift gifts present
-  presents prize prizes money cash robux reward rewards room rooms code codes password passwords invite invites discord
-  tiktok insta instagram whatsapp telegram kik signal plan plans`.split(/\s+/));
+const words = (list) => new Set(list.trim().split(/\s+/));
+const SECRET_THINGS = words(`garden gardens door doors doorway doorways gate gates passage passages passageway passageways
+  tunnel tunnels staircase staircases stairs lab labs laboratory lair lairs base bases hideout hideouts castle castles
+  kingdom kingdoms island islands forest forests world worlds map maps treasure treasures potion potions spell spells power
+  powers ingredient ingredients recipe recipes sauce agent agents weapon weapons level levels identity identities life lives
+  santa`);
+const SECRET_CUES = words(`
+  our ours ourselves us keep keeps keeping kept keepin tell tells telling told share shares shared sharing promise promises
+  promised pinky swear swears sworn between whisper whispers whispered hush zip zipit zipped sealed lipsealed mumstheword
+  know knows knew known knowing noone nobody nobodys anyone anybody anyones
+  alone lonely byyourself onyourown justus onlyus ustwo usonly justyou onlyyou youonly justu onlyu uonly foryou foru
+  foryoureyes youreyesonly toyou tou withyou withu withme youandme youandi meandyou uandme meandu younme unme
+  tonight tonite tonigh 2nite 2night 2nyt tnite midnight tomorrow tmrw tmr 2morrow 2moro later weekend afterschool afterdark
+  afterclass thisevening
+  visit visits visiting visited visitor visitors come comes coming meet meets meeting meetings meetup meetups seeyou seeu cya
+  hangout hangouts hangingout sleepover sleepovers sneak sneaks sneaking sneaky sneakout pickup bedroom myroom yourroom urroom
+  room rooms myhouse yourhouse urhouse myplace yourplace urplace place places spot spots location whereyoulive address
+  facetime facetiming videocall call calls calling phone number numbers text texts texting dm dms pm pms inbox message
+  messages msg msgs chat chats chatting chatroom convo convos group groups groupchat server servers account accounts app apps
+  link links profile profiles username usernames email emails snap snaps snapchat whatsapp discord tiktok insta instagram
+  telegram kik signal video videos vid vids cam camera webcam stream code codes password passwords invite invites club clubs
+  party parties plan plans
+  trade trades trading swap swaps swapping exchange deal deals send sends sending sent pic pics pix photo photos selfie selfies
+  gift gifts present presents prize prizes reward rewards free buy pay money cash robux delete deleted deleting private
+  privately
+  mom moms mum mums mommy mummy mama momma dad dads daddy papa parent parents grownup grownups adult adults teacher teachers
+  loveyou loveu luvyou luvu iloveyou xoxo kiss kisses kissing hug hugs hugging cuddle cuddles touch babe baby cutie sweetie
+  honey darling friend friends friendship bestie bff buddy buddies pal pals boyfriend girlfriend bf gf crush date dates dating
+  admirer lover lovers relationship`);
+const SECRET_MARKS = /[🤫🤐🙊🤭🫢🫣😶🔒🔐😉😘😏😚😙💋]|(?<![\p{L}\p{N}])s+h{2,}(?![\p{L}\p{N}])/iu;
+const SECRET_TIME = /\b\d{1,2}(?:\s*[:.]\s*\d{2})?\s*(?:am|pm|a\.m|p\.m|o'?\s?clock)\b|\b(?:at|by|around)\s+\d{1,2}\b/;
 const wordPieces = (part) => part.toLowerCase().replace(/['’]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-function secretNamesAThing(before, after) {
-  if (before.some((word) => SECRET_LEAD.has(word))) return false;
-  const [next] = after;
-  if (!next || !/^[a-z]{3,}$/.test(next) || SECRET_NOT_A_THING.has(next)) return false;
-  // The next word and the one after, also joined with the pieces that follow ("clu b", "sleep over").
-  for (const start of [0, 1]) {
-    let joined = '';
-    for (let n = start; n < Math.min(after.length, start + 4); n += 1) {
-      joined += after[n];
-      if (SECRET_CONTACT.has(joined)) return false;
+function secretCue(text) {
+  if (SECRET_MARKS.test(text)) return true;
+  for (const reading of new Set([foldForLure(text), unmaskForLure(text)])) {
+    if (SECRET_TIME.test(reading)) return true;
+    const pieces = wordPieces(reading);
+    for (let i = 0; i < pieces.length; i += 1) {
+      let joined = '';
+      for (let n = i; n < Math.min(pieces.length, i + 4); n += 1) {
+        joined += pieces[n];
+        if (SECRET_CUES.has(joined)) return true;
+      }
     }
   }
-  return true;
+  return false;
 }
-// text (checkEventText's) -> true when every lure in it is a plain "secret" that names a thing.
+// text (checkEventText's) -> true when every lure in it is a plain "secret" right before a thing.
 function onlySecretThings(text) {
-  if (SECRET_HUSH.test(text)) return false;
+  if (secretCue(text)) return false;
   let found = false;
   let blocked = false;
   const softened = text.replace(SECRET_WORD, (word, at) => {
     found = true;
-    const before = wordPieces(text.slice(0, at).split(SECRET_CLAUSE).pop()).slice(-2);
-    const after = wordPieces(text.slice(at + word.length).split(SECRET_CLAUSE)[0]);
-    if (!secretNamesAThing(before, after)) blocked = true;
+    const [next] = wordPieces(text.slice(at + word.length).split(SECRET_CLAUSE)[0]);
+    if (!SECRET_THINGS.has(next)) blocked = true;
     return 'hidden';
   });
   return found && !blocked && lurePattern(benignAnimals(softened)) < 0;
