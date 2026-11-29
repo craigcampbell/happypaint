@@ -1058,3 +1058,19 @@ test('preview and unwrap: shapes, the note before sign-in, already and someone e
   s.clock.at = me.gift.until - 3 * DAY;
   assert.equal((await s.call('GET', '/api/billing/me', 'maya')).body.gift.endingSoon, true);
 });
+
+// ---- 4.5: logs carry error codes, never a code, a hash, a body, a note or a Stripe id
+
+test('the gift module logs only fixed words and error codes', async () => {
+  const { readFile: read } = await import('node:fs/promises');
+  const source = await read(new URL('../server/giftPass.js', import.meta.url), 'utf8');
+  const lines = source.split('\n').filter((line) => /console\./.test(line));
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    const args = line.slice(line.indexOf('(') + 1);
+    // A string literal, then at most errorCode(error), catalog.error or the fixed problem word `why`.
+    assert.match(args.trim(), /^'[^']*'(?:, (?:errorCode\(error\)|catalog\.error|why))?\);$/, line.trim());
+  }
+  const store = await read(new URL('../server/giftStore.js', import.meta.url), 'utf8');
+  assert.equal(/console\./.test(store), false);
+});

@@ -155,6 +155,8 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
   const byCodeHash = new Map();
   const byPaymentKey = new Map();
   const bySessionKey = new Map();
+  // Sold codes that can still be unwrapped (D16), counted once per write: live() asks on every public chat line.
+  let heldCount = 0;
 
   if (existsSync(file)) {
     let text = null;
@@ -169,7 +171,9 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
     byCodeHash.clear();
     byPaymentKey.clear();
     bySessionKey.clear();
+    heldCount = 0;
     for (const row of Object.values(state.gifts)) {
+      if (row.status === 'unredeemed' || (row.status === 'void' && row.voidReason === 'disputed' && row.codeBox)) heldCount += 1;
       byCodeHash.set(row.codeHash, row.id);
       byPaymentKey.set(row.paymentKey, row.id);
       bySessionKey.set(row.sessionKey, row.id);
@@ -360,11 +364,7 @@ export function createGiftStore(dataDir, { now = Date.now, codeKey = '', codeKey
 
     // Gifts are live in redeem-only mode while any sold code can still be
     // unwrapped (D16): unredeemed, or voided by a dispute that may be won.
-    hasHeld() {
-      if (unreadable) return true;
-      return Object.values(state.gifts).some((row) => row.status === 'unredeemed' ||
-        (row.status === 'void' && row.voidReason === 'disputed' && row.codeBox));
-    },
+    hasHeld: () => unreadable || heldCount > 0,
     hasRows: () => unreadable || Object.keys(state.gifts).length > 0 || Object.keys(state.holders).length > 0,
 
     findByPaymentKey(paymentKey) {
