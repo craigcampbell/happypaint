@@ -14,9 +14,8 @@
 //   D. Owner publishes from the Studio panel (real bearer API, real
 //      ArtistRoomSettings) -> the studio is found in the REAL gallery
 //      (/api/rooms/gallery AND the /gallery page) -> unpublish removes it.
-//   E. Inktober opt-in: an artist studio follows the SERVER event phase live
-//      (warm-up = full rail; October active = ink/pencil/eraser only) via
-//      seasonal_prompt, no reload.
+//   E. The retired October opt-in (2026-11-29): a studio made with the old
+//      flag keeps the full brush rail even under an October clock.
 //   F. Regression: the anonymous commons (DOODLE) is untouched, a guest
 //      draws immediately, no banner, no Studio button.
 //
@@ -393,42 +392,22 @@ const run = async () => {
   await ownerS.page.locator(".aap-modal .modal-title-row button").click();
   await sleep(300);
 
-  // ===== E: Inktober opt-in follows the server event phase live ============
+  // ===== E: the retired October opt-in changes nothing (2026-11-29) ========
+  setClock("2026-10-05T12:00:00.000Z");
   const created2 = await api("/api/rooms", {
     method: "POST",
     token: jwtFor("owner"),
     body: { audience: "artist_public", title: "Ink Daily", inktober: true },
   });
   const ROOM2 = created2.json?.code;
-  check("inktober studio created (eligibility separate from publishing)", Boolean(ROOM2), JSON.stringify(created2.json));
+  check("a studio made with the old flag is an ordinary studio", Boolean(ROOM2), JSON.stringify(created2.json));
   const owner2 = await newStudioContext(browser, "owner");
   await gotoStudio(owner2.page, ROOM2);
   await sleep(1500);
-  const warmupChips = await brushChipNames(owner2.page);
-  check("warm-up phase keeps the full brush rail (server authority)", warmupChips.includes("Marker") && warmupChips.length > 3, JSON.stringify(warmupChips.slice(0, 6)));
-  // Flip the server clock into October: the rollover tick pushes seasonal_prompt.
-  setClock("2026-10-05T12:00:00.000Z");
-  await owner2.page.waitForFunction(
-    () => [...document.querySelectorAll(".tool-section .brush-grid .brush-chip .chip-name")].length === 3,
-    null,
-    { timeout: 10000 },
-  ).catch(() => null);
-  const activeChips = await brushChipNames(owner2.page);
+  const chips = await brushChipNames(owner2.page);
   const inkNote = await owner2.page.evaluate(() => !!document.querySelector(".ink-only-note"));
-  check(
-    "October-active phase collapses the rail to ink/pencil/eraser LIVE (seasonal_prompt)",
-    activeChips.length === 3 && ["Brushed ink", "Pencil", "Eraser"].every((b) => activeChips.includes(b)) && inkNote,
-    JSON.stringify(activeChips),
-  );
-  // And back to warm-up: the restriction lifts live too.
-  setClock("2026-09-20T12:00:00.000Z");
-  await owner2.page.waitForFunction(
-    () => [...document.querySelectorAll(".tool-section .brush-grid .brush-chip .chip-name")].length > 3,
-    null,
-    { timeout: 10000 },
-  ).catch(() => null);
-  const liftedChips = await brushChipNames(owner2.page);
-  check("leaving October lifts the ink-only restriction live", liftedChips.includes("Marker"), JSON.stringify(liftedChips.slice(0, 6)));
+  check("the full brush rail, no ink-only note, even under an October clock", chips.includes("Marker") && chips.length > 3 && !inkNote, JSON.stringify(chips.slice(0, 6)));
+  setClock("2026-09-15T12:00:00.000Z");
   await owner2.ctx.close();
 
   // ================= F: the anonymous commons is unchanged =================

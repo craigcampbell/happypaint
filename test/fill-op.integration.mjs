@@ -109,16 +109,15 @@ test("fills no client could draw are dropped, and nothing else about them is sto
   }
 });
 
-test("public rooms and the ink-only room refuse fills; a brush stroke still lands", async () => {
+// (The ink-only room, the October ink mural, closed with its event on 2026-11-29.)
+test("public rooms refuse fills; a brush stroke still lands", async () => {
   const server = await startServer();
   const clients = [];
   try {
-    for (const room of ["MAIN", "INKTOBER"]) {
+    for (const room of ["MAIN"]) {
       const painter = await joinRoom(server, clients, room, { name: `${room}-painter` });
       const friend = await joinRoom(server, clients, room, { name: `${room}-friend` });
-      const ink = room === "INKTOBER"
-        ? { ...line(`ink-${room}`), settings: { brush: "ink", color: "#111111", size: 8, opacity: 1, variation: 0, seed: 3 } }
-        : line(`ink-${room}`);
+      const ink = line(`ink-${room}`);
       painter.sendOp({ ...FILL });
       painter.sendOp(ink);
       await friend.waitFor((message) => message.type === "op" && message.op.strokeId === ink.strokeId, { timeoutMs: 4000, label: `the stroke in ${room}` });

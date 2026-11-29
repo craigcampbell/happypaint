@@ -144,16 +144,19 @@ export function canPaintIn(room, user) {
 }
 
 // The roomProfile block riding the WS handshake + role_changed: gallery text
-// and the SERVER-DERIVED event state (never a client-supplied day/prompt).
+// and the studio's community invitation (a live one only, never a client claim).
+// The second argument once carried the October event state; that event ended,
+// so it is ignored and a studio's stored opt-in adds nothing.
 // `handles` (Connect) is the owner's opted-in social handles or null; the
 // caller decides whether they may be shown (server.js studioHandles).
-export function roomProfileFor(room, eventState = null, handles = null) {
+export function roomProfileFor(room, _retiredEventState, handles = null) {
   if (!isArtistRoom(room)) return null;
   const gallery = room.gallery || defaultGallery();
   return {
     description: gallery.description || '',
-    tags: Array.isArray(gallery.tags) ? gallery.tags : [],
-    event: room.inktober ? eventState : getCommunityEvent(gallery.event),
+    // The retired October event's tag stays stored but is not shown (server.js RETIRED_TAG).
+    tags: Array.isArray(gallery.tags) ? gallery.tags.filter((t) => t !== 'inktober') : [],
+    event: getCommunityEvent(gallery.event),
     ...(handles && Object.keys(handles).length ? { handles } : {}),
   };
 }

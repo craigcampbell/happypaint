@@ -8,9 +8,10 @@
 //           Ctrl+S quick-save preview in My Art, Paint Space template and
 //           sticker thumbnails, legacy 4:3 previews shown in those cards, and
 //           both panels at 375 px (no sideways scroll, nothing cut off)
-//   share   the share/export module itself (bundled from src/utils): plain and
-//           Inktober frames, the finished PNG and the MP4 share asset (decoded
-//           back in a <video>), for new and legacy snapshots
+//   share   the share/export module itself (bundled from src/utils): export
+//           frames, the finished PNG and the MP4 share asset (decoded back in a
+//           <video>), for new and legacy snapshots (the October event's themed
+//           frame was removed on 2026-11-29)
 //
 //   PATH=<node 22>:$PATH TMPDIR=/tmp/claude-1000/bugs-tmp node scripts/doc-aspect-verify.mjs [studio,share]
 //
@@ -424,12 +425,10 @@ try {
       const legacy = T.legacyCanvas(480, 360);
       const res = {};
       for (const [name, src] of [['new', fresh], ['legacy', legacy]]) {
-        for (const themed of [false, true]) {
-          const c = document.createElement('canvas');
-          c.width = H.REPLAY_SHARE_WIDTH; c.height = H.REPLAY_SHARE_HEIGHT;
-          H.paintExportFrame(c.getContext('2d'), src, { width: c.width, height: c.height, themed, prompt: 'Map', eventLabel: 'Inktober 2026' });
-          res[`${name}-${themed ? 'themed' : 'plain'}`] = T.canvasInk(c);
-        }
+        const c = document.createElement('canvas');
+        c.width = H.REPLAY_SHARE_WIDTH; c.height = H.REPLAY_SHARE_HEIGHT;
+        H.paintExportFrame(c.getContext('2d'), src, { width: c.width, height: c.height });
+        res[`${name}-plain`] = T.canvasInk(c);
       }
       // A frame of another shape letterboxes instead of stretching.
       const odd = document.createElement('canvas');
@@ -462,7 +461,7 @@ try {
       return res;
     });
     check('share: the default share size is 480x300 (8:5)', out.sizes[0] === 480 && out.sizes[1] === 300, `${out.sizes}`);
-    for (const key of ['new-plain', 'new-themed', 'legacy-plain', 'legacy-themed']) {
+    for (const key of ['new-plain', 'legacy-plain']) {
       check(`share frame ${key}: the circle is round`, ratioOk(out[key].ink), fmt(out[key].ink));
     }
     check('share frame in a 480x360 frame: letterboxed, still round', ratioOk(out.oddFrame.ink), fmt(out.oddFrame.ink));

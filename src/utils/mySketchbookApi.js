@@ -1,5 +1,5 @@
 // My sketchbook API client (docs/specs/sketchbook.md 5). Thin fetch wrappers for the
-// personal sketchbook routes under /api/sketchbook/ (singular; the Inktober books keep
+// personal sketchbook routes under /api/sketchbook/ (singular; the October books keep
 // src/utils/sketchbookApi.js and /api/sketchbooks). Owner calls carry the PocketBase
 // session as `Authorization: Bearer`; public calls carry nothing. Nothing is cached in
 // browser storage: every answer lives in the calling component's memory only.

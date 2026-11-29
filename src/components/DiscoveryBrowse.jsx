@@ -5,7 +5,6 @@ const TOPICS = [
   { href: "/gallery?q=holiday", label: "Holidays" },
   { href: "/gallery?q=birthday", label: "Birthdays" },
   { href: "/gallery?q=halloween", label: "Halloween" },
-  { href: "/inktober", label: "Inktober" },
   { href: "/events/little-joys", label: "Little joys" },
 ];
 

@@ -126,8 +126,8 @@ pages into sketchbook pages:
 - The owner settings carry `showInktober: false` by default. When the owner switches it on AND the
   owner has an Inktober book for the server's current `SKETCHBOOK_EVENT` constant (today
   `inktober-2026`; never a hard-coded string) that is `public === true`, not `moderationHidden`
-  and not a guest book, the public sketchbook's cover page shows a card "See my Inktober 2026
-  sketchbook" linking to the existing reader `/sketchbook/<bookId>`. Lookup is server-side through
+  and not a guest book, the public sketchbook's cover page shows a card "See my October 2026
+  sketchbook" (worded so since 2026-11-29) linking to the existing reader `/sketchbook/<bookId>`. Lookup is server-side through
   the existing `bookByOwnerEvent` / `sketchbooks` maps (injected as `inktoberBookFor(profileId)`).
   When the book is private, hidden or missing, the card is simply absent (no error, no hint).
 - An owner who wants a particular Inktober page as a sketchbook page saves it from the studio
@@ -1042,7 +1042,7 @@ label=…>` inside the existing `route-status` markup). Other pages may adopt it
 - Polling: while any page is `pending`, re-fetch `GET /api/sketchbook/me` every 3 s for 2 minutes,
   then every 30 s; stop when none is pending or the tab is hidden (`visibilitychange`), resume when
   visible.
-- Settings (a collapsible "Sketchbook settings" block): "Show my Inktober sketchbook on the cover"
+- Settings (a collapsible "Sketchbook settings" block): "Show my October 2026 sketchbook on the cover"
   (only when `inktoberAvailable`), "Change my sketchbook name" (handle step again, with the 30-day
   note), "Delete my sketchbook" (typed confirmation, `DELETE /api/sketchbook/me`).
 - Nothing is cached in browser storage.
@@ -1503,8 +1503,8 @@ Assertions:
 `npm run lint` (zero warnings), `npm run build`, `node --check server.js`, every new test file by
 name, `node --test test/account-wipe-lists.test.mjs test/sign-in-return.test.mjs
 test/security-boundaries.test.mjs test/discovery-seo.test.mjs`, `node
-scripts/sketchbook-server-verify.mjs` and `node scripts/sketchbook-guest-verify.mjs` (Inktober must
-still pass), and the UI verify script. Only report checks that were actually run.
+--test test/october-sketchbooks.integration.mjs` (the October books must still pass; it replaced the two
+older October sketchbook scripts on 2026-11-29), and the UI verify script. Only report checks that were actually run.
 
 ---
 

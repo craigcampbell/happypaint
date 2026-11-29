@@ -67,9 +67,9 @@ export default function SketchbookInvitePage({ token, onNavigate }) {
 
   return (
     <div className="skb-paper-page">
-      <SiteNav onNavigate={onNavigate} current="/inktober" />
+      <SiteNav onNavigate={onNavigate} />
       <main className="skb-start" aria-labelledby="skb-invite-title">
-        <p className="skb-edition">Inktober · Sketchbook invitation</p>
+        <p className="skb-edition">Sketchbook invitation</p>
         <h1 id="skb-invite-title">You&rsquo;re invited to draw</h1>
 
         {session === undefined || state === "working" ? (
@@ -96,8 +96,8 @@ export default function SketchbookInvitePage({ token, onNavigate }) {
               </>
             ) : (
               <>
-                <p className="skb-status-line">This server has accounts turned off, so it can&rsquo;t accept sketchbook invitations. You can still draw together in the shared Ink &amp; Pencil room.</p>
-                <button type="button" className="primary-action" onClick={() => onNavigate("/join/INKTOBER")}>Draw in the shared room</button>
+                <p className="skb-status-line">This server has accounts turned off, so it can&rsquo;t accept sketchbook invitations. You can still draw together in a public room.</p>
+                <button type="button" className="primary-action" onClick={() => onNavigate("/rooms")}>Find a room</button>
               </>
             )}
           </div>
@@ -105,7 +105,7 @@ export default function SketchbookInvitePage({ token, onNavigate }) {
 
         {state === "done" ? (
           <div className="skb-start-actions">
-            <p className="skb-start-sub">You&rsquo;re in! Open the sketchbook, choose a prompt day, then enter that page&rsquo;s studio to draw with the other artists.</p>
+            <p className="skb-start-sub">You&rsquo;re in! Open the sketchbook, choose a page, then enter that page&rsquo;s studio to draw with the other artists.</p>
             {bookPublic === false ? (
               <p className="skb-status-line">
                 This is a <strong>private</strong> sketchbook, only the owner and invited artists like you can open it.
@@ -120,7 +120,7 @@ export default function SketchbookInvitePage({ token, onNavigate }) {
         {state === "error" ? (
           <div className="skb-start-actions">
             <p className="skb-status-line" role="alert">{message}</p>
-            <button type="button" onClick={() => onNavigate("/sketchbook")}>Start your own sketchbook instead →</button>
+            <button type="button" onClick={() => onNavigate("/rooms")}>Find a room to draw in →</button>
           </div>
         ) : null}
       </main>

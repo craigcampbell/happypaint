@@ -46,10 +46,10 @@ const HARNESS_JSX = path.join(ROOT, "__artist-rooms-harness.jsx");
 const GALLERY_ROOMS = [ // SYNTHETIC
   { code: "ARTAAA", title: "Coastal Studies", description: "Slow seascapes in ink, one horizon a day.", tags: ["seascape", "ink"], users: 3, ops: 412, event: null, canWatch: true },
   { code: "ARTBBB", title: "Pixel Meadow", description: "", tags: ["pixel-art"], users: 0, ops: 87, event: null, canWatch: true },
-  { code: "ARTINK", title: "Ink Daily", description: "Inktober pages all month.", tags: ["inktober", "ink"], users: 1, ops: 1204, event: "inktober-2026", canWatch: true },
+  { code: "ARTINK", title: "Ink Daily", description: "Small joys in ink.", tags: ["ink"], users: 1, ops: 1204, event: "little-joys", canWatch: true },
 ];
 const SETTINGS_INFO_UNLISTED = { // SYNTHETIC (owner-only publish info)
-  listed: false, description: "", tags: [], inktober: false, publishedAt: null, moderationHidden: false,
+  listed: false, description: "", tags: [], publishedAt: null, moderationHidden: false,
 };
 
 // Throwaway Vite entry (deleted in cleanup). Mounts the components with
@@ -79,7 +79,7 @@ const roomCode = params.get("room") || "ARTXYZ";
 // window.__fx is read at CALL time, so tests can flip modes with page.evaluate.
 const DEFAULT_FX = {
   loadMode: "ok", // ok | error
-  info: { listed: false, description: "", tags: [], inktober: false, publishedAt: null, moderationHidden: false },
+  info: { listed: false, description: "", tags: [], publishedAt: null, moderationHidden: false },
   publishMode: "ok", // ok | error
   unpublishMode: "ok",
 };
@@ -106,7 +106,7 @@ const settingsApi = {
   publish: async (args) => {
     window.__settingsCalls.push({ fn: "publish", ...args });
     if (window.__fx.publishMode === "error") throw new Error("profanity: that description is not allowed (SYNTHETIC)");
-    window.__fx.info = { ...window.__fx.info, listed: true, description: args.description, tags: args.tags, inktober: args.inktober, publishedAt: "2026-09-27T00:00:00.000Z" };
+    window.__fx.info = { ...window.__fx.info, listed: true, description: args.description, tags: args.tags, publishedAt: "2026-09-27T00:00:00.000Z" };
     return { ...window.__fx.info };
   },
   unpublish: async (args) => {
@@ -281,9 +281,9 @@ const run = async () => {
   await page.locator(".ag-pager button", { hasText: "Older" }).click();
   await page.waitForTimeout(600);
   check("pagination requests offset=2&limit=2", /offset=2/.test(fx.lastGalleryQuery || "") && /limit=2/.test(fx.lastGalleryQuery || ""), fx.lastGalleryQuery || "none");
-  check("page 2 shows the Inktober studio with event badge",
+  check("page 2 shows the invitation studio with its event badge",
     (await page.locator(".ag-card").count()) === 1 &&
-    /Inktober 2026/.test(await page.locator(".ag-card-event").innerText()));
+    /Little joys/.test(await page.locator(".ag-card-event").innerText()));
   await page.locator(".ag-pager button", { hasText: "Newer" }).click();
   await page.waitForTimeout(600);
   check("pagination returns to page 1", (await page.locator(".ag-card").count()) === 2);
@@ -307,10 +307,10 @@ const run = async () => {
 
   // Event filter
   fx.lastGalleryQuery = null;
-  await page.selectOption("#ag-event", "inktober-2026");
+  await page.selectOption("#ag-event", "little-joys");
   await page.waitForTimeout(600);
-  check("event filter sends ?event=inktober-2026", /event=inktober-2026/.test(fx.lastGalleryQuery || ""), fx.lastGalleryQuery || "none");
-  check("event filter shows only the Inktober studio",
+  check("event filter sends ?event=little-joys", /event=little-joys/.test(fx.lastGalleryQuery || ""), fx.lastGalleryQuery || "none");
+  check("event filter shows only the invitation studio",
     (await page.locator(".ag-card").count()) === 1 && /Ink Daily/.test(await page.locator(".ag-card").first().innerText()));
 
   // Honest empty state
@@ -366,7 +366,7 @@ const run = async () => {
   await page.fill("#ag-new-title", "Night Trains");
   await page.fill("#ag-new-desc", "Watercolor trains after dark.");
   await page.fill("#ag-new-tags", "Trains!, pixel art, cats, trains");
-  await page.locator(".ag-inktober-opt input").check();
+  check("no October event opt-in on the create form (retired 2026-11-29)", (await page.locator(".ag-inktober-opt").count()) === 0);
   fx.createPosted = null;
   await page.locator('.ag-create-form button[type="submit"]').click();
   await page.waitForTimeout(600);
@@ -376,7 +376,7 @@ const run = async () => {
     posted ? `${posted.body.audience} / ${posted.auth}` : "nothing posted");
   check("create sends plain parsed tags (deduped, stripped, lowercase)",
     posted && JSON.stringify(posted.body.tags) === JSON.stringify(["trains", "pixelart", "cats"]), posted ? posted.body.tags.join(",") : "none");
-  check("create sends title/description/inktober", posted && posted.body.title === "Night Trains" && posted.body.inktober === true);
+  check("create sends title/description and no retired flag", posted && posted.body.title === "Night Trains" && !("inktober" in posted.body));
   const createdText = (await page.locator(".ag-created").innerText()).replace(/\s+/g, " ");
   check("creation success shows room code + honest 'not listed yet' note",
     /ARTNEW/.test(createdText) && /not.*listed/i.test(createdText), createdText.slice(0, 120));
@@ -415,7 +415,7 @@ const run = async () => {
   // Publish requires the explicit confirm step
   await page.fill("#ars-desc", "Ink trains, nightly.");
   await page.fill("#ars-tags", "trains, ink");
-  await page.locator(".ag-inktober-opt input").check();
+  check("no October event opt-in in the settings (retired 2026-11-29)", (await page.locator(".ag-inktober-opt").count()) === 0);
   await page.locator('.ars-actions button[type="submit"]').click();
   check("publish opens a confirm step before any mutation",
     (await page.locator(".ars-confirm").count()) === 1 && (await settingsCalls()).length === 1);
@@ -426,9 +426,9 @@ const run = async () => {
   await page.waitForTimeout(500);
   const calls1 = await settingsCalls();
   const publishCall = calls1.find((c) => c.fn === "publish");
-  check("publish callback receives {roomCode, token, description, tags, inktober}",
+  check("publish callback receives {roomCode, token, description, tags}",
     publishCall && publishCall.roomCode === "ARTXYZ" && publishCall.token === "harness-token-verified" &&
-    publishCall.description === "Ink trains, nightly." && JSON.stringify(publishCall.tags) === JSON.stringify(["trains", "ink"]) && publishCall.inktober === true,
+    publishCall.description === "Ink trains, nightly." && JSON.stringify(publishCall.tags) === JSON.stringify(["trains", "ink"]) && !("inktober" in publishCall),
     publishCall ? publishCall.description : "no publish call");
   check("after publish the panel shows listed state",
     /Listed in the public gallery/.test(await page.locator(".ars-state").innerText()));

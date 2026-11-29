@@ -8,8 +8,8 @@ import { getCommunityEvent } from "./data/communityEvents";
 import { getPageSeo } from "./data/discoverySeo";
 import { posterSheetId } from "./data/posterPictures";
 import { adventSheetId, parseAdventDay } from "./data/advent";
-import inktober from "./data/inktober2026.json";
 import { GA_DISABLE_KEY, GIFT_PATH } from "./data/giftRoute";
+import { isClosedRoom } from "./utils/closedRooms";
 import { useGiftConfig } from "./utils/giftConfig";
 
 // Visiting a guide or the homepage should not download the drawing studio,
@@ -42,9 +42,7 @@ const AdminGallery = lazy(() => import("./components/AdminGallery"));
 const RoomWatch = lazy(() => import("./components/RoomWatch"));
 const PublicWatch = lazy(() => import("./components/PublicWatch"));
 const WallPage = lazy(() => import("./components/WallPage"));
-const InktoberPage = lazy(() => import("./components/InktoberPage"));
 const SketchbookPage = lazy(() => import("./components/SketchbookPage"));
-const SketchbookStartPage = lazy(() => import("./components/SketchbookStartPage"));
 const SketchbookInvitePage = lazy(() => import("./components/SketchbookInvitePage"));
 const PlanetPage = lazy(() => import("./components/PlanetPage"));
 const ArtistGalleryRoute = lazy(() => import("./components/ArtistGalleryRoute"));
@@ -76,6 +74,14 @@ const MySketchbookViewer = lazy(() => import("./components/MySketchbookViewer"))
 const MySketchbookPage = lazy(() => import("./components/MySketchbookPage"));
 const SKETCHBOOK_PAGE_ID = /^pg_[A-Za-z0-9_-]{16}$/;
 
+// Old addresses that moved for good (the October event's pages, retired 2026-11-29).
+// The server answers a direct load with a 301; this covers an in-app hop from a page
+// that was already open before the change.
+function MovedTo({ to }) {
+  useEffect(() => { window.location.replace(to); }, [to]);
+  return <main className="route-status" role="status" aria-live="polite"><h1>Opening Drawesome…</h1><p>One moment while this page loads.</p></main>;
+}
+
 class RouteErrorBoundary extends Component {
   state = { failed: false };
 
@@ -98,8 +104,8 @@ class RouteErrorBoundary extends Component {
 
 export default function Router() {
   const [path, setPath] = useState(() => window.location.pathname);
-  // Pages key on path+search so a query-only navigation (e.g. /gallery?event=
-  // inktober-2026 → plain /gallery from the nav) remounts with fresh state
+  // Pages key on path+search so a query-only navigation (e.g. /gallery?q=
+  // birthday → plain /gallery from the nav) remounts with fresh state
   // instead of silently keeping the previous page's filters.
   const [locKey, setLocKey] = useState(() => window.location.pathname + window.location.search);
   const navigate = useCallback((nextPath, state = {}) => {
@@ -169,16 +175,16 @@ export default function Router() {
     } else if (params.has("idea") || (!event && prompt.trim())) {
       page = <PrivatePromptStudio Studio={StudioApp} idea={params.get("idea")} prompt={prompt} />;
     } else {
-      // Only an official event prompt may override the public invitation's default.
-      const dailyInk = event?.id === "inktober-2026" && inktober.prompts.some((entry) => entry.prompt === prompt);
       // /draw?advent=7: a private canvas with that advent page (the server serves it only once released).
       const adventDay = parseAdventDay(params.get("advent") || "");
-      page = <StudioApp initialLocal initialEvent={event?.id || ""} initialPrompt={dailyInk ? prompt : event?.prompt || ""}
+      page = <StudioApp initialLocal initialEvent={event?.id || ""} initialPrompt={event?.prompt || ""}
         initialSheet={posterSheetId(params.get("sheet")) || (adventDay ? adventSheetId(adventDay) : "")} />;
     }
   } else if (path.startsWith("/studio") && !path.startsWith("/studios")) {
     const prompt = (new URLSearchParams(window.location.search).get("prompt") || "").slice(0, 180);
     page = <StudioApp key="room-MAIN" initialPrompt={prompt} />;
+  } else if ((path.startsWith("/join/") || path.startsWith("/live/")) && isClosedRoom((path.split("/")[2] || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8))) {
+    page = <MovedTo to="/rooms" />;
   } else if (path.startsWith("/join")) {
     const code = (path.split("/")[2] || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) || "MAIN";
     // A new room must get a fresh canvas, socket, and undo history.
@@ -267,6 +273,9 @@ export default function Router() {
     page = <PlannedEventPage key={`plan-${id}`} planId={id} onNavigate={navigate} />;
   } else if (path.startsWith("/wall")) {
     page = <WallPage onNavigate={navigate} initialPostId={(path.split("/")[2] || "").slice(0, 64)} />;
+  } else if (path === "/sketchbook" || path === "/sketchbook/") {
+    // The old own-sketchbook start page: an owner's October sketchbook is in My studio now.
+    page = <MovedTo to="/me" />;
   } else if (path.startsWith("/sketchbook/invite/")) {
     // Invitation acceptance: the token rides the URL (its only client-side
     // home besides the owner's one-time mint view).
@@ -276,11 +285,8 @@ export default function Router() {
     // The public book reader, anyone may flip through; drawing stays ACL'd.
     const id = (path.split("/")[2] || "").replace(/[^a-z0-9_]/gi, "").slice(0, 24);
     page = <SketchbookPage key={`skb-${id}`} bookId={id} onNavigate={navigate} />;
-  } else if (path.startsWith("/sketchbook")) {
-    // Own-sketchbook entry: create/resume with the sign-in return path.
-    page = <SketchbookStartPage onNavigate={navigate} />;
-  } else if (path.startsWith("/inktober")) {
-    page = <InktoberPage onNavigate={navigate} />;
+  } else if (/^\/inktober(?:\/|$)/i.test(path)) {
+    page = <MovedTo to="/gallery" />;
   } else if (path.startsWith("/planet") || path.startsWith("/paintjar")) {
     // /paintjar is the old name; both land on the Painted Planet.
     page = <PlanetPage onNavigate={navigate} />;

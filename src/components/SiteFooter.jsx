@@ -32,7 +32,6 @@ export default function SiteFooter({ onNavigate }) {
         { href: "/studios", label: "Artist studios" },
         { href: "/events", label: "Drawing events" },
         { href: "/planet", label: "Painted Planet" },
-        { href: "/inktober", label: "Inktober sketchbooks" },
       ],
     },
     {

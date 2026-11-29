@@ -28,7 +28,7 @@ export const KIND_LABELS = Object.freeze({
 // quick-join hall) and every room with rules of its own are left out on purpose.
 export const CALENDAR_ROOMS = ['EVENTS', 'DOODLE', 'SPOOKY', 'SPACE', 'OCEAN', 'PETS', 'RAINBOW', 'CASTLE', 'KALEIDO'];
 // A series with a `path` links out to an existing page instead of /events/<id>.
-export const LINK_PATHS = ['/inktober', '/advent'];
+export const LINK_PATHS = ['/advent'];
 export const RESERVED_IDS = ['feed', 'plan', 'plans', 'new', 'mine', 'calendar', 'admin', 'today'];
 export const LIMITS = Object.freeze({
   idMin: 3,

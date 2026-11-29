@@ -1,6 +1,5 @@
-/* Inktober sketchbooks, banner, reader, start and invite pages.
-   (docs/SKETCHBOOKS-CONTRACT.md). Class prefix skb-; inherits the seasonal
-   ink aesthetic (paper cards, warm browns) from seasonal.css / home-inktober.css. */
+/* October sketchbooks: banner, reader and invite pages.
+   (docs/SKETCHBOOKS-CONTRACT.md). Class prefix skb-; paper cards, warm browns. */
 
 /* ---- pinned prompt chip (banner + reader top corner) ---- */
 .skb-prompt-chip {
@@ -159,8 +158,8 @@
   font-size: 0.85rem;
 }
 
-/* Viewer own-sketchbook CTA, prominent (the public INKTOBER room's "draw
-   this prompt yourself" door), with the honest visibility explainer. */
+/* Viewer own-sketchbook CTA (retired with new books on 2026-11-29), with the
+   honest visibility explainer. */
 .skb-own-cta {
   display: inline-flex;
   align-items: center;
@@ -609,8 +608,7 @@
 /* Finger-sized day chips on touch devices (iPad): 44px minimum targets. */
 @media (pointer: coarse) {
   .skb-panel .skb-days-pick button,
-  .skb-days-catchup button,
-  .ink-phase-card .ink-catchup-days button {
+  .skb-days-catchup button {
     min-width: 44px;
     min-height: 44px;
   }
@@ -630,7 +628,7 @@
   text-decoration: none;
 }
 
-/* ---- sketchbook cards (homepage strip + Inktober page + gallery) ---- */
+/* ---- sketchbook cards (the retired homepage strip) ---- */
 .skb-card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

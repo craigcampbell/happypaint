@@ -21,8 +21,8 @@ let removed = false;
 let browser;
 const servers = [];
 const tribute = { id: 'wp_qa_fixture_tribute', title: 'QA fixture: a kind creature', artist: 'QA fixture artist', event: 'draw-for-rhoam', frames: 1, tags: [], votes: 12, liked: false, allowRemix: true };
+// A post stamped with the October 2026 event, which retired on 2026-11-29: it shows as plain art.
 const drawing = { ...tribute, id: 'qa-fixture-ink', title: 'QA fixture: ink leaves', event: 'inktober-2026' };
-const book = { id: 'qa-fixture-book', title: 'QA fixture: October pages', drawnPages: 3, artistCount: 0, unsaved: true, days: [1, 2, 3], coverRoom: 'QABOOK' };
 const room = { code: 'QASTUDIO', title: 'QA fixture: studio', description: 'Explicit test fixture, not a live artist.', users: 0, ops: 5, event: 'draw-for-rhoam', canWatch: true, tags: [] };
 const fixture = httpServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost:9162');
@@ -36,22 +36,20 @@ const fixture = httpServer(async (req, res) => {
   if (url.pathname.includes('/frame/')) { res.writeHead(200, { 'content-type': 'image/svg+xml' }); return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="250"><rect width="400" height="250" fill="#ece6cf"/><text x="30" y="120" fill="#333">QA fixture artwork</text></svg>'); }
   if (url.pathname === '/api/wall/wp_qa_fixture_tribute') return send(removed ? { error: 'not_found' } : { post: tribute }, removed ? 404 : 200);
   if (url.pathname === '/api/wall') { const query = (url.searchParams.get('q') || '').toLowerCase(); const posts = [tribute, drawing].filter((post) => (!removed || post.id !== tribute.id) && (!url.searchParams.get('event') || post.event === url.searchParams.get('event')) && (!query || `${post.title} ${post.artist} ${post.tags.join(' ')}`.toLowerCase().includes(query))); return send({ posts, total: posts.length, topTags: [] }); }
-  if (url.pathname === '/api/sketchbooks') return send({ books: [book], total: 1 });
-  if (url.pathname === '/api/rooms/gallery') return send({ rooms: url.searchParams.get('event') === 'inktober-2026' ? [] : [room], total: url.searchParams.get('event') === 'inktober-2026' ? 0 : 1, topTags: [] });
+  if (url.pathname === '/api/rooms/gallery') return send({ rooms: [room], total: 1, topTags: [] });
   if (url.pathname === '/api/rooms' && req.method === 'POST') return send({ code: 'QANEW', title: 'QA fixture created studio' });
   if (url.pathname === '/api/daily') return send({ prompt: 'QA fixture daily prompt' });
-  if (url.pathname === '/api/inktober') return send({ phase: 'active', year: 2026, day: 26, prompt: 'QA fixture prompt', prompts: [{ day: 1, date: '2026-10-01', prompt: 'QA fixture catch-up prompt' }] });
   return send({ error: 'qa_fixture_not_found' }, 404);
 });
 const component = (name) => JSON.stringify(join(repo, 'src/components', `${name}.jsx`));
 await writeFile(join(scratch, 'index.html'), '<html><head><meta name="viewport" content="width=device-width,initial-scale=1"/></head><body><div id="root"></div><script type="module" src="/entry.jsx"></script></body></html>');
 await writeFile(join(scratch, 'entry.jsx'), `import React, {useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import Home from ${component('HomePage')}; import Discovery from ${component('DiscoveryPage')}; import Event from ${component('CommunityEventPage')}; import Studios from ${component('ArtistGalleryPage')}; import Ink from ${component('InktoberPage')}; import Wall from ${component('WallPage')};
+import Home from ${component('HomePage')}; import Discovery from ${component('DiscoveryPage')}; import Event from ${component('CommunityEventPage')}; import Studios from ${component('ArtistGalleryPage')}; import Wall from ${component('WallPage')};
 ${['index.css', 'App.css', 'drawesome-theme.css', 'homepage-redesign.css', 'studio-layout.css', 'quick-stroke.css', 'route-status.css', 'site-nav.css'].map((file) => `import ${JSON.stringify(join(repo, 'src', file))};`).join('\n')}
 
 function Harness(){const [path,setPath]=useState(location.pathname);function go(href){history.pushState({},'',href);setPath(location.pathname);} const role=new URLSearchParams(location.search).get('role'); const session=role==='owner'||role==='unverified'?{access_token:'QA_FIXTURE_NOT_A_REAL_TOKEN',verified:role==='owner'}:null;
-return path==='/'?<Home onNavigate={go}/>:path==='/gallery'?<Discovery onNavigate={go}/>:path==='/events'?<Discovery initialTab="events" onNavigate={go}/>:path.startsWith('/events/')?<Event eventId={path.split('/')[2]} onNavigate={go}/>:path==='/studios'?<Studios session={session} onNavigate={go}/>:path==='/inktober'?<Ink onNavigate={go}/>:path.startsWith('/wall')?<Wall initialPostId={path.split('/')[2]||''} onNavigate={go}/>:<main><h1>QA fixture destination</h1><p>{location.pathname+location.search}</p></main>;}createRoot(document.getElementById('root')).render(<Harness/>);`);
+return path==='/'?<Home onNavigate={go}/>:path==='/gallery'?<Discovery onNavigate={go}/>:path==='/events'?<Discovery initialTab="events" onNavigate={go}/>:path.startsWith('/events/')?<Event eventId={path.split('/')[2]} onNavigate={go}/>:path==='/studios'?<Studios session={session} onNavigate={go}/>:path.startsWith('/wall')?<Wall initialPostId={path.split('/')[2]||''} onNavigate={go}/>:<main><h1>QA fixture destination</h1><p>{location.pathname+location.search}</p></main>;}createRoot(document.getElementById('root')).render(<Harness/>);`);
 async function startVite(port, cloud) {
   const vite = await createServer({ configFile: false, envDir: scratch, root: scratch, publicDir: join(repo, 'public'), cacheDir: join(scratch, `vite-${port}`), plugins: [react()], resolve: { alias: { 'react': join(repo, 'node_modules/react'), 'react-dom': join(repo, 'node_modules/react-dom') } }, define: { 'import.meta.env.VITE_PB_URL': JSON.stringify(cloud ? 'http://127.0.0.1:9162' : '') }, server: { host: '127.0.0.1', port, strictPort: true, fs: { allow: [repo, scratch] }, proxy: { '/api': 'http://127.0.0.1:9162' } } });
   await vite.listen(); servers.push(vite); return vite;
@@ -72,7 +70,7 @@ try {
   const goto = async (path, port = 9161) => { await page.goto(`http://127.0.0.1:${port}${path}`); await page.locator('h1').waitFor(); };
   for (const width of [375, 1280]) {
     await page.setViewportSize({ width, height: 812 });
-    for (const path of ['/', '/gallery', '/events', '/events/draw-for-rhoam', '/studios', '/inktober', '/wall/wp_qa_fixture_tribute']) {
+    for (const path of ['/', '/gallery', '/events', '/events/draw-for-rhoam', '/studios', '/wall/wp_qa_fixture_tribute']) {
       await check(`${width}px anonymous ${path}: content and no overflow`, async () => {
         await goto(path); await page.waitForLoadState('networkidle');
         assert(await page.locator('main').innerText());
@@ -132,15 +130,14 @@ try {
     await page.getByRole('link', { name: 'Events', exact: true }).click(); assert.equal(new URL(page.url()).pathname, '/events');
     assert.equal(await page.locator('nav[aria-label="Discover"] a[aria-current="page"]').innerText(), 'Events');
   });
-  await check('public books hide internal unsaved / zero-artist copy and link to reader', async () => {
-    await goto('/inktober'); await page.getByText(book.title, { exact: true }).waitFor();
-    const text = await page.locator('main').innerText(); assert(!text.includes('0 artists')); assert(!text.includes('Not saved yet')); assert(!text.includes('No Inktober art yet'));
-    assert(text.includes('No separate Wall posts') === false); // fixture has a separate Wall contribution
-    await page.getByRole('link', { name: 'Flip through the book' }).click(); assert.equal(new URL(page.url()).pathname, `/sketchbook/${book.id}`);
-  });
-  await check('Inktober catch-up prompt remains selectable', async () => {
-    await goto('/inktober'); await page.locator('#ink-day-filter').selectOption('1');
-    await page.getByRole('button', { name: 'Draw this prompt' }).waitFor(); assert((await page.locator('main').innerText()).includes('QA fixture catch-up prompt'));
+  await check('the retired October event leaves no trace: no invitation, topic, book strip or event link', async () => {
+    for (const path of ['/', '/gallery', '/events']) {
+      await goto(path); await page.waitForLoadState('networkidle');
+      const text = await page.evaluate(() => [document.body.innerText, ...[...document.querySelectorAll('a')].map((a) => `${a.getAttribute('href')} ${a.textContent}`)].join('\n'));
+      assert(!/inktober/i.test(text), `${path}: ${text.match(/.{0,40}inktober.{0,40}/i)?.[0]}`);
+      assert.equal(await page.locator('a[href^="/sketchbook/"]').count(), 0, `${path}: no sketchbook strip`);
+    }
+    assert(!requests.some((request) => request.path === '/api/sketchbooks' || request.path === '/api/inktober'), 'nothing asks for the retired feeds');
   });
   await check('sensitive tribute actions, source, contributions and watch-first studio', async () => {
     await goto('/events/draw-for-rhoam'); await page.getByText(tribute.title, { exact: true }).waitFor();
@@ -169,15 +166,15 @@ try {
     const href = await page.locator('.ag-signin-note a').first().getAttribute('href');
     assert.equal(new URL(href, page.url()).searchParams.get('return'), '/studios?event=draw-for-rhoam&create=1');
   });
-  await check('verified fixture owner auto-opens form; registry event and legacy bool submitted', async () => {
-    for (const width of [375, 1280]) for (const event of ['draw-for-rhoam', 'inktober-2026']) {
+  await check('verified fixture owner auto-opens form; the registry event is submitted (no retired October flag)', async () => {
+    for (const width of [375, 1280]) for (const event of ['draw-for-rhoam', 'little-joys']) {
       await page.setViewportSize({ width, height: 812 });
       await goto(`/studios?event=${event}&create=1&role=owner`); await page.locator('#ag-new-title').fill('QA fixture new studio');
       assert.equal(await page.locator('#ag-create-event').inputValue(), event);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.getByRole('button', { name: 'Create studio', exact: true }).click(); await page.getByText('Your studio is ready, room code QANEW.').waitFor();
       const payload = JSON.parse(requests.filter((request) => request.method === 'POST' && request.path === '/api/rooms').at(-1).body);
-      assert.equal(payload.event, event); assert.equal(payload.inktober, event === 'inktober-2026'); assert.equal(payload.audience, 'artist_public');
+      assert.equal(payload.event, event); assert.equal(Object.hasOwn(payload, 'inktober'), false); assert.equal(payload.audience, 'artist_public');
     }
   });
   await check('unverified account cannot open studio create form', async () => {

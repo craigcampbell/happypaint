@@ -81,14 +81,16 @@ import { CALENDAR_ROOMS } from './src/data/eventCalendar.js';
 import { checkEventText, setGiftCodesLive } from './server/eventText.js';
 import { createPlannedEvents } from './server/plannedEvents.js';
 import { registerWallCard } from './server/wallCard.js';
-import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
+// server/inktober.js: the retired Ink & Pencil room's code and ink rules; its prompt
+// state is read only behind the closed sketchbook switch (SKETCHBOOKS_OPEN).
+import { INKTOBER_ROOM, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
 import {
   ARTIST_AUDIENCE, ARTIST_VIEWER_ALLOWLIST, ARTIST_MANAGE_HOST_ONLY,
   isArtistRoom, defaultGallery, normalizeGallery, normalizePainters,
   validateArtistFields, canPaintIn, roomProfileFor, galleryCard, galleryMatches,
 } from './server/artistRooms.js';
 import {
-  SKETCHBOOK_EVENT, SKETCHBOOK_MAX_ARTISTS, SKETCHBOOK_MAX_PAGES,
+  SKETCHBOOK_EVENT, SKETCHBOOK_DEFAULT_TITLE, legacyPageTitle, SKETCHBOOK_MAX_ARTISTS, SKETCHBOOK_MAX_PAGES,
   SKETCHBOOK_MAX_ACTIVE_INVITES, SKETCHBOOK_TITLE_MAX, SKETCHBOOK_GUEST_MAX_EMPTY_MS,
   mintBookId, mintInviteToken, hashInviteToken, mintClaimToken, hashClaimToken,
   normalizeSketchbookRef, normalizeBook, promptForDay,
@@ -1787,7 +1789,7 @@ function loadRoom(roomId) {
       coHosts: Array.isArray(data.coHosts) ? data.coHosts : [],
       mutedProfileIds: Array.isArray(data.mutedProfileIds) ? data.mutedProfileIds : [],
       locked: !!data.locked,
-      title: typeof data.title === 'string' ? data.title : null,
+      title: typeof data.title === 'string' ? legacyPageTitle(data.title) : null,
       // Audience gate + discovery flag + moderation-hidden op ids. Null audience
       // means "not yet decided", getRoom applies a per-room default.
       audience: typeof data.audience === 'string' ? data.audience : null,
@@ -1827,7 +1829,8 @@ function loadRoom(roomId) {
       mentionKeys: Array.isArray(data.mentionKeys) ? data.mentionKeys : [],
       // Artist studios (audience 'artist_public'): the approved-painter ACL
       // (opaque verified account ids only, never names/emails), the gallery
-      // publication block, and the Inktober opt-in all survive restarts.
+      // publication block, and the old event opt-in (inert since the October
+      // event ended) all survive restarts.
       painters: normalizePainters(data.painters),
       gallery: normalizeGallery(data.gallery),
       inktober: data.inktober === true,
@@ -1943,7 +1946,7 @@ async function saveRoomNow(roomId) {
         // this file never leaves the host, and keys never appear in any API.
         mentionKeys: room.mentionKeys instanceof Map ? Array.from(room.mentionKeys.entries()) : [],
         // Artist-studio state: approved painters (opaque ids), the gallery
-        // publication block, and the Inktober opt-in.
+        // publication block, and the old October event opt-in (inert now).
         painters: Array.isArray(room.painters) ? room.painters : [],
         gallery: normalizeGallery(room.gallery),
         inktober: room.inktober === true,
@@ -2059,11 +2062,6 @@ const EVENTS_ROOM_FREE = eventsRoomCodeFree(ROOM_DIR);
 if (!EVENTS_ROOM_FREE) console.warn('[events] The room code EVENTS belongs to someone else\'s room; the Event Jam room is off.');
 const FEATURED_ROOMS = [
   { code: 'MAIN', title: 'Open Studio', emoji: '🎨', prompts: ['Draw anything you like!', 'Free draw, make something awesome', 'Your canvas, your rules'] },
-  // Ink & Pencil: the Inktober room (independent participation, no official
-  // affiliation or endorsement). One shared mural across the whole event: the
-  // daily prompt rotates (server/inktober.js), the art is NEVER wiped. Ink and
-  // pencil ops only, enforced at ingest. Seasonal: also off the 3-day refresh.
-  { code: 'INKTOBER', title: 'Ink & Pencil', emoji: '🖋️', inktober: true, prompts: ['(inktober prompt)'] },
   { code: 'DOODLE', title: 'Doodle Jam', emoji: '✏️', prompts: ['Fill the page with doodles', 'Squiggles, swirls & shapes', 'One big group scribble'] },
   // Friendly Halloween room, replaces DINOS in public discovery for the
   // season. DINOS itself is retired (RETIRED_ROOM_CODES): files preserved,
@@ -2110,7 +2108,14 @@ const FEATURED_INDEX = new Map(FEATURED_ROOMS.map((r, i) => [r.code, i]));
 // Retired seasonal rooms: excluded from public discovery (forced unlisted) but
 // their files are PROTECTED, the idle sweep must never delete the old mural,
 // and the room stays joinable by its code. Also off the 3-day wipe cycle.
-const RETIRED_ROOM_CODES = new Set(['DINOS']);
+const RETIRED_ROOM_CODES = new Set(['DINOS', INKTOBER_ROOM]);
+// Retired AND closed: the October ink room ("Ink & Pencil", INKTOBER_ROOM) went
+// with its event on 2026-11-29, and its code is the event's (third-party) name. Its
+// mural stays on disk, protected like every retired room (never swept or wiped,
+// moderators can still open it through /watch), but it no longer opens for anyone:
+// joins are refused, /join and /live addresses move to /rooms, and it is left out
+// of "Rooms you've been in". Take a code out of this set to reopen its room.
+const CLOSED_ROOM_CODES = new Set([INKTOBER_ROOM]);
 
 // ---- Flag rooms (the painted planet) ---------------------------------------
 // /planet lets anyone click a country and color its flag together. Each flag
@@ -3046,13 +3051,6 @@ function dailyPromptFor(featured) {
     const c = dailyChallenge();
     return `${c.emoji} ${c.prompt}`;
   }
-  // The Ink & Pencil room's prompt IS the Inktober event state (warm-up before
-  // October, the official prompt of the UTC day during it), derived, so the
-  // lobby card, the handshake and /api/inktober always agree.
-  if (featured.inktober) {
-    const s = inktoberState();
-    return `${featured.emoji} ${s.prompt}`;
-  }
   // A calendar room (EVENTS and a few plain rooms) shows the calendar event that
   // holds it, and Event Jam the next one within three weeks (server/eventCalendar.js).
   const fromCalendar = eventCalendar.roomPrompt(featured.code);
@@ -3063,12 +3061,10 @@ function dailyPromptFor(featured) {
 
 // The prompt a room shows right now, for the member handshake, the spectator
 // handshake and the calendar push alike, so the three never disagree: a sketchbook
-// page keeps its own pinned prompt, an Inktober studio the live event prompt, and
-// otherwise a theme-vote winner beats a planned event's theme (private rooms only, see
+// page keeps its own pinned prompt, and otherwise a theme-vote winner beats a planned event's theme (private rooms only, see
 // plannedEvents.liveTheme), which beats the featured (or calendar) or flag prompt.
 function roomPromptNow(room, roomId) {
   if (room.sketchbook) return room.sketchbook.prompt;
-  if (isArtistRoom(room) && room.inktober) return inktoberState().prompt;
   const featured = FEATURED_CODES.has(roomId) ? FEATURED_ROOMS[FEATURED_INDEX.get(roomId)] : null;
   return room.customPrompt
     || plannedEvents.liveTheme(roomId, eventsNow(), room.audience)
@@ -3214,7 +3210,7 @@ function getRoom(roomId) {
       // name(lower) -> capability key for cross-room mention watching (persisted).
       mentionKeys: new Map(Array.isArray(saved.mentionKeys) ? saved.mentionKeys : []),
       // Artist studios: the persisted approved-painter ACL (verified opaque
-      // account ids), the gallery publication block, and the Inktober opt-in.
+      // account ids), the gallery publication block, and the old October event opt-in (inert now).
       // paintRequests is ephemeral: live access requests keyed by requester
       // profileId -> { userId, name, ts } (bounded + expiring).
       painters: Array.isArray(saved.painters) ? saved.painters : [],
@@ -3260,7 +3256,7 @@ function getRoom(roomId) {
       // Daily Challenge: which challenge date this room's canvas belongs to
       // (only meaningful for DAILY; drives the derived midnight wipe).
       dailyDate: saved.dailyDate || null,
-      // Ink & Pencil (INKTOBER): ink/pencil-only ingest guard + the stroke
+      // Ink & Pencil (the retired INKTOBER_ROOM mural): ink/pencil-only ingest guard + the stroke
       // brush ledger that lets a settings-less continuation batch of a known
       // ink stroke through (same author + strokeId) while refusing orphans.
       inkOnly: roomId === INKTOBER_ROOM,
@@ -3738,44 +3734,12 @@ ensureDailyFresh(); // boot: wipe a stale canvas loaded from disk (restart spann
 const dailyRolloverTimer = setInterval(ensureDailyFresh, 60_000);
 if (dailyRolloverTimer.unref) dailyRolloverTimer.unref();
 
-// ---- Inktober rollover -------------------------------------------------------
-// The INKTOBER mural is ONE shared canvas across the whole event, a phase or
-// day flip NEVER wipes it; only the prompt rotates. Derived from the UTC date
-// (server/inktober.js), exactly like the daily challenge, so a restart can
-// never lag the calendar. Connected members (and spectators) get the new
-// prompt pushed as seasonal_prompt; the next handshake carries it too.
-function ensureInktoberFresh() {
-  const state = inktoberState();
-  const key = `${state.phase}:${state.day == null ? '-' : state.day}`;
-  const room = rooms.get(INKTOBER_ROOM);
-  if (room) {
-    if (room.inktoberKey !== key) {
-      room.inktoberKey = key;
-      broadcast(INKTOBER_ROOM, { type: 'seasonal_prompt', prompt: state.prompt, event: state });
-    }
-  }
-  // Inktober-opted-in artist studios inherit the same rotating server-derived
-  // prompt (their murals are likewise never wiped on rollover).
-  rooms.forEach((artistRoom, artistCode) => {
-    if (!isArtistRoom(artistRoom) || !artistRoom.inktober) return;
-    if (artistRoom.inktoberKey !== key) {
-      artistRoom.inktoberKey = key;
-      broadcast(artistCode, { type: 'seasonal_prompt', prompt: state.prompt, event: state });
-    }
-  });
-  return state;
-}
-ensureInktoberFresh(); // boot: settle the phase before the first join
-const inktoberRolloverTimer = setInterval(ensureInktoberFresh, Number(process.env.INKTOBER_TICK_MS || 60_000));
-if (inktoberRolloverTimer.unref) inktoberRolloverTimer.unref();
-
 // ---- Calendar rooms ------------------------------------------------------------
 // EVENTS and a few plain featured rooms (CALENDAR_ROOMS) follow the events calendar.
 // When the event holding a room changes (to or from none), a theme-vote winner is
 // cleared, as DAILY clears it at midnight, so a vote cast the day before never hides
 // the holiday; the art is never wiped. Connected members and spectators get the new
-// prompt as seasonal_prompt (with calendarEvent, never `event`, so the client's
-// Inktober state is untouched). Settled on contact (join, spectate) and once a minute.
+// prompt as seasonal_prompt (with calendarEvent). Settled on contact (join, spectate) and once a minute.
 // A private room during a planned event (server/plannedEvents.js) gets the plan's theme
 // the same way, from 30 minutes before it starts, and its usual prompt back at the end.
 const CALENDAR_TICK_MS = process.env.NODE_ENV === 'test' && Number(process.env.EVENTS_TICK_MS) > 0
@@ -3813,18 +3777,11 @@ function ensureCalendarFresh() {
 const calendarTimer = setInterval(ensureCalendarFresh, CALENDAR_TICK_MS);
 calendarTimer.unref?.();
 
-// Ink/pencil-only enforcement: the shared INKTOBER room always; an artist
-// studio that opted in only while the event is ACTIVE (its warm-up phase
-// carries the banner/prompt but doesn't restrict tools, matching the
-// settings copy: "during October this studio uses ink & pencil tools only").
+// Ink/pencil-only enforcement: the retired Ink & Pencil mural (INKTOBER_ROOM) only.
+// The October event that also held opted-in studios and sketchbook pages to ink
+// ended on 2026-10-31; their stored opt-in no longer changes any tool.
 function inkEnforcedFor(room) {
-  if (!room) return false;
-  if (room.inkOnly) return true; // the shared INKTOBER room
-  if (room.inktober !== true || inktoberState().phase !== 'active') return false;
-  // An Inktober artist studio, and every Inktober sketchbook page (saved or
-  // unsaved): the page's prompt is an ink prompt, so ink & pencil is what it
-  // is drawn with.
-  return isArtistRoom(room) || !!room.sketchbook;
+  return !!(room && room.inkOnly);
 }
 
 // ---- Public canvas refresh (3-day cycle) -----------------------------------
@@ -3862,10 +3819,8 @@ function denyFork(user, reason, extra = null) {
 function wipesOnCycle(room, roomId) {
   if (!room || room.audience !== 'kid_safe' || !room.listed) return false;
   if (roomId === 'DAILY') return false;
-  // Seasonal: the INKTOBER mural is one shared canvas across the whole event
-  // (the prompt rotates; the art is never destroyed), and retired rooms keep
-  // their old murals untouched.
-  if (roomId === INKTOBER_ROOM || RETIRED_ROOM_CODES.has(roomId)) return false;
+  // Retired seasonal rooms (DINOS, the Ink & Pencil mural) keep their old murals untouched.
+  if (RETIRED_ROOM_CODES.has(roomId)) return false;
   if (GAME_ROOM_CODES.has(roomId) || PHONE_ROOM_CODES.has(roomId)) return false;
   return true;
 }
@@ -4012,14 +3967,14 @@ function wipeTally(room) {
 // Re-checked when the countdown fires, so a game round, phone game or
 // flipbook that started meanwhile is never wiped by a stale request.
 function wipeRequestBlock(room, user) {
-  // Protected murals: the shared INKTOBER event canvas and retired seasonal
-  // rooms (DINOS) are never on a member wipe countdown, the whole point is
+  // Protected murals: retired seasonal rooms (DINOS, the Ink & Pencil mural)
+  // are never on a member wipe countdown, the whole point is
   // that the art accumulates across the event and beyond, so one visitor
   // (solo countdowns included) must not be able to erase everyone else's
   // mural. Moderation wipes stay available through the admin surface
   // (/api/admin/rooms/:id/clear and the glass-room wipe), which never goes
   // through startWipeRequest.
-  if (room.code === INKTOBER_ROOM || RETIRED_ROOM_CODES.has(room.code)) return 'protected';
+  if (RETIRED_ROOM_CODES.has(room.code)) return 'protected';
   if (phoneActive(room)) return 'game';
   if (room.gameEnabled && room.game && room.game.phase === 'playing') return 'game';
   if (roomBots?.roundActive(room)) return 'game'; // a Messy Bots round (server/messyBots.js)
@@ -5397,7 +5352,6 @@ wss.on('connection', async (ws, req) => {
       return;
     }
     if (roomId === 'DAILY') ensureDailyFresh();
-    if (roomId === INKTOBER_ROOM) ensureInktoberFresh();
     refreshCalendarRoom(live, roomId);
     const specPrompt = roomPromptNow(live, roomId);
     // Gate canvas traffic BEFORE the socket joins the spectator set: its
@@ -5415,9 +5369,8 @@ wss.on('connection', async (ws, req) => {
       prompt: specPrompt,
       calendarEvent: eventCalendar.roomEvent(roomId),
       canPaint: false,
-      roomProfile: roomProfileFor(live, isArtistRoom(live) && live.inktober ? inktoberState() : null),
+      roomProfile: roomProfileFor(live),
       inkOnly: inkEnforcedFor(live),
-      event: (live.inkOnly || (isArtistRoom(live) && live.inktober)) ? inktoberState() : null,
       wetCanvas: !!live.wetCanvas,
       moderated: live.audience === 'kid_safe',
       watched: live.watchers.size > 0,
@@ -5607,6 +5560,13 @@ wss.on('connection', async (ws, req) => {
     return;
   }
 
+  // A closed room (CLOSED_ROOM_CODES) never opens: told so, never loaded or created.
+  if (CLOSED_ROOM_CODES.has(roomId)) {
+    try { ws.send(JSON.stringify({ type: 'room_blocked', reason: 'room_closed' })); } catch { /* gone */ }
+    ws.close(1008, 'room closed');
+    return;
+  }
+
   // Code guessing. A join to a code that is neither live nor on disk is either a
   // brand-new private room (clients mint their own codes) or a guess at someone
   // else's, and a guesser makes thousands of them. Nobody makes 40 new rooms a
@@ -5624,8 +5584,6 @@ wss.on('connection', async (ws, req) => {
   // just-past-midnight joiner would see yesterday's mural under today's prompt
   // and then lose their first strokes to the delayed wipe.
   if (roomId === 'DAILY') ensureDailyFresh();
-  // INKTOBER: same contact-settle for the seasonal prompt (never wipes art).
-  if (roomId === INKTOBER_ROOM) ensureInktoberFresh();
   // Public rooms refresh on a 3-day cycle, settle it on contact, not on the
   // next sweep tick, so a joiner never lands on a canvas that is already due.
   ensureRoomFresh(roomId);
@@ -5971,25 +5929,20 @@ wss.on('connection', async (ws, req) => {
     // description/tags + the server-derived event state). roomProfile is null
     // in every other audience; canPaint is true there (existing guards rule).
     canPaint: user.canPaint !== false,
-    roomProfile: roomProfileFor(room, isArtistRoom(room) && room.inktober ? inktoberState() : null, studioHandles(room)),
-    // A sketchbook page keeps its OWN pinned prompt (the shared Ink & Pencil
-    // room and artist studios carry the live event prompt).
+    roomProfile: roomProfileFor(room, null, studioHandles(room)),
+    // A sketchbook page keeps its OWN pinned prompt.
     prompt: roomPrompt,
     // The calendar event holding this room now (calendar rooms only), or null.
     calendarEvent: eventCalendar.roomEvent(roomId),
     // May this person plan an event for this room (its signed-in host, planning on)?
     canPlan: plannedEvents.enabled && !!user.profileId && canPlanFor(roomId, user.profileId).ok,
-    // Ink & Pencil room: the client restricts itself to ink/pencil tools, and
-    // the same derived event state /api/inktober serves rides the handshake.
-    // An Inktober-opted-in artist studio reports the same state and enforces
-    // ink-only only while the event is active (see inkEnforcedFor).
+    // Ink & Pencil room: the client restricts itself to ink/pencil tools.
     inkOnly: inkEnforcedFor(room),
     // Sketchbook page rooms (saved or unsaved). The studio mounts the page
     // banner for BOTH: an UNSAVED page is a kid_safe room, which the audience
     // alone cannot tell apart from an ordinary public mural.
     sketchbook: !!room.sketchbook,
     sketchbookUnsaved: !!(room.sketchbook && isGuestBook(sketchbookById(room.sketchbook.book))),
-    event: (room.inkOnly || (room.inktober === true && (isArtistRoom(room) || !!room.sketchbook))) ? inktoberState() : null,
     wetCanvas: !!room.wetCanvas,
     brushMode: room.brushMode === 'fun' ? 'fun' : 'realistic',
     moderated: room.audience === 'kid_safe',
@@ -6314,7 +6267,7 @@ wss.on('connection', async (ws, req) => {
           else delete opts.symmetry;
           data.op = { ...data.op, opts };
         }
-        // Ink & Pencil room (INKTOBER): ink/pencil ops ONLY, the server is the
+        // Ink & Pencil room (the retired mural): ink/pencil ops ONLY, the server is the
         // boundary, so a patched client cannot self-attest its way around the
         // room's rules. Draw ops must be ink, pencil, or the eraser; a v3
         // inline dab must describe the DECLARED brush's native dab (forged
@@ -6485,8 +6438,7 @@ wss.on('connection', async (ws, req) => {
         break;
       case 'set_sheet': {
         // The Ink & Pencil room takes no coloring sheet, ink and pencil on a
-        // blank shared page is the whole event; a sheet underlay is a bypass.
-        // Same for an Inktober-opted-in artist studio while the event is live.
+        // blank shared page is the whole point; a sheet underlay is a bypass.
         if (inkEnforcedFor(room)) break;
         if (isFlagRoom(roomId)) break; // the flag IS the room: the sheet is pinned
         // Setting the shared coloring sheet is a host decision once the room is
@@ -7918,13 +7870,6 @@ wss.on('connection', async (ws, req) => {
         // The DAILY room's theme IS the daily challenge, no voting it away.
         if (roomId === 'DAILY') {
           ws.send(JSON.stringify({ type: 'vote_denied', reason: "Today's Challenge is the theme, new one tomorrow!" }));
-          break;
-        }
-        // The INKTOBER room's theme is the official event prompt, a vote must
-        // not spoof it in the handshake or the lobby card. Same for an
-        // Inktober-opted-in artist studio (any phase).
-        if (room.inkOnly || (isArtistRoom(room) && room.inktober)) {
-          ws.send(JSON.stringify({ type: 'vote_denied', reason: 'The Inktober prompt is the theme, new one each day of October!' }));
           break;
         }
         const now = Date.now();
@@ -10627,7 +10572,7 @@ const dormantMetaCache = new Map(); // id -> { mtimeMs, meta }
 function dormantMetaOf(id, data) {
   const prefs = normalizeBotPrefs(data.botPrefs);
   return {
-    title: typeof data.title === 'string' ? data.title : null,
+    title: typeof data.title === 'string' ? legacyPageTitle(data.title) : null,
     // Same default getRoom applies: an undecided audience is private.
     audience: typeof data.audience === 'string' ? data.audience : (id === DEFAULT_PUBLIC_ROOM ? 'kid_safe' : 'friends'),
     listed: typeof data.listed === 'boolean' ? data.listed : null,
@@ -11668,23 +11613,32 @@ function wallSensitive(meta) {
   return getCommunityEvent(meta.event)?.sensitive === true;
 }
 
+// The tag the server put on October 2026 event posts (and that artists typed on
+// their October studios). It stays in the stored post or studio (nothing is
+// rewritten, and a studio's owner still sees it in their own settings) but is no
+// longer shown publicly, counted or searchable: the event is over and the name is
+// someone else's mark.
+const RETIRED_TAG = 'inktober';
+const shownTags = (tags) => (Array.isArray(tags) ? tags.filter((t) => t !== RETIRED_TAG) : []);
+
 function publicWallPost(meta, viewerHash) {
   const parent = meta.parentPostId ? wallPosts.get(meta.parentPostId) : null;
   return {
     id: meta.id,
     title: meta.title,
-    tags: meta.tags,
+    tags: shownTags(meta.tags),
     artist: meta.artist,
     votes: wallSensitive(meta) ? 0 : Object.keys(meta.votedBy || {}).length,
     frames: meta.frameCount,
     durationMs: meta.durationMs,
     createdAt: meta.createdAt,
-    // Server-assigned seasonal event metadata (never client-trusted, see the
-    // POST path): preserved on reads so event galleries can group/filter.
-    event: meta.event || null,
-    eventDay: meta.eventDay != null ? meta.eventDay : null,
-    eventPrompt: meta.eventPrompt || null,
-    challenge: meta.challenge || null, // gallery date stamp (DAILY / active-October INKTOBER)
+    // Server-assigned invitation metadata (never client-trusted, see the POST
+    // path): preserved on reads so event galleries can group/filter. A retired
+    // invitation (the October event) stays stored but reads as none.
+    event: liveEventId(meta.event),
+    eventDay: liveEventId(meta.event) && meta.eventDay != null ? meta.eventDay : null,
+    eventPrompt: liveEventId(meta.event) ? meta.eventPrompt || null : null,
+    challenge: meta.challenge || null, // gallery date stamp (DAILY; older posts may carry an October event date)
     // The calendar event the artist shared it to, looked up now: null once the series
     // is deleted, unpublished or hidden, so no card links to a page that 404s.
     calendarEvent: meta.calendarEvent ? eventCalendar.postLabel(meta.calendarEvent) : null,
@@ -11738,18 +11692,12 @@ app.get('/api/daily', (_req, res) => {
   res.json({ ...c, entries });
 });
 
-// ---- Inktober (seasonal) ---------------------------------------------------
-// The derived event state, identical to the WS handshake `event` and the
-// seasonal_prompt broadcast. UTC rollover keeps the shared room prompt
-// consistent worldwide; before October this is a warm-up (no false day stamp).
+// ---- Community invitations ----------------------------------------------------
+// The October event's state endpoint (/api/inktober) went with the event on
+// 2026-11-29: like any unknown /api/ path it now answers 404.
 app.get('/api/community-events', (_req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json({ events: COMMUNITY_EVENTS });
-});
-
-app.get('/api/inktober', (_req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.json(ensureInktoberFresh()); // phase flips on contact, not the next tick
 });
 
 // ---- The Paint Jar -----------------------------------------------------------
@@ -11877,11 +11825,11 @@ app.get('/api/wall', async (req, res) => {
   if (event) list = list.filter((p) => p.event === event);
   if (calendar) list = list.filter((p) => p.calendarEvent === calendar);
   if (eventDay != null && eventDay >= 1 && eventDay <= 31) list = list.filter((p) => p.eventDay === eventDay);
-  if (tag) list = list.filter((p) => p.tags.includes(tag));
+  if (tag) list = list.filter((p) => shownTags(p.tags).includes(tag));
   if (q) {
     const tokens = q.split(/\s+/).filter(Boolean);
     list = list.filter((p) => {
-      const hay = `${p.title} ${p.tags.join(' ')} ${p.artist}`.toLowerCase();
+      const hay = `${p.title} ${shownTags(p.tags).join(' ')} ${p.artist}`.toLowerCase();
       return tokens.every((t) => hay.includes(t));
     });
   }
@@ -11900,7 +11848,7 @@ app.get('/api/wall', async (req, res) => {
   const tagCounts = {};
   for (const p of wallPosts.values()) {
     if (!wallPublished(p)) continue;
-    for (const t of p.tags) tagCounts[t] = (tagCounts[t] || 0) + 1;
+    for (const t of shownTags(p.tags)) tagCounts[t] = (tagCounts[t] || 0) + 1;
   }
   const topTags = Object.entries(tagCounts).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([t]) => t);
   res.json({ posts, total, topTags });
@@ -11984,6 +11932,12 @@ app.post('/api/wall/:id/remix-room', (req, res) => {
   res.json({ code, remixSource: room.remixSource });
 });
 
+// A studio's stored invitation id, only while that invitation is still offered
+// (COMMUNITY_EVENTS): the retired October event id reads as no event at all.
+function liveEventId(id) {
+  return getCommunityEvent(id) ? id : null;
+}
+
 // Automatic studio association requires verified owner/painter membership,
 // including offline studios. Explicit invitations do not claim studio origin.
 function artistRoomEventFor(code, profileId) {
@@ -11995,7 +11949,7 @@ function artistRoomEventFor(code, profileId) {
   }
   if (!isArtistRoom(studio) || (studio.ownerProfileId !== String(profileId)
       && !normalizePainters(studio.painters).includes(String(profileId)))) return null;
-  return getCommunityEvent(normalizeGallery(studio.gallery).event || (studio.inktober ? INKTOBER_EVENT : null));
+  return getCommunityEvent(normalizeGallery(studio.gallery).event);
 }
 
 app.post('/api/wall', async (req, res) => {
@@ -12025,17 +11979,12 @@ app.post('/api/wall', async (req, res) => {
   // means opting your art into today's gallery, which is harmless by design.
   const challengeDate = String(body.room || '').toUpperCase() === 'DAILY' ? dailyChallenge().date : null;
   if (challengeDate && !tags.includes('daily challenge')) tags.push('daily challenge');
-  // Inktober event attribution. What the stamp MEANS: the art was submitted
-  // as that day's PROMPT PARTICIPATION from a room opted into the event, it
-  // is NOT proof the medium was ink (any brush may have made it; tool
-  // enforcement is a per-room canvas rule, not a wall claim). Given that:
-  //  - The shared INKTOBER room self-submits: anyone drawing there is in the
-  //    event by definition, so the claimed room code is enough.
-  //  - An artist STUDIO stamp attributes the work to that studio's event
-  //    participation, so the poster must BE the studio's verified owner or an
-  //    approved painter (server-validated identity, live ACL or the persisted
-  //    offline file). A stranger quoting the room code gets NO event, the
-  //    post still lands, as ordinary art.
+  // Studio event attribution: an artist STUDIO stamp attributes the work to
+  // that studio's community invitation, so the poster must BE the studio's
+  // verified owner or an approved painter (server-validated identity, live ACL
+  // or the persisted offline file). A stranger quoting the room code gets NO
+  // event, the post still lands, as ordinary art. (The October ink event's
+  // automatic room stamp ended with that event on 2026-11-29.)
   const wallIdentity = token ? await verifyAccessToken(token).catch(() => null) : null;
   const roomName = String(body.room || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16);
   // A PRIVATE sketchbook page can never be wall-posted by quoting its room
@@ -12054,10 +12003,9 @@ app.post('/api/wall', async (req, res) => {
     }
   }
   const studioEvent = artistRoomEventFor(roomName, wallIdentity && wallIdentity.profileId);
-  const inktoberPost = roomName === INKTOBER_ROOM || studioEvent?.id === INKTOBER_EVENT;
   // An explicit invitation is participation, never proof of room/medium origin.
   // Room checks above remain authoritative for private work and automatic stamps.
-  const contributionEvent = explicitEvent || studioEvent || (inktoberPost ? getCommunityEvent(INKTOBER_EVENT) : null);
+  const contributionEvent = explicitEvent || studioEvent;
   // A calendar event (spec 4.8): only when the client names it, after a dialog that
   // says so (never stamped from the room code), never together with a community event,
   // and only while the occurrence's sharing window is open.
@@ -12065,11 +12013,10 @@ app.post('/api/wall', async (req, res) => {
   if (wantsCalendar && contributionEvent) return res.status(400).json({ error: 'bad_event' });
   const calendarOccurrence = wantsCalendar && typeof body.calendarEvent === 'string' ? eventCalendar.sharingOccurrence(body.calendarEvent) : null;
   if (wantsCalendar && !calendarOccurrence) return res.status(400).json({ error: 'bad_calendar_event' });
-  const inkParticipation = contributionEvent?.id === INKTOBER_EVENT;
-  const inkState = inkParticipation ? ensureInktoberFresh() : null;
-  const inkIdx = tags.indexOf('inktober');
+  // 'inktober' stays a reserved tag: the server alone ever applied it (October
+  // 2026), and no new post carries it.
+  const inkIdx = tags.indexOf(RETIRED_TAG);
   if (inkIdx >= 0) tags.splice(inkIdx, 1);
-  if (inkParticipation) tags.push('inktober');
   const frames = Array.isArray(body.frames) ? body.frames.slice(0, WALL_FRAME_LIMIT) : [];
   const durationMs = Math.min(2000, Math.max(80, Number(body.durationMs) || 400));
   // Every frame must decode to a real raster image (magic-byte checked). This
@@ -12132,11 +12079,11 @@ app.post('/api/wall', async (req, res) => {
     durationMs,
     reports: 0,
     hidden: false,
-    challenge: calendarOccurrence ? null : (challengeDate || (inkParticipation && inkState.phase === 'active' ? inkState.date : null)), // 'YYYY-MM-DD' from the DAILY room, or active-October INKTOBER
-    // Seasonal event stamp (server-assigned; null for ordinary posts).
+    challenge: calendarOccurrence ? null : challengeDate, // 'YYYY-MM-DD' from the DAILY room
+    // Community invitation stamp (server-assigned; null for ordinary posts).
     event: contributionEvent?.id || null,
-    eventDay: inkParticipation && inkState.phase === 'active' ? inkState.day : null,
-    eventPrompt: inkParticipation ? inkState.prompt : (contributionEvent?.prompt || null),
+    eventDay: null,
+    eventPrompt: contributionEvent?.prompt || null,
     // Calendar event stamp: the series, the occurrence's first day and its prompt then.
     calendarEvent: calendarOccurrence ? calendarOccurrence.id : null,
     calendarDate: calendarOccurrence ? calendarOccurrence.start : null,
@@ -12532,6 +12479,7 @@ function computeMyRooms(pid, ownedBoards = boards.owned(pid), ownedFilms = board
   }
   const out = [];
   for (const [code, lastVisit] of candidates) {
+    if (CLOSED_ROOM_CODES.has(code)) continue; // a closed room has nothing to go back to
     const facts = myRoomFacts(code, pid, now);
     if (!facts || facts.solo || facts.kicked) continue;
     // A visit is to one room, not to a code: a room opened at this code after
@@ -12923,10 +12871,8 @@ app.post('/api/rooms', async (req, res) => {
     // Creating a studio does NOT list it, publishing is a separate explicit
     // action. The description/tags ride along as the pre-filled draft.
     room.painters = [];
-    const event = Object.hasOwn(body, 'event') ? body.event : (body.inktober === true ? INKTOBER_EVENT : null);
+    const event = Object.hasOwn(body, 'event') ? body.event : null;
     room.gallery = { ...defaultGallery(), description: artistFields.description, tags: artistFields.tags, event };
-    // Compatibility flag retains Inktober's canvas/prompt behavior, not publication.
-    room.inktober = event === INKTOBER_EVENT;
   }
   if (mode === 'storybook') {
     room.title = room.title || 'Our Story';
@@ -12967,7 +12913,7 @@ function refreshStudioProfiles(profileId) {
   if (!SOCIAL_HANDLES_ENABLED || !profileId) return;
   for (const [code, room] of rooms) {
     if (!isArtistRoom(room) || room.ownerProfileId !== profileId || room.sketchbook) continue;
-    broadcast(code, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null, studioHandles(room)) });
+    broadcast(code, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, null, studioHandles(room)) });
   }
 }
 
@@ -12980,8 +12926,7 @@ function publishInfo(room, code) {
     listed: gallery.listed,
     description: gallery.description,
     tags: gallery.tags,
-    inktober: room.inktober === true,
-    event: gallery.event || (room.inktober ? INKTOBER_EVENT : null),
+    event: liveEventId(gallery.event),
     publishedAt: gallery.publishedAt,
     moderationHidden: gallery.moderationHidden,
     painters: Array.isArray(room.painters) ? room.painters : [],
@@ -13039,10 +12984,10 @@ app.post('/api/rooms/:code/publish', async (req, res) => {
   if (room.ownerProfileId !== pid) return res.status(403).json({ error: 'not_owner' });
   if (friendDirectory.reserved(id)) return res.status(409).json({ error: 'friend_room_private' });
   // Sketchbook page rooms are BOOK-managed: discovery is the book's public
-  // visibility and pages never list individually, so a direct publish (which
-  // would also rewrite the Inktober flag) is refused loudly, changing nothing.
+  // visibility and pages never list individually, so a direct publish is
+  // refused loudly, changing nothing.
   if (room.sketchbook) {
-    return res.status(409).json({ error: 'book_managed', message: 'This room is a sketchbook page, its visibility and Inktober flag belong to the book, not the room.' });
+    return res.status(409).json({ error: 'book_managed', message: 'This room is a sketchbook page, its visibility belongs to the book, not the room.' });
   }
   if (FEATURED_CODES.has(id) || RETIRED_ROOM_CODES.has(id) || room.audience === 'kid_safe') {
     return res.status(400).json({ error: 'not_artist_room' });
@@ -13058,9 +13003,9 @@ app.post('/api/rooms/:code/publish', async (req, res) => {
   if (Object.hasOwn(body, 'event') && body.event !== null && !getCommunityEvent(body.event)) {
     return res.status(400).json({ error: 'bad_event' });
   }
-  const event = Object.hasOwn(body, 'event') ? body.event
-    : (typeof body.inktober === 'boolean' ? (body.inktober ? INKTOBER_EVENT : (gallery.event !== INKTOBER_EVENT ? gallery.event : null))
-      : (gallery.event || (room.inktober ? INKTOBER_EVENT : null)));
+  // A stored invitation that is no longer offered (the October event) is dropped on
+  // the next publish; the old `inktober` opt-in flag in a request is ignored.
+  const event = Object.hasOwn(body, 'event') ? body.event : liveEventId(gallery.event);
   let converted = false;
   const fields = validateArtistFields({ title: room.title, description: body.description, tags: body.tags }, scan);
   if (!fields.ok) {
@@ -13101,9 +13046,9 @@ app.post('/api/rooms/:code/publish', async (req, res) => {
     });
     converted = true;
   }
-  room.inktober = event === INKTOBER_EVENT;
+  room.inktober = false; // the October event opt-in ends with an explicit (re)publish
   if (converted) {
-    broadcast(id, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, room.inktober ? inktoberState() : null, studioHandles(room)) });
+    broadcast(id, { type: 'room_profile', audience: room.audience, roomProfile: roomProfileFor(room, null, studioHandles(room)) });
   }
   room.gallery = {
     ...gallery,
@@ -13198,10 +13143,10 @@ function artistGalleryEntries() {
       code,
       title: room.title || null,
       description: gallery.description,
-      tags: gallery.tags,
+      tags: shownTags(gallery.tags),
       users: room.users.size,
       ops: room.history.length,
-      event: gallery.event || (room.inktober ? INKTOBER_EVENT : null),
+      event: liveEventId(gallery.event),
       publishedAt: gallery.publishedAt || '',
     });
   });
@@ -13213,10 +13158,10 @@ function artistGalleryEntries() {
       code: meta.id,
       title: meta.title || null,
       description: gallery.description,
-      tags: gallery.tags,
+      tags: shownTags(gallery.tags),
       users: 0,
       ops: Number.isFinite(meta.opCount) ? meta.opCount : 0,
-      event: gallery.event || (meta.inktober ? INKTOBER_EVENT : null),
+      event: liveEventId(gallery.event),
       publishedAt: gallery.publishedAt || '',
     });
   }
@@ -13279,7 +13224,13 @@ app.post('/api/admin/rooms/:code/restore', (req, res) => {
   res.json({ ok: true, moderationHidden: false });
 });
 
-// ---- Inktober sketchbooks (docs/SKETCHBOOKS-CONTRACT.md) ---------------------
+// ---- October sketchbooks (docs/SKETCHBOOKS-CONTRACT.md) ----------------------
+// Closed to new books and new pages since 2026-11-29 (the October event is over):
+// SKETCHBOOKS_OPEN is false, so the create, guest-start and add-page routes answer
+// 410 Gone. Every existing book stays exactly as it was: its reader, page rooms,
+// visibility switch, invitations, artist list and the guest save (claim) all work,
+// and owners reach it from My studio ("Your October sketchbook").
+//
 // A BOOK groups up to 31 daily-prompt pages for one event. Every page is a
 // DISTINCT ordinary artist_public room (created server-side, inktober-opted)
 // so the existing brush/replay/watch stack is reused untouched; the book owns
@@ -13292,6 +13243,11 @@ app.post('/api/admin/rooms/:code/restore', (req, res) => {
 // The book store maps (SKETCHBOOK_DIR, sketchbooks, sketchbooksLoaded,
 // bookByOwnerEvent, bookPageIndex) are declared next to ROOM_DIR above -
 // getRoom/genRoomCode/the idle sweep need them from early boot on.
+
+const SKETCHBOOKS_OPEN = false;
+function sketchbooksClosed(res) {
+  return res.status(410).json({ error: 'sketchbooks_closed', message: 'New October sketchbooks and pages are closed. Your existing sketchbook is still in My studio.' });
+}
 
 function sketchbookFile(id) {
   return join(SKETCHBOOK_DIR, `${String(id).replace(/[^a-z0-9_]/g, '')}.json`);
@@ -13361,7 +13317,7 @@ function sketchbookPageInfo(book, sharedDormant = null) {
 // editable. Discovery comes from the BOOK in both cases: listed is always false.
 function stampSketchbookPageRoom(room, book, page) {
   room.listed = false;
-  const base = book.title ? `${book.title}, Day ${page.day}` : `Inktober sketchbook, Day ${page.day}`;
+  const base = book.title ? `${book.title}, Day ${page.day}` : `${SKETCHBOOK_DEFAULT_TITLE}, Day ${page.day}`;
   room.title = base.slice(0, 40);
   room.hostUserId = null; // no guest-host fallback on a page
   room.gallery = { ...defaultGallery() }; // discovery is the BOOK's, never this room's
@@ -13621,6 +13577,7 @@ async function sketchbookOptionalIdentity(req) {
 // with no await between them, so racing tabs cannot mint two books.
 app.post('/api/sketchbooks', async (req, res) => {
   res.set('Cache-Control', 'no-store');
+  if (!SKETCHBOOKS_OPEN) return sketchbooksClosed(res);
   loadSketchbooks();
   const token = bearerToken(req);
   const identity = token ? await verifyAccessToken(token) : null;
@@ -13698,16 +13655,17 @@ app.get('/api/sketchbooks/mine', async (req, res) => {
 });
 
 // ---- unsaved (guest) sketchbooks: draw now, save later -----------------------
-// A visitor with no account taps an Inktober prompt and lands in the drawing
-// experience straight away (accounts stay optional, as everywhere else): this
-// mints, or resumes, the DEVICE's UNSAVED public book for the event and answers
-// with the page room for the requested (or today's) prompt. The book is public
-// and appears in the Inktober sketchbook strip as soon as it holds real
-// drawing; only the device that started it may draw on its pages, and signing
+// (Closed with the event: SKETCHBOOKS_OPEN.) A visitor with no account tapped a
+// daily prompt and landed in the drawing experience straight away (accounts stay
+// optional, as everywhere else): this minted, or resumed, the DEVICE's UNSAVED
+// public book for the event and answered with the page room for the requested
+// (or today's) prompt. The book is public; only the device that started it may
+// draw on its pages, and signing
 // up hands the whole book to the account (POST /api/sketchbooks/claim). The
 // save token is returned ONCE, on first creation, and only its SHA-256 persists.
 app.post('/api/sketchbooks/guest', async (req, res) => {
   res.set('Cache-Control', 'no-store');
+  if (!SKETCHBOOKS_OPEN) return sketchbooksClosed(res);
   loadSketchbooks();
   const body = req.body || {};
   const device = sanitizeKey(body.device);
@@ -13749,7 +13707,7 @@ app.post('/api/sketchbooks/guest', async (req, res) => {
     else return res.status(400).json({ error: 'need_day', message: 'Pick a prompt day to draw.' });
   }
   const entry = promptForDay(state.prompts, day);
-  if (!entry) return res.status(400).json({ error: 'bad_day', message: 'That day is not on the official Inktober prompt list.' });
+  if (!entry) return res.status(400).json({ error: 'bad_day', message: 'That day is not on the prompt list.' });
   let page = book.pages.find((p) => p.day === entry.day) || null;
   if (!page) {
     if (book.pages.length >= SKETCHBOOK_MAX_PAGES) {
@@ -13954,6 +13912,7 @@ app.get('/api/sketchbooks/:id', async (req, res) => {
 // synchronously, so racing adds cannot create two rooms for one day.
 app.post('/api/sketchbooks/:id/pages', async (req, res) => {
   res.set('Cache-Control', 'no-store');
+  if (!SKETCHBOOKS_OPEN) return sketchbooksClosed(res);
   loadSketchbooks();
   const pid = await artistOwnerIdentity(req, res);
   if (!pid) return;
@@ -13970,7 +13929,7 @@ app.post('/api/sketchbooks/:id/pages', async (req, res) => {
     else return res.status(400).json({ error: 'need_day', message: 'Pick a prompt day for this page.' });
   }
   const entry = promptForDay(state.prompts, day);
-  if (!entry) return res.status(400).json({ error: 'bad_day', message: 'That day is not on the official Inktober prompt list.' });
+  if (!entry) return res.status(400).json({ error: 'bad_day', message: 'That day is not on the prompt list.' });
   const existing = book.pages.find((p) => p.day === entry.day);
   if (existing) {
     return res.json({ resumed: true, page: existing, book: bookPublicView(book, sketchbookPageInfo(book), { owner: true }) });
@@ -15518,10 +15477,6 @@ const PAGE_META = {
     description: 'A community gallery of drawings by Drawesome artists. Heart your favorites, watch animated posts, and remix the ones you love.',
   },
   '/advent': ADVENT_PAGE_META,
-  '/inktober': {
-    title: 'Inktober on Drawesome, one shared ink & pencil mural',
-    description: 'Draw the official Inktober prompt of the day in ink and pencil on one big shared mural, a fresh prompt every day of October. Free, no account needed. Independent fan participation; not affiliated with or endorsed by Inktober.',
-  },
   '/planet': {
     title: 'The Painted Planet, color the world’s flags together on Drawesome',
     description: 'A world map painted by the Drawesome community: hover a country to see how much it has drawn, click it to color that country’s flag together, and watch the shared nature scene grow with every stroke.',
@@ -15683,6 +15638,33 @@ function seoOverridesFor(reqPath, originalUrl = reqPath) {
   }
   return null;
 }
+
+// The October ink event's pages went with the event on 2026-11-29 (and the event's
+// name is a third-party mark). Their old addresses move for good: the event page
+// and anything under it to the community gallery, the own-sketchbook start page to
+// My studio (where an owner's October sketchbook now lives), the event's invitation
+// filters to the same pages unfiltered, and the closed ink room (CLOSED_ROOM_CODES)
+// to the live rooms. A book's own reader (/sketchbook/<id>) and its invitation links
+// stay: that is someone's art.
+const RETIRED_EVENT_ID = 'inktober-2026';
+const RETIRED_EVENT_FILTER_PAGES = new Set(['/draw', '/gallery', '/studios', '/wall']);
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const path = req.path.replace(/\/+$/, '') || '/';
+  let to = null;
+  if (/^\/inktober(?:\/|$)/i.test(path)) to = '/gallery';
+  else if (path === '/sketchbook') to = '/me';
+  else if (/^\/events\/inktober(?:-2026)?$/i.test(path)) to = '/events';
+  else if (RETIRED_EVENT_FILTER_PAGES.has(path) && req.query.event === RETIRED_EVENT_ID) to = path;
+  else {
+    // The same code normalization the client router applies to /join/<code> and /live/<code>.
+    const room = /^\/(?:join|live)\/([^/]+)$/.exec(path);
+    if (room && CLOSED_ROOM_CODES.has(room[1].toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))) to = '/rooms';
+  }
+  if (!to) return next();
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.redirect(301, to);
+});
 
 // Existing bookmarks and Stripe return links can include a checkout session query.
 app.get('/family', (req, res) => {

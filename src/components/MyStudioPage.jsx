@@ -5,8 +5,10 @@
 // Anonymous-first: with no account (or no PocketBase at all) it still shows
 // this device's recent rooms and device-saved art. Signing in swaps in the
 // account's copies. Everything here reads existing stores (including the
-// server's page-credit balance from GET /api/credits/me), so there is no new
-// durable client data to add to the account-deletion wipe lists.
+// server's page-credit balance from GET /api/credits/me, and the device's
+// unsaved October sketchbook record, utils/guestSketchbook.js, already on the
+// wipe lists), so there is no new durable client data to add to the
+// account-deletion wipe lists.
 //
 // Saved boards (docs/specs/site.md 2.4 and 2.5): where the server enforces a
 // board limit (accounts and the Jam Pass catalog configured), "My boards" holds
@@ -28,6 +30,8 @@ import { useUnreadMessages } from "../hooks/useUnreadMessages";
 import { useInboxCount } from "../hooks/useInboxCount";
 import { createInviteCode } from "../utils/social";
 import { sketchbookApi } from "../utils/mySketchbookApi";
+import { claimSketchbook, fetchMySketchbook, fetchSketchbook } from "../utils/sketchbookApi";
+import { clearGuestSketchbook, readGuestSketchbook } from "../utils/guestSketchbook";
 import "./my-studio.css";
 
 // The share sheet is only fetched when someone taps Share on a saved picture.
@@ -188,6 +192,57 @@ function SketchbookCard({ session, onNavigate }) {
     <p className="studio-note">{!token ? "Sign in to keep a sketchbook of your drawings, from Drawesome and from paper."
       : book?.handle ? <>Your sketchbook <strong>{book.handle}</strong>: {book.pages.length} {book.pages.length === 1 ? "page" : "pages"}, {book.livePages} public.</>
         : "Keep your drawings in a sketchbook: pictures from Drawesome and photos of drawings on paper. Every page is private until you share it."}</p>
+  </section>;
+}
+
+// "Your October sketchbook" (docs/SKETCHBOOKS-CONTRACT.md): new October sketchbooks
+// closed on 2026-11-29, and this is where an owner finds the one they already have.
+// It shows only when there is one: the account's own book, or the unsaved book this
+// device started (saved to the signed-in account here, as the old start page did).
+function OctoberSketchbookCard({ session, onNavigate }) {
+  const token = session?.access_token || "";
+  const [book, setBook] = useState(null);
+  useEffect(() => {
+    let active = true;
+    const auth = token ? { access_token: token } : null;
+    (async () => {
+      const guest = readGuestSketchbook();
+      if (auth && guest) {
+        const saved = await claimSketchbook(guest.token, auth);
+        if (!active) return;
+        // Saved, or a token that can never work again: forget it. Offline keeps it for later.
+        if (saved.ok || saved.error === "claim_invalid" || saved.error === "bad_token" || saved.status === 404) clearGuestSketchbook();
+        if (saved.ok && saved.json?.book?.id) { setBook(saved.json.book); return; }
+      }
+      if (auth) {
+        const mine = await fetchMySketchbook(auth);
+        if (!active) return;
+        if (mine.ok && mine.json?.book?.id) { setBook(mine.json.book); return; }
+      }
+      const local = readGuestSketchbook();
+      if (local) {
+        const found = await fetchSketchbook(local.bookId, auth);
+        if (active && found.ok && found.json?.book?.id) setBook(found.json.book);
+      }
+    })().catch(() => {});
+    return () => { active = false; };
+  }, [token]);
+  if (!book) return null;
+  const href = `/sketchbook/${encodeURIComponent(book.id)}`;
+  const pages = Number(book.pageCount) || 0;
+  return <section className="studio-section studio-october" aria-labelledby="studio-october-title">
+    <div className="studio-heading">
+      <h2 id="studio-october-title" tabIndex={-1}>Your October sketchbook</h2>
+      <a className="studio-button" href={href} onClick={event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        onNavigate(href);
+      }}>Open <span aria-hidden="true">→</span></a>
+    </div>
+    <p className="studio-note">{book.title ? <><strong>{book.title}</strong>: </> : null}
+      {pages} {pages === 1 ? "page" : "pages"} from October 2026, {book.unsaved ? "public and kept on this device"
+        : book.public ? "public (anyone with the link can watch)" : "private (only you and your invited artists)"}.
+      {book.unsaved && isCloudConfigured && !token ? " Sign in on this device to keep it in your account." : ""}</p>
   </section>;
 }
 
@@ -560,6 +615,7 @@ export default function MyStudioPage({ onNavigate }) {
         <GiftsGiven session={session} billingConfig={billingConfig} onNavigate={onNavigate} />
         <StudioRooms key={session?.access_token || "device"} session={session} billingConfig={billingConfig} onNavigate={onNavigate} />
         <SketchbookCard key={"sketchbook-" + (session?.user?.id || "device")} session={session} onNavigate={onNavigate} />
+        <OctoberSketchbookCard key={"october-" + (session?.user?.id || "device")} session={session} onNavigate={onNavigate} />
         <SavedArt key={"art-" + (session?.user?.id || "device")} session={session} />
         <Invites session={session} onNavigate={onNavigate} />
       </>}

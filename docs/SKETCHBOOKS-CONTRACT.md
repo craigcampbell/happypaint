@@ -1,4 +1,27 @@
-# Inktober artist sketchbooks, implementation contract
+# October artist sketchbooks, implementation contract
+
+## Retired to existing books only (2026-11-29)
+
+The October event is over and its name is a third-party mark, so the owner had
+it taken down (docs/specs/october-event-retired.md). For these books:
+- New books, guest starts and new pages are closed: `POST /api/sketchbooks`,
+  `POST /api/sketchbooks/guest` and `POST /api/sketchbooks/:id/pages` answer
+  410 `sketchbooks_closed` (server.js `SKETCHBOOKS_OPEN`). `/sketchbook` (the
+  start page) answers 301 to `/me`.
+- Every existing book keeps working: the reader `/sketchbook/<id>`, its page
+  rooms, `by-room`, `mine`, visibility, invitations (mint, accept, revoke), the
+  artist list and the guest save (`claim`). Owners find their book in My studio
+  ("Your October sketchbook"), which also saves a device's unsaved book to the
+  account that signs in there.
+- Nothing shown names the event: an untitled book (and its pages' default room
+  title) reads "October sketchbook"; the page chip reads "October 2026 · Day N".
+  The stored event id (`inktober-2026`) stays as a data key.
+- Pages are no longer ink-only and carry no event state; the home and gallery
+  book strips, the catch-up day pickers and the start-your-own buttons are gone.
+- `test/october-sketchbooks.integration.mjs` covers all of this; it replaced
+  `scripts/sketchbook-server-verify.mjs` and `scripts/sketchbook-guest-verify.mjs`,
+  whose setup created books through the now-closed routes. The sections below
+  describe the feature as it was built.
 
 Status: implemented against this document. Extends (never replaces)
 docs/ARTIST-ROOMS-CONTRACT.md, every page of a sketchbook IS an ordinary

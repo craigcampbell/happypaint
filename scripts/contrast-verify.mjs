@@ -36,8 +36,8 @@ import sharp from 'sharp';
 
 const DEFAULT_ROUTES = [
   '/', '/about', '/privacy', '/contact', '/signup', '/me', '/messages', '/friends', '/rooms', '/studios',
-  '/gallery', '/events', '/events/little-joys', '/events/draw-for-rhoam', '/wall', '/sketchbook',
-  '/sketchbook/abc123', '/sketchbook/invite/xyz', '/inktober', '/planet', '/play/messy-bots', '/safety',
+  '/gallery', '/events', '/events/little-joys', '/events/draw-for-rhoam', '/wall',
+  '/sketchbook/abc123', '/sketchbook/invite/xyz', '/planet', '/play/messy-bots', '/safety',
   '/parents', '/coloring-book', '/jam-pass', '/faq', '/live/MAIN', '/news',
 ];
 let VIEWPORTS = [['390', { width: 390, height: 844 }], ['1440', { width: 1440, height: 900 }]];

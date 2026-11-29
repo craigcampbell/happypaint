@@ -1,5 +1,13 @@
 // Inktober 2026, seasonal event state for the INKTOBER room + wall event.
 //
+// RETIRED on 2026-11-29 (the event is over; the name is a third-party mark).
+// Nothing visitor-facing reads this any more: server.js keeps INKTOBER_ROOM as a
+// closed, protected room code and the ink-only rules for its mural, and reads
+// inktoberState() only behind the closed October-sketchbook switch
+// (SKETCHBOOKS_OPEN). /api/inktober, the handshake `event`, the rollover and the
+// wall stamp are gone. Kept (with src/data/inktober2026.json) so stored books
+// and pages keep their meaning; delete together with those once unneeded.
+//
 // Independent fan participation: we use the official daily prompt list (owned
 // by the parent in src/data/inktober2026.json, verified against
 // https://inktober.com/rules) but claim no affiliation, logo, or endorsement.

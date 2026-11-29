@@ -1,0 +1,66 @@
+/* Invite-sheet share actions (TikTok, Save image, Share image, Text it, Email it).
+ * Scoped to the share buttons so the rest of the studio is untouched.
+ * (The October event's card theme and its accents were removed on 2026-11-29.)
+ */
+
+/* ---- New share actions ---------------------------------------------------- */
+.share-invite-btn.share-tiktok {
+  color: #fff;
+  border-color: #010101;
+  background: #010101;
+}
+
+.share-invite-btn.share-tiktok:hover:not(:disabled) {
+  background: #262626;
+}
+
+.share-invite-btn.share-save {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #3730a3;
+}
+
+.share-invite-btn.share-save:hover:not(:disabled) {
+  background: #e0e7ff;
+}
+
+.share-invite-btn.share-image {
+  background: #fdf2f8;
+  border-color: #fbcfe8;
+  color: #9d174d;
+}
+
+.share-invite-btn.share-image:hover:not(:disabled) {
+  background: #fce7f3;
+}
+
+a.share-invite-btn {
+  text-decoration: none;
+  color: inherit;
+}
+
+.share-invite-btn.share-sms {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.share-invite-btn.share-sms:hover {
+  background: #d1fae5;
+}
+
+.share-invite-btn.share-email {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #9a3412;
+}
+
+.share-invite-btn.share-email:hover {
+  background: #ffedd5;
+}
+
+@media (max-width: 480px) {
+  .share-invite-btn {
+    font-size: 0.92rem;
+  }
+}

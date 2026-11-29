@@ -301,22 +301,6 @@
   font-size: 0.85rem;
 }
 
-.ag-inktober-opt {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 12px 0;
-  font-weight: 600;
-  color: #17131f;
-}
-
-.ag-inktober-opt input {
-  width: 22px;
-  height: 22px;
-  margin-top: 2px;
-  flex: none;
-}
-
 .ag-form-error {
   padding: 12px 14px;
   border-radius: 12px;

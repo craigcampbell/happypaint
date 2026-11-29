@@ -622,7 +622,7 @@ export default function MySketchbookPage({ onNavigate }) {
         <summary>Sketchbook settings</summary>
         <div className="msb-settings-body">
           {book.inktoberAvailable ? (
-            <PublicSwitch checked={book.showInktober} label="Show my Inktober sketchbook on the cover" onChange={setInktober} />
+            <PublicSwitch checked={book.showInktober} label="Show my October 2026 sketchbook on the cover" onChange={setInktober} />
           ) : null}
           <button type="button" className="msb-button is-small" onClick={() => setDialog({ kind: "rename" })}>Change my sketchbook name</button>
           <button type="button" className="msb-button is-small is-danger" onClick={() => setDialog({ kind: "deletebook" })}>Delete my sketchbook</button>

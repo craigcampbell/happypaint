@@ -15,13 +15,16 @@
 // it, so a signed-out device can keep private rooms off its list when the
 // server can't be asked.
 
+import { isClosedRoom } from "./closedRooms.js";
+
 const KEY = "happypaint:recent-rooms:v1";
 const MAX = 8;
 
 export function getRecentRooms() {
   try {
     const raw = JSON.parse(window.localStorage.getItem(KEY) || "[]");
-    return Array.isArray(raw) ? raw.filter((r) => r && typeof r.code === "string") : [];
+    // A closed room (utils/closedRooms.js) stays in storage but is never offered.
+    return Array.isArray(raw) ? raw.filter((r) => r && typeof r.code === "string" && !isClosedRoom(r.code)) : [];
   } catch {
     return [];
   }

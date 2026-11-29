@@ -10,7 +10,7 @@
 // throws, so nothing can reach a paid service. Accounts come from the mock PocketBase
 // harness (tokens tok_<id>).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import test, { after, before } from 'node:test';
@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 import sharp from 'sharp';
 
-import { ADMIN_KEY, adminFetch, freshCode, startServer } from './harness/botsServer.mjs';
+import { ADMIN_KEY, adminFetch, freshCode, scratchDataDir, startServer } from './harness/botsServer.mjs';
 import { SimClient } from './harness/client.mjs';
 import { startMockPocketbase } from './harness/mockPocketbase.mjs';
 import { jpegWithGps, solid } from './fixtures/sketchbookImages.mjs';
@@ -181,7 +181,7 @@ test('1. no accounts configured: owner routes 401, public 404, everything else u
   }
   assert.equal((await upload(B, 'anyone', await drawing())).status, 401);
   assert.equal((await call(B, '/api/sketchbook/u/sunny_fox')).status, 404);
-  assert.equal((await call(B, '/api/sketchbooks?event=inktober-2026')).status, 200, 'the Inktober books still answer');
+  assert.equal((await call(B, '/api/sketchbooks?event=inktober-2026')).status, 200, 'the October books still answer');
   // Anonymous drawing still works: one op round-trip between two guests.
   const room = freshCode('MSB');
   const a = new SimClient(B.wsBase, { room });
@@ -710,11 +710,20 @@ test('14. account deletion removes the book, files, evidence and ledger row', as
   assert.equal(createHash('sha256').update('msb-check:del1').digest('hex') in ledger.accounts, false);
 });
 
-test('15. Inktober books are untouched and only linked when public', async () => {
-  const A = servers.A;
-  const made = await call(A, '/api/sketchbooks', { token: tok('ink1'), method: 'POST', body: { event: 'inktober-2026', public: true } });
-  assert.ok([200, 201].includes(made.status), made.text);
-  const inkId = made.json.book?.id || made.json.id;
+test('15. October books are untouched and only linked when public; new ones are closed', async (t) => {
+  // New October books closed on 2026-11-29 (410), so the owner's book is one already on disk.
+  const closed = await call(servers.A, '/api/sketchbooks', { token: tok('ink1'), method: 'POST', body: { event: 'inktober-2026', public: true } });
+  assert.equal(closed.status, 410, closed.text);
+  const dataDir = scratchDataDir();
+  const inkId = 'sb_00112233445566ff';
+  const at = new Date(Date.now() - 86_400_000).toISOString();
+  mkdirSync(join(dataDir, '.sketchbooks'), { recursive: true });
+  writeFileSync(join(dataDir, '.sketchbooks', `${inkId}.json`), JSON.stringify({
+    id: inkId, event: 'inktober-2026', ownerProfileId: 'ink1', title: null, public: true, moderationHidden: false, guest: null,
+    artists: ['ink1'], pages: [{ room: 'MSBINK01', day: 2, prompt: 'Mustache', date: '2026-10-02', createdAt: at }], invites: [], createdAt: at,
+  }));
+  const A = await start(BASE_ENV(), { dataDir });
+  t.after(() => A.stop());
   await liveBook(A, 'ink1', 'inky_artist', 1);
   assert.equal((await me(A, 'ink1')).inktoberAvailable, true);
   await call(A, '/api/sketchbook/me/settings', { token: tok('ink1'), method: 'POST', body: { showInktober: true } });
@@ -723,7 +732,8 @@ test('15. Inktober books are untouched and only linked when public', async () =>
   assert.equal((await call(A, '/api/sketchbook/u/inky_artist')).json.book.inktober, null);
   const reader = await call(A, `/api/sketchbooks/${inkId}`, { token: tok('ink1') });
   assert.equal(reader.status, 200);
-  assert.equal(reader.text.includes('inky_artist'), false, 'the Inktober reader never mentions the handle');
+  assert.equal(reader.text.includes('inky_artist'), false, 'the October book reader never mentions the handle');
+  assert.equal(reader.json.book.pages[0].room, 'MSBINK01', 'its page is still there');
 });
 
 test('16. draw on this page (server half): the owner image as an image op reaches a second member', async () => {

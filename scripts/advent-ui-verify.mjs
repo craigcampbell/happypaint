@@ -876,7 +876,8 @@ try {
         await page.goto(`${BASE}/`, { waitUntil: 'load' });
         const links = await menu(page, viewport);
         check(`18: ${viewport.width}px ${name}: Explore shows "${want}" and not "${not}"`, links.includes(want) && !links.includes(not), JSON.stringify(links));
-        if (want === 'Holidays 2026') check(`18: ${viewport.width}px ${name}: "Holidays 2026" sits right after Inktober`, links.indexOf('Holidays 2026') === links.indexOf('Inktober') + 1, JSON.stringify(links));
+        // (The October event's link that "Holidays 2026" used to follow was retired on 2026-11-29.)
+        if (want === 'Holidays 2026') check(`18: ${viewport.width}px ${name}: "Holidays 2026" sits right after The Wall`, links.indexOf('Holidays 2026') === links.indexOf('The Wall') + 1 && !links.some((l) => /inktober/i.test(l)), JSON.stringify(links));
         else check(`18: ${viewport.width}px ${name}: "Advent calendar" is first under Explore`, links[0] === 'Advent calendar', JSON.stringify(links));
         await shot(page, `explore-${name}-${viewport.width}`);
         check(`18: ${viewport.width}px ${name}: no page errors`, errors.length === 0, errors.join(' | '));
