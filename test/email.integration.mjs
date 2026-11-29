@@ -348,8 +348,27 @@ test('admin composer: preview, confirm, one send per request id, recipient limit
 
   // A refused send is logged as a failure.
   resend.failTo.add('bounce@example.test');
-  const failed = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: { to: 'bounce@example.test', subject: 'Hi', body: 'Hello', confirm: true, requestId: requestId() } });
+  const bounceId = requestId();
+  const bounce = { to: 'bounce@example.test', subject: 'Hi', body: 'Hello', confirm: true, requestId: bounceId };
+  const failed = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: bounce });
   assert.deepEqual([failed.status, failed.body.error, failed.body.reason], [502, 'send_failed', 'validation_error']);
+  // Pressing Send again tries again, under a new key after a definite refusal; once sent, it stays sent.
+  resend.failTo.delete('bounce@example.test');
+  const retried = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: bounce });
+  assert.equal(retried.status, 200, retried.text);
+  assert.equal(resend.sends.at(-1).key, `admin-${bounceId}-1`);
+  const sentBefore = resend.sends.length;
+  assert.equal((await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: bounce })).body.duplicate, true);
+  assert.equal(resend.sends.length, sentBefore);
+  // Three refused tries of one request id, then it stops (different addresses, so the per-address limit is not what stops it).
+  const stuckId = requestId();
+  for (let i = 1; i <= 3; i += 1) {
+    resend.failTo.add(`stuck${i}@example.test`);
+    const r = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: { ...bounce, to: `stuck${i}@example.test`, requestId: stuckId } });
+    assert.equal(r.status, 502, r.text);
+  }
+  const fourthTry = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: { ...bounce, requestId: stuckId } });
+  assert.deepEqual([fourthTry.status, fourthTry.body.error], [429, 'too_many_attempts']);
 
   // The test send goes to CONTACT_EMAIL, or a typed address.
   const t1 = await call(server, '/api/admin/email/test', { admin: true, method: 'POST', body: { requestId: requestId() } });
@@ -359,8 +378,8 @@ test('admin composer: preview, confirm, one send per request id, recipient limit
   assert.match(resend.sends.at(-1).key, /^test-req-/);
 
   let status = (await call(server, '/api/admin/email', { admin: true })).body;
-  assert.deepEqual([status.month.welcome, status.month.admin, status.month.test, status.month.failed], [1, 3, 2, 1]);
-  assert.equal(status.failures[0].to, 'bounce@example.test');
+  assert.deepEqual([status.month.welcome, status.month.admin, status.month.test, status.month.failed], [1, 4, 2, 4]);
+  assert.deepEqual(status.failures.map((r) => r.to), ['stuck3@example.test', 'stuck2@example.test', 'stuck1@example.test', 'bounce@example.test']);
   assert.equal(status.recent[0].to, 'me@example.test', 'the admin sees recipients');
 
   const refreshed = await call(server, '/api/admin/email/refresh-status', { admin: true, method: 'POST' });

@@ -36,7 +36,8 @@ const ERRORS = {
   rate_limited_recipient: "Not sent: this person already got three emails from /admin today.",
   no_test_address: "There is no address to send the test to. Type one, or set CONTACT_EMAIL.",
   in_progress: "That email is already being sent.",
-  send_failed: "Resend did not accept the email.",
+  send_failed: "Resend did not accept the email. You can try again.",
+  too_many_attempts: "Not sent after three tries. Check the address, then start again.",
   confirm_required: "Confirm the send first.",
 };
 
@@ -291,8 +292,8 @@ function TestSend({ status, call, onSent }) {
         setNote({ ok: true, text: `Test sent to ${data.send?.to}. Check that inbox (and its spam folder).` });
         pending.current = null;
       } else {
-        setNote({ ok: false, text: `${ERRORS[data.error] || "Not sent."}${data.reason ? ` (${data.reason})` : ""}` });
-        if (data.error !== "send_failed") pending.current = null;
+        // The same request id again is safe: the server never sends one twice.
+        setNote({ ok: false, text: `${ERRORS[data.error] || "Not sent."}${data.reason ? ` (${BLOCKS[data.reason] || data.reason})` : ""}` });
       }
       onSent();
     } catch {

@@ -373,7 +373,7 @@ export function createEmail({
     const row = {
       id: randomUUID().replace(/-/g, '').slice(0, 20), kind, at: t, to, name: oneLine(name, 40), subject: oneLine(subject, 200),
       status: outcome.ok ? 'sent' : 'failed', resendId: outcome.ok ? outcome.id : null, profileId: profileId || null, requestId: requestId || null,
-      ...(outcome.ok ? {} : { error: outcome.error, message: outcome.message || '' }),
+      ...(outcome.ok ? {} : { error: outcome.error, message: outcome.message || '', definitive: Boolean(outcome.definitive) }),
     };
     if (outcome.ok) {
       dayCounts[kind] += 1;
@@ -650,6 +650,18 @@ export function createEmail({
     return { to, profileId, name, subject, text };
   }
 
+  // A request id seen before: answer with its send if one went out; otherwise say which Idempotency-Key the
+  // next attempt uses. The key changes only after Resend definitely refused (it may remember a refused key);
+  // after a timeout it stays, so a send Resend did make cannot happen twice. Three attempts per request id.
+  function attemptFor(kind, requestId) {
+    const rows = state.sends.filter((r) => r.kind === kind && r.requestId === requestId);
+    const sent = rows.find((r) => r.status === 'sent');
+    if (sent) return { sent };
+    if (rows.length >= 3) return { exhausted: true };
+    const refused = rows.filter((r) => r.definitive).length;
+    return { key: `${kind}-${requestId}${refused ? `-${refused}` : ''}` };
+  }
+
   function registerRoutes(app, { adminGuard, rateOk }) {
     const json = express.json({ limit: '32kb' });
     app.use('/api/admin/email', (req, res, next) => {
@@ -680,8 +692,9 @@ export function createEmail({
       if (!cfg.enabled || broken) return res.status(503).json({ error: 'email_disabled', reason: broken ? 'log_unreadable' : cfg.reason });
       try { loadLog(); } catch { return res.status(503).json({ error: 'email_disabled', reason: 'log_unreadable' }); }
       // A double click or a retry of the same message: answer with the send already made.
-      const earlier = state.sends.find((r) => r.kind === 'admin' && r.requestId === requestId);
-      if (earlier) return res.status(earlier.status === 'sent' ? 200 : 502).json({ ok: earlier.status === 'sent', duplicate: true, send: publicRow(earlier) });
+      const attempt = attemptFor('admin', requestId);
+      if (attempt.sent) return res.json({ ok: true, duplicate: true, send: publicRow(attempt.sent) });
+      if (attempt.exhausted) return res.status(429).json({ error: 'too_many_attempts' });
       if (inflightRequests.has(requestId)) return res.status(409).json({ error: 'in_progress' });
       const blocked = blockedReason('admin');
       if (blocked) return res.status(429).json({ error: 'over_limit', reason: blocked });
@@ -690,7 +703,7 @@ export function createEmail({
       inflightRequests.add(requestId);
       try {
         const message = renderAdminEmail({ subject: draft.subject, body: draft.text, name: draft.name, replyTo: cfg.replyTo, origin });
-        const result = await deliver({ kind: 'admin', to: draft.to, ...message, key: `admin-${requestId}`, profileId: draft.profileId, name: draft.name, requestId });
+        const result = await deliver({ kind: 'admin', to: draft.to, ...message, key: attempt.key, profileId: draft.profileId, name: draft.name, requestId });
         if (result.blocked) return res.status(429).json({ error: 'over_limit', reason: result.error });
         return res.status(result.ok ? 200 : 502).json({ ok: result.ok, send: publicRow(result.row), ...(result.ok ? {} : { error: 'send_failed', reason: result.error }) });
       } finally {
@@ -708,8 +721,9 @@ export function createEmail({
       if (!to) return res.status(400).json({ error: 'no_test_address' });
       if (!cfg.enabled || broken) return res.status(503).json({ error: 'email_disabled', reason: broken ? 'log_unreadable' : cfg.reason });
       try { loadLog(); } catch { return res.status(503).json({ error: 'email_disabled', reason: 'log_unreadable' }); }
-      const earlier = state.sends.find((r) => r.kind === 'test' && r.requestId === requestId);
-      if (earlier) return res.status(earlier.status === 'sent' ? 200 : 502).json({ ok: earlier.status === 'sent', duplicate: true, send: publicRow(earlier) });
+      const attempt = attemptFor('test', requestId);
+      if (attempt.sent) return res.json({ ok: true, duplicate: true, send: publicRow(attempt.sent) });
+      if (attempt.exhausted) return res.status(429).json({ error: 'too_many_attempts' });
       if (inflightRequests.has(requestId)) return res.status(409).json({ error: 'in_progress' });
       const blocked = blockedReason('test');
       if (blocked) return res.status(429).json({ error: 'over_limit', reason: blocked });
@@ -723,7 +737,7 @@ export function createEmail({
         });
         let profileId = null;
         try { loadAccounts(); profileId = Object.entries(accounts).find(([, row]) => row.email.toLowerCase() === to.toLowerCase())?.[0] || null; } catch { /* the row just has no account */ }
-        const result = await deliver({ kind: 'test', to, ...message, key: `test-${requestId}`, profileId, requestId });
+        const result = await deliver({ kind: 'test', to, ...message, key: attempt.key, profileId, requestId });
         if (result.blocked) return res.status(429).json({ error: 'over_limit', reason: result.error });
         return res.status(result.ok ? 200 : 502).json({ ok: result.ok, send: publicRow(result.row), ...(result.ok ? {} : { error: 'send_failed', reason: result.error }) });
       } finally {

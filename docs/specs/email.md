@@ -138,8 +138,8 @@ Tab `#email`. All routes under `/api/admin/email` go through the same `adminGuar
 | `GET /api/admin/email` | State and why, sender, reply-to, test address, limits and stop lines, today and this month by kind (welcome, admin, test, failed, held), 14 days, 6 months, what each kind is blocked by, the 50 newest sends, the 10 newest failures, number of known accounts, delivery-status access. |
 | `GET /api/admin/email/accounts?q=` | Known accounts matching name or email (50 at most, newest sign-in first). |
 | `POST /api/admin/email/preview` | `{ profileId \| to, subject, body }` → the branded email (`html`, `text`). Works while email is off. |
-| `POST /api/admin/email/send` | Same plus `requestId` and `confirm: true`. Idempotency key `admin-<requestId>`; the same `requestId` again returns the first result (`duplicate: true`) without sending. |
-| `POST /api/admin/email/test` | `{ requestId, to? }` → the setup test to `to`, else `CONTACT_EMAIL`, else the reply-to address. Kind `test`. |
+| `POST /api/admin/email/send` | Same plus `requestId` and `confirm: true`. Idempotency key `admin-<requestId>`. The same `requestId` again returns the send if one went out (`duplicate: true`); after a failure it tries again, under `admin-<requestId>-<n>` only after Resend definitely refused (after a timeout the key stays, so a send Resend did make cannot repeat); three tries per `requestId`, then 429 `too_many_attempts`. |
+| `POST /api/admin/email/test` | `{ requestId, to? }` → the setup test to `to`, else `CONTACT_EMAIL`, else the reply-to address. Kind `test`, same retry rule. |
 | `POST /api/admin/email/refresh-status` | Reads `last_event` (delivered, bounced, ...) for the 10 newest sends from `GET /emails/{id}`, each cached 5 minutes, 150 ms apart. |
 
 The card: on/off pill and the reason in plain words; two meters (today, this month) with the two stop lines
@@ -215,7 +215,8 @@ The same is true on any other host the app moves to: only `RESEND_API_KEY` and `
    (no key, wrong key, a user token); welcome once, never for an older, pre-switch-on or unverified account, not
    again with a fresh token or after a restart, Google vs Email and password; limits (admin and test pause,
    welcome goes, then is held); composer validation, confirm, duplicate request id, the 3-a-day recipient
-   limit, a refused send, test send addresses, delivery status, its cache and a restricted key; account
+   limit, a refused send and its retry under a new key, three tries per request id, test send addresses,
+   delivery status, its cache and a restricted key; account
    deletion wipes rows and files and keeps counts.
 3. `TMPDIR=/tmp/<short> node scripts/email-ui-verify.mjs [--shots <dir>]` (after `npm run build`; ports 9587
    to 9589): the welcome email in Chromium, light and dark, 640 and 375 wide (no request but the logo, no
