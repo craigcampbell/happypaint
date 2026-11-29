@@ -1,0 +1,20 @@
+/* "Gifts you’ve given" on My studio: one row per gift (docs/specs/gift.md 9.3). */
+.studio-gift-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.studio-gift {
+  display: grid;
+  gap: 4px;
+  padding: 12px 0;
+  border-top: 1px solid #d5d1bf;
+  overflow-wrap: anywhere;
+}
+.studio-gift:first-child { border-top: 0; }
+.studio-gift-what strong { font-weight: 750; }
+.studio-gift-status { font-weight: 700; }
+.studio-gift-status.is-unredeemed { color: #064d86; }
+.studio-gift-status.is-redeemed { color: #1d6b3a; }
+.studio-gift-status.is-void { color: #a3191a; }
+.studio-gift .studio-link { justify-self: start; display: inline-flex; align-items: center; min-height: 44px; }
+.studio-gift-more { margin: 8px 0 0; }
+@media (min-width: 700px) {
+  .studio-gift { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 20px; }
+}

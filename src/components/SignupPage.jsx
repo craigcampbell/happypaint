@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import { safeSignInReturn } from "../utils/signInReturn";
+import { formatGiftCode, normalizeGiftCode } from "../data/giftPass";
 import {
   OAUTH_PROVIDERS,
   getEnabledOAuthProviderIds,
@@ -42,6 +43,10 @@ export default function SignupPage({ onNavigate }) {
   const creditsReturn = returnPath === "/credits" || returnPath.startsWith("/credits?");
   const messagesReturn = returnPath === "/messages";
   const promptReturn = returnPath.startsWith("/draw?");
+  // A gift link's code rides this page's fragment and comes back the same way (gift spec 9.1).
+  const giftCode = returnPath === "/gift" ? normalizeGiftCode(window.location.hash.slice(1)) : null;
+  const returnTarget = giftCode ? `/gift#${formatGiftCode(giftCode)}` : returnPath;
+  const giftReturn = returnPath === "/gift" ? "unwrap" : returnPath.startsWith("/gift/buy") ? "buy" : returnPath.startsWith("/gifts/") ? "card" : "";
   // A rejected token may still look valid to the local PocketBase store.
   // The prompt's explicit reauthentication link opens the form in that case.
   const reauthenticate = (promptReturn || friendsReturn || passReturn || bookReturn || creditsReturn || messagesReturn) && new URLSearchParams(window.location.search).get("reauth") === "1";
@@ -55,13 +60,15 @@ export default function SignupPage({ onNavigate }) {
   // A NEW account starts in its own fresh room ("keep your art forever");
   // someone logging BACK in lands on their rooms to pick up where they left off
   //, never a random empty room, which is what made logging in feel like a loop.
-  const afterAuthPath = (authMode) => returnPath || (authMode === "signup" ? newRoomPath() : "/me");
+  const afterAuthPath = (authMode) => returnTarget || (authMode === "signup" ? newRoomPath() : "/me");
   // A planned event's page is always a full page load, so the analytics tag never sees
   // its link (spec D18); everything else stays in the app.
-  const go = (path) => (path.startsWith("/plan/") ? window.location.assign(path) : onNavigate(path));
+  // A gift link with its code is a full page load too.
+  const go = (path) => (path.startsWith("/plan/") || path.startsWith("/gift#") ? window.location.assign(path) : onNavigate(path));
   // A guest can't enter a private room (the door asks for an account), so the
   // guest exit goes to the open studio rather than a random private code.
-  const guestPath = friendsReturn ? "/friends" : promptReturn ? "/draw" : (passReturn || bookReturn) ? "/jam-pass" : "/join/MAIN";
+  // From a gift, the way out goes back to the gift (its code still in the fragment), never to a room.
+  const guestPath = giftReturn ? returnTarget : friendsReturn ? "/friends" : promptReturn ? "/draw" : (passReturn || bookReturn) ? "/jam-pass" : "/join/MAIN";
   // Age screen (COPPA hygiene): accounts are 13+ or parent/guardian-made.
   // "" until answered; signup stays disabled until one option is picked.
   const [ageBand, setAgeBand] = useState("");
@@ -139,6 +146,9 @@ export default function SignupPage({ onNavigate }) {
           : bookReturn ? "Sign in to My Coloring Book"
           : creditsReturn ? "Sign in to buy page credits"
           : passReturn ? "Your Drawesome Jam Pass"
+          : giftReturn === "unwrap" ? "Sign in to unwrap your gift"
+          : giftReturn === "buy" ? "Sign in to give a Jam Pass"
+          : giftReturn === "card" ? "Sign in to see your gift"
           : mode === "login" ? "Welcome back"
           : friendsReturn ? "Sign up to draw with friends"
           : promptReturn ? "Sign up for your drawing prompt"
@@ -149,6 +159,11 @@ export default function SignupPage({ onNavigate }) {
             : creditsReturn ? "Page credits are bought by a grown-up on their own Drawesome account. Sign in or create a free account, then choose a pack."
             : passReturn && showSignedIn ? "Continue to Jam Pass to see the subscription on this account."
             : passReturn ? "Already have a Jam Pass? Sign in with the Drawesome account you used at checkout. To get a pass, create a free account and choose a plan through Stripe."
+            : giftReturn === "unwrap" && showSignedIn ? "Continue to unwrap your Jam Pass gift."
+            : giftReturn === "unwrap" ? "A Jam Pass gift is unwrapped on a grown-up’s Drawesome account. Sign in, or create a free account, and you’ll come straight back to your gift."
+            : giftReturn === "buy" && showSignedIn ? "Continue to choose a gift and pay securely through Stripe."
+            : giftReturn === "buy" ? "A Jam Pass gift is bought by a grown-up on their own Drawesome account. Sign in or create a free account, then choose 1 month or 1 year."
+            : giftReturn === "card" ? "Sign in with the account you used to buy the gift to see its code and card."
             : friendsReturn ? "Choose a nickname and exchange friend codes to draw and color together."
             : promptReturn ? "Your selected prompt opens on a private canvas after you sign in. You can also start with a blank canvas as a guest."
             : <>You never need an account to draw. Make a free one to <strong>save your gallery</strong> and find it on any device.</>}
@@ -158,8 +173,8 @@ export default function SignupPage({ onNavigate }) {
           {showSignedIn ? (
             <>
               <p className="signup-signedin">✅ Signed in as <strong>{sessionLabel(session)}</strong>.</p>
-              <button type="button" className="primary-action" onClick={() => go(returnPath || "/me")}>
-                {bookReturn ? "Open My Coloring Book →" : creditsReturn ? "Continue to page credits →" : messagesReturn ? "Open Messages →" : passReturn ? "Continue to Jam Pass →" : friendsReturn ? "Open Friends →" : promptReturn ? "Open my drawing prompt →" : returnPath.startsWith("/join/") ? "🎨 Back to your room →" : returnPath === "/rooms" ? "🎨 Continue to my rooms →" : returnPath.startsWith("/plan/") ? "Back to the event →" : returnPath === "/events" ? "Back to the events calendar →" : "🎨 Continue to my studio →"}
+              <button type="button" className="primary-action" onClick={() => go(returnTarget || "/me")}>
+                {returnPath === "/gift" ? "Back to your gift →" : returnPath.startsWith("/gift/buy") ? "Continue to the gift →" : bookReturn ? "Open My Coloring Book →" : creditsReturn ? "Continue to page credits →" : messagesReturn ? "Open Messages →" : passReturn ? "Continue to Jam Pass →" : friendsReturn ? "Open Friends →" : promptReturn ? "Open my drawing prompt →" : returnPath.startsWith("/join/") ? "🎨 Back to your room →" : returnPath === "/rooms" ? "🎨 Continue to my rooms →" : returnPath.startsWith("/plan/") ? "Back to the event →" : returnPath === "/events" ? "Back to the events calendar →" : "🎨 Continue to my studio →"}
               </button>
               <button type="button" className="signup-guest" onClick={() => onNavigate(newRoomPath())}>
                 ✨ Start a private Art Jam
@@ -280,8 +295,8 @@ export default function SignupPage({ onNavigate }) {
                 </>
               ) : null}
 
-              <button type="button" className="signup-guest" onClick={() => onNavigate(guestPath)}>
-                {(passReturn || bookReturn) ? "Explore Jam Pass →" : friendsReturn ? "Back to Friends →" : promptReturn ? "Open a blank canvas as a guest →" : "Keep drawing as a guest →"}
+              <button type="button" className="signup-guest" onClick={() => go(guestPath)}>
+                {giftReturn === "buy" ? "Back to the gift choices →" : giftReturn ? "Back to the gift →" : (passReturn || bookReturn) ? "Explore Jam Pass →" : friendsReturn ? "Back to Friends →" : promptReturn ? "Open a blank canvas as a guest →" : "Keep drawing as a guest →"}
               </button>
             </>
           )}

@@ -1852,3 +1852,125 @@ const FRIEND_CODE_IN_TEXT = /(?<![A-Za-z0-9])(?=[A-Za-z2-9]{0,11}[2-9])(?=[A-Za-
 export function maskFriendCodes(text) {
   return String(text).replace(FRIEND_CODE_IN_TEXT, (code) => '*'.repeat(code.length));
 }
+// A Jam Pass gift code (docs/specs/gift.md 7.11) in public chat and public text. The text is read code point by code
+// point, more widely than the unwrap box reads a code: accents and other marks, zero-width and other format characters
+// dropped, then NFKC (fullwidth, circled and styled forms), look-alike letters as Latin (server/lookalikes.js), upper
+// case. In that reading a word of the gift alphabet only (no vowels, no 0 1 L S Y Z) is a group. A word with other
+// letters or digits in it (joiners) still reads as a code when it has at most one joiner for every three symbols and
+// 4 or more symbols with a digit 2-9 ("89BBoHKMD", "89BBaHKMDaVDQ8a829T") or 7 or more without one ("BBoHKMDoVDQ"):
+// it is one group of its symbols. Otherwise a word with a digit 2-9 gives its runs of 3 or more symbols as groups,
+// runs with at most 3 other characters between them joined ("89BBlolHKMDlolVDQ8"); shorter runs count for nothing,
+// so names like "Batman123", "Tommy99" or "bluebird22" do not add up. Plain words ("length", "night", "background")
+// never count: with no digit, only the whole-word rule above applies. Groups with at most 8 characters between them
+// that are neither letters nor digits (spaces, punctuation, symbols, emoji) are one stretch, so "89BB/HKMD",
+// "89BB + HKMD" and "8 9 B B" join (a run inside a word joins the word before or after only when it reaches that
+// word's edge). Stretches of 4 or more symbols with at most 24 characters of anything between them are one run
+// ("89BB then HKMD", "89BB-HKMD and then VDQ8"). A run of 12 or more symbols with a letter and a digit (a whole code,
+// or three of its groups) is masked: each group becomes '*' (a whole-word group with its joiners) and everything else
+// stays. Never a group: ordinals and clock times ("23rd", "25th", "9pm", and with a joiner "21st", "100th", "10am") and
+// a hex colour after '#' ("#ff8822", "#a3b4c5"), which a code's random groups match only by chance, so dates and
+// palettes in a title are not read as a code. Known limit: a joiner after every symbol or two ("8o9oBoB…") is not read.
+const GIFT_GROUP = /^[2-9BCDFGHJKMNPQRTVWX]+$/;
+const GIFT_SYMBOL = /[2-9BCDFGHJKMNPQRTVWX]/;
+const GIFT_NOT_A_GROUP = /^\d{1,2}(?:ND|RD|TH|PM)$/;
+const GIFT_ORDINAL = /^\d+(?:ST|ND|RD|TH|AM|PM)$/;
+const GIFT_HEX_COLOUR = /^(?:[0-9A-F]{3}|[0-9A-F]{6})$/;
+const GIFT_DROPPED = /[\p{M}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const GIFT_WORD_CHAR = /[\p{L}\p{N}]/u;
+const GIFT_JOIN_MAX = 8;
+const GIFT_GAP_MAX = 24;
+const GIFT_STRETCH_MIN = 4;
+const GIFT_RUN_MIN = 12;
+const GIFT_PIECE_MIN = 3;
+const GIFT_PIECE_JOIN_MAX = 3;
+// The groups of the word chars[start, end): [{ from, to, symbols }], empty when it holds none.
+function giftWordGroups(chars, start, end) {
+  const word = chars.slice(start, end).join('');
+  if (chars[start - 1] === '#' && GIFT_HEX_COLOUR.test(word)) return [];
+  if (GIFT_GROUP.test(word)) return GIFT_NOT_A_GROUP.test(word) ? [] : [{ from: start, to: end, symbols: word }];
+  if (GIFT_ORDINAL.test(word)) return [];
+  let symbols = '';
+  for (let k = start; k < end; k += 1) if (GIFT_SYMBOL.test(chars[k])) symbols += chars[k];
+  const digit = /[2-9]/.test(symbols);
+  if ((end - start - symbols.length) * 3 <= symbols.length && symbols.length >= (digit ? 4 : 7)) {
+    return [{ from: start, to: end, symbols }];
+  }
+  if (!digit) return [];
+  const groups = [];
+  for (let k = start; k < end;) {
+    if (!GIFT_SYMBOL.test(chars[k])) { k += 1; continue; }
+    let to = k;
+    while (to < end && GIFT_SYMBOL.test(chars[to])) to += 1;
+    if (to - k >= GIFT_PIECE_MIN) {
+      const last = groups[groups.length - 1];
+      const piece = chars.slice(k, to).join('');
+      if (last && k - last.to <= GIFT_PIECE_JOIN_MAX) { last.to = to; last.symbols += piece; } else groups.push({ from: k, to, symbols: piece });
+    }
+    k = to;
+  }
+  return groups;
+}
+// One code point's reading (ASCII is only upper-cased), remembered for the few thousand other code points seen most.
+const giftReadCache = new Map();
+function giftReadPoint(point) {
+  if (point.charCodeAt(0) < 0x80) return point.toUpperCase();
+  let read = giftReadCache.get(point);
+  if (read === undefined) {
+    read = [...point.normalize('NFKD').replace(GIFT_DROPPED, '').normalize('NFKC')].map((ch) => foldLetters(ch).toUpperCase()).join('');
+    if (giftReadCache.size >= 4096) giftReadCache.delete(giftReadCache.keys().next().value);
+    giftReadCache.set(point, read);
+  }
+  return read;
+}
+// The reading, one character per entry, and for each the index of the code point of `text` it came from.
+function giftReading(text) {
+  const points = [...text];
+  const chars = [];
+  const owner = [];
+  points.forEach((point, i) => {
+    for (const ch of giftReadPoint(point)) { chars.push(ch); owner.push(i); }
+  });
+  return { points, chars, owner };
+}
+export function maskGiftCodes(text) {
+  const source = String(text);
+  const { points, chars, owner } = giftReading(source);
+  const stretches = [];
+  let stretch = null;
+  for (let i = 0; i < chars.length;) {
+    if (!GIFT_WORD_CHAR.test(chars[i])) { i += 1; continue; }
+    let end = i;
+    while (end < chars.length && GIFT_WORD_CHAR.test(chars[end])) end += 1;
+    const groups = giftWordGroups(chars, i, end);
+    if (!groups.length) stretch = null;
+    for (const group of groups) {
+      // A group joins the stretch before it only across characters that are neither letters nor digits.
+      if (stretch && group.from === i && stretch.open && i - stretch.end <= GIFT_JOIN_MAX) {
+        stretch.end = group.to;
+        stretch.spans.push([group.from, group.to]);
+        stretch.symbols += group.symbols;
+      } else {
+        stretch = { start: group.from, end: group.to, spans: [[group.from, group.to]], symbols: group.symbols };
+        stretches.push(stretch);
+      }
+      stretch.open = group.to === end;
+    }
+    i = end;
+  }
+  const masked = new Set();
+  let run = [];
+  const finish = () => {
+    const symbols = run.map((s) => s.symbols).join('');
+    if (symbols.length >= GIFT_RUN_MIN && /[0-9]/.test(symbols) && /[A-Z]/.test(symbols)) {
+      for (const s of run) for (const [from, to] of s.spans) for (let k = from; k < to; k += 1) masked.add(owner[k]);
+    }
+    run = [];
+  };
+  for (const s of stretches) {
+    if (s.symbols.length < GIFT_STRETCH_MIN) continue;
+    if (run.length && s.start - run[run.length - 1].end > GIFT_GAP_MAX) finish();
+    run.push(s);
+  }
+  finish();
+  return masked.size ? points.map((point, i) => (masked.has(i) ? '*' : point)).join('') : source;
+}

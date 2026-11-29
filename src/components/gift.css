@@ -1,0 +1,378 @@
+/* Jam Pass gifts (docs/specs/gift.md 9): warm paper ground, ink text, cream
+   panels with the Jam Pass card's offset shadow, and one blue (ribbon) primary
+   button. Phone first; the gift card switches to its 7:5 landscape layout when
+   its own box is 460 px or wider (container query), which includes the printed
+   7 in card. The card always shows the whole note: a long one makes it taller
+   rather than cutting the message off (UX2-1). */
+.gift-page {
+  min-height: 100vh;
+  color: #181916;
+  background: #f3efdf;
+  font-family: var(--body-font);
+}
+.gift-main {
+  width: min(1120px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: clamp(28px, 5vw, 56px) 0 72px;
+}
+.gift-main p { line-height: 1.5; }
+.gift-main a { color: #181916; font-weight: 750; text-underline-offset: 4px; }
+.gift-hero h1, .gift-main h1 {
+  margin: 0 0 12px;
+  font: 800 clamp(2.1rem, 6vw, 3.6rem)/1 var(--display-font);
+  letter-spacing: -.04em;
+}
+.gift-hero h1 { font-size: clamp(2.4rem, 7vw, 4.2rem); }
+.gift-lead { max-width: 44ch; margin: 0; font-size: clamp(1.05rem, 2vw, 1.25rem); }
+.gift-main h2 { margin: 0 0 12px; font: 760 clamp(1.3rem, 3vw, 1.7rem)/1.1 var(--display-font); letter-spacing: -.03em; }
+
+.gift-panel {
+  min-width: 0;
+  padding: clamp(16px, 2.5vw, 26px);
+  border: 2px solid #26281f;
+  background: #fffdf4;
+  box-shadow: 5px 5px 0 #d9d691;
+}
+.gift-panel > p { margin: 0 0 12px; color: #33352c; }
+.gift-panel > p:last-child { margin-bottom: 0; }
+.gift-narrow { max-width: 560px; margin: 0 auto; }
+.gift-message {
+  margin: 20px 0;
+  padding: 12px 16px;
+  border: 2px solid #26281f;
+  background: #fff7d6;
+  font-weight: 700;
+}
+
+/* Buttons and small text */
+.gift-primary, .gift-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 16px;
+  border-radius: 6px;
+  font: 750 1rem/1.3 var(--body-font);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.gift-main a.gift-primary { color: #fff; }
+.gift-primary { border: 1px solid #064d86; background: #0878d1; color: #fff; }
+.gift-primary:hover:not(:disabled) { background: #0668b5; }
+.gift-primary:disabled { border-color: #cbcabb; background: #ecebdc; color: #56584b; cursor: default; }
+.gift-secondary { border: 1px solid #26281f; background: #fffdf4; color: #181916; }
+.gift-secondary:hover:not(:disabled) { background: #f1ecd8; }
+.gift-secondary:disabled { color: #56584b; cursor: default; }
+.gift-primary:focus-visible, .gift-secondary:focus-visible { outline: 3px solid #181916; outline-offset: 2px; }
+.gift-small { margin: 10px 0 0 !important; font-size: .94rem; color: #3f4238 !important; }
+.gift-fine { margin: 16px 0 0 !important; font-size: .88rem; color: #4d4f45 !important; }
+.gift-error { margin: 10px 0 0 !important; color: #8f2414 !important; font-weight: 700; }
+.gift-saved, .gift-copied { margin: 8px 0 0 !important; min-height: 1.5em; font-weight: 700; color: #1d6b3a !important; }
+.gift-check { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; margin: 0 0 14px; font-weight: 700; line-height: 1.35; cursor: pointer; }
+.gift-check input { width: 20px; height: 20px; flex: none; margin: 1px 0 0; accent-color: #0878d1; }
+/* The site theme takes the outline off inputs; the label shows keyboard focus instead, as .gift-plan does. */
+.gift-check:focus-within { outline: 3px solid #0878d1; outline-offset: 2px; border-radius: 6px; }
+.gift-kid { padding: 10px 12px; border-left: 4px solid #0878d1; background: #e7f4ff; color: #12324d !important; }
+
+/* /gift/buy */
+.gift-buy-layout {
+  display: grid;
+  gap: 20px;
+  margin-top: clamp(20px, 4vw, 32px);
+  grid-template-areas: "choose" "preview" "benefits" "checkout";
+}
+.gift-buy-choose { grid-area: choose; }
+.gift-buy-side { display: contents; }
+.gift-buy-preview { grid-area: preview; display: flex; justify-content: center; }
+.gift-buy-side .gift-benefits { grid-area: benefits; }
+.gift-checkout { grid-area: checkout; }
+.gift-plans { display: grid; gap: 10px; }
+.gift-plan {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 12px 14px;
+  border: 1px solid #8f8c7c;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  line-height: 1.3;
+}
+.gift-plan.is-on { border: 2px solid #181916; padding: 11px 13px; background: #eef6ff; }
+.gift-plan input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: #0878d1; }
+.gift-plan:focus-within { outline: 3px solid #0878d1; outline-offset: 2px; }
+.gift-plan-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.gift-plan-text strong { font-weight: 760; font-size: 1.05rem; }
+.gift-plan-price { color: #3f4238; font-variant-numeric: tabular-nums; }
+.gift-benefits ul { margin: 0 0 12px; padding-left: 1.2em; }
+.gift-benefits li { margin: 0 0 6px; line-height: 1.4; }
+@media (min-width: 700px) {
+  .gift-plans { grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 1024px) {
+  .gift-buy-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
+    grid-template-areas: "choose side" "checkout side";
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    gap: 24px 32px;
+  }
+  .gift-buy-side { display: grid; gap: 20px; grid-area: side; align-content: start; position: sticky; top: 96px; }
+  .gift-buy-side .gift-buy-preview, .gift-buy-side .gift-benefits { grid-area: auto; }
+}
+
+.gift-bow-mark { display: block; width: 76px; height: auto; margin: 0 0 6px; }
+.gift-wrapping .gift-bow-mark { margin: 0 auto 6px; }
+
+/* /gift/thanks */
+.gift-wrapping { max-width: 560px; margin: 0 auto; text-align: center; }
+.gift-wrapping .gift-primary { width: auto; min-width: 200px; }
+.gift-dots { display: flex; justify-content: center; gap: 10px; margin: 6px 0 14px !important; }
+.gift-dots span { width: 12px; height: 12px; border-radius: 50%; background: #0878d1; animation: gift-dot 1.2s ease-in-out infinite; }
+.gift-dots span:nth-child(2) { animation-delay: .2s; }
+.gift-dots span:nth-child(3) { animation-delay: .4s; }
+@keyframes gift-dot { 0%, 80%, 100% { transform: scale(.6); opacity: .5; } 40% { transform: scale(1); opacity: 1; } }
+
+/* /gifts/<id> */
+.gift-card-layout { display: grid; gap: 22px; }
+.gift-card-side .gift-card-frame { margin: 0 auto; }
+.gift-card-main h1 { margin-bottom: 10px; }
+.gift-pill {
+  display: inline-block;
+  margin: 0 0 16px;
+  padding: 4px 12px;
+  border: 1.5px solid currentColor;
+  border-radius: 999px;
+  font-weight: 750;
+}
+.gift-pill.is-unredeemed { color: #064d86; background: #e7f4ff; }
+.gift-pill.is-redeemed { color: #1d6b3a; background: #e3f3e8; }
+.gift-pill.is-void { color: #b91c1c; background: #fde8e8; }
+.gift-share { margin-bottom: 20px; }
+.gift-codebox { display: grid; gap: 4px; margin: 0 0 14px; }
+.gift-codebox label, .gift-note-form label { font-weight: 750; margin-top: 6px; }
+.gift-codebox input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1.5px solid #26281f;
+  border-radius: 6px;
+  background: #fff;
+  color: #101010;
+  font: 650 1rem/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: .06em;
+}
+.gift-codebox .gift-link-text { font-size: .9rem; letter-spacing: 0; }
+.gift-actions { display: grid; gap: 10px; }
+.gift-note-line { margin: 0 0 20px; padding: 12px 14px; border-left: 4px solid #8f8c7c; background: #fffdf4; }
+.gift-note-form { display: grid; gap: 4px; margin-bottom: 4px; }
+.gift-note-form input, .gift-note-form textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1.5px solid #26281f;
+  border-radius: 6px;
+  background: #fff;
+  color: #101010;
+  font: 1rem/1.4 var(--body-font);
+}
+.gift-note-form textarea { resize: vertical; }
+.gift-note-form input[aria-invalid], .gift-note-form textarea[aria-invalid] { border-color: #8f2414; box-shadow: 0 0 0 2px #f6c9c1; }
+.gift-note-form .gift-secondary { margin-top: 10px; }
+.gift-note-form :is(input, textarea):focus-visible, .gift-codebox input:focus-visible, .gift-code-form input:focus-visible {
+  outline: 3px solid #0878d1;
+  outline-offset: 1px;
+}
+@media (min-width: 600px) {
+  .gift-actions { grid-template-columns: 1fr 1fr; }
+  .gift-card-main { max-width: 560px; margin: 0 auto; width: 100%; }
+}
+@media (min-width: 1024px) {
+  .gift-card-layout { grid-template-columns: minmax(0, 560px) minmax(0, 1fr); gap: 36px; align-items: start; }
+  .gift-card-sticky { position: sticky; top: 96px; }
+  .gift-card-main { max-width: none; margin: 0; }
+}
+
+/* /gift (unwrap) */
+.gift-unwrap-layout { display: grid; gap: 22px; max-width: 720px; margin: 0 auto; }
+.gift-unwrap-layout .gift-card-frame { margin: 0 auto; }
+.gift-unwrap-layout .gift-panel { max-width: 560px; width: 100%; margin: 0 auto; }
+.gift-unwrap-layout h1 { font-size: clamp(1.9rem, 5vw, 2.8rem); }
+.gift-unwrap-layout h1:focus { outline: none; }
+.gift-unwrap-layout .gift-actions { margin-top: 6px; }
+.gift-unwrap-layout .gift-secondary:only-child, .gift-panel > .gift-secondary { margin-top: 12px; }
+.gift-code-form { display: grid; gap: 6px; }
+.gift-code-form label { font-weight: 750; }
+.gift-code-form input {
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 12px;
+  border: 2px solid #26281f;
+  border-radius: 6px;
+  background: #fff;
+  color: #101010;
+  font: 700 1.1rem/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.gift-code-form input::placeholder { color: #75776b; letter-spacing: .04em; }
+.gift-code-form .gift-small { margin: 0 0 8px !important; }
+
+/* ---- The card (9.2) ---- */
+.gift-card-frame { container-type: inline-size; width: 100%; max-width: 560px; }
+.gift-card {
+  position: relative;
+  overflow: hidden;
+  padding-top: 128px;
+  border: 2px solid #26281f;
+  background-color: #fffdf4;
+  box-shadow: 5px 5px 0 #d9d691;
+  color: #101010;
+}
+.gift-card-wrap {
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle, #f2c443 0 1.7px, transparent 2.3px),
+    radial-gradient(circle, #ff8fb8 0 1.7px, transparent 2.3px);
+  background-size: 28px 28px;
+  background-position: 0 0, 14px 14px;
+}
+.gift-ribbon { position: absolute; display: block; }
+.gift-ribbon-v {
+  top: 0;
+  bottom: 0;
+  left: calc(30% - 14px);
+  width: 28px;
+  background: linear-gradient(90deg, #064d86 0 2px, #0878d1 2px calc(50% - 2px), #3d9ce6 calc(50% - 2px) calc(50% + 2px), #0878d1 calc(50% + 2px) calc(100% - 2px), #064d86 calc(100% - 2px));
+}
+.gift-ribbon-h {
+  left: 0;
+  right: 0;
+  top: 50px;
+  height: 28px;
+  background: linear-gradient(180deg, #064d86 0 2px, #0878d1 2px calc(50% - 2px), #3d9ce6 calc(50% - 2px) calc(50% + 2px), #0878d1 calc(50% + 2px) calc(100% - 2px), #064d86 calc(100% - 2px));
+}
+.gift-bow { position: absolute; width: 112px; height: auto; left: calc(30% - 56px); top: 19px; transform-origin: 50% 48%; filter: drop-shadow(2px 2px 0 rgba(38, 40, 31, .25)); }
+.gift-card-tag {
+  position: relative;
+  z-index: 1;
+  margin: 0 14px 14px;
+  padding: 16px 16px 14px;
+  border: 1.5px solid #26281f;
+  border-radius: 4px;
+  background: #fffdf4;
+  overflow-wrap: anywhere;
+}
+.gift-card .gift-card-kicker { margin: 0 0 4px; font: 800 .78rem/1.25 var(--body-font); letter-spacing: .08em; text-transform: uppercase; color: #3b3d34; }
+.gift-card .gift-card-title { margin: 0 0 8px; font: 800 clamp(1.35rem, 5cqi, 1.75rem)/1.08 var(--display-font); letter-spacing: -.03em; color: #101010; }
+.gift-card .gift-card-message {
+  margin: 0 0 6px;
+  font-style: italic;
+  line-height: 1.4;
+  color: #101010;
+}
+.gift-card .gift-card-from { margin: 0; font-weight: 750; color: #101010; }
+.gift-card .gift-card-code { margin: 12px 0 0; }
+.gift-card .gift-card-code span { display: block; margin-bottom: 3px; font: 800 .7rem/1.2 var(--body-font); letter-spacing: .08em; text-transform: uppercase; color: #3b3d34; }
+.gift-card .gift-card-code strong {
+  display: inline-block;
+  padding: 4px 8px;
+  border: 1.5px dashed #26281f;
+  border-radius: 4px;
+  background: #fff;
+  font: 700 clamp(.8rem, 2.3cqi, 1rem)/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: .08em;
+  white-space: nowrap;
+  color: #101010;
+}
+.gift-card-test {
+  position: absolute;
+  z-index: 2;
+  top: 16px;
+  right: -46px;
+  padding: 4px 52px;
+  transform: rotate(38deg);
+  border-block: 2px solid #26281f;
+  background: #f7ff54;
+  font: 800 .74rem/1.2 var(--body-font);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: #101010;
+}
+.gift-card-stamp {
+  position: absolute;
+  z-index: 3;
+  right: 14px;
+  top: 34px;
+  padding: .18em .55em;
+  transform: rotate(-8deg);
+  border: 4px solid currentColor;
+  border-radius: 6px;
+  background: rgba(255, 253, 244, .9);
+  font: 900 clamp(1.4rem, 7cqi, 2.4rem)/1 var(--display-font);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.gift-card-stamp.is-redeemed { color: #1d6b3a; }
+.gift-card-stamp.is-void { color: #b91c1c; }
+
+@container (min-width: 460px) {
+  /* At least 7:5, and taller when the tag needs it (the tag is in the flow, centered on the card). */
+  .gift-card {
+    display: flex;
+    align-items: center;
+    min-height: calc(100cqi * 5 / 7);
+    padding: 4.3cqi 5cqi 4.3cqi calc(30% + 15cqi);
+  }
+  .gift-ribbon-v { left: calc(30% - 2.8cqi); width: 5.6cqi; }
+  .gift-ribbon-h { top: calc(38% - 2.8cqi); height: 5.6cqi; }
+  .gift-bow { width: 26cqi; left: calc(30% - 13cqi); top: calc(38% - 10.3cqi); }
+  .gift-card-tag {
+    flex: 1;
+    min-width: 0;
+    min-height: calc(100cqi * 5 / 7 * .46);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    margin: 0;
+    padding: 3.2cqi 3.6cqi;
+  }
+  .gift-card-stamp { right: auto; left: calc(30% + 15cqi + 24.5cqi); top: 50%; transform: translate(-50%, -50%) rotate(-8deg); }
+}
+
+/* Unwrapping: the bow pops off and the ribbon slides away (none with reduced motion). */
+.gift-card.is-unwrapping .gift-bow { animation: gift-bow-off 600ms ease-in forwards; }
+.gift-card.is-unwrapping .gift-ribbon-v { animation: gift-ribbon-down 600ms ease-in forwards; }
+.gift-card.is-unwrapping .gift-ribbon-h { animation: gift-ribbon-right 600ms ease-in forwards; }
+@keyframes gift-bow-off { to { transform: scale(0) rotate(-25deg); opacity: 0; } }
+@keyframes gift-ribbon-down { to { transform: translateY(105%); } }
+@keyframes gift-ribbon-right { to { transform: translateX(105%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .gift-page *, .gift-page *::before, .gift-page *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+/* ---- Print: only the card (7 in x 5 in) with a dashed cut line, the code line and the short terms ---- */
+.gift-print-area { display: none; }
+@media print {
+  @page { margin: 0.5in; }
+  /* index.css gives html, body and #root a full-screen min-height, which printed a blank second page. */
+  html:has(.gift-print-area), html:has(.gift-print-area) body, html:has(.gift-print-area) #root { min-height: 0 !important; }
+  /* The page's own grey would print under the card with "Background graphics" on (UX2-3). */
+  html:has(.gift-print-area) { background: #fff !important; }
+  body:has(.gift-print-area) { background: #fff !important; }
+  body:has(.gift-print-area) > :not(#root) { display: none !important; }
+  .gift-page { min-height: 0; background: #fff; }
+  .gift-page > :not(.gift-print-area) { display: none !important; }
+  .gift-print-area { display: block !important; color: #101010; font-family: var(--body-font); }
+  .gift-print-cut { width: 7in; margin: 0.15in auto 0; outline: 1.5px dashed #555; outline-offset: 0.12in; }
+  .gift-print-area .gift-card-frame { max-width: none; width: 7in; }
+  .gift-print-area .gift-card { box-shadow: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .gift-print-line { margin: 0.45in 0 0.08in; text-align: center; font-size: 13pt; }
+  .gift-print-code { margin: 0; text-align: center; font: 700 20pt/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .08em; }
+  .gift-print-terms { margin: 0.25in 0 0; text-align: center; font-size: 10pt; color: #333; }
+}

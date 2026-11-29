@@ -14,6 +14,8 @@ export default function FamilyPage({ onNavigate }) {
   const [adultConfirmed, setAdultConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  // "Subscribe to Jam Pass": the buy box, opened from a gift holder's card.
+  const [showGiftBuy, setShowGiftBuy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -119,6 +121,21 @@ export default function FamilyPage({ onNavigate }) {
   const [priceAmount, priceUnit] = price ? price.split("/") : [];
   const openRoom = () => onNavigate(`/join/${createInviteCode()}`);
   const yearlySavings = Number(config?.yearlySavingsPercent);
+  // Jam Pass gift time (/api/billing/me `gift`, only for an account with some) and the gift link.
+  const gift = billing?.gift || null;
+  const giftRunning = Boolean(billing?.active && billing.source === "gift");
+  const giftDate = (ms) => new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+  const savedWords = gift?.state === "saved"
+    ? (gift.savedMonths >= 12 && gift.savedMonths % 12 === 0 ? (gift.savedMonths === 12 ? "1 year" : `${gift.savedMonths / 12} years`)
+      : gift.savedMonths > 0 ? `${gift.savedMonths} ${gift.savedMonths === 1 ? "month" : "months"}${gift.savedDays > 0 ? ` and ${gift.savedDays} ${gift.savedDays === 1 ? "day" : "days"}` : ""}`
+      : `${gift.savedDays} ${gift.savedDays === 1 ? "day" : "days"}`) : "";
+  const giftLink = isCloudConfigured && config?.gifts?.purchases === true ? (
+    <a className="family-manage" href="/gift/buy" onClick={(event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      onNavigate("/gift/buy");
+    }}>Give Jam Pass as a gift</a>
+  ) : null;
 
   return (
     <div className="family-page">
@@ -170,14 +187,18 @@ export default function FamilyPage({ onNavigate }) {
           </div>
 
           <div className="family-card" id="family-membership">
-            {billing?.active || billing?.manageable ? (
+            {(billing?.active || billing?.manageable) && !(giftRunning && showGiftBuy) ? (
               <>
-                <span className="family-active-badge">{billing.active ? "Pass active" : "Billing needs attention"}</span>
-                <h2>{billing.active ? "Your Jam Pass" : "Manage your Jam Pass"}</h2>
-                <p>{billing.active
+                <span className="family-active-badge">{giftRunning ? "Gift Jam Pass" : billing.active ? "Pass active" : "Billing needs attention"}</span>
+                <h2>{giftRunning ? "Your Jam Pass is a gift" : billing.active ? "Your Jam Pass" : "Manage your Jam Pass"}</h2>
+                <p>{giftRunning
+                  ? `${gift.endingSoon ? `Your gift Jam Pass ends on ${giftDate(gift.until)}.` : `It lasts until ${giftDate(gift.until)}.`} It doesn’t renew, and nothing is charged when it ends.`
+                  : billing.active
                   ? "Start an Art Jam and share the room link to invite someone to draw with you."
                   : "Update your payment method or review the subscription securely in Stripe."}</p>
-                {billing.renewsAt ? <p className="family-renewal">{billing.cancelAtPeriodEnd ? "Ends" : "Renews"} {new Date(billing.renewsAt).toLocaleDateString()}</p> : null}
+                {giftRunning && gift.endingSoon ? <p className="family-renewal">Ending soon. A grown-up can keep Jam Pass going with a subscription.</p> : null}
+                {savedWords ? <p className="family-renewal">You have {savedWords} of gift Jam Pass saved. It starts when your subscription ends. To start it sooner, turn off renewal in Manage billing.</p> : null}
+                {!giftRunning && billing.renewsAt ? <p className="family-renewal">{billing.cancelAtPeriodEnd ? "Ends" : "Renews"} {new Date(billing.renewsAt).toLocaleDateString()}</p> : null}
                 {billing.active && <button type="button" className="primary-action" onClick={openRoom}>Start an Art Jam</button>}
                 {isCloudConfigured && (config?.aiColoringEnabled || config?.aiBuddyEnabled) && (
                   billing.aiColoringPaid === true
@@ -196,11 +217,19 @@ export default function FamilyPage({ onNavigate }) {
                     onNavigate("/credits");
                   }}>Need more pages? Add page credits</a>
                 )}
-                <button type="button" className="family-manage" disabled={busy} onClick={() => callBilling("/api/billing/portal")}>Manage billing</button>
+                {!giftRunning || billing.manageable
+                  ? <button type="button" className="family-manage" disabled={busy} onClick={() => callBilling("/api/billing/portal")}>Manage billing</button> : null}
+                {/* Subscribing starts billing now and pauses the gift, so the card says so before the click (UX3-2). */}
+                {giftRunning && !billing.manageable && !showGiftBuy ? <>
+                  <p className="family-renewal">Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost.</p>
+                  <button type="button" className="family-manage" onClick={() => setShowGiftBuy(true)}>Subscribe to Jam Pass</button>
+                </> : null}
+                {giftLink}
               </>
             ) : (
               <>
-                <h2>Get a Jam Pass</h2>
+                <h2>{giftRunning ? "Subscribe to Jam Pass" : "Get a Jam Pass"}</h2>
+                {giftRunning ? <p>Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost.</p> : null}
                 {price && <>
                   <div className="family-price-toggle" role="group" aria-label="Billing frequency">
                     <button type="button" aria-pressed={interval === "monthly"} className={interval === "monthly" ? "is-on" : ""} onClick={() => setInterval("monthly")}>Monthly</button>
@@ -229,6 +258,7 @@ export default function FamilyPage({ onNavigate }) {
                 >
                   {busy ? "Opening secure checkout…" : !config ? "Checking availability…" : !configuredForPlan ? "Subscriptions opening soon" : !session ? "Create an account or sign in" : "Get Jam Pass"}
                 </button>
+                {giftLink}
                 {!configuredForPlan ? (
                   <div className="family-setup-note" role="status">
                     <p>{config ? "Jam Pass checkout is currently unavailable. You can still draw together for free." : "You can start drawing while we check."}</p>

@@ -20,3 +20,7 @@ test('credits return keeps a known pack and rejects any other query', () => {
   assert.equal(accepts('/credits?pack=pages_25'), true);
   for (const path of ['/credits?pack=pages_99', '/credits?pack=pages_10&pack=pages_25', '/credits?return=//evil.test', '/credits?pack=PAGES_10']) assert.equal(accepts(path), false, path);
 });
+test('gift returns: /gift and /gift/buy are kept; the code itself never rides the return parameter', () => {
+  for (const path of ['/gift', '/gift/buy?plan=year']) assert.equal(accepts(path), true, path);
+  for (const path of ['/gift#22222222222222222222', '/gift?22222222222222222222', '/gift/buy?plan=year#x']) assert.equal(accepts(path), false, path);
+});

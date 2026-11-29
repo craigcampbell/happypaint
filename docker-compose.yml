@@ -123,6 +123,15 @@ services:
       - STRIPE_PRICE_CREDITS_60=${STRIPE_PRICE_CREDITS_60:-}
       # Card-statement suffix for credit packs; set it empty to leave it off.
       - STRIPE_STATEMENT_SUFFIX=${STRIPE_STATEMENT_SUFFIX-DRAWESOME}
+      # Jam Pass gifts (docs/GIFT_PASS_SETUP.md): off unless true. SALES_PAUSED stops new gifts and keeps unwrapping.
+      - GIFT_PASS_ENABLED=${GIFT_PASS_ENABLED:-false}
+      - GIFT_PASS_SALES_PAUSED=${GIFT_PASS_SALES_PAUSED:-false}
+      - STRIPE_PRODUCT_GIFT=${STRIPE_PRODUCT_GIFT:-}
+      - STRIPE_GIFT_PRICE_MONTH=${STRIPE_GIFT_PRICE_MONTH:-}
+      - STRIPE_GIFT_PRICE_YEAR=${STRIPE_GIFT_PRICE_YEAR:-}
+      # Encrypts the buyer's copy of each gift code (openssl rand -base64 32). Needed to sell, not to unwrap.
+      - GIFT_CODE_KEY=${GIFT_CODE_KEY:-}
+      - GIFT_CODE_KEY_PREVIOUS=${GIFT_CODE_KEY_PREVIOUS:-}
       # Connect: friends-only messages and social handles. Off unless enabled.
       - FRIEND_MESSAGES_ENABLED=${FRIEND_MESSAGES_ENABLED:-false}
       - SOCIAL_HANDLES_ENABLED=${SOCIAL_HANDLES_ENABLED:-false}
