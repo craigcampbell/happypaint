@@ -10,14 +10,16 @@
 // - Limits (Resend free plan: 100 a day, 3,000 a month; EMAIL_DAILY_LIMIT / EMAIL_MONTHLY_LIMIT): admin and test
 //   sends stop at 95 %, welcome emails at 98 %; the last 2 % stays free for mail this log never sees (Resend's
 //   dashboard, PocketBase mail if pointed at Resend). A quota refusal from Resend also stops sending until the
-//   next UTC day or month.
-// - Every logical email carries an Idempotency-Key, so a retry after a timeout cannot send it twice.
+//   next UTC day or month. A send that ends unclear (a timeout or a 5xx: Resend may have sent it) counts toward
+//   the limits as "uncertain" until a later send under the same Idempotency-Key settles it.
+// - Every logical email carries an Idempotency-Key, so a retry after a timeout cannot send it twice. An admin or
+//   test request id stands for one recipient and one message: the same id with anything else is refused.
 // - Data under DATA_DIR/email/ (atomic writes, mode 0600): log.json (day and month counts by kind, the last
 //   90 days / 500 sends with recipient, subject, Resend id and status, welcome marks for 7 days) and
 //   accounts.json (accounts seen while email is on: id, address, name, created; dropped after 180 days without
 //   a sign-in). Account deletion removes the account's rows from both (scrub). The API key is never written.
 import express from 'express';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -49,6 +51,9 @@ export const ADMIN_HEADROOM_PERCENT = 5;
 const SUBJECT_MAX = 150;
 const BODY_MAX = 5000;
 const REQUEST_ID = /^[A-Za-z0-9-]{8,64}$/;
+// Resend's 409s about the key itself: a request under it is still running, or one with a different body was
+// made. Either way Resend holds a request under that key that may send, so the refusal is never definite.
+const IDEMPOTENCY_CONFLICTS = new Set(['concurrent_idempotent_requests', 'invalid_idempotent_request']);
 const PROFILE_ID = /^[A-Za-z0-9_-]{1,40}$/;
 // Account ids key plain objects: never a name that reaches the prototype.
 const validProfileId = (id) => typeof id === 'string' && PROFILE_ID.test(id) && !['__proto__', 'constructor', 'prototype'].includes(id);
@@ -110,8 +115,15 @@ export function readEmailConfig(env = process.env) {
 
 const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
 const monthKey = (t) => new Date(t).toISOString().slice(0, 7);
-const emptyCounts = () => ({ welcome: 0, admin: 0, test: 0, failed: 0, held: 0 });
+const emptyCounts = () => ({ welcome: 0, admin: 0, test: 0, failed: 0, held: 0, uncertain: 0 });
 const sentOf = (c) => (c ? (c.welcome || 0) + (c.admin || 0) + (c.test || 0) : 0);
+// What counts against the limits: every send Resend accepted plus every one that may have gone out.
+const usedOf = (c) => sentOf(c) + (c?.uncertain || 0);
+
+// What an admin or test request id stands for (recipient, and for a note its words), as 16 hex characters.
+export function fingerprint(parts) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
+}
 
 // PocketBase writes "2026-11-29 12:34:56.789Z".
 export function parsePocketbaseDate(value) {
@@ -125,7 +137,7 @@ function emptyLog() {
 }
 
 function validCounts(c) {
-  return c && typeof c === 'object' && ['welcome', 'admin', 'test', 'failed'].every((k) => Number.isSafeInteger(c[k] ?? 0) && (c[k] ?? 0) >= 0);
+  return c && typeof c === 'object' && ['welcome', 'admin', 'test', 'failed', 'uncertain'].every((k) => Number.isSafeInteger(c[k] ?? 0) && (c[k] ?? 0) >= 0);
 }
 
 function parseLog(raw) {
@@ -290,7 +302,7 @@ export function createEmail({
       if (r.month === month) pendingMonth += 1;
     }
     const s = state || emptyLog();
-    return { day, month, today: sentOf(s.days[day]) + pendingDay, thisMonth: sentOf(s.months[month]) + pendingMonth, pendingDay, pendingMonth };
+    return { day, month, today: usedOf(s.days[day]) + pendingDay, thisMonth: usedOf(s.months[month]) + pendingMonth, pendingDay, pendingMonth };
   }
 
   // Why a send of this kind may not go now, or null.
@@ -316,7 +328,7 @@ export function createEmail({
   }
 
   // One POST /emails with up to three tries under the same Idempotency-Key. `definitive` says Resend
-  // certainly did not send it (a 4xx answer); a timeout or 5xx is not definitive.
+  // certainly did not send it (a 4xx answer other than a 409 about the key); a timeout or 5xx is not.
   async function post({ to, subject, html, text, key, kind }) {
     const body = JSON.stringify({
       from: cfg.from, to: [to], subject, html, text,
@@ -346,7 +358,7 @@ export function createEmail({
       if (res.ok) return { ok: false, error: 'bad_response', definitive: false, message };
       if (name === 'daily_quota_exceeded' || name === 'monthly_quota_exceeded') return { ok: false, error: name, definitive: true, message, quota: name };
       const retryable = res.status === 429 || res.status >= 500 || name === 'concurrent_idempotent_requests';
-      last = { ok: false, error: name || `http_${res.status}`, definitive: res.status < 500, message };
+      last = { ok: false, error: name || `http_${res.status}`, definitive: res.status < 500 && !IDEMPOTENCY_CONFLICTS.has(name), message };
       if (!retryable) return last;
       const after = Number(res.headers.get('retry-after'));
       await wait(Number.isFinite(after) && after > 0 ? Math.min(5000, after * 1000) : 1000 * (attempt + 1));
@@ -354,9 +366,20 @@ export function createEmail({
     return last;
   }
 
+  // A send that went through under a key settles the unclear tries made under the same key: Resend sent at most
+  // one email for all of them, and that one is now counted as sent.
+  function settleUncertain(s, key) {
+    for (const r of s.sends) {
+      if (r.key !== key || !r.uncertain) continue;
+      r.uncertain = false;
+      for (const c of [s.days[dayKey(r.at)], s.months[monthKey(r.at)]]) if (c && c.uncertain > 0) c.uncertain -= 1;
+    }
+  }
+
   // Send one logical email. Returns { ok, row, error, definitive }. Limits are checked and the slot is
-  // reserved in the same synchronous step, so two sends at once cannot both take the last slot.
-  async function deliver({ kind, to, subject, html, text, key, profileId = null, name = '', requestId = null }) {
+  // reserved in the same synchronous step, so two sends at once cannot both take the last slot. `fp` and
+  // `meta` (what an admin or test email was made from) are kept on the row so a retry sends the same email.
+  async function deliver({ kind, to, subject, html, text, key, profileId = null, name = '', requestId = null, fp = null, meta = null }) {
     const blocked = blockedReason(kind);
     if (blocked) return { ok: false, error: blocked, blocked: true };
     const t = now();
@@ -373,14 +396,21 @@ export function createEmail({
     const row = {
       id: randomUUID().replace(/-/g, '').slice(0, 20), kind, at: t, to, name: oneLine(name, 40), subject: oneLine(subject, 200),
       status: outcome.ok ? 'sent' : 'failed', resendId: outcome.ok ? outcome.id : null, profileId: profileId || null, requestId: requestId || null,
+      key, ...(fp ? { fp } : {}), ...(meta ? { meta } : {}),
       ...(outcome.ok ? {} : { error: outcome.error, message: outcome.message || '', definitive: Boolean(outcome.definitive) }),
     };
     if (outcome.ok) {
       dayCounts[kind] += 1;
       monthCounts[kind] += 1;
+      settleUncertain(s, key);
     } else {
       dayCounts.failed += 1;
       monthCounts.failed += 1;
+      if (!outcome.definitive) {
+        dayCounts.uncertain += 1;
+        monthCounts.uncertain += 1;
+        row.uncertain = true;
+      }
       if (outcome.quota === 'daily_quota_exceeded') s.quota.day = reservation.day;
       if (outcome.quota === 'monthly_quota_exceeded') s.quota.month = reservation.month;
     }
@@ -493,29 +523,42 @@ export function createEmail({
   }
 
   // Remove everything that names this account: its sends, its welcome mark and its row in the known accounts.
-  // Throws when a file holding its rows cannot be read or written, so the deletion is retried.
+  // Each file is cleared on its own, so a damaged log never keeps the account in the accounts file. Throws when
+  // either file cannot be read or written, so the deletion answers 503 email_erasure_failed and is retried
+  // (EMAIL_SETUP.md says how to fix or remove a damaged log).
   function scrub(profileId, address = '') {
     const pid = String(profileId || '');
     if (!pid) return { sends: 0, accounts: 0 };
     forgotten.add(pid);
     if (forgotten.size > 10_000) forgotten.clear();
     const lower = cleanAddress(address).toLowerCase();
-    loadLog();
-    loadAccounts();
-    const sends = scrubRows(pid, lower);
-    let removed = 0;
-    for (const [id, row] of Object.entries(accounts)) {
-      if (id === pid || (lower && String(row.email || '').toLowerCase() === lower)) {
-        delete accounts[id];
-        removed += 1;
-      }
-    }
     for (const key of [...heldToday]) if (key.endsWith(`|${pid}`)) heldToday.delete(key);
+    let failure = null;
+    let sends = 0;
+    let removed = 0;
     // Written every time, not only when something changed: a retry after a failed write must reach the disk.
-    writeAtomicIfPresent(logFile, state);
-    clearTimeout(accountsTimer);
-    accountsTimer = null;
-    writeAtomicIfPresent(accountsFile, { version: 1, accounts });
+    try {
+      loadLog();
+      sends = scrubRows(pid, lower);
+      writeAtomicIfPresent(logFile, state);
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      loadAccounts();
+      for (const [id, row] of Object.entries(accounts)) {
+        if (id === pid || (lower && String(row.email || '').toLowerCase() === lower)) {
+          delete accounts[id];
+          removed += 1;
+        }
+      }
+      clearTimeout(accountsTimer);
+      accountsTimer = null;
+      writeAtomicIfPresent(accountsFile, { version: 1, accounts });
+    } catch (error) {
+      failure = failure || error;
+    }
+    if (failure) throw failure;
     return { sends, accounts: removed };
   }
 
@@ -532,13 +575,13 @@ export function createEmail({
     return {
       id: r.id, kind: r.kind, at: r.at, to: r.to, name: r.name || '', subject: r.subject, status: r.status,
       error: r.error || null, message: r.message || '', resendId: r.resendId || null, lastEvent: r.lastEvent || null, eventAt: r.eventAt || null,
-      profileId: r.profileId || null,
+      profileId: r.profileId || null, uncertain: Boolean(r.uncertain),
     };
   }
 
   function countsOut(c) {
     const v = { ...emptyCounts(), ...(c || {}) };
-    return { sent: sentOf(v), welcome: v.welcome, admin: v.admin, test: v.test, failed: v.failed, held: v.held };
+    return { sent: sentOf(v), used: usedOf(v), welcome: v.welcome, admin: v.admin, test: v.test, failed: v.failed, held: v.held, uncertain: v.uncertain };
   }
 
   function status() {
@@ -650,16 +693,20 @@ export function createEmail({
     return { to, profileId, name, subject, text };
   }
 
-  // A request id seen before: answer with its send if one went out; otherwise say which Idempotency-Key the
-  // next attempt uses. The key changes only after Resend definitely refused (it may remember a refused key);
-  // after a timeout it stays, so a send Resend did make cannot happen twice. Three attempts per request id.
-  function attemptFor(kind, requestId) {
+  // A request id seen before: refuse it for a different recipient or message (`changed`), answer with its send
+  // if one went out, otherwise say which Idempotency-Key the next attempt uses and what the first attempt was
+  // made from (`first`, so a retry sends the very same email: Resend answers 409 to a new body under an old
+  // key). The key carries the fingerprint, so one key never stands for two emails, and changes only after
+  // Resend definitely refused (it may remember a refused key); after a timeout it stays, so a send Resend did
+  // make cannot happen twice. Three attempts per request id.
+  function attemptFor(kind, requestId, fp) {
     const rows = state.sends.filter((r) => r.kind === kind && r.requestId === requestId);
+    if (rows.some((r) => r.fp !== fp)) return { changed: true };
     const sent = rows.find((r) => r.status === 'sent');
     if (sent) return { sent };
     if (rows.length >= 3) return { exhausted: true };
     const refused = rows.filter((r) => r.definitive).length;
-    return { key: `${kind}-${requestId}${refused ? `-${refused}` : ''}` };
+    return { key: `${kind}-${requestId}-${fp}${refused ? `-${refused}` : ''}`, first: rows.at(-1) || null };
   }
 
   function registerRoutes(app, { adminGuard, rateOk }) {
@@ -692,7 +739,9 @@ export function createEmail({
       if (!cfg.enabled || broken) return res.status(503).json({ error: 'email_disabled', reason: broken ? 'log_unreadable' : cfg.reason });
       try { loadLog(); } catch { return res.status(503).json({ error: 'email_disabled', reason: 'log_unreadable' }); }
       // A double click or a retry of the same message: answer with the send already made.
-      const attempt = attemptFor('admin', requestId);
+      const fp = fingerprint([draft.to.toLowerCase(), draft.subject, draft.text]);
+      const attempt = attemptFor('admin', requestId, fp);
+      if (attempt.changed) return res.status(409).json({ error: 'request_changed' });
       if (attempt.sent) return res.json({ ok: true, duplicate: true, send: publicRow(attempt.sent) });
       if (attempt.exhausted) return res.status(429).json({ error: 'too_many_attempts' });
       if (inflightRequests.has(requestId)) return res.status(409).json({ error: 'in_progress' });
@@ -702,8 +751,10 @@ export function createEmail({
       if (!rateOk(`email-admin-to:${draft.to.toLowerCase()}`, 3, DAY)) return res.status(429).json({ error: 'rate_limited_recipient' });
       inflightRequests.add(requestId);
       try {
-        const message = renderAdminEmail({ subject: draft.subject, body: draft.text, name: draft.name, replyTo: cfg.replyTo, origin });
-        const result = await deliver({ kind: 'admin', to: draft.to, ...message, key: attempt.key, profileId: draft.profileId, name: draft.name, requestId });
+        // A retry greets with the name the first attempt used, so its body is the same.
+        const name = attempt.first ? attempt.first.name || '' : draft.name;
+        const message = renderAdminEmail({ subject: draft.subject, body: draft.text, name, replyTo: cfg.replyTo, origin });
+        const result = await deliver({ kind: 'admin', to: draft.to, ...message, key: attempt.key, profileId: draft.profileId, name, requestId, fp });
         if (result.blocked) return res.status(429).json({ error: 'over_limit', reason: result.error });
         return res.status(result.ok ? 200 : 502).json({ ok: result.ok, send: publicRow(result.row), ...(result.ok ? {} : { error: 'send_failed', reason: result.error }) });
       } finally {
@@ -721,7 +772,9 @@ export function createEmail({
       if (!to) return res.status(400).json({ error: 'no_test_address' });
       if (!cfg.enabled || broken) return res.status(503).json({ error: 'email_disabled', reason: broken ? 'log_unreadable' : cfg.reason });
       try { loadLog(); } catch { return res.status(503).json({ error: 'email_disabled', reason: 'log_unreadable' }); }
-      const attempt = attemptFor('test', requestId);
+      const fp = fingerprint([to.toLowerCase()]);
+      const attempt = attemptFor('test', requestId, fp);
+      if (attempt.changed) return res.status(409).json({ error: 'request_changed' });
       if (attempt.sent) return res.json({ ok: true, duplicate: true, send: publicRow(attempt.sent) });
       if (attempt.exhausted) return res.status(429).json({ error: 'too_many_attempts' });
       if (inflightRequests.has(requestId)) return res.status(409).json({ error: 'in_progress' });
@@ -730,14 +783,16 @@ export function createEmail({
       if (!rateOk('email-test', 5, HOUR)) return res.status(429).json({ error: 'rate_limited' });
       inflightRequests.add(requestId);
       try {
+        // The sent time and usage line of the first attempt, so a retry is the very same email.
+        const earlier = attempt.first?.meta;
         const u = usage();
-        const message = renderTestEmail({
-          from: cfg.from, replyTo: cfg.replyTo, sentAt: now(), origin,
-          usage: `${u.today} of ${cfg.dailyLimit} today, ${u.thisMonth} of ${cfg.monthlyLimit} this month`,
-        });
+        const meta = earlier && Number.isFinite(earlier.sentAt) && typeof earlier.usage === 'string'
+          ? { sentAt: earlier.sentAt, usage: earlier.usage }
+          : { sentAt: now(), usage: `${u.today} of ${cfg.dailyLimit} today, ${u.thisMonth} of ${cfg.monthlyLimit} this month` };
+        const message = renderTestEmail({ from: cfg.from, replyTo: cfg.replyTo, sentAt: meta.sentAt, usage: meta.usage, origin });
         let profileId = null;
         try { loadAccounts(); profileId = Object.entries(accounts).find(([, row]) => row.email.toLowerCase() === to.toLowerCase())?.[0] || null; } catch { /* the row just has no account */ }
-        const result = await deliver({ kind: 'test', to, ...message, key: attempt.key, profileId, requestId });
+        const result = await deliver({ kind: 'test', to, ...message, key: attempt.key, profileId, requestId, fp, meta });
         if (result.blocked) return res.status(429).json({ error: 'over_limit', reason: result.error });
         return res.status(result.ok ? 200 : 502).json({ ok: result.ok, send: publicRow(result.row), ...(result.ok ? {} : { error: 'send_failed', reason: result.error }) });
       } finally {

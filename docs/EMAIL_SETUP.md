@@ -116,3 +116,25 @@ already existed before you switched email on do **not** get one (no surprise ema
 - If you change Resend plan, put the plan's numbers in `EMAIL_DAILY_LIMIT` and `EMAIL_MONTHLY_LIMIT` in `.env`
   and restart.
 - Mailing everyone at once (a newsletter) is not built yet: it needs an unsubscribe link first.
+
+## If the email log cannot be read
+
+Drawesome keeps its email counts and the list of recent emails in `DATA_DIR/email/log.json` (with Docker,
+inside the app's data volume). If that file is ever damaged (for example the disk filled up while it was
+being written), `/admin` > Email says **Off** with "The email log ... cannot be read". Two things then wait
+until you fix it:
+
+- **Sending stops**, because the counts could be wrong and the limits could be passed.
+- **Account deletions wait too.** "Delete my data" answers `email_erasure_failed` and asks the person to try
+  again, because the damaged file might still name them. (Their row in the list of known accounts is removed
+  straight away; only the damaged file is left.)
+
+To fix it:
+
+1. Delete `DATA_DIR/email/log.json`. Do not keep a copy: it can hold the addresses of people who asked to be
+   deleted. Leave `accounts.json` where it is.
+2. Restart the app (the same command as in step 6).
+3. `/admin` > Email shows **On** again with this month's count back at 0. Resend's dashboard still has the
+   real numbers; if you are close to the limit, send nothing by hand until the month resets.
+
+Anyone whose deletion was waiting can press "Delete my data" again, and it goes through.

@@ -57,10 +57,12 @@ function startMockPocketbase() {
   })));
 }
 
-// ---- Mock Resend: POST /emails (idempotent by key), GET /emails/:id -----------------------------------------
+// ---- Mock Resend: POST /emails (idempotent by key, 409 for a key reused with another body), GET /emails/:id ----
 function startMockResend() {
   const sends = [];
   const byKey = new Map();
+  const bodyByKey = new Map();
+  const conflicts = [];
   const failTo = new Set();
   let restricted = false;
   let gets = 0;
@@ -72,6 +74,11 @@ function startMockResend() {
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
       const key = req.headers['idempotency-key'];
+      if (key && bodyByKey.has(key) && bodyByKey.get(key) !== raw) {
+        conflicts.push(key);
+        return send(409, { statusCode: 409, name: 'invalid_idempotent_request', message: 'Same idempotency key used with a different request payload.' });
+      }
+      if (key) bodyByKey.set(key, raw);
       if (key && byKey.has(key)) return send(200, { id: byKey.get(key) });
       if (failTo.has(body.to[0])) return send(422, { statusCode: 422, name: 'validation_error', message: 'The recipient was refused.' });
       const id = `rs_${sends.length + 1}`;
@@ -90,6 +97,7 @@ function startMockResend() {
   return new Promise((done) => server.listen(RESEND_PORT, '127.0.0.1', () => done({
     url: `http://127.0.0.1:${RESEND_PORT}`,
     sends,
+    conflicts,
     failTo,
     setRestricted: (value) => { restricted = value; },
     gets: () => gets,
@@ -330,12 +338,18 @@ test('admin composer: preview, confirm, one send per request id, recipient limit
   assert.equal(sent.body.send.kind, 'admin');
   assert.equal(resend.sends.length, before + 1);
   const mail = resend.sends.at(-1);
-  assert.equal(mail.key, `admin-${id}`);
+  assert.match(mail.key, new RegExp(`^admin-${id}-[0-9a-f]{16}$`), 'the key carries the request id and what it stands for');
   assert.equal(mail.body.subject, 'Your <b>room</b> is featured', 'the subject header is plain text');
   assert.deepEqual(mail.body.tags, [{ name: 'kind', value: 'admin' }]);
   const repeat = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: { ...draft, confirm: true, requestId: id } });
   assert.deepEqual([repeat.status, repeat.body.duplicate], [200, true]);
   assert.equal(resend.sends.length, before + 1, 'the same request id never sends twice');
+  // The same request id for another person or other words is a different email: refused, nothing sent.
+  for (const changed of [{ profileId: undefined, to: 'someone-else@example.test' }, { subject: 'Another subject' }]) {
+    const r = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: { ...draft, ...changed, confirm: true, requestId: id } });
+    assert.deepEqual([r.status, r.body.error], [409, 'request_changed'], JSON.stringify(changed));
+  }
+  assert.equal(resend.sends.length, before + 1);
 
   // Three a day to one address: two more typed, then the fourth is refused.
   for (let i = 0; i < 2; i += 1) {
@@ -356,30 +370,36 @@ test('admin composer: preview, confirm, one send per request id, recipient limit
   resend.failTo.delete('bounce@example.test');
   const retried = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: bounce });
   assert.equal(retried.status, 200, retried.text);
-  assert.equal(resend.sends.at(-1).key, `admin-${bounceId}-1`);
+  assert.match(resend.sends.at(-1).key, new RegExp(`^admin-${bounceId}-[0-9a-f]{16}-1$`));
   const sentBefore = resend.sends.length;
   assert.equal((await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: bounce })).body.duplicate, true);
   assert.equal(resend.sends.length, sentBefore);
-  // Three refused tries of one request id, then it stops (different addresses, so the per-address limit is not what stops it).
+  // Three refused tries of one request id, then it stops (the attempt count is checked before the per-address limit).
   const stuckId = requestId();
+  resend.failTo.add('stuck@example.test');
+  const stuck = { ...bounce, to: 'stuck@example.test', requestId: stuckId };
   for (let i = 1; i <= 3; i += 1) {
-    resend.failTo.add(`stuck${i}@example.test`);
-    const r = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: { ...bounce, to: `stuck${i}@example.test`, requestId: stuckId } });
+    const r = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: stuck });
     assert.equal(r.status, 502, r.text);
   }
-  const fourthTry = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: { ...bounce, requestId: stuckId } });
+  const fourthTry = await call(server, '/api/admin/email/send', { admin: true, method: 'POST', body: stuck });
   assert.deepEqual([fourthTry.status, fourthTry.body.error], [429, 'too_many_attempts']);
 
   // The test send goes to CONTACT_EMAIL, or a typed address.
-  const t1 = await call(server, '/api/admin/email/test', { admin: true, method: 'POST', body: { requestId: requestId() } });
+  const t1Request = requestId();
+  const t1 = await call(server, '/api/admin/email/test', { admin: true, method: 'POST', body: { requestId: t1Request } });
   assert.equal(t1.body.send.to, 'team@example.test');
   const t2 = await call(server, '/api/admin/email/test', { admin: true, method: 'POST', body: { requestId: requestId(), to: 'me@example.test' } });
   assert.equal(t2.body.send.to, 'me@example.test');
+  const t3 = await call(server, '/api/admin/email/test', { admin: true, method: 'POST', body: { requestId: t1Request, to: 'me@example.test' } });
+  assert.deepEqual([t3.status, t3.body.error], [409, 'request_changed'], 'a test request id belongs to its address');
   assert.match(resend.sends.at(-1).key, /^test-req-/);
 
   let status = (await call(server, '/api/admin/email', { admin: true })).body;
   assert.deepEqual([status.month.welcome, status.month.admin, status.month.test, status.month.failed], [1, 4, 2, 4]);
-  assert.deepEqual(status.failures.map((r) => r.to), ['stuck3@example.test', 'stuck2@example.test', 'stuck1@example.test', 'bounce@example.test']);
+  assert.deepEqual(status.failures.map((r) => r.to), ['stuck@example.test', 'stuck@example.test', 'stuck@example.test', 'bounce@example.test']);
+  assert.equal(status.month.uncertain, 0, 'definite refusals are not counted as possibly sent');
+  assert.deepEqual(resend.conflicts, [], 'no Idempotency-Key ever carried two different emails');
   assert.equal(status.recent[0].to, 'me@example.test', 'the admin sees recipients');
 
   const refreshed = await call(server, '/api/admin/email/refresh-status', { admin: true, method: 'POST' });

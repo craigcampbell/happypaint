@@ -206,6 +206,12 @@ function contactLine(site, replyTo) {
     : `Questions or ideas? Write to us at ${site}/contact.`;
 }
 
+// The same line for the HTML part, where the contact page is a link.
+function contactHtml(site, replyTo) {
+  if (replyTo) return escapeHtml(contactLine(site, replyTo));
+  return `Questions or ideas? Write to us at ${link(`${site}/contact`, `${site.replace(/^https?:\/\//, '')}/contact`)}.`;
+}
+
 // ---- Welcome ----------------------------------------------------------------------------------------------
 
 // name, email, providers (array from PocketBase, null when unknown), createdAt (ms), accountId,
@@ -258,7 +264,7 @@ ${link(`${site}/parents`, 'For grown-ups')}: how Drawesome works for families.<b
 ${link(`${site}/privacy`, 'Privacy')}: what we keep and why.`)}
 ${heading('Changed your mind?', PAINT[4])}
 ${para('You can delete your account whenever you like, and it is free. In the studio, tap your picture, choose <strong>Account</strong>, then <strong>Delete my data</strong>. That removes your account and the data tied to it. The ' + link(`${site}/privacy`, 'Privacy page') + ' explains exactly what goes.')}
-${para(escapeHtml(contactLine(site, replyTo)), 'margin:22px 0 0;')}
+${para(contactHtml(site, replyTo), 'margin:22px 0 0;')}
 ${para('Happy painting!<br><strong>The Drawesome team</strong>', 'margin:16px 0 0;')}`;
   const footer = `${footerPara(`You are getting this one-time welcome because a Drawesome account was created with ${escapeHtml(address)}.`)}
 ${footerPara(`Drawesome · ${link(site, site.replace(/^https?:\/\//, ''))}`)}`;
@@ -336,7 +342,7 @@ export function renderAdminEmail({ subject, body, name = '', replyTo = '', origi
 <p class="dw-soft" style="margin:6px 0 4px;font-family:${FONT};font-size:12px;line-height:16px;font-weight:800;letter-spacing:1.4px;color:${SOFT};">A NOTE FROM THE DRAWESOME TEAM</p>
 <h1 class="dw-ink dw-h1" style="margin:4px 0 18px;font-family:${HEAD_FONT};font-size:28px;line-height:34px;font-weight:900;color:${INK};">${escapeHtml(title)}</h1>
 ${plainTextToHtml(cleanBody)}
-${para(escapeHtml(contactLine(site, replyTo)), 'margin:22px 0 0;font-size:14px;line-height:21px;')}`,
+${para(contactHtml(site, replyTo), 'margin:22px 0 0;font-size:14px;line-height:21px;')}`,
     footer: `${footerPara(name ? `Sent to ${escapeHtml(oneLine(name, 40))} by the Drawesome team.` : 'Sent by the Drawesome team.')}
 ${footerPara(`Drawesome · ${link(site, site.replace(/^https?:\/\//, ''))}`)}`,
   });

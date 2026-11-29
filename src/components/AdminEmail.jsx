@@ -15,7 +15,7 @@ const REASONS = {
   missing_key: "EMAIL_ENABLED is on, but RESEND_API_KEY is missing, so nothing is sent.",
   bad_key: "RESEND_API_KEY does not look right (it has spaces or is too short), so nothing is sent.",
   bad_from: "EMAIL_FROM is not a valid sender address, so nothing is sent.",
-  log_unreadable: "The email log in DATA_DIR/email/ cannot be read, so sending is stopped (the counts could be wrong). Fix or remove the file and restart.",
+  log_unreadable: "The email log in DATA_DIR/email/ cannot be read, so sending is stopped (the counts could be wrong) and account deletions wait too (they answer email_erasure_failed until it is fixed). Fix or remove DATA_DIR/email/log.json and restart: docs/EMAIL_SETUP.md, \"If the email log cannot be read\".",
 };
 const BLOCKS = {
   daily_limit: "the daily limit is reached",
@@ -39,6 +39,7 @@ const ERRORS = {
   send_failed: "Resend did not accept the email. You can try again.",
   too_many_attempts: "Not sent after three tries. Check the address, then start again.",
   confirm_required: "Confirm the send first.",
+  request_changed: "Not sent: this is a different email from the one you tried before. Press Send again to send it as a new email.",
 };
 
 const count = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString("en-US");
@@ -79,6 +80,9 @@ function Meter({ label, used, limits, resetsAt }) {
 }
 
 function StatusChip({ row }) {
+  if (row.status === "failed" && row.uncertain) {
+    return <span className="admin-email-chip is-failed" title="No clear answer from Resend: it may have gone out, so it counts toward the limits until a retry settles it.">Unclear{row.error ? `: ${row.error}` : ""}</span>;
+  }
   if (row.status === "failed") return <span className="admin-email-chip is-failed" title={row.message || ""}>Failed{row.error ? `: ${row.error}` : ""}</span>;
   if (row.lastEvent) return <span className={`admin-email-chip is-event is-${row.lastEvent}`}>{row.lastEvent.replace(/_/g, " ")}</span>;
   return <span className="admin-email-chip is-sent">Sent</span>;
@@ -163,8 +167,9 @@ export default function AdminEmail({ adminKey, onUnauthorized }) {
   const on = status.enabled;
   const blockedAdmin = status.blocked?.admin && on ? BLOCKS[status.blocked.admin] : null;
   const blockedWelcome = status.blocked?.welcome && on ? BLOCKS[status.blocked.welcome] : null;
-  const usedToday = today.sent + (today.pending || 0);
-  const usedMonth = month.sent + (month.pending || 0);
+  // Sent, plus sends with no clear answer (they may have gone out), plus sends on the wire.
+  const usedToday = (today.used ?? today.sent) + (today.pending || 0);
+  const usedMonth = (month.used ?? month.sent) + (month.pending || 0);
   return (
     <section className="admin-section admin-email" aria-labelledby="admin-email-title">
       <header className="admin-email-head">
@@ -220,6 +225,9 @@ export default function AdminEmail({ adminKey, onUnauthorized }) {
             ))}
             <tr className={today.failed || month.failed ? "is-failed" : ""}><th scope="row">Failed</th><td>{count(today.failed)}</td><td>{count(month.failed)}</td></tr>
             <tr><th scope="row" title="Welcome emails held back by a limit">Welcome held back</th><td>{count(today.held)}</td><td>{count(month.held)}</td></tr>
+            {(today.uncertain > 0 || month.uncertain > 0) && (
+              <tr><th scope="row" title="Failed with no clear answer from Resend (a timeout or a server error): they may have gone out, so they count toward the limits">Unclear, counted</th><td>{count(today.uncertain)}</td><td>{count(month.uncertain)}</td></tr>
+            )}
           </tbody>
         </table>
         <table className="admin-email-table">
@@ -280,19 +288,24 @@ function TestSend({ status, call, onSent }) {
   const [to, setTo] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
-  const pending = useRef(null);
+  // One request id per address until its test is sent: trying again after a lost answer, even after typing
+  // something else in between, can never send a second test, and a new address is always a new email.
+  const pending = useRef(new Map());
   const send = async () => {
     if (busy) return;
     setBusy(true);
     setNote(null);
-    pending.current = pending.current || requestId();
+    const target = to.trim();
+    const slot = target.toLowerCase();
+    if (!pending.current.has(slot)) pending.current.set(slot, requestId());
     try {
-      const { ok, data } = await call(`${ENDPOINT}/test`, { method: "POST", body: { requestId: pending.current, ...(to.trim() ? { to: to.trim() } : {}) } });
+      const { ok, data } = await call(`${ENDPOINT}/test`, { method: "POST", body: { requestId: pending.current.get(slot), ...(target ? { to: target } : {}) } });
       if (ok) {
         setNote({ ok: true, text: `Test sent to ${data.send?.to}. Check that inbox (and its spam folder).` });
-        pending.current = null;
+        pending.current.delete(slot);
       } else {
         // The same request id again is safe: the server never sends one twice.
+        if (data.error === "request_changed") pending.current.delete(slot);
         setNote({ ok: false, text: `${ERRORS[data.error] || "Not sent."}${data.reason ? ` (${BLOCKS[data.reason] || data.reason})` : ""}` });
       }
       onSent();
@@ -312,7 +325,7 @@ function TestSend({ status, call, onSent }) {
       <div className="admin-email-inline">
         <label>
           <span>Or send it to</span>
-          <input type="email" value={to} onChange={(e) => { setTo(e.target.value); pending.current = null; }} placeholder="another address (optional)" autoComplete="off" />
+          <input type="email" value={to} onChange={(e) => setTo(e.target.value)} placeholder="another address (optional)" autoComplete="off" />
         </label>
         <button type="button" className="admin-email-primary" onClick={send} disabled={busy || disabled}>{busy ? "Sending…" : "Send test email"}</button>
       </div>
@@ -332,7 +345,9 @@ function Composer({ status, call, onSent }) {
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
-  const pendingId = useRef(null);
+  // One request id per message (recipient, subject and words) until it is sent, so going back to editing and
+  // sending the same message again after a lost answer can never send it twice; a changed message is new.
+  const pendingIds = useRef(new Map());
 
   useEffect(() => {
     if (mode !== "account" || account) return undefined;
@@ -351,7 +366,8 @@ function Composer({ status, call, onSent }) {
   // Only answers for what is typed now: a list left over from an earlier search must never be clicked.
   const shown = results && results.q === query.trim() ? results.accounts : null;
   const recipient = mode === "account" ? (account ? { profileId: account.id } : null) : (address.trim() ? { to: address.trim() } : null);
-  const edit = () => { setPreview(null); pendingId.current = null; };
+  const edit = () => setPreview(null);
+  const draftKey = () => JSON.stringify([recipient?.profileId || "", (recipient?.to || "").toLowerCase(), subject.trim(), body.replace(/\r\n?/g, "\n").trim()]);
 
   const showPreview = async () => {
     if (busy) return;
@@ -361,8 +377,9 @@ function Composer({ status, call, onSent }) {
     try {
       const { ok, data } = await call(`${ENDPOINT}/preview`, { method: "POST", body: { ...recipient, subject, body } });
       if (!ok) { setNote({ ok: false, text: ERRORS[data.error] || "Could not make the preview." }); return; }
-      pendingId.current = requestId();
-      setPreview(data);
+      const key = draftKey();
+      if (!pendingIds.current.has(key)) pendingIds.current.set(key, requestId());
+      setPreview({ ...data, draftKey: key });
     } catch {
       setNote({ ok: false, text: "Could not reach the server. Try again." });
     } finally {
@@ -375,7 +392,7 @@ function Composer({ status, call, onSent }) {
     setBusy(true);
     setNote(null);
     try {
-      const { ok, data } = await call(`${ENDPOINT}/send`, { method: "POST", body: { ...recipient, subject, body, requestId: pendingId.current, confirm: true } });
+      const { ok, data } = await call(`${ENDPOINT}/send`, { method: "POST", body: { ...recipient, subject, body, requestId: pendingIds.current.get(preview.draftKey), confirm: true } });
       if (ok) {
         setNote({ ok: true, text: `Sent to ${data.send?.to}.` });
         setPreview(null);
@@ -383,8 +400,9 @@ function Composer({ status, call, onSent }) {
         setBody("");
         setAccount(null);
         setAddress("");
-        pendingId.current = null;
+        pendingIds.current.delete(preview.draftKey);
       } else {
+        if (data.error === "request_changed") pendingIds.current.delete(preview.draftKey);
         setNote({ ok: false, text: `${ERRORS[data.error] || "Not sent."}${data.reason ? ` (${BLOCKS[data.reason] || data.reason})` : ""}` });
       }
       onSent();

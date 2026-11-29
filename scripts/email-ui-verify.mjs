@@ -7,6 +7,9 @@
 //   admin    /admin's Email page at 375 and 1280 wide against server.js with a mock PocketBase and a mock Resend:
 //            the on state with sends, failures and counts, the composer (find an account, preview, confirm,
 //            send) and the off state. Writes admin-375.png, admin-1280.png, admin-preview-375.png, admin-off-375.png.
+//            Then, with the answer lost on the way back (the email did go out), a test send retried after typing
+//            another address and the first one again, and a composer send retried after going back to editing:
+//            each must reuse its request id, so Resend gets one email, not two.
 //
 //   npm run build
 //   TMPDIR=/tmp/<short> node scripts/email-ui-verify.mjs [--shots <dir>] [welcome|admin ...]
@@ -126,6 +129,7 @@ function mockPocketbase() {
 
 function mockResend() {
   let n = 0;
+  const posts = [];
   const server = http.createServer(async (req, res) => {
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (req.headers.authorization !== `Bearer ${RESEND_KEY}`) return send(401, { name: 'missing_api_key' });
@@ -133,6 +137,7 @@ function mockResend() {
       let raw = '';
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
+      posts.push({ to: body.to[0], key: req.headers['idempotency-key'] });
       if (body.to[0].startsWith('bounce')) return send(422, { name: 'validation_error', message: 'The recipient address was refused.' });
       n += 1;
       return send(200, { id: `0f1e2d3c-${String(n).padStart(4, '0')}-4abc-9def-123456789abc` });
@@ -140,7 +145,64 @@ function mockResend() {
     if (req.method === 'GET' && req.url.startsWith('/emails/')) return send(200, { id: req.url.slice(8), last_event: 'delivered' });
     return send(404, { name: 'not_found' });
   });
+  server.posts = posts;
   return listen(server, RESEND_PORT);
+}
+
+// The first request to `path` reaches the server, but its answer never reaches the page (as if the connection
+// dropped on the way back); later ones go through. Collects the request ids the page sent.
+async function loseFirstAnswer(page, path) {
+  const ids = [];
+  await page.route(`**${path}`, async (route) => {
+    ids.push(JSON.parse(route.request().postData() || '{}').requestId);
+    if (ids.length === 1) {
+      await route.fetch();
+      return route.abort('failed');
+    }
+    return route.continue();
+  });
+  return ids;
+}
+
+async function lostAnswers(server, resend, size) {
+  const tag = `[${size.name}] admin email, lost answer`;
+  const { context, page, card, errors } = await openEmailPage(server, size);
+  const postsTo = (address) => resend.posts.filter((p) => p.to === address).length;
+
+  // Test send: the answer is lost; the admin types another address, changes their mind, and presses Send again.
+  const testIds = await loseFirstAnswer(page, '/api/admin/email/test');
+  const testsBefore = postsTo('hello@drawesome.art');
+  const box = card.locator('.admin-email-test');
+  await box.locator('button.admin-email-primary').click();
+  await box.locator('.admin-email-warn', { hasText: 'Could not reach the server' }).waitFor({ timeout: 8000 });
+  check(`${tag}: the first test did go out`, postsTo('hello@drawesome.art') === testsBefore + 1);
+  await box.locator('input[type=email]').fill('someone-else@example.com');
+  await box.locator('input[type=email]').fill('');
+  await box.locator('button.admin-email-primary').click();
+  await box.locator('.admin-email-ok').waitFor({ timeout: 8000 });
+  check(`${tag}: test retry reuses the request id`, testIds.length === 2 && testIds[0] === testIds[1], testIds.join(' / '));
+  check(`${tag}: test retry says sent, Resend got one test`, /Test sent to hello@drawesome\.art/.test(await box.locator('.admin-email-ok').textContent()) && postsTo('hello@drawesome.art') === testsBefore + 1, `${postsTo('hello@drawesome.art') - testsBefore} sent`);
+
+  // Composer: the answer is lost; the admin goes back to editing, previews the same message and sends again.
+  const sendIds = await loseFirstAnswer(page, '/api/admin/email/send');
+  const composer = card.locator('.admin-email-composer');
+  await composer.locator('.admin-email-modes button', { hasText: 'An email address' }).click();
+  await composer.locator('.admin-email-field input[type=email]').fill('lost@example.com');
+  await composer.locator('.admin-email-field input[type=text]').fill('About your room');
+  await composer.locator('textarea').fill('Hi,\n\nJust checking in.');
+  await composer.locator('button', { hasText: 'Preview' }).click();
+  const sendButton = composer.locator('.admin-email-actions button', { hasText: 'Send to lost@example.com' });
+  await sendButton.click();
+  await composer.locator('.admin-email-warn', { hasText: 'Could not reach the server' }).waitFor({ timeout: 8000 });
+  check(`${tag}: the first note did go out`, postsTo('lost@example.com') === 1);
+  await composer.locator('button', { hasText: 'Back to editing' }).click();
+  await composer.locator('button', { hasText: 'Preview' }).click();
+  await sendButton.click();
+  await composer.locator('.admin-email-ok').waitFor({ timeout: 8000 });
+  check(`${tag}: composer retry reuses the request id`, sendIds.length === 2 && sendIds[0] === sendIds[1], sendIds.join(' / '));
+  check(`${tag}: composer retry says sent, Resend got one note`, /Sent to lost@example\.com/.test(await composer.locator('.admin-email-ok').textContent()) && postsTo('lost@example.com') === 1, `${postsTo('lost@example.com')} sent`);
+  check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+  await context.close();
 }
 
 async function startServer(env) {
@@ -275,6 +337,7 @@ async function admin() {
         check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
         await context.close();
       }
+      await lostAnswers(server, resend, sizes[0]);
     } finally {
       await server.stop();
     }

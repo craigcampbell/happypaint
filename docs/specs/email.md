@@ -78,6 +78,11 @@ Our counts cover only mail this server sent. Two stop lines per window:
   new month is refused again and the stop is set again. Resend's dashboard is the final word.
 - A welcome email held back by a limit is counted once per account per day as **held** and is sent on the
   account's next sign-in if that is still within its 48 hours.
+- A send with no clear answer (a network error, a timeout, a 5xx, or a 409 about the key: Resend may have
+  sent it) is counted as **uncertain** and counts toward the limits like a sent email. A later send that goes
+  through under the same Idempotency-Key settles it (Resend sent at most one email for all of them), so the
+  email is counted once, as sent. Counting it until then keeps us under Resend's real count, which is the one
+  that refuses.
 - Admin sends are also rate limited: 20 an hour in total and **3 a day to the same address**. Test sends:
   5 an hour.
 
@@ -103,7 +108,9 @@ sign-up, so the email goes within seconds.
    and fewer than 3 attempts failed (the next try waits 10 minutes).
 
 **Idempotency.** Key `welcome-<accountId>-<n>`. `n` goes up only after Resend **definitely refused** the email
-(a 4xx answer), because Resend may remember a refused key for 24 hours. After a timeout or a 5xx the key stays
+(a 4xx answer), because Resend may remember a refused key for 24 hours. A 409 about the key itself
+(`concurrent_idempotent_requests`, `invalid_idempotent_request`) is **not** a definite refusal: Resend holds a
+request under that key which may still send, so the key stays. After a timeout or a 5xx the key stays
 the same, so if Resend did send it, the retry cannot send it again. Inside one attempt, up to three tries
 share the key (429 `rate_limit_exceeded`, 5xx, 409 `concurrent_idempotent_requests`, network errors; waits
 of 1 s, 2 s, or `Retry-After` up to 5 s).
@@ -138,8 +145,8 @@ Tab `#email`. All routes under `/api/admin/email` go through the same `adminGuar
 | `GET /api/admin/email` | State and why, sender, reply-to, test address, limits and stop lines, today and this month by kind (welcome, admin, test, failed, held), 14 days, 6 months, what each kind is blocked by, the 50 newest sends, the 10 newest failures, number of known accounts, delivery-status access. |
 | `GET /api/admin/email/accounts?q=` | Known accounts matching name or email (50 at most, newest sign-in first). |
 | `POST /api/admin/email/preview` | `{ profileId \| to, subject, body }` → the branded email (`html`, `text`). Works while email is off. |
-| `POST /api/admin/email/send` | Same plus `requestId` and `confirm: true`. Idempotency key `admin-<requestId>`. The same `requestId` again returns the send if one went out (`duplicate: true`); after a failure it tries again, under `admin-<requestId>-<n>` only after Resend definitely refused (after a timeout the key stays, so a send Resend did make cannot repeat); three tries per `requestId`, then 429 `too_many_attempts`. |
-| `POST /api/admin/email/test` | `{ requestId, to? }` → the setup test to `to`, else `CONTACT_EMAIL`, else the reply-to address. Kind `test`, same retry rule. |
+| `POST /api/admin/email/send` | Same plus `requestId` and `confirm: true`. A `requestId` stands for one recipient and one message: its fingerprint (16 hex characters of SHA-256 over the address, subject and words) is kept on the row, and the same `requestId` with anything else is refused with 409 `request_changed` before anything is sent. Idempotency key `admin-<requestId>-<fingerprint>`, so one key never carries two different emails (Resend would answer 409 and might already have sent the first). The same `requestId` again returns the send if one went out (`duplicate: true`); after a failure it tries again with the same body (the first attempt's greeting name), under `...-<n>` only after Resend definitely refused (after a timeout the key stays, so a send Resend did make cannot repeat); three tries per `requestId`, then 429 `too_many_attempts`. |
+| `POST /api/admin/email/test` | `{ requestId, to? }` → the setup test to `to`, else `CONTACT_EMAIL`, else the reply-to address. Kind `test`, same rules; the fingerprint covers the address, and a retry reuses the first attempt's sent time and usage line (kept on the row as `meta`) so it is the very same email. |
 | `POST /api/admin/email/refresh-status` | Reads `last_event` (delivered, bounced, ...) for the 10 newest sends from `GET /emails/{id}`, each cached 5 minutes, 150 ms apart. |
 
 The card: on/off pill and the reason in plain words; two meters (today, this month) with the two stop lines
@@ -153,6 +160,11 @@ paragraphs, `https://` links become links, everything else is escaped). Preview 
 sandboxed iframe; the confirm step names the address; Send. A typed address that belongs to a known account is
 tied to that account, so deletion finds it.
 
+**Request ids in the page.** The composer keeps one request id per message (recipient, subject and words) and
+the test send one per address, until that email is sent. So after a lost answer, going back to editing (or
+typing another address and then the first one again) and sending the same thing reuses the id, and the
+server answers with the send it already made instead of sending twice. A changed message gets a new id.
+
 **Known accounts** are accounts that signed in while email was on (id, verified address, display name,
 created, first and last seen). The composer cannot reach anyone else except by typing an address.
 
@@ -165,17 +177,24 @@ change the whole Resend account; we do not recommend it.
 
 Under `DATA_DIR/email/` (folder 0700, files 0600, written with temp file + rename + flush):
 
-- `log.json`: `firstEnabledAt`; counts per UTC day (120 days) and month (24 months) by kind, failed and held;
-  sends, newest first, **90 days and 500 rows at most**: id, kind, time, recipient address, display name,
-  subject, Resend id, status, error name and Resend's message (any API key in it replaced), account id, request
-  id, last delivery event; welcome marks per account id for **7 days** (longer than the 48-hour window, so a
+- `log.json`: `firstEnabledAt`; counts per UTC day (120 days) and month (24 months) by kind, failed, held and
+  uncertain; sends, newest first, **90 days and 500 rows at most**: id, kind, time, recipient address, display
+  name, subject, Resend id, status, error name and Resend's message (any API key in it replaced), account id,
+  request id, Idempotency-Key, fingerprint, whether it is still uncertain, for a test send its sent time and
+  usage line, last delivery event; welcome marks per account id for **7 days** (longer than the 48-hour window, so a
   pruned mark can never cause a second welcome); the quota stops; delivery-status access.
 - `accounts.json`: known accounts, **dropped after 180 days without a sign-in**, at most 5,000 (least recently
   seen go first). Written on a 2-second timer, not on every sign-in (a row is refreshed at most once an hour).
 - The API key is never written anywhere, and never logged. Console lines name only the kind and the outcome,
   never an address.
 - A log or accounts file that exists but cannot be read **stops sending** (the counts could be wrong) and
-  makes deletion fail (so it is retried). The card says so.
+  makes deletion answer 503 `email_erasure_failed` (so it is retried): a damaged `log.json` might still name
+  the account, and it cannot be edited. Deletion still clears the file that can be read first, so the
+  account's row in `accounts.json` goes straight away. The card says sending and deletions wait, and
+  [EMAIL_SETUP.md](../EMAIL_SETUP.md) ("If the email log cannot be read") tells the owner to delete
+  `log.json` (no copy kept) and restart; this month's counts start again from 0, and Resend's dashboard has the
+  real numbers. Failing closed here is deliberate: deleting the damaged file automatically would also lose the
+  counts the limits rely on.
 
 Resend keeps its own copy of each email and its delivery events under its privacy policy.
 
@@ -183,7 +202,8 @@ Resend keeps its own copy of each email and its delivery events under its privac
 
 `scrub(profileId, verifiedEmail)` removes: every send whose account id is the account's or whose recipient is
 its verified address (any case); its welcome mark; its known-account row and any row with the same address.
-Both files are written every time (a retry after a failed write still reaches the disk). The day and month
+Both files are written every time (a retry after a failed write still reaches the disk), each on its own: one
+that cannot be read or written does not stop the other from being cleared, and the call then throws. The day and month
 counts stay: they are numbers that name nobody. The process also remembers the id, so a sign-in during the
 deletion (the token is still valid until PocketBase deletes the record) records nothing again; a welcome on the
 wire when the deletion lands has its row removed when it settles. A deployment that never switched email on has
@@ -207,7 +227,11 @@ The same is true on any other host the app moves to: only `RESEND_API_KEY` and `
    day; idempotency keys reused on retries, a new key only after a definite refusal, the same key after a
    timeout; the API key never on disk; welcome rules (verified, before switch-on, 48 hours, once, across a new
    process, 3 attempts); retention (500 rows, 90 days, 7-day marks, 180-day accounts); deletion; an unreadable
-   log; template escaping of display names, addresses and ids (HTML and header injection), only the logo
+   log, which still lets deletion clear the accounts file, and the docs that say how to fix it; a 409 about the
+   key keeps the key; uncertain sends count toward the limits and are settled by a send under the same key; on
+   an in-process server, a request id bound to its recipient and words (409 `request_changed`, the
+   fingerprint in the key) and a test-send retry with the same body and key; the Privacy wording; the contact
+   page as a link; template escaping of display names, addresses and ids (HTML and header injection), only the logo
    remote, dark styles, facts that follow configuration, admin text to HTML (links, no `javascript:`, no
    attribute break-out).
 2. `node --test test/email.integration.mjs` (real `server.js`, mock PocketBase with `created` and
@@ -221,7 +245,10 @@ The same is true on any other host the app moves to: only `RESEND_API_KEY` and `
 3. `TMPDIR=/tmp/<short> node scripts/email-ui-verify.mjs [--shots <dir>]` (after `npm run build`; ports 9587
    to 9589): the welcome email in Chromium, light and dark, 640 and 375 wide (no request but the logo, no
    sideways scroll, dark styles apply); /admin > Email at 375 and 1280 (on state, meters, tables, sends,
-   failure, the composer from search to sent, no page errors) and the off state at 375.
+   failure, the composer from search to sent, no page errors) and the off state at 375; then, with the answer
+   lost on the way back (the email did go out), a test send retried after typing another address and the
+   first one again, and a composer send retried after going back to editing: each reuses its request id and
+   Resend gets one email, not two.
 
 ## 10. Next
 
