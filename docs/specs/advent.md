@@ -699,6 +699,11 @@ the tab is visible and on `visibilitychange`, so a tab left open across Dec 30 �
 
 ### 6.2 `/advent` page `src/components/AdventPage.jsx` + `advent.css` (lazy) [design]
 
+> The hero's painted hills are replaced, while the season is on, by the bots' snow day: a reserved box with a lazy,
+> live-drawn scene (Pip, Fern, Momo and Zed paint snowy pines and snow forts, throw snowballs, hang ornaments). See
+> `docs/specs/advent-snow.md` (code: `AdventSnowfield.jsx`, `utils/snowfieldPlan.js`; verify:
+> `scripts/advent-snow-verify.mjs`).
+
 Router (`src/Router.jsx` [read]): `const AdventPage = lazy(() => import("./components/AdventPage"));` and, before the
 final `else`, `else if (path === "/advent" || path === "/advent/" || /^\/advent\/[^/]+\/?$/.test(path))` →
 `<AdventPage onNavigate={navigate} day={path.split("/")[2] || ""} />` (the component parses the day with
@@ -1198,6 +1203,7 @@ The season override is not an env var: `/admin` → Seasonal homepage (`seasonOv
 |---|---|
 | Homepage first load | +≤ 5 KB gzip, no new request, no layout shift (banner renders in the first paint from local data). |
 | Snow | lazy chunk ≤ 4 KB gzip, starts after `load` + idle, 30 fps cap, ≤ 70 flakes, stops when hidden, off for reduced motion / Save-Data / user toggle. |
+| The bots' snow day (`/advent` hero) | lazy chunk loaded after `load` + idle; 30 fps cap; stops when hidden, off screen or paused with the snow button; still scene for reduced motion / Save-Data; budgets and measurements in `docs/specs/advent-snow.md` 7 and its builder and fixer notes. |
 | `/advent` | one JSON request (≤ 10 KB), thumbnails lazy 480 w WebP (≈ 20-40 KB each), doors drawn without waiting for data. |
 | Day view | `view.webp` 960 w (≈ 60-120 KB) by default, the PNG only for large screens, print and download. |
 | Service worker | unchanged: `/api/*` is never intercepted [read `public/sw.js:62-70`], so advent JSON and images use HTTP caching only; the new lazy chunks are ordinary `/assets/` files. |

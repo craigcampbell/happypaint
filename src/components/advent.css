@@ -45,6 +45,30 @@
     radial-gradient(48% 120% at 64% 100%, #f2ead9 60%, transparent 61%),
     radial-gradient(40% 110% at 98% 100%, #fbf6ea 60%, transparent 61%),
     linear-gradient(transparent 70%, var(--adv-wall) 70%); }
+/* The bots' snow day (docs/specs/advent-snow.md 3.2) replaces the hills: the hero sits flush
+   on the wall and reserves the box at a fixed height, with the old hills as its background
+   until the lazy scene has drawn (or if it never loads). */
+.advent-hero.has-snowfield { padding: clamp(34px, 5vw, 56px) 16px 0; container-type: inline-size; }
+.advent-snowfield { --snow-gap: 8px; position: relative; margin: var(--snow-gap) -16px 0; height: min(156px, calc((100cqw + 32px) * .43333));
+  overflow: hidden; pointer-events: none; contain: strict;
+  background:
+    radial-gradient(55% 140% at 18% 100%, #fbf6ea 60%, transparent 61%) center bottom / 104% clamp(48px, 9vw, 92px) no-repeat,
+    radial-gradient(48% 120% at 64% 100%, #f2ead9 60%, transparent 61%) center bottom / 104% clamp(48px, 9vw, 92px) no-repeat,
+    radial-gradient(40% 110% at 98% 100%, #fbf6ea 60%, transparent 61%) center bottom / 104% clamp(48px, 9vw, 92px) no-repeat,
+    linear-gradient(transparent 70%, var(--adv-wall) 70%) center bottom / 104% clamp(48px, 9vw, 92px) no-repeat; }
+@media (min-width: 600px) { .advent-snowfield { --snow-gap: 12px; height: min(196px, calc((100cqw + 32px) * .25789)); } }
+@media (min-width: 900px) { .advent-snowfield { --snow-gap: 16px; height: 208px; } }
+/* The scene's canvases (AdventSnowfield.jsx, a lazy chunk): kept here so the chunk injects no
+   stylesheet (a new stylesheet restyles the whole page at an arbitrary moment). The stage
+   canvases stay hidden until sized, so nothing ever moves once shown. The ground is inline SVG. */
+.advent-snowfield :is(canvas, .snowfield-base) { position: absolute; display: block; pointer-events: none; }
+.advent-snowfield .snowfield-base { inset: 0; opacity: 0; transition: opacity .4s; }
+.advent-snowfield .snowfield-base svg { display: block; width: 100%; height: 100%; }
+.advent-snowfield .snowfield-base.is-drawn { opacity: 1; }
+.advent-snowfield :is(.snowfield-paint, .snowfield-fx) { display: none; }
+.advent-snowfield .snowfield-paint.is-revealing { transition: opacity .2s; }
+@media (prefers-reduced-motion: reduce) { .advent-snowfield :is(canvas, .snowfield-base) { transition: none !important; } }
+@media print { .advent-snowfield { display: none; } }
 
 /* ---- The gallery wall of doors ------------------------------------------------------------ */
 .advent-wall { width: min(1040px, calc(100% - 32px)); margin: 0 auto; padding-top: 18px; }
