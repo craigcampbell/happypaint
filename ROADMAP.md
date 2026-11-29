@@ -56,7 +56,10 @@ endpoints only, the owner's dedicated key, a $20 monthly cap; the strict filters
 whenever it cannot run). Its prompt passed a paid evaluation on hate (98 % refused) and on two
 fresh held-out sets (ordinary chat 0 to 0.7 % refused).
 
-**Built but switched off (env flags):** the AI paint buddy (`AI_BUDDY_ENABLED`,
+**Built but switched off (env flags):** email through Resend (`EMAIL_ENABLED` +
+`RESEND_API_KEY`, branch `wip/email`: one welcome email per new account and the `/admin`
+Email page with monthly counts, a test send and one-person emails; the owner's steps are in
+[docs/EMAIL_SETUP.md](docs/EMAIL_SETUP.md)); the AI paint buddy (`AI_BUDDY_ENABLED`,
 needs the owner's real-key trial first), social handles
 (`SOCIAL_HANDLES_ENABLED`), friend messages and the inbox (`FRIEND_MESSAGES_ENABLED`,
 `INBOX_ENABLED`; staying off until the AI check runs, although they already go

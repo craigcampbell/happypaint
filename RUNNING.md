@@ -38,6 +38,17 @@ Send a test from a different mailbox and confirm receipt at the destination.
 [Cloudflare mail migration](https://developers.cloudflare.com/email-service/configuration/domains/) ·
 [Routing rules and verified destinations](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/)
 
+## Outgoing email (Resend)
+
+The welcome email for new accounts and the emails you write in `/admin#email` go
+out through Resend. It is off until `EMAIL_ENABLED=true` and `RESEND_API_KEY` are
+in the production `.env`; the owner's steps (domain, Cloudflare DNS records,
+tracking off, a sending-only key, the test button) are in
+[docs/EMAIL_SETUP.md](docs/EMAIL_SETUP.md). Resend's records live on the `send.`
+and `resend._domainkey.` names, so they do not touch the MX or SPF records of
+incoming mail above. Replies go to `EMAIL_REPLY_TO`, or `CONTACT_EMAIL` when that
+is empty. The send log is `DATA_DIR/email/` (backed up with `app_data/`).
+
 ## Deploy an app update
 
 Run from the repository root. Build before replacing the running app, keep a

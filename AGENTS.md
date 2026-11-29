@@ -99,4 +99,5 @@ Docker: `docker compose --profile tunnel up -d --build` (full stack). Plain
 ## Docs index
 `ARCHITECTURE.md` (system) · `AGENTS.md` (this) · `ROADMAP.md` (vision/status) ·
 `POCKETBASE_SETUP.md` (accounts + tunnel) · `MOVING.md` (portability) ·
-`RUNNING.md` (operate) · `DEPLOY.md` (DigitalOcean droplet via the DO MCP).
+`RUNNING.md` (operate) · `DEPLOY.md` (DigitalOcean droplet via the DO MCP) ·
+`docs/EMAIL_SETUP.md` (Resend email, owner steps).
