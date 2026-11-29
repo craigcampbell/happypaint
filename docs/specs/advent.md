@@ -70,7 +70,7 @@ What the owner asked for, in their words, and what this spec turns each into:
 | # | Decision | Why |
 |---|---|---|
 | D1 | The server releases day N at `Date.UTC(2026, 11, N) - 14 h` (Dec N 00:00 in UTC+14) and never serves anything about day N earlier, from any route. | The orchestrator's no-peeking rule; UTC+14 is the earliest real time zone, so every visitor's local unlock is at or after it. |
-| D2 | The client unlocks doors by the visitor's **local** calendar date. If the local date says open but the server says not yet (a wrong device clock), the door says "Opening in a few hours". | Owner's countdown is personal; server stays the authority. |
+| D2 | The client unlocks doors by the visitor's **local** calendar date. If the local date says open but the server says not yet, the door says "Opening soon" and the page refetches `/api/advent` with `cache: 'no-store'` (once after 60 s, then every 5 min while any door waits). With a correct clock this lasts at most the 60 s JSON cache: UTC+14 midnight comes first, so a real local date never runs ahead of the server; only a wrong device clock stays "waiting". | Owner's countdown is personal; server stays the authority. |
 | D3 | Content lives in `server/advent2026.json`, **server only**. A test fails if anything under `src/` imports it. | If the client bundle imported it, every future title and scene would be readable in the JS. |
 | D4 | Generation reuses `generateColoringPage` (local check, prompt review, image, line-art check, image review, second image review) unchanged, plus one optional `artDirection` option that replaces only the style sentences. Without the option the request is byte-identical to today's. | Reuse the reviewed safety pipeline; no regression for Jam Pass pages. |
 | D5 | Auto-publish only when every automated check passed **and** a second reviewer is configured **and** the day has no published page. A new candidate for a day that already has a page waits for **Approve**. | Owner: "A day publishes automatically if it passed the automated review"; a live page is never replaced silently. |
@@ -78,7 +78,7 @@ What the owner asked for, in their words, and what this spec turns each into:
 | D7 | Generation is gated by `ADVENT_AI_ENABLED=true` and `OPENROUTER_API_KEY`, independent of PocketBase. Off (the default) means released days with no page show "coming soon"; no fake pictures in production. `ADVENT_PLACEHOLDERS=on` makes placeholder pages for tests and staging only. | Fail closed. Accounts are not needed for site-authored content. |
 | D8 | Budget: `ADVENT_BUDGET_USD` (default 15) for the whole event, a crash-safe reservation ledger in `DATA_DIR/advent/state.json`; each attempt reserves `reserveMicroUsdFor(model)` and settles the reported cost, or the full reservation when the cost is unknown. | Same accounting rules as the AI coloring meter; never overspend. |
 | D9 | The CLI `scripts/advent-generate.mjs` is dry-run by default; `--live` spends. It never writes the server's state file: it drops candidates into `DATA_DIR/advent/inbox/`, which the server imports (boot, every tick, every admin read). | The CLI can run while the server runs (in the container) without clobbering state. |
-| D10 | Season switch: one `SEASON` config in `src/data/season.js`; active from `startsOn` through `endsOn` (2026-12-31) in the visitor's local date; admin override `auto/on/off` stored as `seasonOverride` in `DATA_DIR/.site-settings.json` and written onto `<html data-season-override>` per request when not `auto`. The homepage makes **no** request for it. | No layout shift, no extra fetch, no deploy on Jan 1. Precedent: `server/posterSwitch.js` writes `data-poster-pictures` the same way [read]. |
+| D10 | Season switch: one `SEASON` config in `src/data/season.js`; active from `startsOn` through `endsOn` (2026-12-31) in the visitor's local date; admin override `auto/on/off` stored as `seasonOverride` in `DATA_DIR/.site-settings.json` and written onto `<html data-season-override>` per request when not `auto`. The homepage makes **no** request for it. | No layout shift, no extra fetch, no deploy on Jan 1. Precedent: `server/posterSwitch.js` writes `data-poster-pictures` onto `<html>` [read]. Difference: the poster value is an env var baked into `shellHtml` once at boot (`server.js:15529`); the season override changes at run time, so it is applied to each response in the SPA fallback (5.7 #6), never to the cached `shellHtml`. |
 | D11 | No featured public ADVENT room. "Color it" offers: on my own (`/draw?advent=N`), with friends (new private room), in a public room (new public room hosted by a signed-in grown-up, as the studio lobby does today). | A shared room with a daily sheet would wipe the mural daily; the existing room rules already cover the three options. |
 | D12 | Studio sheet id `advent:N`, loaded from `/api/advent/days/N/sheet.png`. The server refuses `set_sheet` / `wipe_request` with an `advent:` id that is malformed, unreleased, unpublished or hidden. | Same bypass class as `trace_`/`pp_` ids [read `server.js:6464-6470`]. |
 | D13 | Images are served from `/api/advent/days/N/{thumb.webp,view.webp,page.png,sheet.png}` with `Cache-Control: public, max-age=300`; every non-200 is `no-store`. | Cloudflare caches `.png`/`.webp` by extension; 404s before release must never be cached, and a takedown (Hide) must clear within minutes. |
@@ -88,7 +88,8 @@ What the owner asked for, in their words, and what this spec turns each into:
 | D17 | The advent is registered in the events calendar as a seed series `advent-calendar` (`kind: 'drawesome'`, `rule: { type: 'once', start: '2026-12-01' }`, `days: 25`, `path: '/advent'`), with `/advent` added to `LINK_PATHS`. [ran: `validateSeries` accepts it; occurrence 2026-12-01..2026-12-25] | Reuse; `kind: 'drawesome'` keeps it visible when the faith setting hides faith festivals. |
 | D18 | Copy never names a real artist. The two styles are described as "snowy landscape" (a classic wet-on-wet landscape painting lesson) and "geometric animals" (mid-century modern geometric wildlife). A test scans the data file and the copy for a list of artist names. | Orchestrator rule; also `REVIEW_RULES` blocks imitation of a named living artist [read `server/openRouter.js:14`]. |
 | D19 | Each day page carries a one-line AI disclosure: "Drawn with an AI image tool from Drawesome's own description, then checked for kids." Uploaded replacements say nothing. | Honesty; `docs/ai-policy.md` gets a matching section. |
-| D20 | Print uses a print stylesheet on the day page and `window.print()` after the print image has decoded. `@page { size: landscape; margin: 10mm }`; the image fits within 255 × 170 mm, which fits both A4 (277 × 190) and Letter (259 × 196) printable areas. | Orchestrator's print rule; pages are 3:2 landscape (model profiles use `aspect_ratio: '3:2'` [read `server/aiColoringModels.js:21-27`]). |
+| D20 | Print uses a print stylesheet on the day page and `window.print()` after the print image has decoded. `@page { size: landscape; margin: 10mm }`; the image fits within 255 × 170 mm, which fits both A4 (277 × 190) and Letter (259 × 196) printable areas. Every print rule is scoped so that it applies only while a day view is mounted (6.4): this is an SPA, and a lazy chunk's CSS stays in the document after you leave its route. | Orchestrator's print rule; pages are 3:2 landscape (model profiles use `aspect_ratio: '3:2'` [read `server/aiColoringModels.js:21-27`]). |
+| D21 | Not reused, on purpose: `server/aiColoringStore.js` (a per-account private page store keyed by owner and Jam Pass funding, with no notion of a site-authored day, release time or publish state) and Inktober's derived-from-UTC-date model (`server/inktober.js`; the advent needs a UTC+14 release on the server and local-date doors in the client). Reused from Inktober and the events calendar: the test-only clock file (`clockFromFile`, `NODE_ENV=test`), the link-out series and the JSON content file. | Orchestrator: "reuse what exists; record any deviation". |
 
 ---
 
@@ -190,6 +191,7 @@ DATA_DIR/advent/
   candidates/day-07.c_<12hex>.png    outline PNGs waiting or kept (the pipeline's output, transparent)
   inbox/day-07.c_<12hex>.png         CLI drop folder (D9): the outline PNG
   inbox/day-07.c_<12hex>.json        and its meta (4.6)
+  inbox/spend.c_<12hex>.json         CLI spend record for an attempt that produced no candidate (4.6)
 ```
 
 `state.json`:
@@ -234,7 +236,8 @@ DATA_DIR/advent/
 - `review`: `passed` (every automated check passed and a second reviewer ran) or `needs_review` (second reviewer
   turned off, or `hold: true` from the CLI).
 - `source`: `ai | upload | placeholder`.
-- `history` keeps the last 200 settlements.
+- `history` keeps the last 200 settlements. Each entry also carries `candidate` (the `c_` id, or `null` for a server
+  attempt that produced none) so an inbox import can tell whether it was already counted (4.6).
 - Caps: at most 8 candidates per day (the oldest not-published one is deleted first); a published revision's files are
   deleted when the next revision publishes. Total disk stays well under 100 MB (25 × (4 files ≈ 1.5 MB + 8 × 0.5 MB)).
 - `ledger.reservation`: `{ id, day, microUsd, at }` while an attempt runs. At boot a leftover reservation is settled as
@@ -252,6 +255,11 @@ const ENUMS = Object.freeze({ seasonOverride: ['auto', 'on', 'off'] });
 - Load: boolean keys as today (`=== true`); an enum key keeps a stored value only if it is in its list, else the default.
 - `set(patch)`: booleans as today; an enum key must be one of its values, else `TypeError`.
 - `onChange(state, changedKeys)`: the second argument is new (an array of the keys that changed).
+- `get()` and the file now include `seasonOverride`. Existing assertions that pin the old shape must be updated
+  (not weakened): `test/site-settings.test.mjs` (it already exists: lines 27, 34, 42, 45, 62, 68, 74, 78, 92 deepEqual
+  `{ publicRoomBots, botsPaused }`) and `test/room-bots.integration.mjs:807` (deepEquals the stored file). The bots
+  report at `server/roomBots.js:3129` picks its two keys explicitly, so `GET /api/admin/bots` is unchanged
+  (`room-bots.integration.mjs:751` stays green).
 - `server.js:8423` [read] becomes
   `createSiteSettings({ dataDir: DATA_DIR, onChange: (s, changed) => { if (changed.some((k) => k === 'publicRoomBots' || k === 'botsPaused')) roomBots?.onSettings(s); } })`.
   Reason: `roomBots.onSettings()` re-announces bot status in featured rooms when the public switch is off
@@ -269,13 +277,24 @@ Exact keys (anything else, or a missing PNG, rejects the pair):
   "review": "passed", "hold": false, "costMicroUsd": 61800, "costUnknown": false }
 ```
 
-Import (server): filename must match `^day-(0[1-9]|1\d|2[0-5])\.(c_[0-9a-f]{12})\.(png|json)$`; the PNG must start with
+Import (server): filename must match `^day-(0[1-9]|1\d|2[0-5])\.(c_[0-9a-f]{12})\.(png|json)$` (or the spend form
+below); only regular files are read (`lstat`: a symlink or directory is skipped and later dropped); the PNG must start with
 the PNG signature, be ≤ 4 MiB, decode with `sharp(..., { limitInputPixels: 4 * 1024 * 1024 })`, be at most 1536 px on
-its long side, and have an alpha channel; `day` and `candidate` must equal the filename's. Then the PNG is renamed into
-`candidates/`, the candidate is recorded, the cost is added to the ledger (`costUnknown` → the model's full
-reservation), the JSON is deleted, and the publish rule (D5) runs. A pair still invalid after 1 hour is deleted with
-one `console.warn('[advent] dropped an invalid inbox file')` (no file content logged). `source: "placeholder"`
-candidates import only when `ADVENT_PLACEHOLDERS=on`.
+its long side, and have an alpha channel; `day` and `candidate` must equal the filename's. `review: "passed"` is
+accepted only with a non-empty `secondReviewModel` and `source: "ai"`; otherwise the candidate is recorded as
+`needs_review` (D5 holds for CLI pages too). Then, in this order: the PNG is renamed into `candidates/`; the candidate,
+its ledger settlement (`costUnknown` → the model's full reservation) and the history entry with its `candidate` id are
+written to `state.json` in one persist; only then is the JSON deleted; then the publish rule (D5) runs. **Idempotent:**
+a candidate id already in `state.json` (a crash between the persist and the delete) is not counted again; its leftover
+inbox files are just deleted. A pair still invalid after 1 hour is deleted with one
+`console.warn('[advent] dropped an invalid inbox file')` (no file content logged). `source: "placeholder"` candidates
+import only when `ADVENT_PLACEHOLDERS=on`.
+
+**Spend records** `inbox/spend.c_<12hex>.json` (CLI attempts that were refused or failed after reaching the provider, so
+money was spent but no PNG exists): exact keys
+`{ "v": 1, "kind": "spend", "day": 7, "candidate": "c_...", "createdAt": ..., "model": "...", "costMicroUsd": 12000, "costUnknown": false, "code": "unusable_page" }`.
+Imported into the ledger only (same idempotency rule, by `candidate`), then deleted. Without these, failed CLI attempts
+would never count against the $15 cap.
 
 ### 4.7 Browser storage [design]
 
@@ -307,6 +326,7 @@ follows the defaults. Added to `LOCAL_STORAGE_KEYS` in `src/utils/wipeLists.js` 
 | `src/data/eventCalendar.js` | changed | `LINK_PATHS = ['/inktober', '/advent']` (line 31 [read]). |
 | `src/data/eventCalendarSeed.js` | changed | the `advent-calendar` series (D17), after `inktober` (line ~237 [read]). |
 | `scripts/advent-generate.mjs` | new | 5.6. |
+| `Dockerfile` | changed | runtime stage: `COPY scripts/advent-generate.mjs ./scripts/advent-generate.mjs`. Today the runtime image copies only `server.js`, `server/`, `src/data`, `src/utils` and `dist/` [read `Dockerfile:43-49`], so without this line the CLI does not exist in the container and rollout step 2 fails. The CLI may import only from `server/`, `src/data/` and `src/utils/`. |
 | `server.js` | changed | wiring (5.7). |
 
 ### 5.2 `createAdvent` [design]
@@ -409,10 +429,13 @@ attempt(day, trigger)                       trigger: 'tick' | 'admin' | 'remaini
 **Queue.** One attempt at a time, site-wide (an in-memory FIFO of days; a day is in it at most once). `queued` while
 waiting, `generating` while running.
 
-**Tick** (every `tickMs`, first at start + 60 s; also imports the inbox first):
+**Tick** (every `tickMs`, first at start + 60 s):
 
-- does nothing when generation is off, from 2026-12-26T00:00Z (every day released; anything still missing is left to
-  the admin), or when the budget cannot cover one more reservation;
+- always imports the inbox first, **whether or not generation is on** (rollout generates with the CLI while
+  `ADVENT_AI_ENABLED` is still off, and imported pages must publish without anyone opening `/admin`); a released day
+  with no published page logs one `console.warn('[advent] day N is released without a page')` per day;
+- then generates nothing when generation is off, from 2026-12-26T00:00Z (every day released; anything still missing is
+  left to the admin), or when the budget cannot cover one more reservation;
 - targets = days `d` with `releaseAtMs(d) <= now() + 48 h` (that is UTC+14's today, tomorrow and the day after),
   not published, not hidden, no candidate in `review`, `autoAttempts < 3`, and `now() - lastAttemptAt >= 1 h`;
 - enqueues them in day order; each tick attempt increments `autoAttempts`.
@@ -435,7 +458,7 @@ So on 2026-11-30T10:00Z (UTC+14's Dec 1) the tick covers days 1 to 3; at 2026-12
   Magic-byte sniff → `reviewRaster` → `assertLineArt` (422 `unusable_page` when it is not plain line art) →
   `outlineDataUrl` → candidate with `source: 'upload'`, `review: 'passed'` → published immediately (an explicit admin
   action replaces a live page). `title` (1..48) and `idea` (1..120), when given, must pass `scan()` and are stored on the
-  day. No model call, no spend.
+  day. No model call, no spend. Replace and Approve never change `hidden`: a hidden day stays hidden until Unhide.
 
 ### 5.6 CLI `scripts/advent-generate.mjs` [design]
 
@@ -445,8 +468,15 @@ node scripts/advent-generate.mjs [--live] [--days 1-25|1,3,9-12] [--data-dir DIR
 ```
 
 - `--data-dir` defaults to `process.env.DATA_DIR || '.data'`; the CLI writes only into `<data-dir>/advent/inbox/`
-  (temp name + rename) and reads `state.json` read-only (to skip published days unless `--days` names them, and for the
-  remaining budget).
+  (temp name + rename, dir 0700, files 0600) and reads `state.json` read-only (to skip published days unless `--days`
+  names them, and for the remaining budget: cap − spent − any open server reservation).
+- The key comes only from `process.env.OPENROUTER_API_KEY`. The CLI never reads `.env` and never imports `server.js`
+  (which loads `.env` itself).
+- Every attempt that reached the provider but produced no candidate writes a spend record (4.6), so the server's ledger
+  sees all money the CLI spent.
+- Run `--live` only while the server's own generation is off (`ADVENT_AI_ENABLED` unset), as rollout does. If both ran at
+  once, the cap could be overshot by at most one reservation ($0.066), because each side only sees the other's spend
+  after an import.
 - **Dry run (default):** validates the content file; for each selected day prints day, date, style, title, the exact
   image prompt (`buildImagePrompt(input, artDirection)`), the review model names and the reservation; then the total
   reservation and the budget left. Before anything else it replaces `globalThis.fetch` with a function that throws, so
@@ -463,8 +493,11 @@ node scripts/advent-generate.mjs [--live] [--days 1-25|1,3,9-12] [--data-dir DIR
 - `--model`: overrides `ADVENT_MODEL` / `AI_COLORING_MODEL` for this run (recorded per candidate).
 - `--json`: machine-readable summary on stdout.
 
-The orchestrator's real run, inside the app container so `DATA_DIR` is the volume:
-`docker compose exec app node scripts/advent-generate.mjs --days 1-25` (dry), then the same with `--live`.
+The orchestrator's real run, inside the app container so `DATA_DIR` is the volume, **as the `node` user** (the server
+drops to `node` through `su-exec`; a plain `docker compose exec` runs as root, and root-owned 0600 inbox files could not
+be read or renamed by the server):
+`docker compose exec -u node app node scripts/advent-generate.mjs --days 1-25` (dry), then the same with `--live`.
+This needs the Dockerfile line in 5.1 to be deployed first.
 
 ### 5.7 `server.js` hunks [design]
 
@@ -522,7 +555,8 @@ per visitor beyond the existing page-view counter.
 ```
 
 - `status: "coming_soon"` covers: no page yet, generation failed, waiting for review, and hidden.
-- `ai` is `true` for `source: 'ai'` and `'placeholder'`, `false` for uploads (drives the D19 line).
+- `ai` is `true` only for `source: 'ai'`; `false` for uploads and placeholders (drives the D19 line, which would be
+  untrue on a placeholder).
 - `title`/`idea` are the day's override when set, else the data file's.
 
 **`GET /api/advent/days/:day`** → `200` one day object as above (`Cache-Control: public, max-age=60`);
@@ -590,8 +624,9 @@ All responses `Cache-Control: no-store`. Writes require `Content-Type: applicati
   - Dec 25: kicker "Advent calendar", line "Merry Christmas!", sub "Door 25 is open: the big one.", CTA "Open door 25".
   - Dec 26 to 31: kicker "Advent calendar", line "All 25 advent pages are open", sub "Color them any time.", CTA "See the calendar".
   - Countdown line: visible `17 days 9 hrs 41 min until Christmas` (singulars `1 day`, `1 hr`, `1 min`), wrapped in
-    `<time dateTime="2026-12-25">`, with the full words in an `aria-label`: "17 days, 9 hours and 41 minutes until
-    Christmas". Not `aria-live` (it would chatter).
+    `<time dateTime="2026-12-25">`. The short form is `aria-hidden="true"` and a visually hidden span next to it carries
+    the full words: "17 days, 9 hours and 41 minutes until Christmas" (an `aria-label` on `<time>`, a generic element,
+    is not reliably read inside a link's name). Not `aria-live` (it would chatter).
 - Colors: deep pine `#1f4d3a` band, cream text `#fdf7ec` (contrast > 9:1), red ribbon `#c8372d`, gold `#e3b23c`. Print:
   `display: none`.
 - Weight budget: `SeasonBanner.jsx` + `season.js` + `useSeason.js` + CSS ≤ 5 KB gzip added to the homepage chunk.
@@ -622,9 +657,18 @@ final `else`, `else if (path === "/advent" || path === "/advent/" || /^\/advent\
 `path.startsWith("/advent")` (it would catch `/adventure`). `/advent` keeps `PageInkWorkspace` (it is not in the
 `pageInk` exclusion list).
 
+Page frame: `<div className="site-page advent-page">` with `<SiteNav current="/advent">` and `<SiteFooter>`, like the
+other info pages. Title: on SPA navigation the Router's `getPageSeo` sets `/advent`'s meta from `LEGACY_PAGE_META`, but
+`/advent/N` has no entry, so the day view sets `document.title` itself ("Day N: {title} | Drawesome Advent Calendar"
+for a ready day, "Advent Calendar | Drawesome" otherwise, never a future day's words).
+
 Data: one `fetch('/api/advent')` on mount (cache default). Loading: 25 wrapped doors render immediately from the local
-date alone (no content needed for wrapped doors), so there is no layout shift when data arrives. Error: a banner "The
-calendar couldn't load. Check your connection and try again." with a **Try again** button; doors stay wrapped.
+date alone (no content needed for wrapped doors), so there is no layout shift when data arrives. Before the data
+arrives, a door whose local date has come is treated as **ready** (activating it unwraps and navigates; the day view
+fetches for itself). Error: a banner "The calendar couldn't load. Check your connection and try again." with a
+**Try again** button; doors stay wrapped. The page recomputes local phases every 30 s and on `visibilitychange`, so a
+page left open across local midnight turns the new door into "today" (and refetches per D2 if the server list is
+older than the door).
 
 Header (exact copy):
 - `before`/`advent`/`christmas`/`after`: H1 "The Drawesome Advent Calendar"; sub "A new coloring page every day from
@@ -641,7 +685,7 @@ Door states (local date via `localDoorPhase`, server data via `/api/advent`, ope
 | State | When | Element and accessible name | Visual | Activation |
 |---|---|---|---|---|
 | locked | local date before Dec N | `<button aria-disabled="true">` "Day 12. Opens in 5 days." | wrapped, dimmed slightly, small "5 days" under the easel (hidden < 360 px) | live region: "Day 12 opens in 5 days. No peeking!" |
-| waiting | local date reached, server `released: false` | `<button aria-disabled="true">` "Day 7. Opening in a few hours." | wrapped, a small clock tag | live region: same words |
+| waiting | local date reached, server `released: false` | `<button aria-disabled="true">` "Day 7. Opening soon." | wrapped, a small clock tag | live region: same words; refetch per D2 |
 | ready | released, not opened on this device, not archive | `<button>` "Day 7. Ready to open!" (today: "Day 7, today. Ready to open!") | wrapped; today gets a gold ring, a "Today" ribbon and a 3 s wiggle every 6 s (none with reduced motion) | unwrap (6.3), mark opened, navigate to `/advent/7` |
 | open | opened on this device, or archive | `<a href="/advent/7">` "Day 7: Fox in the Snow" (or "Day 7. The page is still being painted." for coming soon) | the thumbnail on the easel canvas (`<img loading="lazy" decoding="async" width="480" height="320" alt="">`, `sizes="(max-width: 599px) 30vw, 190px"`), the day tag stays; coming soon shows a paintbrush doodle instead | navigate |
 
@@ -667,7 +711,9 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
 ### 6.4 Day view (same component, `day` set) [design]
 
 - **Unreleased** (local or server): a large wrapped door, H1 "Day 12", text "Day 12 opens in 5 days. No peeking!" (or
-  "Opening in a few hours." in the waiting state), links "Back to the calendar".
+  "Opening soon." in the waiting state), links "Back to the calendar".
+- Arriving from a door (unwrap or link), focus moves to the day view's H1 (`tabIndex={-1}`), so keyboard and screen
+  reader users land on the new content rather than at the top of the nav.
 - **Coming soon** (released, no page): H1 the title, the idea, a wrapped door with a paintbrush tag, "This page is still
   being painted. Check back soon!"
 - **Ready**: H1 title; style chip (`styleLabel`); the idea as a paragraph; the picture on a white "canvas" card:
@@ -687,23 +733,30 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
       `{ audience: 'kid_safe', title: 'Advent day 7', listed: true }` with the Bearer token if signed in, then
       `onNavigate('/join/' + code + '?color=1', { adventDay: 7 })`. `401` → the same sign-in link; `429` → "Too many new
       rooms just now. Try again in a minute." (Server behaviour unchanged [read `server.js:12646-12731`].)
-  - **Print**: sets `printing` state (renders `<div class="advent-print-sheet">` with
-    `<img src={images.page}>` and the footer "drawesome.art · Advent calendar 2026 · Day 7: {title}"), awaits
-    `img.decode()` (5 s timeout), then `window.print()`; the sheet stays in the DOM afterwards so Ctrl/Cmd+P also prints it.
+  - **Print**: the print sheet is mounted whenever a **ready** day view is shown: a `<div class="advent-print-sheet">`
+    rendered with `createPortal(..., document.body)` (a direct child of `<body>`, outside every positioned or tall
+    ancestor), holding `<img>` and the footer "drawesome.art · Advent calendar 2026 · Day 7: {title}". Its `img` starts
+    with `images.view` (already loaded for the main picture, so Ctrl/Cmd+P prints at once). The **Print** button swaps
+    the sheet's `src` to `images.page`, awaits `img.decode()` (5 s timeout; on timeout it prints the view image), then
+    calls `window.print()`.
+  - While the ready day view is mounted, an effect adds `advent-print-ready` to `<html>` and appends one
+    `<style id="advent-print-page">@page { size: landscape; margin: 10mm; }</style>` to `<head>`; its cleanup removes
+    both. So after leaving the day view, printing any other page of the SPA (the studio included) is exactly as today,
+    even though `advent.css` stays loaded.
   - **Download PNG**: `<a href={images.download} download={'drawesome-advent-2026-day-' + pad2(day) + '.png'}>`.
-- Print stylesheet (in `advent.css`):
+- Print stylesheet (in `advent.css`). `display: none` on everything else, not `visibility: hidden`: hidden elements
+  keep their layout height, so a long day page would print as one sheet plus blank pages, and `position: absolute`
+  would be measured from whichever ancestor is positioned.
 
 ```css
-@media print {
-  @page { size: landscape; margin: 10mm; }
-  body * { visibility: hidden !important; }
-  .advent-print-sheet, .advent-print-sheet * { visibility: visible !important; }
-  .advent-print-sheet { display: block !important; position: absolute; inset: 0; margin: 0; text-align: center; }
-  .advent-print-sheet img { display: block; margin: 0 auto; width: 100%; max-width: 255mm; max-height: 170mm; object-fit: contain; }
-  .advent-print-sheet p { font: 8pt/1.2 system-ui, sans-serif; color: #555; margin-top: 3mm; }
-  .site-nav, .page-ink-trail, .page-ink-tray, .season-snow, .season-snow-toggle { display: none !important; }
-}
 .advent-print-sheet { display: none; }
+@media print {
+  html.advent-print-ready body > *:not(.advent-print-sheet) { display: none !important; }
+  html.advent-print-ready body { background: #fff !important; margin: 0 !important; }
+  html.advent-print-ready .advent-print-sheet { display: block !important; margin: 0; text-align: center; break-inside: avoid; }
+  .advent-print-sheet img { display: block; margin: 0 auto; width: 100%; max-width: 255mm; max-height: 170mm; object-fit: contain; }
+  .advent-print-sheet p { font: 8pt/1.2 system-ui, sans-serif; color: #555; margin: 3mm 0 0; }
+}
 ```
 
 ### 6.4.1 Studio changes (`src/App.jsx`, `src/components/LiveRoomCanvas.jsx`, `src/Router.jsx`) [design]
@@ -718,8 +771,12 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
 - Private/public room entry: `initialAdventDay` prop from `window.history.state?.adventDay` (validated with
   `parseAdventDay(String(...))`) in the `/join` branch (`src/Router.jsx:139-143` [read]). In the `connected` handler
   (`src/App.jsx:10218-10221` [read]) the `colorEntryRef` condition also accepts
-  `requestedAdvent.current && data.isHost && data.audience === 'kid_safe' && !data.hasSheet && !data.locked` (public
-  room made by this person). In the "choose" effect (`src/App.jsx:13667-13678` [read]): if `requestedAdvent.current` and
+  `requestedAdvent.current && data.audience === 'kid_safe' && !data.hasSheet && !data.locked && (data.isHost || !isCloudConfigured)`
+  (the public room this person just made). The `!isCloudConfigured` arm is required by the golden rule: on a server
+  without accounts `POST /api/rooms` makes an **ownerless** public room, and `isHost()` is false for everyone there
+  (guest hosts exist only in non-public rooms [read `server.js:4258-4265`, `5910-5915`]); `set_sheet` in an ownerless
+  room is open to any member [read `server.js:6457`], so the sheet still applies. If the server refuses anyway, the
+  10 s fallback below opens the modal. In the "choose" effect (`src/App.jsx:13667-13678` [read]): if `requestedAdvent.current` and
   `!historyCount` → `mpRef.current?.sendSheet(adventSheetId(day))` and clear the history state (as for book outlines);
   otherwise open the sheet modal as today. If the sheet has not arrived after 10 s: toast "This page couldn't be opened.
   Choose a page to try again." and open the modal (mirrors `awaitingBookSheet` [read `src/App.jsx:13680-13689`]).
@@ -733,7 +790,8 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
   moves between snowy pages), wrapped in its own small error boundary that renders `null` on error, and outside
   `Suspense` so it never shows a fallback. `SeasonEffects` is tiny and eager: it returns `null` unless all hold: the path is in
   `SNOW_PATHS`; `seasonActive(localParts(), readSeasonOverride())`; not `prefers-reduced-motion: reduce`; not
-  `navigator.connection?.saveData`; the stored `snow` preference is not `false`. Then, after `load` and a
+  `navigator.connection?.saveData`. If the stored `snow` preference is `false` it renders **only the toggle** (no snow
+  chunk is fetched), so a visitor who paused snow can turn it back on after a reload. Otherwise, after `load` and a
   `requestIdleCallback` (timeout 2,000 ms; `setTimeout(1500)` where missing), it does
   `import('./components/SeasonSnow')` and renders it. It listens to the reduced-motion media query and unmounts the snow
   if it flips on.
@@ -754,11 +812,14 @@ day order; Enter/Space on a button, Enter on a link. One polite live region (`ro
 - Loop: `requestAnimationFrame`, capped at 30 fps (skip frames), `dt` clamped to 50 ms. Stops on
   `visibilitychange` → hidden and restarts on visible; stops on unmount (route change). Exposes
   `canvas.dataset.frames` (frame counter, test hook only).
-- Pause control: `<button class="season-snow-toggle" aria-pressed>` fixed bottom-left
-  (`left: max(14px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom))`, z-index 35, 44 × 44),
-  label "Pause snow" / "Let it snow", a snowflake icon. Turning it off stores `snow: false` and stops the loop (the
-  button stays to turn it back on). Rendered by `SeasonEffects` once snow has started (so it never appears when snow
-  cannot run).
+- Pause control: `<button class="season-snow-toggle">` fixed bottom-left
+  (`left: max(14px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom))`, z-index 35, 44 × 44;
+  the page-ink tray sits bottom-right at the same z-index [read `src/components/page-ink-workspace.css:24-27`], so they
+  never overlap), accessible name "Pause snow" / "Let it snow" with a snowflake icon. The name changes with the state,
+  so there is no `aria-pressed` (both together would read as "Pause snow, pressed"). Turning it off stores
+  `snow: false` and stops the loop (the button stays to turn it back on). Rendered by `SeasonEffects` when snow has
+  started or is paused by the stored preference; never when snow cannot run (off season, reduced motion, Save-Data,
+  non-snow path). Print: `display: none`.
 - Budget: the lazy chunk ≤ 4 KB gzip; per frame ≤ 1 ms at 70 flakes on a mid laptop; no long task ≥ 50 ms attributable
   to it.
 
@@ -889,20 +950,23 @@ no snow canvas, no nav link and no advent request.
   boundary; candidate cap 8 (oldest unpublished pruned, published kept); publish writes four files with the right
   sizes (`thumb` 480 wide, `view` 960, white background) and deletes the previous revision; hide; inbox import accepts a
   valid pair, rejects bad names (`day-26`, `day-7`, `../`, `.json` without png), bad keys, mismatched day, oversized or
-  non-PNG files, and drops stale invalid pairs after an hour (fake clock).
+  non-PNG files, a symlink, and drops stale invalid pairs after an hour (fake clock); a `passed` meta with an empty
+  `secondReviewModel` imports as `needs_review`; a spend record adds to the ledger and nothing else; re-running an
+  import after a simulated crash between persist and delete counts the cost once.
 - **U5 `test/ai-coloring-provider.test.mjs` (added cases)**: `buildImagePrompt(recipe)` equals today's exact strings for
   `simple` and `detailed`; with `artDirection` the first and fourth sentences are replaced and both safety sentences
   stay; a malformed `artDirection` throws before any fetch; a full scripted run with `artDirection` sends the new prompt
   and still calls both image reviewers.
-- **U6 `test/site-settings.test.mjs`** (new): `seasonOverride` default `auto`; a stored `"maybe"` loads as `auto`;
-  `set({ seasonOverride: 'yes' })` throws and changes nothing; `onChange` gets `['seasonOverride']`; unknown keys still
-  preserved.
+- **U6 `test/site-settings.test.mjs`** (the file exists; add cases and update the shape assertions listed in 4.5):
+  `seasonOverride` default `auto`; a stored `"maybe"` loads as `auto`; `set({ seasonOverride: 'yes' })` throws and
+  changes nothing; `onChange` gets `['seasonOverride']`; unknown keys still preserved.
 - **U7 `test/advent-service.test.mjs`**: `createAdvent` with a fake `generate` and a fake clock: tick at
   2026-11-30T09:59:59Z targets days 1-2, at 2026-11-30T10:00:00Z days 1-3, at 2026-11-29T12:00Z (deploy day) days 1-2,
   at 2026-12-24T10:00Z only day 25, after 2026-12-25 nothing; generation off →
   no calls; `autoAttempts` cap and 1-hour backoff; budget stops the queue; auto-publish only with a second reviewer;
   second candidate for a published day → `review`; a local prompt block costs nothing; `unusable_page` and
-  `content_blocked` recorded in `lastError`; `sheetUsable` before/after release, hidden, unpublished.
+  `content_blocked` recorded in `lastError`; `sheetUsable` before/after release, hidden, unpublished; with generation
+  off the tick still imports a valid inbox pair and publishes it.
 
 ### 8.3 Integration tests (`test/advent.integration.mjs`, real `server.js`) [design]
 
@@ -935,8 +999,10 @@ line-art PNG (sharp-rendered circles, like `test/ai-coloring-provider.test.mjs` 
 10. Events: `/api/calendar?from=2026-12-01&to=2026-12-31` lists `advent-calendar` with `href: '/advent'`, start
     2026-12-01, end 2026-12-25; the `.ics` feed contains it.
 11. CLI: `node scripts/advent-generate.mjs --data-dir <scratch>` (dry) exits 0, prints 25 prompts, makes no request (the
-    mock sees nothing); `--live` with the fixture and `OPENROUTER_TEST_ORIGIN` writes inbox pairs; a running server
-    imports them on the next admin GET and publishes per D5; `--hold` candidates stay in `review`; a missing key → exit 1.
+    mock sees nothing); `--live` (run as `node --import test/fixtures/openrouter-redirect.mjs scripts/advent-generate.mjs`
+    with `OPENROUTER_TEST_ORIGIN`) writes inbox pairs; a running server with generation **off** imports them on the next
+    tick (no admin GET) and publishes per D5; a mock that answers one image review `BLOCK` makes the CLI write a spend
+    record and the ledger grows by that attempt's cost; `--hold` candidates stay in `review`; a missing key → exit 1.
 12. SEO (with `dist/`): `GET /advent/5` before release → generic title, no day words in the HTML; after release → the
     day title; `GET /advent` title from `PAGE_META`; `/sitemap.xml` contains `/advent`.
 13. Site settings: flipping the season does **not** produce a bots announcement in a featured room with a client
@@ -959,37 +1025,53 @@ Screenshots to `scratchpad/pw/advent/<role>/shots/`. PASS/FAIL per item.
 4. Admin override `off` (via the admin API) → Dec 3 homepage has no banner and no snow; `on` on 2027-01-05 → banner.
 5. Reduced motion (`reducedMotion: 'reduce'`): no snow canvas, no snow toggle; opening a door uses the fade (computed
    `animation-duration` ≤ 0.2 s) and still navigates.
-6. Snow pause: the toggle stops `canvas.dataset.frames`; reload keeps it off (localStorage); visibility hidden (override
-   `document.visibilityState` + dispatch `visibilitychange`) stops the counter; visible restarts it.
+6. Snow pause: the toggle stops `canvas.dataset.frames`; reload keeps it off (localStorage) **and the toggle is still
+   there** and turns snow back on; visibility hidden (override `document.visibilityState` + dispatch
+   `visibilitychange`) stops the counter; visible restarts it.
 7. `/advent` Dec 7 (Pacific/Kiritimati and America/Los_Angeles): 25 doors in an `<ol>`; door 7 named "Day 7, today.
    Ready to open!"; door 12 named "Day 12. Opens in 5 days." and pressing it fills the live region; Tab reaches door 1
    first and keeps day order; Enter on door 7 navigates to `/advent/7` after the animation; back on `/advent` door 7 is
    a link with a thumbnail; grid columns 3 / 5 / 5 at the three widths; no horizontal scroll at 375.
 8. Day view `/advent/7`: title, idea, chip, image with width/height attributes, Color it panel with three choices,
    Print, Download (href and `download` attribute), the AI line.
-9. Print: `emulateMedia({ media: 'print' })` → only `.advent-print-sheet` visible (nav, snow, ink tray hidden);
+9. Print: stub `window.print` (count calls) before pressing **Print**, then check the stub ran once after the sheet image
+   decoded; `emulateMedia({ media: 'print' })` → only `.advent-print-sheet` visible (nav, snow, ink tray hidden);
    `page.pdf({ format: 'A4', landscape: true })` and `{ format: 'Letter', landscape: true }` each produce exactly one page
-   (count `/Type /Page` objects) and the image box fits inside the page box.
+   (count `/Type /Page` objects) and the image box fits inside the page box. Scope check: navigate (SPA) from the day
+   view to `/about`, emulate print again: `<html>` has no `advent-print-ready`, `#advent-print-page` is gone, and the
+   About content is visible.
 10. Color it → On my own → `/draw?advent=7`: the studio loads `/api/advent/days/7/sheet.png` (200) and no snow canvas
     exists on the studio route.
 11. Color it → With friends (unconfigured server): lands in `/join/<code>?color=1`, the room's sheet becomes `advent:7`.
+    Color it → In a public room (unconfigured server, signed out): `POST /api/rooms` 200, lands in the new public room,
+    and its sheet becomes `advent:7` (the ownerless-room case in 6.4.1).
 12. Peeking: `/advent/20` on Dec 3 shows "Day 20 opens in 17 days. No peeking!" and the page made no request for any
     day-20 image.
 13. Accessibility smoke: every door control has an accessible name; no two controls share an id; focus ring visible
     (screenshot); the banner is one link with a meaningful name; text contrast of banner and door tags ≥ 4.5:1
     (computed colors).
-14. Performance: on the homepage, `SeasonBanner` adds ≤ 5 KB gzip to the entry chunk (compare built asset sizes with
-    and without the import, done by the script on `dist/assets`), the snow chunk ≤ 4 KB gzip and is requested only after
-    `load`; no long task ≥ 50 ms after `load` attributable to the snow (Long Tasks observer, 10 s window).
+14. Performance: on the homepage, the gzip size of the entry JS + CSS grows by ≤ 5 KB against a baseline `dist/` built
+    from `19d3f00` in a scratch worktree and passed as `--baseline-dist <dir>` (without that flag the script prints the
+    sizes as INFO, never PASS); the snow chunk ≤ 4 KB gzip and is requested only after `load`; no long task ≥ 50 ms
+    after `load` attributable to the snow (Long Tasks observer, 10 s window).
 
 ### 8.5 Existing suites to re-run
 
 `npm run lint`, `npm run build`, `node --check server.js`, and by name: `test/event-calendar-rules.test.mjs`,
-`test/event-calendar-store.test.mjs`, `test/events.integration.mjs` (update any assertion that pins December 2026's
-occurrence list), `test/ai-coloring-provider.test.mjs`, `test/coloring-prompt-rules.test.mjs`,
-`test/account-wipe-lists.test.mjs`, `test/room-bots.integration.mjs` and `test/messy-bots.integration.mjs` (site
-settings), `test/discovery-seo.test.mjs`, `test/curator-content.test.mjs`, and `scripts/events-ui-verify.mjs` items
-that render `/events` in December.
+`test/event-calendar-store.test.mjs`, `test/events.integration.mjs`, `test/ai-coloring-provider.test.mjs`,
+`test/coloring-prompt-rules.test.mjs`, `test/account-wipe-lists.test.mjs`, `test/site-settings.test.mjs`,
+`test/room-bots.integration.mjs` and `test/messy-bots.integration.mjs` (site settings), `test/discovery-seo.test.mjs`,
+`test/curator-content.test.mjs`, and `scripts/events-ui-verify.mjs` items that render `/events` in December.
+
+Assertions the new seed series changes, found by reading the tests (update each to the new true value with a comment
+naming the advent; do not loosen them):
+- `test/event-calendar-rules.test.mjs:198-200`: `SEED_SERIES.length` 48 → 49, unique ids 48 → 49, published 43 → 44.
+- `test/event-calendar-rules.test.mjs:134-135`: published occurrences 2026-12-01..2027-12-31, 48 → 49.
+- `test/events.integration.mjs:71`: with the clock at 2026-12-01 the first occurrence is no longer
+  `hanukkah:2026-12-05`; the advent occurrence that starts that day sorts first (check the actual order, then pin it).
+- `test/event-calendar-store.test.mjs:331`: `sitemapPaths()` stays 43 (link-out series have no `/events/<id>` page
+  [read `server/eventCalendar.js:251-253`]); only its comment ("the one link-out, inktober, is a draft") needs updating.
+- `test/site-settings.test.mjs` and `test/room-bots.integration.mjs:807`: see 4.5.
 
 ---
 
@@ -1025,7 +1107,8 @@ The season override is not an env var: `/admin` → Seasonal homepage (`seasonOv
 | Bad content file | logged once; released days show coming soon; admin shows `content.ok: false`. |
 | Disk write fails | the admin action returns `503 persistence_failed`; memory unchanged (persist before mutate). |
 | Server restarts mid-attempt | reservation settled as spent at boot; day marked `failed: interrupted`; next tick retries. |
-| Clock skew on a device | door shows "Opening in a few hours"; the server never sends early content. |
+| Clock skew on a device | door shows "Opening soon" and refetches (D2); the server never sends early content. |
+| A day released without a page | visitors see "still being painted"; the tick logs one `[advent] day N is released without a page` warning per day so the owner can upload or regenerate. |
 
 ---
 
@@ -1039,7 +1122,7 @@ The season override is not an env var: `/admin` → Seasonal homepage (`seasonOv
 4. `server/siteSettings.js` enum + server.js `onChange` filter + U6.
 5. `server/adventStore.js`, `server/advent.js` + U4, U7.
 6. `server.js` wiring (5.7), events seed + `LINK_PATHS`, `PAGE_META`, sitemap.
-7. `scripts/advent-generate.mjs`.
+7. `scripts/advent-generate.mjs` + the `Dockerfile` COPY line (5.1).
 8. Integration tests 8.3.
 9. Client: `SeasonBanner` + `useSeason` (homepage), `AdventPage` + `AdventDoor` + `adventWraps` + `advent.css`,
    `adventLocal` (+ wipe list), Router routes, `SeasonEffects` + `SeasonSnow`, SiteNav link, studio hooks (6.4.1),
@@ -1048,7 +1131,17 @@ The season override is not an env var: `/admin` → Seasonal homepage (`seasonOv
 11. `scripts/advent-ui-verify.mjs` (8.4) with screenshots; re-run 8.5.
 12. Docs: ARCHITECTURE (storage `DATA_DIR/advent/`, routes), ROADMAP status, RUNNING (env + "how to run the advent
     CLI" + takedown/Cloudflare purge guidance), `docs/ai-policy.md` "Advent calendar pages" section (owner-written
-    descriptions only, the same reviews, AI disclosure on each page), news entry in `src/data/news.js` (optional).
+    descriptions only, the same reviews, AI disclosure on each page), `docs/specs/events.md` (the new link-out series
+    and `LINK_PATHS`), news entry in `src/data/news.js` (optional).
+
+**Cut line if time runs short.** The deadline needs only what puts day 1 in front of visitors safely: items 1-3, 5 (with
+the release guard and the inbox import), 6, 7, the integration cases 8.3 #1-3, #7, #9 and #11, and from item 9 the
+banner, `/advent`, the day view with Color it ("On my own" at minimum), Print and Download, and the studio hooks. These
+may follow in later deploys during December without harm, in this order: the AdminAdvent tab (its API works with
+`curl` and the `x-admin-key` header meanwhile), snow, AdminSeason (the override API exists), the SiteNav link, the
+daily tick's generation (the CLI can pre-generate all 25), then 11.2. Item 4 (site settings) ships with the admin
+override; before it, the season follows the date only. Never cut: the server release guard, the WS `advent:` refusal,
+the content-file test against `src/` imports, and the wipe-list entry.
 
 ### 11.2 Stretch (after the deadline is safe)
 
@@ -1063,10 +1156,13 @@ The season override is not an env var: `/admin` → Seasonal homepage (`seasonOv
 1. Merge `wip/advent` into `main` after all checks; deploy with the existing recipe (owner's deploy steps). Env on
    first deploy: nothing new set, so generation is off; the banner and snow appear (season active), `/advent` shows
    wrapped doors.
-2. Orchestrator, inside the app container: `node scripts/advent-generate.mjs --days 1-25` (dry run, check prompts and
-   the estimate: 25 × $0.066 = $1.65 reserved at most per full pass with the default model).
-3. Style bake-off (optional, ≈ $0.30): `--live --days 1,3,7,5` with the default model, and again with
-   `--model openai/gpt-image-1-mini` into a copy of the data dir; owner picks; set `ADVENT_MODEL` if changed.
+2. Orchestrator, inside the app container as the `node` user (5.6):
+   `docker compose exec -u node app node scripts/advent-generate.mjs --days 1-25` (dry run, check prompts and the
+   estimate: 25 × $0.066 = $1.65 reserved at most per full pass with the default model).
+3. Style bake-off (optional, ≈ $0.30): `--live --hold --days 1,3,5,7` with the default model, and again with
+   `--model openai/gpt-image-1-mini`, both into the **live** data dir: `--hold` keeps every candidate waiting for
+   Approve, and the spend lands in the same ledger as the $15 cap (a copy of the data dir would hide it). Owner picks
+   in `/admin` (Approve the winners); set `ADVENT_MODEL` if changed.
 4. `--live --days 1-25`: candidates land in the inbox, the server imports and auto-publishes passing ones. Owner reviews
    all 25 in `/admin` → Advent, regenerates or uploads any they dislike. Day 1 must be `published` before
    2026-11-30 10:00 UTC.
@@ -1093,6 +1189,12 @@ The season override is not an env var: `/admin` → Seasonal homepage (`seasonOv
 2. Whether "Advent calendar" should stay in the nav during January (currently it leaves with the season).
 3. Whether to keep `/advent` crawlable after January or mark it `noindex` then.
 4. A reusable `/seasonal/<id>` framework for 2027 is out of scope; this ships year-fixed.
+5. Intricate pages may trip the existing line-art check: `assertLineArt` refuses a page with more than 35 % ink
+   [read `server/aiColoringProvider.js:114-119`], and a dense mandala or village street can come close. A refusal costs
+   the prompt review and the image (the two image reviews run after the check), so the 3-attempt cap bounds it at about
+   $0.20 per day. If the bake-off shows repeated `unusable_page` on intricate days, the owner can upload replacements,
+   or a later change can give intricate days a lighter "medium-fine lines" art direction. The threshold itself is a
+   safety-adjacent check shared with Jam Pass pages and is not changed here.
 
 ---
 
@@ -1138,3 +1240,69 @@ Style mix [ran]: cute 9, geometric 5, landscape 5, intricate 6. Scene lengths 15
   prompt: 'Open today’s door and color the page in your own colors.',
 },
 ```
+
+---
+
+## Review notes (adversarial spec review, 2026-11-29)
+
+Reviewed against `19d3f00`: every claim below was checked by reading the cited code. The 25 scenes in Appendix A were
+re-checked with the spec writer's script (`scratchpad/pw/advent/spec/check.mjs`): all pass `checkColoringPrompt`, `scan`
+and `getColoringRecipe`, and the table matches `days.json` exactly. What changed, and why:
+
+1. **The CLI was not in the container** (blocker for rollout). The runtime stage of the `Dockerfile` copies only
+   `server.js`, `server/`, `src/data`, `src/utils` and `dist/`, so `docker compose exec app node scripts/advent-generate.mjs`
+   would fail. Added the `COPY` line (5.1, 11.1 item 7) and limited the CLI's imports to those folders.
+2. **The CLI would have run as root.** The server drops to `node` through `su-exec`; `docker compose exec` defaults to
+   root, and root-owned 0600 inbox files could not be read or renamed by the server. Commands now use `exec -u node`
+   (5.6, 11.3).
+3. **Failed CLI attempts were never counted against the $15 cap.** Only passing candidates reached the inbox, but
+   refused attempts also spend (prompt review + image). Added spend records (4.4, 4.6, 5.6) and tests (U4, 8.3 #11).
+4. **Inbox import could double-count** after a crash between counting and deleting. Import is now ordered
+   persist-then-delete and idempotent by candidate id; history entries carry the candidate id (4.4, 4.6, U4).
+5. **CLI pages could bypass D5.** A meta saying `review: "passed"` was trusted even without a second reviewer. It is
+   now downgraded to `needs_review` unless `secondReviewModel` is non-empty and `source` is `ai`; symlinks are skipped (4.6).
+6. **The inbox was imported only when generation was on or an admin opened `/admin`** (the tick did nothing with
+   generation off). Rollout generates with the CLI while generation is off, so day 1 could have sat unpublished. The
+   tick now always imports, and warns for a released day without a page (5.4, 10, U7).
+7. **"In a public room" broke the golden rule.** On a server without accounts, `POST /api/rooms` makes an ownerless
+   public room and `isHost()` is false for everyone there, so the spec's `data.isHost` condition never set the page. The
+   condition now also accepts `!isCloudConfigured` (6.4.1), with a browser check (8.4 #11).
+8. **The print stylesheet would not print one page, and leaked into the rest of the SPA.** `visibility: hidden` keeps
+   layout height (extra blank pages) and `position: absolute` resolves against positioned ancestors; and once
+   `advent.css` loads it stays loaded, so `body * { visibility: hidden }` and `@page { size: landscape }` would have
+   applied to printing any later page, the studio included. Rewritten: the print sheet is a portal under `<body>`, rules
+   are scoped to `html.advent-print-ready`, `@page` is injected only while a day view is mounted, Ctrl/Cmd+P works from
+   the already-loaded view image, and the verify script stubs `window.print` and checks the scope (D20, 6.4, 8.4 #9).
+9. **Paused snow could never be turned back on.** `SeasonEffects` returned `null` when the stored preference was
+   `false`, which also removed the toggle. It now renders the toggle alone. Dropped `aria-pressed` next to a changing
+   label (6.5, 8.4 #6).
+10. **`test/site-settings.test.mjs` already exists** (the spec called it new), and adding `seasonOverride` changes the
+    `get()` shape it and `test/room-bots.integration.mjs:807` pin. Listed the exact assertions to update (4.5, U6, 8.5).
+11. **The new seed series changes pinned event-calendar counts.** Listed them: rules test 48→49 series, 43→44
+    published, 48→49 occurrences; `events.integration.mjs:71` first occurrence; store test sitemap count unchanged (8.5).
+12. **"Opening in a few hours" was wrong in the only realistic case.** UTC+14 midnight precedes every local midnight, so a
+    correct clock never sees a waiting door except for up to 60 s of cached JSON. Copy is now "Opening soon" with a
+    no-store refetch; the page re-evaluates local midnight while open; doors are usable before the data arrives (D2,
+    6.2, 6.4, 10).
+13. **D19 would have called placeholder pages AI-drawn.** `ai` is now true only for `source: 'ai'` (6.0).
+14. **Smaller client gaps:** `/advent/N` set no `document.title` on SPA navigation (the Router's SEO effect only knows
+    `/advent`); the page frame (SiteNav/SiteFooter) was unspecified; focus now moves to the day view's H1; the banner's
+    `aria-label` on `<time>` became visually hidden text (6.1, 6.2, 6.4).
+15. **The bundle-size check could not run as written** ("with and without the import" needs two builds). It now compares
+    against a baseline `dist/` from `19d3f00` passed by flag, and reports INFO, not PASS, without one (8.4 #14).
+16. **The bake-off ran in a copy of the data dir**, so its spend would not count against the cap. It now uses the live
+    dir with `--hold` (11.3).
+17. **Recorded deviations** the orchestrator asked for: `aiColoringStore.js` and Inktober's date model are not reused,
+    with reasons (D21). D10's poster-switch precedent is clarified (that value is baked once at boot; the season override
+    must be applied per response).
+18. **Added a cut line** (11.1) for the < 24 h deadline, and three smaller items: Replace/Approve never unhide (5.5),
+    `docs/specs/events.md` joins the docs list, and a risk note that intricate pages may trip the 35 % ink ceiling of
+    the shared line-art check (12.5). That threshold is not loosened.
+
+Checked and found sound (no change): the UTC+14 release arithmetic and tick window (days 1-2 on deploy day, 1-3 at
+2026-11-30T10:00Z); the server's `index: false` static config, so `/` goes through the SPA fallback where the attribute
+is applied; `/api/*` bypassing the service worker; the `set_sheet` / `wipe_request` hook points and `denyWipeRequest`;
+`generateColoringPage`'s options (`onUsage`, `secondReviewModel`, `lineArtCheck`) and `reserveMicroUsdFor` = $0.066 for
+the default model; `getDiscoverySeo` not consulting `LEGACY_PAGE_META`, so adding `/advent` there renders no landing;
+the wipe list living in `src/utils/wipeLists.js` (imported by `accountDeletion.js`); no CSP that blocks blob previews;
+`clientIp` using `cf-connecting-ip` behind the tunnel, so the per-IP limits are per visitor rather than global.
