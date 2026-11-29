@@ -1433,7 +1433,8 @@ today's code. Otherwise, in order:
      the length, as at 91ffc18, and the committed perf test stays under its budget. FV11V-9 (low, by decision): a provider-
      shaped line after a place word is refused without counting when no address word is in it; with one it now counts
      ("sam at school • com email me"). Round 12's commits: a6bb52a, aa325ec, 2c1e968, 30130ea, 70bb466, 5077981, 11f7dd6,
-     0c021a9 (this record) and a last fix for "sam at home dot dot" with its record. Numbers: see the handoff notes and `scratchpad/pw/chat-focus2/r12/` (before = 91ffc18).
+     0c021a9 (this record) and a last fix for "sam at home dot dot" with its record. Numbers: see the handoff notes and
+     `scratchpad/pw/chat-focus2/r12/` (before = 91ffc18).
      Left (known limits): stars and hearts as a dot after a name other than "me" or "my" ("sam at lilyart ⭐ com"); ⓞ and º
      after a name that is no mail provider, which NFKC turns into the letter o, so the delivered line reads "sam at me o com"
      or "sam at lilyarto com"; an emoji or square dot with a space beside it before an everyday-word ending with no address
