@@ -395,7 +395,8 @@ function comeReading(local, label, rest, dot) {
 // Focus round 12 (FV11V-6): the endings a full stop after "at me" (or another place word) and an email's name part makes an
 // address of although they are everyday words or slang elsewhere (as production read them after "at"): "sam at me.de hi", "email
 // sam at me\u00B7de", "sam at home.fr". Not "so", "it", "no" or "us", which start the next sentence ("throw the ball at me.it hurt"),
-// unless the dot after "me" was spelled, an emoji or loose ("sam at me dot art", "sam at me \u2022 art", "sam at me... art").
+// unless the dot after "me" was spelled, an emoji or loose ("sam at me dot art", "sam at me \u2022 art", "sam at me... art"), or no
+// sentence follows the ending ("sam at me.art", "sam at home.it": counted).
 const PLACE_CUE_ENDINGS = new Set('de fr es ca co ai jp ru fi se eu pt nl site online email blog shop store'.split(' '));
 function sentenceAfterAt(local, firstLabel, e, rest, more = '', dot = '') {
   if (meNot(e, rest)) return true;
@@ -403,7 +404,8 @@ function sentenceAfterAt(local, firstLabel, e, rest, more = '', dot = '') {
   if (dot && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label)) && comeReading(local, label, rest, dot)) return true;
   if (more || !WORDY.has(e.toLowerCase())) return false;
   const word = local.toLowerCase().replace(/^.*[^\p{L}\p{N}'’]/u, '').replace(/['’]/g, '');
-  if (PLACE_WORDS.has(label) && (label === 'me' ? isNamePart(local) : mailLocal(local)) && (PLACE_CUE_ENDINGS.has(e.toLowerCase()) || (dot && label === 'me'))) return !heldAddress(rest);
+  if (PLACE_WORDS.has(label) && (label === 'me' ? isNamePart(local) : mailLocal(local))
+    && (PLACE_CUE_ENDINGS.has(e.toLowerCase()) || (dot && label === 'me') || !sentenceGoesOn(rest))) return !heldAddress(rest);
   return PLACE_WORDS.has(label) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
 }
 // Each match of a global pattern that `keep` accepts; true at the first one. `keep(match, text)`.
@@ -711,7 +713,8 @@ const MY_COM = /^com(?![\p{L}\p{N}])/iu;
 // edu, gov, info or biz, or a real ending that is no everyday word (NAMED_END: "\u0440\u0444", "uk"), is the domain's label: "sam at
 // my-dot-net email me", "email sam at my -dot-org", "sam at your-dot-com email me", "sam at my period com email me". Bare, it
 // stays no label ("the-dot-com bubble", "my dad worked at the-dot-com"), and so it does before an everyday-word ending ("meet me
-// at the dot it was fun"). A match starts only at a word start, and each part is one class or a fixed word: linear time.
+// at the dot it was fun", "lily at the dot party lol"). A match starts only at a word start, and each part is one class or a
+// fixed word: linear time.
 const NAMED_END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]*[\\p{L}\\p{N}\\p{M}])?)(?![\\p{L}\\p{N}\\p{M}-])';
 const NAMED_STRONG = new Set(['com', 'net', 'org', 'edu', 'gov', 'info', 'biz']);
 const namedEnding = (e) => NAMED_STRONG.has(e.toLowerCase()) || (realEnding(e) && !WORDY.has(e.toLowerCase()));
