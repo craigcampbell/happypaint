@@ -29,6 +29,8 @@ import { createCheckpointService } from './server/checkpoints.js';
 import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens } from './server/pocketbaseAuth.js';
 import { createBilling } from './server/billing.js';
 import { createCreditPacks } from './server/creditPacks.js';
+import { createGiftStore } from './server/giftStore.js';
+import { createGiftPass } from './server/giftPass.js';
 import { createAiColoringStore } from './server/aiColoringStore.js';
 import { DEFAULT_COLORING_MODEL, reserveMicroUsdFor, secondReviewModelFrom } from './server/aiColoringModels.js';
 import { createColoringCreditsStore, createColoringUsage, creditCheckStatus, dailyCeilingMicroUsd } from './server/coloringCredits.js';
@@ -55,7 +57,7 @@ import { createCurator } from './server/curator.js';
 import { createFeaturedRooms } from './server/featuredRooms.js';
 import { createFriends, registerFriends } from './server/friends.js';
 import { createMessages, registerMessages, scrubMessageReports, expireMessageReports } from './server/messages.js';
-import { maskFriendCodes } from './server/messageGate.js';
+import { maskFriendCodes, maskGiftCodes } from './server/messageGate.js';
 import { createChatGate } from './server/chatGate.js';
 import { createChatCoolOffs, CHAT_COOL_OFF_MS } from './server/chatCoolOffs.js';
 import { createChatPipeline, maskPrivateCodes, chatAuthorKey, chatMentionNames, chatRefusalCategory, isSelfHarmConcern, scrubChatReports, expireChatReports, redactRoomChatAuthor } from './server/chatPipeline.js';
@@ -67,7 +69,7 @@ import { sweepChatLogDir } from './server/chatLogRetention.js';
 import { CHAT_NOTICE_ON, CHAT_CAPS, CHAT_PERSONAL_LIMITS, CHAT_OLD_BUNDLE_JOIN_LINE, CHAT_OLD_BUNDLE_GIVEN_BACK_LINE, CHAT_REFUSED_COPY, CHAT_SUPPORT_NOTE, CHAT_SUPPORT_LINK, chatHostLabel, chatPausedReason, isChatClientId } from './src/data/chatCheck.js';
 import { createEventCalendar, eventsRoomCodeFree, clockFromFile } from './server/eventCalendar.js';
 import { CALENDAR_ROOMS } from './src/data/eventCalendar.js';
-import { checkEventText } from './server/eventText.js';
+import { checkEventText, setGiftCodesLive } from './server/eventText.js';
 import { createPlannedEvents } from './server/plannedEvents.js';
 import { registerWallCard } from './server/wallCard.js';
 import { INKTOBER_ROOM, INKTOBER_EVENT, inktoberState, inkDrawSettingsAllowed, INK_BRUSHES } from './server/inktober.js';
@@ -437,6 +439,24 @@ const creditPacks = createCreditPacks({
   storeUse: () => aiColoring.storeUse(),
 });
 const creditPurchasesOpen = () => creditPacks.purchasesOpen();
+// Jam Pass gifts (server/giftStore.js, server/giftPass.js, docs/specs/gift.md). Always
+// constructed, so a gift paid just before the switch went off is still made; the store
+// touches no disk until the first sale. GIFT_PASS_ENABLED (with accounts) decides routes,
+// pages and links; with it unset and no sold code waiting, the site is as before gifts.
+const giftStore = createGiftStore(DATA_DIR, {
+  codeKey: process.env.GIFT_CODE_KEY, codeKeyPrevious: process.env.GIFT_CODE_KEY_PREVIOUS,
+});
+const gifts = createGiftPass({
+  env: ACCOUNTS_CONFIGURED ? process.env : { ...process.env, GIFT_PASS_ENABLED: '' },
+  store: giftStore,
+  checkText: checkEventText,
+  // Declared further down; called only from a request.
+  fileReport: (report) => fileReport(report),
+  clientIp: (req) => clientIp(req),
+});
+// While gifts are live, a gift code is masked in public chat and refused in public text (7.11).
+setGiftCodesLive(() => gifts.live());
+const maskGiftCodesWhileLive = (text) => (gifts.live() ? maskGiftCodes(text) : text);
 const paidColoringTimers = new Map();
 const billing = createBilling({
   aiColoringEnabled,
@@ -445,6 +465,7 @@ const billing = createBilling({
   verifyAccessToken,
   onEntitlementChange: refreshFamilyRoomEntitlement,
   creditPacks,
+  gifts,
   // Read lazily: `boards` is created just below.
   boardLimits: () => (boards.enforced() ? { free: FREE_BOARD_LIMIT, pass: JAM_PASS_BOARD_LIMIT } : null),
 });
@@ -6802,6 +6823,7 @@ wss.on('connection', async (ws, req) => {
           // bump only (spaces, drawing or a display name get around it): no public page may
           // promise it. Without accounts there are no friend codes, so nothing is masked.
           if (ACCOUNTS_CONFIGURED && (room.audience === 'kid_safe' || room.audience === ARTIST_AUDIENCE)) message = maskFriendCodes(message);
+          if (room.audience === 'kid_safe' || room.audience === ARTIST_AUDIENCE) message = maskGiftCodesWhileLive(message);
         }
         // Draw & Guess: a message that is (or contains) the secret word is a
         // guess, score it and SUPPRESS the raw text so the word never leaks to
@@ -8412,6 +8434,8 @@ const messageRoutes = registerMessages(app, {
 });
 app.use(express.json({ limit: '16mb' }));
 billing.registerRoutes(app);
+// A moderator checks a payment's gift before refunding it (gift spec 7.10). Admin only.
+gifts.registerAdmin(app, adminGuard);
 economy.registerRoutes(app);
 
 // ---- Paint bots: doodle bots, Messy Bots, admin switches (server/roomBots.js) ----
@@ -9444,7 +9468,7 @@ const roomChatHooks = {
     return chatMentionNames({ present, seen });
   },
   isPublic: chatPublicRoom,
-  maskPublic: (text, room) => (chatPublicRoom(room) ? maskPrivateCodes(ACCOUNTS_CONFIGURED ? maskFriendCodes(text) : text, privateRoomCodes) : text),
+  maskPublic: (text, room) => (chatPublicRoom(room) ? maskPrivateCodes(maskGiftCodesWhileLive(ACCOUNTS_CONFIGURED ? maskFriendCodes(text) : text), privateRoomCodes) : text),
   liveRound: (room) => Boolean(room.gameEnabled && room.game && room.game.phase === 'playing'),
   // Draw & Guess: a message that is (or contains) the secret word is a guess,
   // scored at once and never shown; a doodle from someone who knows the word is
@@ -10152,6 +10176,11 @@ app.post('/api/account/scrub-chat', async (req, res) => {
   // A room loaded from disk during that await was neither in memory for pass 2
   // nor is it offline for the room-file pass below: sweep the live rooms again.
   scrubbed += scrubLiveRoomChat(pid);
+  // Jam Pass gifts: as buyer, unwrapped-or-not codes keep working but lose the buyer, note
+  // and the encrypted copy; as recipient, the gift time goes (gift spec 11.2).
+  try {
+    if (gifts.scrub(pid).holderRemoved) refreshFamilyRoomEntitlement(pid);
+  } catch { return res.status(503).json({ error: 'gifts_erasure_failed' }); }
   try { aiColoring.scrub(pid); }
   catch { return res.status(503).json({ error: 'coloring_erasure_failed' }); }
   try { aiBuddy.scrub(pid); }
@@ -15398,6 +15427,11 @@ function seoOverridesFor(reqPath) {
   if (/^\/plan\/[A-Za-z0-9_-]{22}$/.test(path)) {
     return { title: "You're invited to a drawing event on Drawesome 🎨", description: 'Open the link to see when it starts where you are.', omitUrl: true };
   }
+  // Jam Pass gifts, while live: the link's preview never names the gift or carries the code (gift spec 7.9).
+  if (/^\/gifts?(?:\/|$)/.test(path) && gifts.live()) {
+    if (path === '/gift/buy') return { title: 'Give Jam Pass as a gift: Drawesome', description: 'Give a grown-up 1 month or 1 year of Jam Pass: ad-free Art Jams, coloring pages and postcards.', omitUrl: true };
+    return { title: 'You’ve been sent a Drawesome gift 🎁', description: 'Open the link to unwrap it.', omitUrl: true };
+  }
   // The admin glass-room: never a landing page. robots.txt disallows the whole
   // /watch/ prefix; this keeps the <head> honest for anything that ignores that
   // (and stops the room's code leaking into a canonical tag).
@@ -15470,8 +15504,10 @@ app.get('/family', (req, res) => {
 });
 
 app.get('/robots.txt', (_req, res) => {
+  // Gift pages (/gift, /gifts/...) are disallowed only while gifts are live (gift spec 7.9).
+  const giftLine = gifts.live() ? 'Disallow: /gift\n' : '';
   res.type('text/plain').send(
-    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\nDisallow: /plan/\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
+    `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /join/\nDisallow: /watch/\nDisallow: /plan/\n${giftLine}\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`,
   );
 });
 
@@ -15520,6 +15556,15 @@ app.use((req, res, next) => {
 // keeps this out of the shared line above, which other features also extend).
 app.use((req, res, next) => {
   if (/^\/credits\/*$/.test(req.path)) res.set('X-Robots-Tag', 'noindex, nofollow');
+  next();
+});
+// Jam Pass gift pages carry a code or a buyer's card: never indexed, never a referrer.
+// Only while gifts are live; otherwise these paths get today's headers (gift spec 7.9).
+app.use((req, res, next) => {
+  if (/^\/gifts?(?:\/|$)/.test(req.path) && !req.path.startsWith('/api/') && gifts.live()) {
+    res.set('X-Robots-Tag', 'noindex, nofollow');
+    res.set('Referrer-Policy', 'no-referrer');
+  }
   next();
 });
 
