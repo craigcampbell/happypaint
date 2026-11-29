@@ -548,7 +548,9 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   c0m"); \u043E\u043D\u043B\u0430\u0439\u043D and \u0441\u0430\u0439\u0442 after a round mark are endings ("email sam @\u041C\u0438\u0448\u0430 \u00B7
   \u043E\u043D\u043B\u0430\u0439\u043D" with a \u041C\u0438\u0448\u0430 here); and after a name part "at me.de", "at me\u00B7de"
   and a place word's ending that ends the line ("sam at me.art") are addresses ("sam at
-  me.de hi" is refused, not counted; "throw the ball at me.it hurt" is delivered)
+  me.de hi" is refused, not counted; "throw the ball at me.it hurt" is delivered);
+  a site word's name and ending around an ellipsis ("go to lilyart... com", "discord...
+  gg slash abc") are refused without counting, as "go to the park... com on" is
   (focus round 12).
   Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
