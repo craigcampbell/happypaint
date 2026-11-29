@@ -262,12 +262,12 @@ export default function MySketchbookViewer({ onNavigate }) {
   }, [current, total, status, ensureChunk]);
 
   const turn = useCallback((n, dir) => {
-    setCurrent((c) => {
-      const target = Math.max(0, Math.min(totalRef.current, n));
-      if (target === c) return c;
-      setDirection(dir || (target > c ? "next" : "prev"));
-      return target;
-    });
+    const c = currentRef.current;
+    const target = Math.max(0, Math.min(totalRef.current, n));
+    if (target === c) return;
+    currentRef.current = target; // two quick taps turn two pages
+    setDirection(dir || (target > c ? "next" : "prev"));
+    setCurrent(target);
   }, []);
 
   // The address follows the page (no history entry per page) and the live region speaks it.

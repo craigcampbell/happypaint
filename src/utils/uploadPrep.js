@@ -68,6 +68,20 @@ export async function prepareUpload(file, { maxEdge = 2560, quality = 0.9, maxIn
   const width = source.naturalWidth || source.width;
   const height = source.naturalHeight || source.height;
   if (!width || !height) throw fail("bad_image");
+  // Where the browser can decode straight to the target size, use that bitmap and let the
+  // full-size one go at once (keeps memory low on phones).
+  const scale = Math.min(1, maxEdge / Math.max(width, height));
+  if (scale < 1 && typeof createImageBitmap === "function" && typeof source.close === "function") {
+    try {
+      const small = await createImageBitmap(file, {
+        imageOrientation: "from-image", resizeWidth: Math.round(width * scale), resizeHeight: Math.round(height * scale), resizeQuality: "high",
+      });
+      source.close();
+      source = small;
+    } catch {
+      // keep the full-size decode
+    }
+  }
   try {
     let blob = await encode(source, width, height, maxEdge, quality);
     if (blob && blob.size > maxOutputBytes) blob = await encode(source, width, height, 2048, 0.8);
