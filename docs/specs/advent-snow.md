@@ -491,6 +491,12 @@ saved to `--out` (default under the OS temp folder). PASS/FAIL per item; exit 1 
   entries with a source inside `.advent-hero` is 0. Door 1's top is identical (a) before the chunk loads, (b) after it
   has drawn, (c) with the chunk blocked (`page.route` abort on `AdventSnowfield-*.js`, where the CSS hills must show:
   box background-image non-empty).
+  *(Release 3 integration, amended: the hero sum is counted from the moment the chunk is requested (its resource
+  timing entry), when the scene can first act; the box itself is in the first paint at its final size. On main the
+  web fonts swap in the nav and the hero on a cold load at 768 and 1280 px, with or without the scene (0.0006 / 0.0005
+  on main's own build: the route loader from the sketchbook work no longer draws its text in the display font, so the
+  heading font is fetched only once the page's H1 paints). The verify prints the hero shift before the request and
+  the same page's with the override off, for comparison; the whole-page total from navigation stays ≤ 0.005.)*
 - **SN3 Lazy and sizes.** The chunk (`AdventSnowfield-*.js`, plus its CSS) is not requested on `/`, `/about`,
   `/advent/7`; on `/advent` it is requested only after the `load` event; `AdventPage-*.js` does not contain the string
   `snowfieldFrame`. Sizes (gzip, from `dist/`): chunk JS ≤ 10 KB, chunk CSS ≤ 1.5 KB; with `--baseline-dist`:
