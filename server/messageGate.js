@@ -1671,6 +1671,10 @@ const STRONG_SPELLED_SOURCE = `(?=[cnok0])(?:(?<![\\p{L}\\p{N}])|(?<=d[o0]t|dawt
 const STRONG_SPELLED = new RegExp(STRONG_SPELLED_SOURCE, 'giu');
 const STRONG_SPELLED_ANY = new RegExp(STRONG_SPELLED_SOURCE, 'iu');
 const STRONG_OF = { c: 'com', k: 'com', n: 'net', o: 'org', 0: 'org' };
+// A lone "o" between a mail provider's name and "com" stands for the dot (focus round 12, FV11V-2): NFKC makes "\u00BA" and "\u24DE"
+// the letter o, so "sam at gmail\u00BA com" is delivered as "sam at gmailo com". Not before "come", and not after "yahoo", which a
+// cheer stretches ("yahooo com on").
+const PROVIDER_O_DOT = /(?<=(?<![\p{L}\p{N}])(?:gmail|hotmail|outlook|icloud|ymail|proton|protonmail|aol|gmx|msn))\s?o(?=\s*com(?![\p{L}\p{N}]))/giu;
 const strongSpelled = (text) => (STRONG_SPELLED_ANY.test(text)
   ? text.replace(STRONG_SPELLED, (e) => (/^(?:com|net|org)$/i.test(e) ? e : STRONG_OF[e[0].toLowerCase()])) : text);
 // The readings contactRule tests, each built on first use, so the strict and the lenient reading share them (neither changes
@@ -1686,7 +1690,7 @@ const strongSpelled = (text) => (STRONG_SPELLED_ANY.test(text)
 // taken out (`before`) read the skeleton too (focus round 12): the fold reads an internationalised ending as other letters, so
 // "sam at lilyart \u3002 \u0440\u0444" is read as "sam at lilyart . \u0440\u0444" is. A line whose skeleton is the line itself adds none.
 function contactReadings(text, deep) {
-  const bare = strongSpelled(text.replace(KEYCAP, '').replace(ELLIPSIS_LIKE, '...'));
+  const bare = strongSpelled(text.replace(KEYCAP, '').replace(ELLIPSIS_LIKE, '...').replace(PROVIDER_O_DOT, '.'));
   const skeleton = skeletonOf(bare);
   const folded = strongSpelled(foldedOf(bare));
   const loose = ROUND_ANY.test(bare) ? bare.replace(LOOSE_ROUND, ROUND_KEPT) : bare;

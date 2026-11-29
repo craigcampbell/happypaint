@@ -1062,11 +1062,11 @@ test('chat focus round 12 (FV11V-1, FV11V-5): after a name part and "at", "my", 
 test('chat focus round 12 (FV11V-2): the midline and other ellipses read as "...", the heavy circles as round marks, diamonds as dots; stars and hearts after me or my', () => {
   for (const text of ['sam at me ⋯ com', 'sam at lilyart ⋯ com', 'email sam at lilyart ⋯ com', 'kid22 at my ⋯ com', 'sam at me ⋮ com', 'sam at lilyart ∴ com',
     'sam at me ⭕ com email me', 'sam at me ⭕ com', 'sam at lilyart ⭕ com email me', 'lilyart⭕com', 'sam at lilyart ⭘ com', 'sam at me ♦ com email me',
-    'lilyart♦com', 'sam at me ⭐ com email me', 'kid22 at my ✦ com', 'sam at me ❤ com']) {
+    'lilyart♦com', 'sam at me ⭐ com email me', 'kid22 at my ✦ com', 'sam at me ❤ com', 'sam at gmailº com', 'sam at icloudⓞ com', 'email me at samº gmail º com']) {
     counted(text);
   }
   for (const text of ['sam at my ⭕ com hi', 'look at this ⋯ com on', 'look at this ⭕ com on', 'look at me ⭐ com']) uncounted(text);
-  for (const text of ['draw a ⭕ here', 'hmm⋯ ok', '∴ x = 5', 'i love ⭐ com here', 'you are a ⭐', 'wait ⋯ what']) delivered(text);
+  for (const text of ['draw a ⭕ here', 'hmm⋯ ok', '∴ x = 5', 'i love ⭐ com here', 'you are a ⭐', 'wait ⋯ what', 'yahooo com on', 'yahooo come on']) delivered(text);
   // A friend's @name with an internationalised ending after a midline ellipsis (room chat's second reading of a mention line).
   for (const name of ['Миша', '小明', 'Νίκος']) {
     for (const ending of ['рф', '中国', 'ελ']) {
