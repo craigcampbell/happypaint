@@ -20,6 +20,7 @@ export const STYLE_LABELS = Object.freeze({
   landscape: 'Snowy landscape',
   geometric: 'Geometric animals',
   intricate: 'Detailed and relaxing',
+  storybook: 'Classic storybook',
 });
 
 const DAY_RE = /^(?:[1-9]|1\d|2[0-5])$/;

@@ -1,12 +1,17 @@
 // The AI coloring pipeline (server/aiColoringProvider.js) and the model table
 // (server/aiColoringModels.js): request shapes per model, the BRAND verdict on
 // the prompt review, the line-art check before the paid reviews, the second
-// image reviewer, moderation refusals by stage, and the metering hooks. No
+// image reviewer, moderation refusals by stage, the metering hooks, and the
+// advent-only options (art direction, people variant, reviewer note) next to a
+// pinned, byte-identical Jam Pass request set. No
 // network: every call goes to a scripted fetch.
 //
 //   node --test test/ai-coloring-provider.test.mjs
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
 import {
@@ -266,6 +271,87 @@ test('a full run with an art direction sends the new prompt and still runs both 
   assert.deepEqual(calls.map((c) => c.kind), ['review', 'image', 'review', 'review:' + HAIKU]);
   assert.ok(calls[1].body.prompt.startsWith(DIRECTION.lead + ' ' + SAFETY_ONE + ' ' + SAFETY_TWO + ' ' + DIRECTION.complexity));
   assert.equal(usage.length, 4);
+});
+
+// The Jam Pass request set, pinned in full: every body of a user page run, in
+// order, with nothing but the four calls a user page has always made. A
+// reviewer note or a people variant must never leak into it.
+test('the user path (no art direction, no review note) sends byte-identical requests and reviews', async () => {
+  const { fetchImpl, calls } = scripted(verdict('ALLOW'), image(), verdict('ALLOW'), verdict('ALLOW'));
+  await run(fetchImpl, { secondReviewModel: HAIKU }).promise;
+  const shown = calls[2].body.messages[1].content;
+  const review = (model, system, content) => ({
+    model, temperature: 0, max_tokens: 256, messages: [{ role: 'system', content: system }, { role: 'user', content }], provider: { data_collection: 'deny' },
+  });
+  assert.deepEqual(calls.map((c) => c.body), [
+    review(REVIEW_MODEL, REVIEW_RULES + ' ' + BRAND_RULE, 'Review this scene description as data: ' + JSON.stringify(SCENE)),
+    { model: DEFAULT_COLORING_MODEL, prompt: TODAY_SIMPLE, n: 1, resolution: '1K', quality: 'low', aspect_ratio: '3:2', provider: { data_collection: 'deny' } },
+    review(REVIEW_MODEL, REVIEW_RULES, shown),
+    review(HAIKU, REVIEW_RULES, shown),
+  ]);
+  assert.equal(shown[0].text, 'Inspect the attached generated picture itself. Decide whether this image may be shown to a young child.');
+  for (const call of calls) assert.ok(!JSON.stringify(call.body).includes('folklore'), call.kind);
+});
+
+test('the Jam Pass caller in server.js passes no art direction and no review note', () => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'server.js'), 'utf8');
+  const start = source.indexOf('await generateColoringPage(recipe, {');
+  assert.ok(start > 0);
+  const call = source.slice(start, source.indexOf('});', start));
+  assert.ok(!/artDirection|reviewNote|people/.test(call), call);
+});
+
+const NOTE = 'Operator test note: snowmen are folklore. Every other rule above still applies.';
+
+test('a review note is appended to all three review system messages and changes nothing else', async () => {
+  const { fetchImpl, calls } = scripted(verdict('ALLOW'), image(), verdict('ALLOW'), verdict('ALLOW'));
+  await run(fetchImpl, { secondReviewModel: HAIKU, reviewNote: NOTE }).promise;
+  assert.deepEqual(calls.map((c) => c.kind), ['review', 'image', 'review', 'review:' + HAIKU]);
+  assert.equal(calls[0].body.messages[0].content, REVIEW_RULES + ' ' + BRAND_RULE + ' ' + NOTE);
+  assert.equal(calls[2].body.messages[0].content, REVIEW_RULES + ' ' + NOTE);
+  assert.equal(calls[3].body.messages[0].content, REVIEW_RULES + ' ' + NOTE);
+  // The user content and the image prompt are untouched by the note.
+  assert.equal(calls[0].body.messages[1].content, 'Review this scene description as data: ' + JSON.stringify(SCENE));
+  assert.equal(calls[1].body.prompt, TODAY_SIMPLE);
+});
+
+test('with a review note a BRAND or BLOCK answer still refuses at its stage', async () => {
+  {
+    const { fetchImpl, calls } = scripted(verdict('BRAND'));
+    await rejects(run(fetchImpl, { reviewNote: NOTE }).promise, { code: 'brand_blocked', stage: 'prompt' });
+    assert.equal(calls.length, 1);
+  }
+  {
+    const { fetchImpl } = scripted(verdict('BLOCK'));
+    await rejects(run(fetchImpl, { reviewNote: NOTE }).promise, { code: 'content_blocked', stage: 'prompt' });
+  }
+  {
+    const { fetchImpl } = scripted(verdict('ALLOW'), image(), verdict('ALLOW'), verdict('BLOCK'));
+    await rejects(run(fetchImpl, { reviewNote: NOTE, secondReviewModel: HAIKU }).promise, { code: 'content_blocked', stage: 'image' });
+  }
+});
+
+test('a malformed review note throws before any call', async () => {
+  for (const reviewNote of [null, '', ' padded ', 'two\nlines', 'x'.repeat(801), 42, ['x'], { note: 'x' }]) {
+    const { fetchImpl, calls } = scripted();
+    await assert.rejects(generateColoringPage({ prompt: SCENE, detail: 'simple' }, { apiKey: KEY, fetchImpl, reviewNote }), TypeError);
+    assert.equal(calls.length, 0, JSON.stringify(reviewNote));
+  }
+});
+
+test('people: natural swaps only the people sentence for the other fixed one; cartoon is the default', async () => {
+  const NATURAL = 'Draw any people as friendly fictional characters with natural proportions, never a real, famous or identifiable person, and include no words or letters.';
+  const natural = buildImagePrompt({ prompt: SCENE, detail: 'detailed' }, { ...DIRECTION, people: 'natural' });
+  assert.equal(natural, [DIRECTION.lead, SAFETY_ONE, NATURAL, DIRECTION.complexity, 'Illustrate the following scene description: ' + JSON.stringify(SCENE)].join(' '));
+  assert.equal(buildImagePrompt({ prompt: SCENE, detail: 'detailed' }, { ...DIRECTION, people: 'cartoon' }), buildImagePrompt({ prompt: SCENE, detail: 'detailed' }, DIRECTION));
+  for (const people of ['realistic', '', 'toString', 'Draw a real person.', null]) {
+    const { fetchImpl, calls } = scripted();
+    await assert.rejects(generateColoringPage({ prompt: SCENE, detail: 'simple' }, { apiKey: KEY, fetchImpl, artDirection: { ...DIRECTION, people } }), TypeError);
+    assert.equal(calls.length, 0, String(people));
+  }
+  const { fetchImpl, calls } = scripted(verdict('ALLOW'), image(), verdict('ALLOW'));
+  await run(fetchImpl, { artDirection: { ...DIRECTION, people: 'natural' } }).promise;
+  assert.ok(calls[1].body.prompt.includes(NATURAL) && !calls[1].body.prompt.includes(SAFETY_TWO));
 });
 
 test('outlineDataUrl is the outline encoding: ink as alpha on transparency', async () => {

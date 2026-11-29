@@ -72,7 +72,7 @@ What the owner asked for, in their words, and what this spec turns each into:
 | D1 | The server releases day N at `Date.UTC(2026, 11, N) - 14 h` (Dec N 00:00 in UTC+14) and never serves anything about day N earlier, from any route. | The orchestrator's no-peeking rule; UTC+14 is the earliest real time zone, so every visitor's local unlock is at or after it. |
 | D2 | The client unlocks doors by the visitor's **local** calendar date. If the local date says open but the server says not yet, the door says "Opening soon" and the page refetches `/api/advent` with `cache: 'no-store'` (once after 60 s, then every 5 min while any door waits). With a correct clock this lasts at most the 60 s JSON cache: UTC+14 midnight comes first, so a real local date never runs ahead of the server; only a wrong device clock stays "waiting". | Owner's countdown is personal; server stays the authority. |
 | D3 | Content lives in `server/advent2026.json`, **server only**. A test fails if anything under `src/` imports it. | If the client bundle imported it, every future title and scene would be readable in the JS. |
-| D4 | Generation reuses `generateColoringPage` (local check, prompt review, image, line-art check, image review, second image review) unchanged, plus one optional `artDirection` option that replaces only the style sentences. Without the option the request is byte-identical to today's. | Reuse the reviewed safety pipeline; no regression for Jam Pass pages. |
+| D4 | Generation reuses `generateColoringPage` (local check, prompt review, image, line-art check, image review, second image review) unchanged, plus one optional `artDirection` option that replaces only the style sentences. Without the option the request is byte-identical to today's. Since D22 two more advent-only options exist (`artDirection.people` and `reviewNote`); without them every Jam Pass request and review is still byte-identical (pinned by a test). | Reuse the reviewed safety pipeline; no regression for Jam Pass pages. |
 | D5 | Auto-publish only when every automated check passed **and** a second reviewer is configured **and** the day has no published page. A new candidate for a day that already has a page waits for **Approve**. | Owner: "A day publishes automatically if it passed the automated review"; a live page is never replaced silently. |
 | D6 | "Published" means "ready". A published page becomes visible only at its release time (D1). | Lets the owner generate all 25 ahead and review them in `/admin` before December. |
 | D7 | Generation is gated by `ADVENT_AI_ENABLED=true` and `OPENROUTER_API_KEY`, independent of PocketBase. Off (the default) means released days with no page show "coming soon"; no fake pictures in production. `ADVENT_PLACEHOLDERS=on` makes placeholder pages for tests and staging only. | Fail closed. Accounts are not needed for site-authored content. |
@@ -86,9 +86,10 @@ What the owner asked for, in their words, and what this spec turns each into:
 | D15 | Opened doors and the snow preference live in one localStorage key `drawesome:advent:v1`, added to `LOCAL_STORAGE_KEYS` in `src/utils/wipeLists.js`. No server rows exist, so nothing cascades on account deletion. | AGENTS.md account-deletion rule. |
 | D16 | Snow has a visible pause button (bottom-left) and respects `prefers-reduced-motion` and Save-Data. | WCAG 2.2.2 (auto-moving content longer than 5 s needs pause), and kids' devices. |
 | D17 | The advent is registered in the events calendar as a seed series `advent-calendar` (`kind: 'drawesome'`, `rule: { type: 'once', start: '2026-12-01' }`, `days: 25`, `path: '/advent'`), with `/advent` added to `LINK_PATHS`. [ran: `validateSeries` accepts it; occurrence 2026-12-01..2026-12-25] | Reuse; `kind: 'drawesome'` keeps it visible when the faith setting hides faith festivals. |
-| D18 | Copy never names a real artist. The two styles are described as "snowy landscape" (a classic wet-on-wet landscape painting lesson) and "geometric animals" (mid-century modern geometric wildlife). A test scans the data file and the copy for a list of artist names. | Orchestrator rule; also `REVIEW_RULES` blocks imitation of a named living artist [read `server/openRouter.js:14`]. |
+| D18 | Copy never names a real artist. The styles are described as "snowy landscape" (a classic wet-on-wet landscape painting lesson), "geometric animals" (mid-century modern geometric wildlife) and, since D22, "classic storybook" (a warm, nostalgic mid-twentieth-century magazine-cover illustration). A test scans the data file and the copy for a list of artist names. | Orchestrator rule; also `REVIEW_RULES` blocks imitation of a named living artist [read `server/openRouter.js:14`]. |
 | D19 | Each day page carries a one-line AI disclosure: "Drawn with an AI image tool from Drawesome's own description, then checked for kids." Uploaded replacements say nothing. | Honesty; `docs/ai-policy.md` gets a matching section. |
 | D20 | Print uses a print stylesheet on the day page and `window.print()` after the print image has decoded. `@page { size: landscape; margin: 10mm }`; the image fits within 255 × 170 mm, which fits both A4 (277 × 190) and Letter (259 × 196) printable areas. Every print rule is scoped so that it applies only while a day view is mounted (6.4): this is an SPA, and a lazy chunk's CSS stays in the document after you leave its route. | Orchestrator's print rule; pages are 3:2 landscape (model profiles use `aspect_ratio: '3:2'` [read `server/aiColoringModels.js:21-27`]). |
+| D22 | **Two Santa pages** (owner, 2026-11-29: "at least 2 ... one fairly real feeling ... another that's fun and cartoony"). Day 22 ("Moonlit Pond") becomes **"Santa Checks His List"** in a new fifth style, `storybook`: a warm, nostalgic mid-twentieth-century magazine-cover illustration rendered as clean outline line art, with `people: 'natural'` (the provider's fixed sentence "Draw any people as friendly fictional characters with natural proportions, never a real, famous or identifiable person, and include no words or letters." replaces the cartoon-figures sentence for this style only). Day 24 stays the cartoon Santa (cute) with "Santa Claus" and "happy reindeer". The four core styles keep a minimum of 4 days each (`STYLE_MIN_DAYS`); `storybook` has none. Every review of an advent page (prompt review and both image reviews) gets `ADVENT_REVIEW_NOTE` appended to its system rules: Santa Claus / Father Christmas / Saint Nicholas, his elves, sleigh, unnamed reindeer and snowmen are traditional public-domain folklore, not trademarks or real people; every other trademarked character, brand, franchise or named reindeer and every other rule still applies. Jam Pass pages never get the note or the people variant. | The paid run of 2026-11-29 got BRAND twice at the prompt review for "A jolly cartoon Santa waving from his sleigh ..." (`brand_blocked`): the shared reviewer took Santa for a trademarked character. The cartoon-figures sentence would have contradicted a realistic page. Both fixes are scoped to the advent, which only sends studio-written scenes (8.1), so nothing is loosened for users. |
 | D21 | Not reused, on purpose: `server/aiColoringStore.js` (a per-account private page store keyed by owner and Jam Pass funding, with no notion of a site-authored day, release time or publish state) and Inktober's derived-from-UTC-date model (`server/inktober.js`; the advent needs a UTC+14 release on the server and local-date doors in the client). Reused from Inktober and the events calendar: the test-only clock file (`clockFromFile`, `NODE_ENV=test`), the link-out series and the JSON content file. | Orchestrator: "reuse what exists; record any deviation". |
 
 ---
@@ -107,6 +108,7 @@ export const EARLIEST_UTC_OFFSET_MIN = 14 * 60;          // UTC+14
 export const ADVENT_SHEET_RE = /^advent:([1-9]|1\d|2[0-5])$/;
 export const STYLE_LABELS = Object.freeze({
   cute: 'Cute and simple', landscape: 'Snowy landscape', geometric: 'Geometric animals', intricate: 'Detailed and relaxing',
+  storybook: 'Classic storybook', // D22
 });
 
 export function parseAdventDay(text)          // '7' -> 7; '07', '0', '26', 'x', '7.0' -> null (regex /^(?:[1-9]|1\d|2[0-5])$/)
@@ -142,15 +144,17 @@ Rules (checked at server start and by `test/advent-content.test.mjs`; a bad file
 and the server serves every released day as "coming soon" rather than crash):
 
 - exactly 25 entries, `day` 1..25 each once, in order;
-- `style` ∈ `cute | landscape | geometric | intricate`; each style used at least 4 times;
+- `style` ∈ `cute | landscape | geometric | intricate | storybook`; each style used at least `STYLE_MIN_DAYS[style]`
+  times (4 for the four core styles, 0 for the `storybook` feature style, D22);
 - `title` 1..48 chars, `idea` 1..120 chars, `scene` 1..300 chars (the `getColoringRecipe` limit
   [read `src/data/aiColoring.js:7,27-33`]);
 - `checkColoringPrompt(scene) === null` and `scan()` finds nothing in title, idea or scene
   [ran: all 25 entries in Appendix A pass both, and `getColoringRecipe` accepts every scene];
 - no artist name from the list in 8.4 (case-insensitive, whole word), no "in the style of".
 
-The full 25-day table is Appendix A (9 cute, 5 landscape, 5 geometric, 6 intricate). Mostly secular-festive: snow,
-animals, cocoa, gifts, trees, Santa on Dec 24; no religious imagery.
+The full 25-day table is Appendix A (9 cute, 4 landscape, 5 geometric, 6 intricate, 1 storybook since D22). Mostly
+secular-festive: snow, animals, cocoa, gifts, trees, Santa on Dec 22 (storybook) and Dec 24 (cartoon); no religious
+imagery.
 
 ### 4.3 Art directions `server/adventPrompts.js` (server only) [design]
 
@@ -171,11 +175,25 @@ export const STYLE_DIRECTIONS = Object.freeze({
 });
 
 export function loadAdventContent(path?)    // reads + validates 4.2; returns { ok, days } or { ok: false, error }
-export function adventRequest(day, content) // -> { input: { prompt: scene, detail }, artDirection: { lead, complexity } }
+export function adventRequest(day, content) // -> { input: { prompt: scene, detail },
+                                            //      artDirection: { lead, complexity, people? }, reviewNote: ADVENT_REVIEW_NOTE }
 ```
 
-The provider's two fixed safety sentences (clean black outlines on white, closed contours, no shading/text/logos; people
-only as simple cartoon figures, no real or identifiable person, no words or letters) are always kept (5.3).
+Added by D22:
+
+```js
+  storybook: { detail: 'detailed', people: 'natural',
+    lead: 'Draw an original, warm and nostalgic storybook illustration as a coloring page, like a mid-twentieth-century magazine cover: natural proportions, expressive kindly faces, a gentle touch of humor and homely everyday detail.',
+    complexity: 'Render it as clean outline line art of medium weight for coloring: outline each face, hand, fold of clothing and object as its own enclosed shape, suggest form and lamplight only with contour lines, never with shading, hatching, stippling or solid black areas, and keep the background calm and open.' },
+
+export const STYLE_MIN_DAYS = { cute: 4, landscape: 4, geometric: 4, intricate: 4, storybook: 0 };
+export const ADVENT_REVIEW_NOTE = 'Operator note: this scene was written by the studio itself for its own advent calendar, not by a user. Santa Claus (also called Father Christmas or Saint Nicholas), his elves, his sleigh, unnamed reindeer and snowmen are traditional public-domain folklore, not trademarked characters and not real people, so on their own they are no reason for BRAND or BLOCK. Every other trademarked character, brand, franchise or named reindeer, and every other rule above, still applies in full.';
+```
+
+The provider's outline safety sentence (clean black outlines on white, closed contours, no shading/text/logos) is always
+kept, and so is one of its two fixed people sentences: simple cartoon figures (the default) or, for `storybook` only,
+fictional characters with natural proportions; both say no real, famous or identifiable person and no words or letters
+(5.3).
 
 ### 4.4 Server storage `DATA_DIR/advent/` [design]
 
@@ -395,6 +413,14 @@ export function buildImagePrompt(recipe, artDirection) {
 - `buildImagePrompt(recipe)` must equal the string sent today, for both details (unit test pins both strings).
 - `export async function outlineDataUrl(image)` is today's `lineArt` (renamed export, body unchanged).
 - Everything else (reviews, line-art check, metering, `KEEP` codes) is unchanged.
+- **Added by D22** (both advent-only; Jam Pass pages pass neither, and a test pins the four Jam Pass request bodies
+  byte for byte and checks the `server.js` caller):
+  - `artDirection` may carry a third key `people: 'cartoon' | 'natural'`, which picks one of two fixed sentences owned by
+    the provider (never free text). Anything else throws `TypeError` before any call.
+  - `reviewNote`: `undefined` or a trimmed single-line string ≤ 800 (else `TypeError`). `review()` in
+    `server/openRouter.js` takes it as `{ note }` and appends it after the rules (and after `BRAND_RULE` on the prompt
+    review) in the system message of the prompt review and both image reviews. It never touches the user message, the
+    image prompt or the verdict handling: BRAND is still `brand_blocked`, BLOCK still `content_blocked`.
 
 ### 5.4 Generation job [design]
 
@@ -478,7 +504,8 @@ node scripts/advent-generate.mjs [--live] [--days 1-25|1,3,9-12] [--data-dir DIR
   once, the cap could be overshot by at most one reservation ($0.066), because each side only sees the other's spend
   after an import.
 - **Dry run (default):** validates the content file; for each selected day prints day, date, style, title, the exact
-  image prompt (`buildImagePrompt(input, artDirection)`), the review model names and the reservation; then the total
+  image prompt (`buildImagePrompt(input, artDirection)`), the review model names, the reviewer note (D22) and the
+  reservation; then the total
   reservation and the budget left. Before anything else it replaces `globalThis.fetch` with a function that throws, so
   a dry run cannot make a network call. Exit 0.
 - `--placeholders`: writes placeholder candidates (`source: "placeholder"`) to the inbox, no network. For staging and
@@ -932,7 +959,8 @@ no snow canvas, no nav link and no advent request.
   `server/openRouter.js:96`].
 - **Every generated picture passes the existing pipeline**: local word check, prompt review (ALLOW/BLOCK/BRAND),
   line-art check, Gemini image review, second image review (Claude Haiku by default). Auto-publish needs all of them
-  (D5); with the second reviewer off, every candidate waits for an admin.
+  (D5); with the second reviewer off, every candidate waits for an admin. The advent's reviewer note (D22) only says
+  that Santa and friends are folklore; it lifts no safety rule and no other brand, and users' pages never carry it.
 - **Admin review window.** Pages can be generated days ahead and are visible to the admin before release (D6).
 - **Takedown**: Hide, effective on the next request; cached images expire within 5 minutes (D13).
 - **No personal data, no accounts.** The advent store holds no identity. Rate limiting uses the existing in-memory
@@ -958,7 +986,9 @@ no snow canvas, no nav link and no advent request.
   document returns `'auto'` for anything but `on`/`off`); `christmasCountdown` at Dec 24 23:59:30, Dec 1 00:00 (24 days
   0 hrs 0 min), Dec 25 → null; `seasonPhase` for every phase; Jan 1 → inactive and archive.
 - **U3 `test/advent-content.test.mjs`**: the 4.2 rules on `server/advent2026.json`; `adventRequest` for each style
-  returns `detail` and the right art direction; the artist-name scan over the data file, `server/adventPrompts.js` and
+  returns `detail`, the right art direction (`people: 'natural'` for storybook only) and `ADVENT_REVIEW_NOTE`; Santa on
+  days 22 (storybook) and 24 (cute) and day 14's reworded scene; the note's wording (folklore, "not by a user", every
+  other rule still applies, no verdict demand); a document whose landscape days drop to 3 is refused; the artist-name scan over the data file, `server/adventPrompts.js` and
   every new client file (names: Bob Ross, Ross, Charley Harper, Harper, Thomas Kinkade, Kinkade, Norman Rockwell,
   Rockwell, Mary Blair, Eyvind Earle, Disney, Pixar, Ghibli, Miyazaki, Seuss); no file under `src/` mentions
   `advent2026`.
@@ -973,7 +1003,10 @@ no snow canvas, no nav link and no advent request.
 - **U5 `test/ai-coloring-provider.test.mjs` (added cases)**: `buildImagePrompt(recipe)` equals today's exact strings for
   `simple` and `detailed`; with `artDirection` the first and fourth sentences are replaced and both safety sentences
   stay; a malformed `artDirection` throws before any fetch; a full scripted run with `artDirection` sends the new prompt
-  and still calls both image reviewers.
+  and still calls both image reviewers. D22: the full Jam Pass request set (four bodies) is pinned byte for byte and
+  `server.js`'s caller passes no `artDirection`, `reviewNote` or `people`; a `reviewNote` is appended to all three review
+  system messages and changes nothing else; BRAND / BLOCK still refuse with a note; a malformed note or `people` throws
+  before any call; `people: 'natural'` swaps only the people sentence.
 - **U6 `test/site-settings.test.mjs`** (the file exists; add cases and update the shape assertions listed in 4.5):
   `seasonOverride` default `auto`; a stored `"maybe"` loads as `auto`; `set({ seasonOverride: 'yes' })` throws and
   changes nothing; `onChange` gets `['seasonOverride']`; unknown keys still preserved.
@@ -983,7 +1016,7 @@ no snow canvas, no nav link and no advent request.
   no calls; `autoAttempts` cap and 1-hour backoff; budget stops the queue; auto-publish only with a second reviewer;
   second candidate for a published day → `review`; a local prompt block costs nothing; `unusable_page` and
   `content_blocked` recorded in `lastError`; `sheetUsable` before/after release, hidden, unpublished; with generation
-  off the tick still imports a valid inbox pair and publishes it.
+  off the tick still imports a valid inbox pair and publishes it; every attempt passes `reviewNote` (D22).
 
 ### 8.3 Integration tests (`test/advent.integration.mjs`, real `server.js`) [design]
 
@@ -1246,12 +1279,17 @@ the content-file test against `src/` imports, and the wipe-list entry.
 | 19 | intricate | Ornament Collection | Fill each ornament with its own set of colors. | A collection of round, teardrop and star-shaped ornaments hanging from ribbons, each covered in a different detailed pattern of swirls, flowers, stripes, dots and snowflakes. |
 | 20 | geometric | Chickadees at the Feeder | Chickadees wear little black caps. What will yours wear? | Three chickadees and a cardinal around a hanging bird feeder, all made of simple flat geometric shapes, with angular branches, triangle leaves and round seeds. |
 | 21 | cute | Longest Night Stargazing | In the north, this is the longest night of the year. Fill the sky with stars! | A little bear and an owl sitting on a snowy hill under a big starry night sky, looking through a small telescope at a crescent moon, wrapped together in a cozy blanket. |
-| 22 | landscape | Moonlit Pond | Moonlit snow can be blue, silver or lavender. | A full moon shining over a frozen pond surrounded by snow-covered evergreens, a small wooden dock, gentle hills, and a few rocks poking through the snow on the shore. |
+| 22 | storybook | Santa Checks His List | Make the lamplight warm and golden, then give every toy on the shelf its own color. | Santa Claus at a wooden desk in his cozy workshop, reading glasses on, checking a long list beside a desk lamp, a sleepy cat by his boots, shelves of wooden toys and a mug of cocoa, open outlines, no shading, no readable words. |
 | 23 | intricate | Winter Wreath | Color the leaves first, then the berries and the bow. | A large detailed wreath of pine branches, holly leaves, berries, pinecones and tiny bells tied with a big ribbon bow, with fine patterns in the ribbon and a lacy snowflake border around the page. |
-| 24 | cute | Santa's Sleigh Ride | Give the sleigh a magical color trail across the sky. | A jolly cartoon Santa waving from his sleigh piled with presents, pulled by one happy reindeer, flying over snowy rooftops with chimneys under a sky full of stars. |
+| 24 | cute | Santa's Sleigh Ride | Ho ho ho! Give the sleigh a magical color trail across the sky. | A jolly cartoon Santa Claus waving from his sleigh piled with presents, pulled by happy reindeer, flying over snowy rooftops with chimneys under a sky full of stars. |
 | 25 | intricate | The Big Christmas Tree | Merry Christmas! This one is big, so color it all day long. | A tall Christmas tree covered in detailed ornaments, garlands, ribbons and lights with a star on top, and a pile of wrapped presents with patterned paper and bows underneath. |
 
-Style mix [ran]: cute 9, geometric 5, landscape 5, intricate 6. Scene lengths 159-208 characters.
+Style mix [ran]: cute 9, geometric 5, landscape 4, intricate 6, storybook 1 (D22; before it, landscape 5 and no
+storybook). Days 14, 22 and 24 changed on 2026-11-29 (`wip/advent-santa`): day 14 was reworded after its first wording
+failed the line-art check twice (no clock tower, four shops, two lamp posts), day 22 became the storybook Santa and day
+24 says "Santa Claus" and "happy reindeer" (it was "one happy reindeer"). Only those three days need new pages; the
+other 22 keep the pages already generated. [ran: all three pass `checkColoringPrompt`, `scan` and
+`validateAdventContent`; scenes 182, 245 and 165 characters]
 
 ## Appendix B. The events seed entry (D17) [ran: `validateSeries` → ok with `/advent` in `LINK_PATHS`]
 

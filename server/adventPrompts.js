@@ -4,10 +4,13 @@
 // in the client bundle (test/advent-content.test.mjs enforces it).
 //
 // An art direction replaces only the first ("lead") and fourth ("complexity")
-// sentences of the coloring provider's image prompt. The provider's two fixed
-// safety sentences (clean black outlines on white, no shading, text or logos;
-// people only as simple cartoon figures, no real person, no words) are always
-// kept (server/aiColoringProvider.js buildImagePrompt).
+// sentences of the coloring provider's image prompt. The provider's outline
+// safety sentence (clean black outlines on white, no shading, text or logos) is
+// always kept, and so is a people sentence the provider owns: simple cartoon
+// figures by default, or, for the storybook style only (`people: 'natural'`),
+// fictional characters with natural proportions; both say no real, famous or
+// identifiable person and no words (server/aiColoringProvider.js
+// buildImagePrompt).
 //
 // No real artist is ever named here, in the content or in the copy: the styles
 // are described in plain words (a test scans for names).
@@ -45,9 +48,29 @@ export const STYLE_DIRECTIONS = Object.freeze({
     lead: 'Draw an original, intricate and relaxing coloring page for older kids and grown-ups with a winter holiday theme.',
     complexity: 'Fill the design with many small enclosed shapes and decorative patterns drawn in fine, clean, consistent lines, keep every shape open for coloring with no solid black areas, and balance the detail across the whole page.',
   }),
+  // The "fairly real" Santa (owner, 2026-11-29): a warm, nostalgic storybook
+  // look, described in plain words only (D18).
+  storybook: Object.freeze({
+    detail: 'detailed',
+    people: 'natural',
+    lead: 'Draw an original, warm and nostalgic storybook illustration as a coloring page, like a mid-twentieth-century magazine cover: natural proportions, expressive kindly faces, a gentle touch of humor and homely everyday detail.',
+    complexity: 'Render it as clean outline line art of medium weight for coloring: outline each face, hand, fold of clothing and object as its own enclosed shape, suggest form and lamplight only with contour lines, never with shading, hatching, stippling or solid black areas, and keep the background calm and open.',
+  }),
 });
 
 export const STYLES = Object.freeze(Object.keys(STYLE_DIRECTIONS));
+
+// The fewest days each style must have (4.2). The four core styles carry the
+// calendar; storybook is a feature style for a single special page.
+export const STYLE_MIN_DAYS = Object.freeze({ cute: 4, landscape: 4, geometric: 4, intricate: 4, storybook: 0 });
+
+// Server-authored context appended to the system rules of every review of an
+// advent page (prompt review and both image reviews), never to a Jam Pass
+// page's. The shared reviewer treated "a jolly cartoon Santa" as a trademarked
+// character (BRAND, twice, in the 2026-11-29 run); Santa Claus is traditional
+// folklore. Everything else, every other character and every safety rule,
+// still applies.
+export const ADVENT_REVIEW_NOTE = 'Operator note: this scene was written by the studio itself for its own advent calendar, not by a user. Santa Claus (also called Father Christmas or Saint Nicholas), his elves, his sleigh, unnamed reindeer and snowmen are traditional public-domain folklore, not trademarked characters and not real people, so on their own they are no reason for BRAND or BLOCK. Every other trademarked character, brand, franchise or named reindeer, and every other rule above, still applies in full.';
 
 // Names that must never appear in prompts, content or copy (whole words,
 // case-insensitive). Shared with test/advent-content.test.mjs, which scans this
@@ -103,7 +126,7 @@ export function validateAdventContent(doc) {
     counts[entry.style] += 1;
     days.push(Object.freeze({ day: entry.day, style: entry.style, title: entry.title, idea: entry.idea, scene: entry.scene }));
   }
-  if (STYLES.some((s) => counts[s] < 4)) return { ok: false, error: 'style mix' };
+  if (STYLES.some((s) => counts[s] < STYLE_MIN_DAYS[s])) return { ok: false, error: 'style mix' };
   return { ok: true, days: Object.freeze(days) };
 }
 
@@ -116,13 +139,14 @@ export function loadAdventContent(path = ADVENT_CONTENT_FILE) {
   }
 }
 
-// The provider request for one day: { input, artDirection }.
+// The provider request for one day: { input, artDirection, reviewNote }.
 export function adventRequest(day, content) {
   const entry = content?.ok ? content.days[day - 1] : null;
   if (!entry) throw Object.assign(new Error('no_content'), { code: 'no_content' });
   const direction = STYLE_DIRECTIONS[entry.style];
   return {
     input: { prompt: entry.scene, detail: direction.detail },
-    artDirection: { lead: direction.lead, complexity: direction.complexity },
+    artDirection: { lead: direction.lead, complexity: direction.complexity, ...(direction.people ? { people: direction.people } : {}) },
+    reviewNote: ADVENT_REVIEW_NOTE,
   };
 }

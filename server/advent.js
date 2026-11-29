@@ -208,7 +208,7 @@ export function createAdvent({
     // A page may have arrived while this day waited in the queue (a CLI import, an upload):
     // only an admin's explicit "Generate new" makes another one then.
     if (trigger !== 'admin' && !needsPage(day)) return;
-    const { input, artDirection } = adventRequest(day, content);
+    const { input, artDirection, reviewNote } = adventRequest(day, content);
     if (checkColoringPrompt(input.prompt)) {
       store.patchDay(day, { lastError: { code: 'content_blocked', stage: 'local' }, status: store.day(day).published ? 'published' : 'failed', lastAttemptAt: now(), ...(trigger === 'tick' ? { autoAttempts: store.day(day).autoAttempts + 1 } : {}) });
       return;
@@ -222,7 +222,7 @@ export function createAdvent({
     try {
       const run = await loadGenerate();
       const outline = await run(input, {
-        apiKey, model, fetchImpl, secondReviewModel, lineArtCheck: true, artDirection,
+        apiKey, model, fetchImpl, secondReviewModel, lineArtCheck: true, artDirection, reviewNote,
         onUsage: (micro) => { if (micro === null) unknown = true; else cost += micro; },
       });
       if (typeof outline !== 'string' || !outline.startsWith('data:image/png;base64,')) throw Object.assign(new Error('bad'), { code: 'provider_unavailable' });
