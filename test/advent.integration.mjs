@@ -247,6 +247,37 @@ test('3, 7, 8, 12. placeholders: released days serve four images; WS sheet guard
   assert.equal((await s.get('/api/advent/days/25/view.webp')).status, 200);
 });
 
+test('9b. images behind one shared address: 700 a minute load, revalidations are free, the limit still holds', async (t) => {
+  // A school or a home on one public address opening the calendar on many devices in the
+  // same minute (the archive shows 25 thumbnails each). Every response body is drained.
+  const s = await advent(t, '2026-12-01T09:00:00Z', { ADVENT_PLACEHOLDERS: 'on' });
+  await (await s.get('/api/advent')).arrayBuffer();
+  const thumb = async (headers = {}) => {
+    const res = await s.get('/api/advent/days/1/thumb.webp', { headers });
+    await res.arrayBuffer();
+    return { status: res.status, etag: res.headers.get('etag'), cache: res.headers.get('cache-control') };
+  };
+  const first = [];
+  for (let i = 0; i < 700; i++) first.push(await thumb());
+  assert.deepEqual([...new Set(first.map((r) => r.status))], [200], '700 full images in a minute are all served');
+  const etag = first[0].etag;
+  const again = [];
+  for (let i = 0; i < 700; i++) again.push(await thumb({ 'if-none-match': etag }));
+  assert.deepEqual([...new Set(again.map((r) => r.status))], [304], 'revalidations are answered 304 and not limited');
+  assert.equal(again[0].etag, etag);
+  assert.equal(again[0].cache, 'public, max-age=300');
+  let limitedAt = 0;
+  let last = null;
+  for (let i = 1; i <= 1000 && !limitedAt; i++) {
+    last = await thumb();
+    if (last.status === 429) limitedAt = 700 + i;
+  }
+  assert.ok(limitedAt > 1400 && limitedAt <= 1501, `full images are still limited per address (429 at request ${limitedAt})`);
+  assert.equal(last.cache, 'no-store');
+  const wrong = await s.get('/api/advent/days/2/thumb.webp', { headers: { 'if-none-match': etag } });
+  assert.equal(wrong.status, 429, 'an unreleased day is never answered 304 and still counts');
+});
+
 test('4, 6. generation through the mock: today + 2 published, ledger = mock costs; the admin API', async (t) => {
   router.calls = [];
   router.costMicro = 0;

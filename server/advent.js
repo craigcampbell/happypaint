@@ -411,31 +411,36 @@ export function createAdvent({
       res.set('Cache-Control', 'public, max-age=60').json(publicDay(day));
     });
 
+    // Images: a school or a home behind one shared address can open many calendars in the
+    // same minute (25 thumbnails each in the archive), so the per-address limit is 1500 a
+    // minute, and a revalidation of a file the browser already holds (304, no body, nothing
+    // read from disk) is not counted.
     app.get('/api/advent/days/:day/:file', async (req, res) => {
-      if (limited(req, res, 'advent-img', 600)) return;
       const day = parseAdventDay(req.params.day);
       const kind = req.params.file;
-      if (!day || !FILE_KINDS.includes(kind) || !released(day)) return notFound(res);
-      await ensurePlaceholders();
-      const file = servableFile(day, kind);
+      const known = Boolean(day) && FILE_KINDS.includes(kind) && released(day);
+      if (known) await ensurePlaceholders();
+      const file = known ? servableFile(day, kind) : null;
+      const revalidated = Boolean(file) && req.get('if-none-match') === `"${file.etag}"`;
+      if (!revalidated && limited(req, res, 'advent-img', 1500)) return;
       if (!file) return notFound(res);
+      const headers = () => res.set({
+        'Content-Type': CONTENT_TYPES[kind],
+        ETag: `"${file.etag}"`,
+        'Cache-Control': 'public, max-age=300',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      if (revalidated) return headers().status(304).end();
       let bytes;
       try {
         bytes = readFileSync(file.path);
       } catch {
         return notFound(res);
       }
-      const etag = `"${file.etag}"`;
-      res.set({
-        'Content-Type': CONTENT_TYPES[kind],
-        ETag: etag,
-        'Cache-Control': 'public, max-age=300',
-        'X-Content-Type-Options': 'nosniff',
-      });
+      headers();
       if (kind === 'page.png' && req.query.download === '1') {
         res.set('Content-Disposition', `attachment; filename="drawesome-advent-${ADVENT_YEAR}-day-${pad2(day)}.png"`);
       }
-      if (req.get('if-none-match') === etag) return res.status(304).end();
       res.end(bytes);
     });
 
