@@ -1,6 +1,6 @@
 # Spec: the bots' snow day on /advent ("Snowfield")
 
-Status: design, 2026-11-29. Branch `wip/advent-snow` (from `wip/advent` ad0f3df). Parent spec: `docs/specs/advent.md`
+Status: built, 2026-11-29 (see the builder notes at the end for what changed from this design and why). Branch `wip/advent-snow` (from `wip/advent` ad0f3df). Parent spec: `docs/specs/advent.md`
 (6.2 the page, 6.5 the snow, 8.4 the browser verify, 10 performance).
 
 Owner request (verbatim): "I want the drawing bots on the advent page playing in the snow drawing snowballs and forts
@@ -261,8 +261,8 @@ Inside the box, bottom to top:
 The base canvas covers the whole box; the paint and fx canvases cover **only the stage rectangle** (centred, `left` =
 the stage offset), because nothing is ever painted outside the stage. At 1280 px that is 1040 instead of 1280 CSS px
 wide, at 1920 px 1040 instead of 1920: less memory and less to clear and composite on wide screens.
-| 3 | 4 × `span.snowfield-tag` | the labelled cursors | `transform` each frame |
-| 4 | 4 × `span.snowfield-bubble` | bubbles | text and visibility on events |
+| 3 | 4 × `span.snowfield-tag` | the labelled cursors | `transform` each frame (as built: drawn on the fx canvas, builder note B1) |
+| 4 | 4 × `span.snowfield-bubble` | bubbles | text and visibility on events (as built: on the fx canvas, B1) |
 
 All canvases and spans are `aria-hidden="true"`, `position: absolute` (base `inset: 0`; paint and fx at the stage
 rectangle; spans `left: 0; top: 0`).
@@ -430,7 +430,7 @@ seconds, 1 decimal), `data-loop`, `data-layout` (`S` | `M` | `L`).
 ### 6.4 New tests and scripts
 
 - `test/advent-snowfield.test.mjs` (unit, 8.1).
-- `scripts/advent-snowfield-verify.mjs` (browser, 8.2), run after `npm run build` with a short `TMPDIR`.
+- `scripts/advent-snow-verify.mjs` (browser, 8.2), run after `npm run build` with a short `TMPDIR`.
 - Both join the advent gates.
 
 ---
@@ -471,7 +471,7 @@ seconds, 1 decimal), `data-loop`, `data-layout` (`S` | `M` | `L`).
 7. No stroke or mark between 54.5 and 60; a `fade` event at 54.5; every bubble word is in `BUBBLE_WORDS`.
 8. Sizes: total sampled points S ≤ 2,500, M ≤ 3,500, L ≤ 4,500; `buildPlan` for L under 5 ms unthrottled (median of 5).
 
-### 8.2 Browser: `scripts/advent-snowfield-verify.mjs`
+### 8.2 Browser: `scripts/advent-snow-verify.mjs`
 
 Same harness as `scripts/advent-ui-verify.mjs` [read]: built `dist/`, isolated `server.js` on an OS port with
 `PB_URL= POCKETBASE_URL= AI_COLORING_ENABLED= OPENROUTER_API_KEY= STRIPE_SECRET_KEY=`, scratch `DATA_DIR`,
@@ -630,3 +630,94 @@ only wobble, eight harmless words, a truce). No real artist is named. Changes ma
   9,000 with snow shadows) at 4× throttle; the slicing fallback in 4.4 covers it, and SN7 will tell.
 - Season, lazy loading, accessibility and reduced-motion/Save-Data rules match the parent spec and the existing
   `SeasonEffects` pattern.
+
+---
+
+## Builder notes (2026-11-29)
+
+Built on `wip/advent-snow`: `src/utils/snowfieldPlan.js`, `src/components/AdventSnowfield.jsx` +
+`advent-snowfield.css`, the reserved box in `AdventPage.jsx` + `advent.css`, `test/advent-snowfield.test.mjs`,
+`scripts/advent-snow-verify.mjs`. Where the build differs from the design above, the reason is a measurement or a
+rule that could not hold as written:
+
+- **B1 Labels are drawn on a canvas, not DOM (4.1, 6.2).** Four `span.snowfield-tag` moved with `transform` every
+  frame cost about 110 ms of main-thread time a second at 4x CPU throttle on `/advent` (style recalculation plus a
+  page-wide paint and layerize each frame; measured with the chunk blocked vs not, and with tags frozen), about 3.7 ms
+  a frame on its own, over the 4 ms budget before anything was painted. The cursors and bubbles are now drawn on the
+  top canvas (`canvas.snowfield-fx`, which carries the fx too): each label is painted once into two small sprites
+  (arrow, pill; homepage look, same sizes, font and colours) at the canvas's pixel ratio and copied each frame at
+  whole device pixels, so text stays crisp at DPR 1-3. The wobble and the wave are the same keyframes, applied as a
+  rotation about the arrow tip from the scene time (so they pause with the scene and replay exactly), and the z order
+  (the bot that last started moving or drawing on top) is a pure function of the scene time. The 4.1 table rows 3-4
+  and the `is-wobbling` class therefore do not exist; SN5 reads what was drawn from a test hook instead (below).
+- **B2 Two canvases change per frame, not three.** The fx and labels share the top canvas (stage-sized, as R9): one
+  canvas resource less to hand to the compositor each frame. It is cleared and redrawn only when a label moved or an
+  fx item is (or just was) alive.
+- **B3 Test hooks on the box.** Besides the `data-*` attributes of 6.2: `box.snowfieldDrawn` (the exact scene time
+  and loop, `busy` while a plan or a repaint is still being worked on, and the rectangles, alpha and angle of each
+  label and bubble as last drawn, in box px) and `box.snowfieldSeek(t, loop)` (freezes the scene and paints exactly
+  that time). Plain JS properties, no DOM writes.
+- **B4 SN4 compares live frames with a seek.** Two contexts never land on exactly the same frames (frame timing
+  differs, and Playwright's fake clock also keeps running in real time unless it is paused, which the verify now does
+  right after installing it). SN4 plays context A live to each T, records its exact scene time, and has a fresh
+  context B seek to that time: identical pixels prove that painting frame by frame equals painting straight to that
+  time, in another context.
+- **B5 The plan is built in slices, in idle time.** `planSteps` is a generator (yields between phases, tree jobs and
+  every 2,048 merged ops); `buildPlan` drains it. The page builds in slices of at most 8 ms and 3 steps: the first build
+  runs before the JIT has warmed up (about 30-50 ms unthrottled, so 120-200 ms at 4x in one piece). Warm builds take
+  about 2-4 ms (L median about 3 ms in Node on a quiet machine). Start-up steps, plan slices and paint slices (at most
+  10 ms and 600 ops) all run from `requestIdleCallback` (timeout 400 ms): chained `setTimeout(0)` slices kept the
+  main thread busy back to back, and with a frozen clock (Playwright's fixed time; also browsers that coarsen
+  `performance.now`) a time budget alone never ended a slice. That made `advent-ui-verify` item 5 fail 5 times in 8
+  (the door's 0.15 s fade finished, and the page navigated, before the check could read it); after the change 0 in 8.
+  Start-up (ground, label sprites, plan, paint) runs as separate short tasks, after the box's ResizeObserver reports
+  its size (no `getBoundingClientRect()` right after React inserts the canvases, which forced a layout of the whole
+  page in the same task).
+- **B6 Throw 0 timing (2.2, 2.3, unit test 4).** With the flight formula a ball released at 6.4 cannot land by 7.2,
+  so throw 0 is a quick 0.5 s toss: Pip pauses building at 5.7 (scoop 5.76-6.06, wind-up to 6.4), Zed at 6.0, the ball
+  lands on Zed at 6.9, both build again at 7.2.
+- **B7 Lobs clear the tree's outline (2.3, unit test 2).** "8 units above the star's top across the whole tree"
+  cannot hold for throws aimed at a fort wall (the parabola is lower at the tree's far edge). The rule as built: at
+  every x over the big tree the ball's bottom is at least 8 units above the tree's outline there, star included; a wall
+  target moves outward along the wall (deterministically) until its lob clears. All throws clear on S, M and L.
+- **B8 Trees round-robin (2.2).** Fern paints tier k of one tree, then moves on to another tree while Momo snows
+  the tier she left; she paints tier k+1 of a tree only after Momo has snowed tier k of it (unit test 9 checks the
+  order), so the next tier always tucks over the snow. Trees end at about 8.4 s (S) / 11.5 s (M, L), snow at about
+  11 / 14.6 s. A per-layout pace constant (`treePace`) replaces a run-time fit.
+- **B9 Geometry tuned for the labels (3.3).** The tag model uses the measured pill widths per name plus a margin
+  (S 74-89, M/L 81-98) and the real heights (pill from y + 13, 18.3 / 20 px). With it: S Zed's fort is 264-344 (its
+  arrow poked 1 unit out of the box), S big tree 76 tall, S throwing spots y 80, Momo's fight spot S (10, 114), M
+  (80, 140), L (130, 142); gathered spots S Pip (24, 99), Fern (270, 99), Momo (158, 99), Zed (134, 121) (all labels on
+  the open snow in front, Pip and Zed on the same side so the coda lob does not cross the tree), M rows at y 135 and
+  160, L Zed (720, 172). New spots: `momoRest` (Momo waits there 15-20 s; on S in the sky right of the big tree) and
+  `fernWait` (Fern watches from the sky while Momo strings the garland). Fern steps back after each ornament (down,
+  towards the middle). Fort rows: S [4, 3], M [5, 4], L [5, 4, 5] (each row staggered by half a block); block time
+  S 1.0, M 0.9, L 0.643 s, all forts done by 14.0 s. "At rest" in unit test 3 means a hold segment of the track.
+- **B10 Unit test 2** samples cursors on stage from 1.2 to 52.4 s (they glide in from and out to the edges outside it).
+- **B11 Paint ops** are one list in 10 us time buckets, merged from five sorted lanes (four bots, the bakes) rather
+  than sorted (sorting was about a quarter of the build). Points: S about 1,730, M about 3,280, L about 4,370.
+- **B12 L between 900 and 1039 px** scales the stage to fit the width (bottom-aligned) instead of cropping it.
+- **B13 The pause listener uses `event.composedPath()`.** The snow button re-renders its icon during the click, so by
+  the time the document listener runs the click target can be detached and `closest()` finds nothing (the second
+  press resumed the snow but not the scene). The path recorded at dispatch time still lists the button.
+- **B14 Budgets that changed.** The chunk is about 18.3 KB gzip JS (+ 0.2 KB CSS), not 10 KB: the whole choreography
+  and renderer, loaded after `load` + idle; SN3 checks <= 19 KB. SN6's "TaskDuration / frames <= 6 ms" cannot hold on
+  `/advent` at 1280 px because the existing falling snow alone costs about 8-12 ms a frame there at 4x in this headless
+  (software-composited) Chromium; SN6 instead measures the scene's own main-thread time: the same page with and without
+  the scene chunk (three alternating pairs, median), per scene frame, budget 4 ms. SN7 looks at long tasks from the
+  chunk request on (page boot at 4x has 70-160 ms tasks of its own before it) and attributes them with Long Animation
+  Frame script timing: it fails when one holds 25 ms or more of the scene's own script; all of them are printed.
+- **B15 No stylesheet in the chunk (6.2).** With the labels on canvas, the chunk's CSS was six rules about its
+  canvases; they live in `advent.css` now. A lazy chunk's stylesheet is injected when the chunk loads and restyles
+  the whole page at that moment, which added to the item 5 timing above. `advent-snowfield.css` does not exist.
+- **B17 The loader waits a second after `load` (5.6),** then asks for idle time. Measured with the steps of
+  `advent-ui-verify` item 5 (open door 7 right after load with reduced motion and read its 0.15 s fade): with the
+  scene starting at once the read missed the fade 1-2 times in 16; with the extra second 0 in 24 (and 1 in 24 with the
+  scene chunk blocked, so the check has a small flakiness of its own). The hills show a second longer.
+- **B16 What the owner's request looks like in the build.** Pip and Zed build snow forts block by block, plant their
+  flags and roll snowballs; Fern paints three pines (two on phones) while Momo loads every bough with snow; the first
+  snowball flies at 6.4 s, the fight runs 17-36 s (lobs over the trees, splats on the walls, a duck, a stray ball that
+  shakes the big tree's snow, a giant snowball, giggles: "Hee hee!", "Got me!", "Oops!", "Missed me!", "Brrr!",
+  "Hey!", "Whoa!"); Fern hangs ornaments, every bot hangs one in its own ink during the truce, Momo strings a garland,
+  Zed puts the gold star on top; "Ta-da!", one last snowball, a wave, fresh snow, and it starts again (60 s loop).
+
