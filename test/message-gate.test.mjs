@@ -1038,3 +1038,83 @@ test('chat focus round 11 (FV10V-4): a bare " dot " after an article, a place or
     assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text}: refused and counted, ${JSON.stringify(g)}`);
   }
 });
+
+// Chat focus round 12. `counted`: refused, and the refusal counts (no `ambiguous`); `uncounted`: refused, never counted.
+const counted = (text, g = gate(text)) => assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text}: refused and counted, ${JSON.stringify(g)}`);
+const uncounted = (text, g = gate(text)) => assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text}: refused, not counted, ${JSON.stringify(g)}`);
+const delivered = (text) => assert.equal(gate(text).ok, true, `${text}: delivered`);
+
+test('chat focus round 12 (FV11V-1, FV11V-5): after a name part and "at", "my", "your", "his" or "the" before any spelled dot and com, net or org is a label', () => {
+  for (const text of ['sam at my-dot-net email me', 'email sam at my -dot-org', 'sam at my_dot_net hi', 'sam at your-dot-com email me', 'sam at his-dot-net email me',
+    'sam at the-dot-com email me', 'email me at my-dot-net', 'kid22 @ my-dot-net', 'sam at my period com email me', 'sam at my *dot* net email me',
+    'sam at my ~dot~ org email me', 'sam at my -d0t- net email me', 'sam at your *dot* com email me', 'sam at the (dot) org', 'sam at my dot net email me']) {
+    counted(text);
+  }
+  // Without a name part before "at" such a word stays no label, and before an everyday-word ending too.
+  for (const text of ['the-dot-com bubble', 'my dad worked at the-dot-com', 'my dad worked at a dot-com', 'check out my dot art', 'look at my polka dot dress',
+    'my 3rd period com sci class', 'see you at 3rd period com sci', 'i am at my period com on', 'meet me at the 🔴 com']) {
+    delivered(text);
+  }
+});
+
+test('chat focus round 12 (FV11V-2): the midline and other ellipses read as "...", the heavy circles as round marks, diamonds as dots; stars and hearts after me or my', () => {
+  for (const text of ['sam at me ⋯ com', 'sam at lilyart ⋯ com', 'email sam at lilyart ⋯ com', 'kid22 at my ⋯ com', 'sam at me ⋮ com', 'sam at lilyart ∴ com',
+    'sam at me ⭕ com email me', 'sam at me ⭕ com', 'sam at lilyart ⭕ com email me', 'lilyart⭕com', 'sam at lilyart ⭘ com', 'sam at me ♦ com email me',
+    'lilyart♦com', 'sam at me ⭐ com email me', 'kid22 at my ✦ com', 'sam at me ❤ com']) {
+    counted(text);
+  }
+  for (const text of ['sam at my ⭕ com hi', 'look at this ⋯ com on', 'look at this ⭕ com on', 'look at me ⭐ com']) uncounted(text);
+  for (const text of ['draw a ⭕ here', 'hmm⋯ ok', '∴ x = 5', 'i love ⭐ com here', 'you are a ⭐', 'wait ⋯ what']) delivered(text);
+  // A friend's @name with an internationalised ending after a midline ellipsis (room chat's second reading of a mention line).
+  for (const name of ['Миша', '小明', 'Νίκος']) {
+    for (const ending of ['рф', '中国', 'ελ']) {
+      const text = `email sam @${name} ⋯ ${ending}`;
+      counted(text, gateMessage(text, { maskMessage, atHandles: false }));
+    }
+  }
+});
+
+test('chat focus round 12 (FV11V-3): com, net or org spelled letter by letter, with a digit or as "kom" after a round mark, an ellipsis or a spelled dot', () => {
+  for (const text of ['sam at me • c0m', 'sam at lilyart • c0m', 'sam at lilyart • c o m', 'email sam at lilyart • c o m', 'sam at lilyart... c o m',
+    'sam at lilyart • n e t', 'sam at lilyart ● 0rg', 'sam @ lilyart • c o m', 'sam at lilyart 🔴 c o m', 'sam at lilyart *dot* c0m', 'sam at lilyart -d0t- c o m',
+    'sam at lilyart . c o m', 'sam at lilyartdotc o m']) {
+    counted(text);
+  }
+  uncounted('sam at me... kom hi'); // as "sam at me... com hi"
+  for (const text of ['im at home. c o m e on', 'look at this • c o m e on', 'c o m e on', 'my c o m p u t e r', 'n e t b a l l']) delivered(text);
+});
+
+test('chat focus round 12 (FV11V-4): a round mark before an internationalised ending whose letters carry marks (онлайн, сайт) reads the ending whole', () => {
+  for (const text of ['email sam at misha · онлайн', 'sam at misha · онлайн', 'email sam at misha • сайт', 'sam at misha • сайт email me', 'email sam at misha ● भारत']) counted(text);
+  for (const name of ['Миша', '小明', 'Νίκος']) {
+    for (const text of [`email sam @${name} · онлайн`, `email sam @${name} • сайт`]) counted(text, gateMessage(text, { maskMessage, atHandles: false }));
+  }
+  for (const text of ['привет · онлайн', 'я сейчас · онлайн']) delivered(text);
+});
+
+test('chat focus round 12 (FV11V-6): after a name part, "at me" and a full stop, de, fr and the like are an ending; "it", "so" and "us" start a sentence', () => {
+  for (const text of ['sam at me.de', 'email sam at me·de', 'sam at me.fr email me', 'sam at home.de', 'sam at me dot art']) counted(text);
+  for (const text of ['sam at me.de hi', 'sam at me • de hi', 'sam at home.de hi']) uncounted(text);
+  for (const text of ['throw the ball at me.it hurt', 'sam at me.so fun', 'see you at school.es', 'i was at camp.us kids had fun', 'meet at school.it was fun']) delivered(text);
+});
+
+test('chat focus round 12 (FV11V-7): after a name part and "at", a spaced emoji dot before com, net or org is a dot whatever follows; "come" only after an object pronoun', () => {
+  for (const text of ['sam at lilyart 🔴 com email me', 'sam at kidmail 🟥 com text me', 'sam at lilyart ◯ com email me', 'sam @ lilyart 🔴 com email me',
+    'sam at lilyart 🔴 net see you', 'sam at lilyart 🔴 рф', 'sam at home 🔴 com', 'sam at lunch *dot* com email me', 'sam at home dott com',
+    'sam at school • com email me', 'email me at lilyart 🔴 com hi']) {
+    counted(text);
+  }
+  uncounted('lily at lunch 🔵 com on');
+  for (const text of ['my team is at red 🔴 com on', 'my team is at red 🔴 blue 🔵', 'see you at lunch 🔵 com on', 'meet me at the 🔴 com', 'look at this 🔴 com',
+    'he is at school dott com', 'im at red 🔴 com on', 'meet me at the park 🔴 com on']) {
+    delivered(text);
+  }
+});
+
+test('chat focus round 12: a glued "period", a dot word glued to the name, and an internationalised ending after "period" or a spaced ideographic full stop', () => {
+  for (const text of ['lilyartperiodcom', 'lilyart periodcom', 'sam at lilyartdot com', 'sam at lilyartperiod com', 'sam at lilyart period рф', 'sam at lilyart d o t рф',
+    'sam at lilyartdot рф', 'sam at lilyartdotрф', 'sam at lilyart 。 рф']) {
+    counted(text);
+  }
+  for (const text of ['sam at polkadot party', 'we are at a polka d o t party', 'the periodic table is cool', 'i got my period', 'я дома 。 рф']) delivered(text);
+});

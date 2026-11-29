@@ -1181,3 +1181,44 @@ test('"the dot com bubble" and the like are refused but never counted (focus rou
   assert.deepEqual(await roomSays('lilyart dot com', { names: ['Velvet Lynx'] }), { refused: 'contact_details' });
   assert.equal(chatRefusalCategory(lastRefusal), 'contact_details');
 });
+
+test('the round-11 re-verification\'s address shapes are never delivered, in every room and state; an address word or the line end counts them (focus round 12, FV11V-1 to FV11V-7)', async () => {
+  const nobody = ['Velvet Lynx'];
+  // [line, counted]: the testers' end-to-end lines (every one was delivered at 91ffc18).
+  const lines = [['sam at my-dot-net email me', true], ['email sam at my -dot-org', true], ['sam at my_dot_net hi', true], ['sam at your-dot-com email me', true],
+    ['sam at his-dot-net email me', true], ['sam at me ⋯ com', true], ['sam at lilyart ⋯ com', true], ['email sam at lilyart ⋯ com', true], ['kid22 at my ⋯ com', true],
+    ['sam at me ⭕ com email me', true], ['sam at my ⭕ com hi', false], ['sam at me ⭕ com', true], ['sam at me • c0m', true], ['sam at lilyart • c0m', true],
+    ['sam at lilyart • c o m', true], ['email sam at lilyart • c o m', true], ['sam at lilyart... c o m', true], ['sam at me... kom hi', false],
+    ['email sam at misha · онлайн', true], ['sam at misha · онлайн', true], ['sam at my period com email me', true], ['sam at my *dot* net email me', true],
+    ['sam at my ~dot~ org email me', true], ['sam at my -d0t- net email me', true], ['sam at me.de hi', false], ['email sam at me·de', true], ['sam at me • de hi', false],
+    [`sam at lilyart ${cp(0x1F534)} com email me`, true], [`sam at kidmail ${cp(0x1F7E5)} com text me`, true], ['sam at lilyart ◯ com email me', true]];
+  for (const [line, counted] of lines) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), counted ? 'contact_details' : null, `${line}: ${counted ? 'counted' : 'not counted'}`);
+      }
+    }
+  }
+  for (const line of [`look at this ${cp(0x1F534)} com`, `see you at lunch ${cp(0x1F535)} com on`, `my team is at red ${cp(0x1F534)} com on`, 'the-dot-com bubble',
+    'throw the ball at me.it hurt', 'draw a ⭕ here', 'c o m e on']) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { delivered: line }, line);
+  }
+});
+
+test('with the friend here or seen, an email to онлайн, сайт or after a midline ellipsis is refused and counted in every room and state (focus round 12, FV11V-2, FV11V-4)', async () => {
+  const friends = ['Миша', '小明', 'Νίκος'];
+  const rosters = [chatMentionNames({ present: ['Velvet Lynx', ...friends] }), chatMentionNames({ present: ['Velvet Lynx'], seen: friends })];
+  for (const names of rosters) {
+    for (const name of friends) {
+      for (const line of [`email sam @${name} · онлайн`, `email sam @${name} • сайт`, `email sam @${name} ⋯ рф`, `email sam @${name} ⋯ 中国`]) {
+        for (const state of [FILTERS, CHECKED]) {
+          for (const publicRoom of [true, false]) {
+            assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+            assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+          }
+        }
+      }
+    }
+  }
+});
