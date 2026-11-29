@@ -142,6 +142,7 @@ export function validateHandle(input) {
     if (plan.reason === 'lure') return { ok: false, reason: 'lure' };
     return { ok: false, reason: 'language' };
   }
+  if (sketchbookLure(spaced)) return { ok: false, reason: 'lure' };
   if (CONTACT_RE.test(spaced) || CONTACT_RE.test(joined)) return { ok: false, reason: 'contact_details' };
   if (CONCERN_RE.test(spaced)) return { ok: false, reason: 'language' };
   if (FRIEND_CODE_SHAPE.test(handle.toUpperCase())) return { ok: false, reason: 'contact_details' };
@@ -206,11 +207,40 @@ function personalDetail(text) {
 
 // "secret" in sketchbook text (focus round 3, orchestrator decision: child safety beats
 // convenience). Titles, captions and book titles refuse "secret" as `lure` with the shared rule
-// whole, as they did at 89e4e27: "My Secret Garden" is refused too. The one exception: a text
-// that IS one of the site's own daily prompts (fixed site text, "A secret door in your school")
-// is not judged by the lure rule. It must equal one word for word: case, spacing, ordinary
-// punctuation (PROMPT_GAPS) and look-alike letters are folded and nothing else, so one more word,
-// an emoji, a ";)" or any prefix or suffix and the normal rules apply.
+// whole, as they did at 89e4e27: "My Secret Garden" is refused too. Sketchbook-only additions,
+// so events, plans and chat keep the shared rule exactly as it is:
+// - the plural "secrets", the spelling "sekret(s)" and "secret" glued to the next word
+//   ("secretgarden", "secretclub") are lure words too (the shared rule matches only the singular
+//   on its own; the focus verifiers tried all three). Read folded and unmasked (leet, look-alike
+//   letters, spaced letters), and joined from split pieces like the shared split rule ("se crets",
+//   "s3crets"). A real word that starts with the letters stays allowed (SECRET_REAL_WORDS:
+//   secretary, secretly, secretion ...). Handles too.
+// - a text that IS one of the site's own daily prompts (fixed site text, "A secret door in your
+//   school") is not judged by the lure rule. It must equal one word for word: case, spacing,
+//   ordinary punctuation (PROMPT_GAPS) and look-alike letters are folded and nothing else, so one
+//   more word, an emoji, a ";)" or any prefix or suffix and the normal rules apply.
+const SKETCHBOOK_LURE_WORDS = new Set(['secrets', 'sekret', 'sekrets']);
+const SECRET_GLUED = /^(?:secret|sekret)/;
+const SECRET_REAL_WORDS = new Set(`secretary secretaries secretarial secretariat secretariats secretaryship secretarybird
+  secretarybirds secrete secretes secreted secreting secretion secretions secretive secretively secretiveness secretly
+  secretor secretors secretory`.split(/\s+/));
+function sketchbookLure(text) {
+  for (const reading of new Set([foldForLure(text), unmaskForLure(text)])) {
+    const pieces = reading.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    for (let i = 0; i < pieces.length; i += 1) {
+      if (SECRET_GLUED.test(pieces[i]) && !SECRET_REAL_WORDS.has(pieces[i])) return true;
+      let joined = '';
+      let long = 0;
+      for (let n = 0; n < 6 && i + n < pieces.length; n += 1) {
+        joined += pieces[i + n];
+        if (pieces[i + n].length > 2) long += 1;
+        if (n >= 3 && long > 1) break;
+        if (SKETCHBOOK_LURE_WORDS.has(joined)) return true;
+      }
+    }
+  }
+  return false;
+}
 // Spaces and the punctuation a typed-out prompt may carry or drop (none of it is a word or a
 // face: ";", ":", "*", "<" and emoji are not here, so ";)" or ":*" keep a text from matching).
 const PROMPT_GAPS = /[\s.,!?'"‘’“”ʼ`´\-‐‑‒–—()…]+/gu;
@@ -229,6 +259,7 @@ export function checkSketchbookText(field, input) {
   if (!input.trim()) return { ok: true, text: '' };
   if ([...input].length > max * 2) return { ok: false, error: 'too_long', field, report: false };
   let checked = checkPlanText(input, { max });
+  if (checked.ok && sketchbookLure(checked.text)) checked = { ok: false, reason: 'lure', report: false };
   if (!checked.ok && checked.reason === 'lure') {
     // Only a daily prompt word for word; every other rule (language, contact details, length,
     // personal details below) still reads it.

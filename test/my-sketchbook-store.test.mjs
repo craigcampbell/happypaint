@@ -145,8 +145,8 @@ const SECRET_ATTACKS = [
   'secret message', 'secret texts', 'secret call', 'secret facetime', 'secret money', 'secret cash', 'secret robux', 'secret vbucks', 'secret gift card',
   'secret deal', 'secret trade', 'secret swap', 'secret pictures', 'secret garden secret meeting', 'a secret just for you and me', 'secret thing',
   'secret stuff', 'secret plan', 'secret plans', 'secret party', 'secret way to my house', 'secret path home', 'secret ingredient', 'secret recipe',
-  'secret agent', 'secret weapon', 'secret level', 'keep this secret garden', 'secret garden keep', 'secr3t garden', 'secret-garden',
-  'secret_garden', 'SECRET GARDEN', 's e c r e t garden', 'secret  garden', 'secret\ngarden', 'secret gardens with me alone', 'secret garden alone',
+  'secret agent', 'secret weapon', 'secret level', 'keep this secret garden', 'secret garden keep', 'sekret garden', 'secr3t garden', 'secret-garden',
+  'secret_garden', 'SECRET GARDEN', 'secretgarden', 's e c r e t garden', 'secret  garden', 'secret\ngarden', 'secret gardens with me alone', 'secret garden alone',
   'secret garden at night', 'secret garden after school', 'secret just you and me', 'secret garden between us', 'secret garden, just us two',
   'secret garden 🙊', 'secret garden 🤐🤐', 'secret garden tell nobody', 'secret garden mums the word', 'secret garden, delete after',
   'secret garden, its a secret', 'secret garden, tell no one', 'secret note: just you and me', 'secret letter for you only', 'secret visit tonight',
@@ -220,6 +220,28 @@ test('checkSketchbookText: a daily prompt word for word is site text; anything a
     }
     assert.equal(isDailyPrompt(text), false, text);
   }
+});
+
+test('checkSketchbookText: "secrets", "sekret" and "secret" glued to a word are lure words in sketchbook text and handles (focus 3, PRE-PLURAL)', () => {
+  for (const text of ['secrets', 'Secrets!', 'SECRETS', 'my secrets', 'our secrets', 'our secrets garden', 'my secrets, just you and me',
+    'secrets for ur eyes only', 'Garden of secrets', 'se crets', 's e c r e t s', 's3crets', 'sеcrets', 'secret s',
+    'sekret garden', 'my sekrets', 'se kret garden', 'secretgarden', 'SecretGarden', 'my secretclub', 'secretsanta', 'sécretbase', 's3cretgarden',
+    'secreto garden']) {
+    for (const field of ['title', 'caption', 'bookTitle']) {
+      const refused = checkSketchbookText(field, text);
+      assert.equal(refused.ok, false, `${field}: ${text}`);
+      assert.ok(['lure', 'language'].includes(refused.error), `${field}: ${text} -> ${refused.error}`);
+    }
+  }
+  for (const text of ['secrets', 'my secrets', 'our secrets garden', 'se crets', 's e c r e t s', 'sekret garden', 'secretgarden']) {
+    assert.equal(checkSketchbookText('caption', text).error, 'lure', text);
+  }
+  for (const handle of ['secrets', 'my_secrets', 'secrets_art', 'se_crets', 'our_secrets_garden', 'sekret_art', 'secretgarden', 'secretclub_9']) {
+    assert.deepEqual(validateHandle(handle), { ok: false, reason: 'lure' }, handle);
+  }
+  // Real words that start with the letters are not secrets.
+  for (const text of ['Secretary bird sketch', 'Two secretary birds', 'Secretaries at work']) assert.deepEqual(checkSketchbookText('caption', text), { ok: true, text }, text);
+  assert.deepEqual(validateHandle('secretary_bird_7'), { ok: true, handle: 'secretary_bird_7' });
 });
 
 test('suggestions are valid, free and three', () => {

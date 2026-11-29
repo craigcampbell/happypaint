@@ -455,14 +455,19 @@ lure word in every title, caption and book title, exactly as the shared rule has
 Garden", "secret agent" and "The Secret Life of Pets fan art" are refused too (focus round 3,
 orchestrator decision, child safety beats convenience: the earlier "secret <thing>" exception,
 V2-S2 / FV1-S2R, let grooming-style titles through, "secret cave only for you", "secret garden
-4 u", "secret hideout behind my school at recess", and is removed). The one exception: a text that IS one of the site's own daily prompts
+4 u", "secret hideout behind my school at recess", and is removed). Sketchbook-only additions
+(events, plans and chat keep the shared rule as it is): the plural "secrets", the spelling
+"sekret(s)" and "secret" glued to the next word ("secretgarden", "secretclub") are lure words too,
+read folded and unmasked and joined from split pieces ("se crets", "s3crets"); real words that
+start with the letters (secretary, secretly, secretion ...) stay allowed. Handles refuse them as
+well (`lure`). The one exception: a text that IS one of the site's own daily prompts
 (`DAILY_PROMPTS` in `server/dailyChallenges.js`, all 89; fixed site text such as "A secret door in
 your school") is not judged by the lure rule. It must equal a prompt word for word with only case,
 spacing, ordinary punctuation (. , ! ? quotes, apostrophes, hyphens and dashes, round brackets, …) and
 look-alike letters folded; any extra word, emoji, face (";)", ":)", "<3"), leet spelling, prefix
 or suffix and the normal rules apply ("A secret door in your school 🤫" and "my secret door in your
 school" are refused). Every other rule (language, contact details, length, personal details) still
-reads a prompt (`checkSketchbookText`, `isDailyPrompt`). When the result
+reads a prompt (`checkSketchbookText`, `isDailyPrompt`, `sketchbookLure`). When the result
 carries `report: true` the server files an automatic report like the Wall does (`room:
 '@SKETCHBOOK'`, `source: 'auto'`, reporterName `sketchbook-filter`, the refused text quoted, at most
 120 chars).
