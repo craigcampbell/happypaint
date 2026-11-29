@@ -178,12 +178,13 @@ if (!args.live && !args.placeholders) {
   // ---- Dry run ----
   for (const day of days) {
     const entry = content.days[day - 1];
-    const { input, artDirection } = adventRequest(day, content);
+    const { input, artDirection, reviewNote } = adventRequest(day, content);
     const prompt = provider.buildImagePrompt({ prompt: input.prompt, detail: input.detail }, artDirection);
-    summary.days.push({ day, date: dayIso(day), style: entry.style, title: entry.title, prompt, reservationMicroUsd: perAttempt, published: published(day) });
+    summary.days.push({ day, date: dayIso(day), style: entry.style, title: entry.title, prompt, reviewNote, reservationMicroUsd: perAttempt, published: published(day) });
     say(`day ${day} (${dayIso(day)}) ${entry.style}: ${entry.title}${published(day) ? ' [already published]' : ''}`);
     say(`  prompt: ${prompt}`);
     say(`  reviews: prompt + image by the shared reviewer, second image review: ${secondReviewModel || 'off (pages will wait for Approve)'}`);
+    say(`  reviewer note (appended to the rules of every review of this page): ${reviewNote}`);
     say(`  reservation: ${dollars(perAttempt)}`);
   }
   const total = perAttempt * days.length;
@@ -224,13 +225,13 @@ for (const day of days) {
     failures++;
     continue;
   }
-  const { input, artDirection } = adventRequest(day, content);
+  const { input, artDirection, reviewNote } = adventRequest(day, content);
   let cost = 0;
   let unknown = false;
   let calls = 0;
   try {
     const outline = await provider.generateColoringPage(input, {
-      apiKey, model, secondReviewModel, lineArtCheck: true, artDirection,
+      apiKey, model, secondReviewModel, lineArtCheck: true, artDirection, reviewNote,
       onUsage: (micro) => { calls++; if (micro === null) unknown = true; else cost += micro; },
     });
     const id = newId();

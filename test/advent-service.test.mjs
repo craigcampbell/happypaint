@@ -14,7 +14,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 
 import { ADVENT_PAGE_META, createAdvent } from '../server/advent.js';
-import { loadAdventContent } from '../server/adventPrompts.js';
+import { ADVENT_REVIEW_NOTE, loadAdventContent } from '../server/adventPrompts.js';
 import { newCandidateId } from '../server/adventStore.js';
 import { outlineDataUrl } from '../server/aiColoringProvider.js';
 
@@ -159,6 +159,8 @@ test('the attempt sends the day scene with its art direction and settles the rep
   assert.equal(first.input.prompt, content.days[0].scene);
   assert.equal(first.input.detail, 'simple');
   assert.match(first.options.artDirection.lead, /cute coloring-book page/);
+  assert.equal(first.options.artDirection.people, undefined, 'cartoon people by default');
+  assert.equal(first.options.reviewNote, ADVENT_REVIEW_NOTE, 'every advent attempt carries the folklore note');
   assert.equal(first.options.secondReviewModel, 'anthropic/claude-haiku-5.5');
   assert.equal(first.options.lineArtCheck, true);
   assert.equal(advent.adminDocument().budget.spentMicroUsd, 52_000 * 3);

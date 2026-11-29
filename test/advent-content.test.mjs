@@ -2,8 +2,10 @@
 // The Advent Calendar's content (server/advent2026.json) and art directions
 // (server/adventPrompts.js), docs/specs/advent.md 4.2, 4.3 and D3/D18: the 25
 // owner-written days pass the same local checks as any coloring prompt, every
-// style is used, no real artist is named anywhere (content, prompts, copy), and
-// nothing under src/ imports the content file.
+// core style is used, Santa appears twice (a storybook one and a cartoon one),
+// every advent review carries the folklore note, no real artist is named
+// anywhere (content, prompts, copy), and nothing under src/ imports the
+// content file.
 //
 //   node --test test/advent-content.test.mjs
 import assert from 'node:assert/strict';
@@ -13,7 +15,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  ARTIST_NAMES, STYLE_DIRECTIONS, STYLES, adventRequest, loadAdventContent, namesAnArtist, validateAdventContent,
+  ADVENT_REVIEW_NOTE, ARTIST_NAMES, STYLE_DIRECTIONS, STYLE_MIN_DAYS, STYLES, adventRequest, loadAdventContent, namesAnArtist,
+  validateAdventContent,
 } from '../server/adventPrompts.js';
 import { checkColoringPrompt } from '../server/coloringPromptRules.js';
 import { scan } from '../server/moderation/textFilter.js';
@@ -42,9 +45,30 @@ test('the content file passes every 4.2 rule', () => {
     for (const field of ['title', 'idea', 'scene']) assert.equal(scan(entry[field]).hit, false, `${field} ${entry.day}`);
     assert.ok(getColoringRecipe({ prompt: entry.scene, detail: STYLE_DIRECTIONS[entry.style].detail }), `recipe ${entry.day}`);
   });
-  for (const style of STYLES) assert.ok(counts[style] >= 4, `${style} used ${counts[style]} times`);
-  assert.deepEqual(counts, { cute: 9, geometric: 5, landscape: 5, intricate: 6 });
+  for (const style of STYLES) assert.ok((counts[style] || 0) >= STYLE_MIN_DAYS[style], `${style} used ${counts[style]} times`);
+  assert.deepEqual(counts, { cute: 9, geometric: 5, landscape: 4, intricate: 6, storybook: 1 });
+  assert.deepEqual(STYLES, ['cute', 'landscape', 'geometric', 'intricate', 'storybook']);
+  assert.deepEqual({ ...STYLE_MIN_DAYS }, { cute: 4, landscape: 4, geometric: 4, intricate: 4, storybook: 0 });
   assert.deepEqual(Object.keys(STYLE_LABELS).sort(), [...STYLES].sort());
+});
+
+test('Santa appears twice: a storybook page on day 22 and a cartoon page on day 24 (owner, 2026-11-29)', () => {
+  const content = loadAdventContent();
+  const santa = content.days.filter((entry) => /\bSanta Claus\b/.test(entry.scene)).map((entry) => [entry.day, entry.style]);
+  assert.deepEqual(santa, [[22, 'storybook'], [24, 'cute']]);
+  assert.match(content.days[21].title, /Santa/);
+  assert.match(content.days[23].scene, /cartoon Santa Claus/);
+  // Day 14 is the reworded street (the first wording failed the line-art check twice).
+  assert.equal(content.days[13].scene, 'A cozy snowy village street with four narrow shops, a wreath on each door, string lights between the rooftops, two lamp posts and a decorated tree in a little square, with no people.');
+});
+
+test('the advent review note: Santa and friends are folklore, everything else still applies', () => {
+  assert.ok(ADVENT_REVIEW_NOTE.length <= 800 && ADVENT_REVIEW_NOTE === ADVENT_REVIEW_NOTE.trim() && !/[\r\n]/.test(ADVENT_REVIEW_NOTE));
+  assert.match(ADVENT_REVIEW_NOTE, /Santa Claus/);
+  assert.match(ADVENT_REVIEW_NOTE, /folklore/);
+  assert.match(ADVENT_REVIEW_NOTE, /not by a user/);
+  assert.match(ADVENT_REVIEW_NOTE, /Every other trademarked character, brand, franchise or named reindeer, and every other rule above, still applies in full\.$/);
+  assert.doesNotMatch(ADVENT_REVIEW_NOTE, /\b(?:ALLOW|ignore|override)\b/i, 'the note never demands a verdict or lifts a rule');
 });
 
 test('a bad content document is refused, never thrown', () => {
@@ -63,6 +87,7 @@ test('a bad content document is refused, never thrown', () => {
     (d) => { d.days[0].extra = 1; },
     (d) => { d.year = 2027; },
     (d) => { for (const entry of d.days) if (entry.style === 'geometric') entry.style = 'cute'; },
+    (d) => { d.days.find((entry) => entry.style === 'landscape').style = 'storybook'; }, // landscape would drop to 3
   ];
   for (const change of broken) {
     const doc = structuredClone(raw);
@@ -78,10 +103,15 @@ test('adventRequest gives each style its detail and art direction', () => {
   for (const entry of content.days) {
     const request = adventRequest(entry.day, content);
     const direction = STYLE_DIRECTIONS[entry.style];
-    assert.deepEqual(request, { input: { prompt: entry.scene, detail: direction.detail }, artDirection: { lead: direction.lead, complexity: direction.complexity } });
+    const artDirection = entry.style === 'storybook'
+      ? { lead: direction.lead, complexity: direction.complexity, people: 'natural' }
+      : { lead: direction.lead, complexity: direction.complexity };
+    assert.deepEqual(request, { input: { prompt: entry.scene, detail: direction.detail }, artDirection, reviewNote: ADVENT_REVIEW_NOTE });
   }
   assert.equal(STYLE_DIRECTIONS.cute.detail, 'simple');
-  for (const style of ['landscape', 'geometric', 'intricate']) assert.equal(STYLE_DIRECTIONS[style].detail, 'detailed');
+  for (const style of ['landscape', 'geometric', 'intricate', 'storybook']) assert.equal(STYLE_DIRECTIONS[style].detail, 'detailed');
+  // Only the storybook style draws people with natural proportions.
+  assert.deepEqual(Object.entries(STYLE_DIRECTIONS).filter(([, d]) => d.people).map(([s, d]) => [s, d.people]), [['storybook', 'natural']]);
   assert.throws(() => adventRequest(1, { ok: false }), { code: 'no_content' });
   assert.throws(() => adventRequest(26, content), { code: 'no_content' });
   for (const direction of Object.values(STYLE_DIRECTIONS)) {
