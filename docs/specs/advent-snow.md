@@ -59,9 +59,10 @@ Ornament colours come from the four bots' inks plus gold `#e3b23c` and red `#c83
 |---|---|---|
 | 0.0 | — | The base ground is already there (5.1, layer 0). The scene is empty snow. |
 | 0.0-1.2 | all | Cursors glide in: Pip from the left edge, Zed from the right edge, Fern and Momo up from the bottom edge, each on a gentle curve, to their start spots. |
-| 1.2-12.0 | Fern | Paints the trees, big tree first, then the others (S: 2 trees, M and L: 3). Per tree: trunk (2 short strokes), then tiers top to bottom; each tier is one zig-zag bough outline closed into a scalloped triangle and filled with 2-3 inward loops (outline first, then inward, as the poster colours letters), in pine and mid pine; then 3-5 quick highlight and needle flicks. Big tree ≈ 4.5 s, the others ≈ 3 s each. |
-| 2.5-15.0 | Momo | Follows Fern about 1.5 s behind: a thick wavy snow stroke along the top edge of every tier (heavy, with 1-2 drips hanging off the tips), a snow cap on each tree top, a snow mound at each trunk. The blue shadow under each snow stroke appears when the stroke finishes (the "dry edge", 4.2). |
-| 1.2-14.0 | Pip, Zed | Build the forts at the same time, mirror images: bottom row of blocks left to right, then the top row, each block an outline loop in block shadow plus 2 inward white loops (≈ 0.9 s a block); then 3 crenellation bumps; then a flag (a pole and a triangle in the tag colour). S: 2 rows × 4 blocks, M: 2 × 5, L: 3 × 5 (top row 4). |
+| 1.2-12.0 | Fern | Paints the trees, big tree first, then the others (S: 2 trees, M and L: 3). Per tree: trunk (2 short strokes), then tiers **bottom to top** (the widest tier first, so each higher tier is painted over the one below and the scalloped skirts stack like a real pine; painting top to bottom would bury every skirt under the next tier and read as one flat triangle with stripes); each tier is one zig-zag bough outline closed into a scalloped triangle and filled with 2-3 inward loops (outline first, then inward, as the poster colours letters), alternating pine and mid pine so neighbouring tiers separate; then 3-5 quick highlight and needle flicks. Big tree ≈ 4.5 s, the others ≈ 3 s each. S trees have 3 tiers (big) and 2 (small); M and L 4 and 3. |
+| 2.5-15.0 | Momo | Follows Fern about 1.5 s (one tier) behind: a thick wavy snow stroke along the two sloping upper edges of every tier, heavy on the shoulders, with 1-2 drips hanging off the tips; the next tier up, painted after it, covers the middle of that snow, so what stays visible is a white ledge on every tier's shoulders: the "heavy with snow" pine. Then a snow cap on each tree top and a snow mound at each trunk. Each snow piece carries its blue shadow underneath as it is drawn (4.2). |
+| 1.2-14.0 | Pip, Zed | Build the forts at the same time, mirror images: bottom row of blocks left to right, then the top row, each block an outline loop in block shadow plus 2 inward white loops; then 3 crenellation bumps (0.3 s each); then a flag (a pole and a triangle in the tag colour, 0.9 s). S: 2 rows × 4 blocks at 1.0 s a block, M: 2 × 5 at 0.9 s, L: 3 × 5 (top row 4, 14 blocks) at 0.7 s, so every layout finishes by 13.9 s including the 6.0-7.2 s break. Both build tracks are idle (no stroke in progress) from 6.0 to 7.2. |
+| 6.0-7.2 | Pip, Zed | **The first snowball** (throw 0, 2.3), so the snowball fight the owner asked for shows within the first few seconds of watching, not only after 17 s: Pip scoops a small ball (one spiral, 0.3 s), lobs it at Zed; a hit: Zed wobbles, bubble "Hee hee!"; both go back to building. |
 | 14.0-17.0 | Pip, Zed | Each rolls 3 snowballs beside its fort (small circles coloured with one spiral loop). |
 | 17.0-36.0 | Pip, Zed, Momo | The fight, 10 throws (2.3). Momo walks over to Pip's fort at 21-22 s and rolls 2 snowballs of its own. |
 | 22.0-36.0 | Fern | Hangs ornaments on the trees (2.4): S 7 on the big tree + 3 on the small one, M 8 + 5 + 4, L 9 + 6 + 5. |
@@ -81,23 +82,26 @@ The fight script (same for every layout; *(varies)* rows pick their outcome and 
 
 | # | t (s) | Thrower → target | Outcome |
 |---|---|---|---|
+| 0 | 6.4 | Pip → Zed (the tease, 2.2) | hit: Zed wobbles, bubble "Hee hee!" |
 | 1 | 17.5 | Pip → Zed's fort wall | splat on the wall |
 | 2 | 19.0 | Zed → Pip's fort wall | splat on the wall |
 | 3 | 20.6 | Pip → Zed | hit: Zed wobbles, bubble *(varies)* "Hee hee!" or "Got me!" |
 | 4 | 22.4 | Momo → Zed's fort | falls short into the open snow, bubble Momo "Oops!" |
-| 5 | 23.4 | Zed → Pip | *(varies)* Pip ducks (cursor drops behind its wall for 600 ms) and the ball lands in the snow behind, bubble "Missed me!"; or a hit with "Brrr!" |
+| 5 | 23.4 | Zed → Pip | *(varies)* Pip ducks (the cursor drops 14 units, below its wall's top line, for 600 ms; tags are DOM above the canvases, so it cannot literally go behind the wall, and the drop alone reads as a duck) and the ball lands in the snow behind, bubble "Missed me!"; or a hit with "Brrr!" |
 | 6 | 25.0 | Zed → Momo | *(varies)* hit ("Brrr!") or a splat on the wall in front of Momo |
 | 7 | 26.8 | Pip → big tree (stray) | the ball hits a high bough: the tree's snow puffs (fx), Fern hops 6 units, bubble Fern "Hey!" |
 | 8 | 28.5 | Pip and Momo together → Zed's fort | two splats, 150 ms apart |
-| 9 | 30.5 / 32.2 | Zed | rolls a big snowball (1.5 s, radius ×1.8), then lobs it high (flight 1.4 s) into the middle of the field: a big puff with sparkles; bubbles "Whoa!" from all four, staggered by 120 ms |
+| 9 | 30.5 / 32.2 | Zed | rolls a big snowball (1.5 s, radius ×1.8), then lobs it high (flight 1.4 s) into the middle of the field: a big puff with sparkles; bubbles "Whoa!" staggered by 120 ms, from all four on M and L, from Pip and Fern only on S (four bubbles plus four name tags is too much text on a 360-unit stage) |
 | 10 | 34.5 | all | truce: every cursor hops once (8 units, 300 ms) |
 
 **A throw** [design]:
 - Wind-up: the thrower's cursor eases back 6 units and down 4 units over 220 ms, then snaps forward 120 ms; the ball
   leaves at the cursor tip at the snap.
 - Flight: a parabola from the release point to the target point. Apex height above the higher end
-  `clamp(0.32 × |dx|, 28, apexMax)` units, where `apexMax` keeps the apex at least 6 units below the top of the box
-  (and above the big tree's top by at least 8 units, so balls are lobbed *over* the tree). Duration
+  `clamp(0.32 × |dx|, 28, apexMax)` units, where `apexMax` keeps the apex at least 6 units below the top of the box.
+  Every throw that crosses the big tree passes at least 8 units above the top of its star (star included, since it is
+  on the tree from 46.5 s and the coda throw crosses it), so balls are lobbed *over* the tree; the plan rejects a spot
+  layout that cannot meet both rules (unit test 2). Duration
   `0.75 + 0.25 × |dx| / stageWidth` s (the big ball: 1.4 s). Ease: linear in x, gravity in y (true parabola in time).
 - The ball: radius 4.5 (S) / 5.5 (M) / 6 (L) units, white `#fffdf7` with the shadow rim on its lower right and a small
   highlight dot; a short seam arc rotates with it (one turn per flight); a trail of 4 dots at the last 4 drawn
@@ -113,12 +117,15 @@ The fight script (same for every layout; *(varies)* rows pick their outcome and 
   its shadow on the lower edge and 2 short drips; in open snow, a small crater (a white ring mound with a shadow arc on
   its upper inside); on a bough, no mark (the puff only).
 - On a cursor: the puff is centred on the cursor tip; the tag gets the CSS class `is-wobbling` for 600 ms
-  (`rotate(-14deg) → 10deg → -6deg → 0` about the arrow tip, plus a 2 px shake); a bubble shows for 1.2 s.
+  (`rotate(-14deg) → 10deg → -6deg → 0` about the arrow tip, plus a 2 px shake); a bubble shows for 1.2 s. The
+  keyframes animate the tag's **inner body** element (6.2), never the outer span: the outer span's `transform` is the
+  per-frame position, and a CSS animation on the same property would override it and snap the cursor to the box's
+  corner for the length of the wobble.
 
 **Bubbles**: a small white pill with a 1.5 px `#181916` border and a tail, above-right of the arrow (held inside the
 box, like the tags in 3.3), body font 800 weight, `.68rem` (phone `.62rem`). The only words ever shown are this fixed
 list: "Hee hee!", "Got me!", "Oops!", "Missed me!", "Brrr!", "Hey!", "Whoa!", "Ta-da!". At most two bubbles at once,
-except the staggered "Whoa!" round.
+except the staggered "Whoa!" round on M and L (S: two at most, always).
 
 ### 2.4 Hanging an ornament [design]
 
@@ -204,12 +211,24 @@ last 14 units, so the hero still melts into the wall.
 | Zed's fort | 266-346, y 92 | 560-690, y 118 | 750-920, y 118 |
 | Big tree (centre x, base y, height, base half-width) | 198, 118, 80, 34 | 380, 148, 108, 44 | 520, 158, 118, 48 |
 | Other trees | 128, 118, 54, 22 | 262, 148, 70, 28 · 488, 148, 84, 34 | 360, 158, 76, 30 · 660, 158, 92, 38 |
-| Pip / Zed throwing spot (cursor tip) | 62,80 / 300,80 | 150,104 / 610,104 | 220,104 / 830,104 |
-| Momo in the fight | 26,104 | 96,132 | 150,136 |
-| Fern resting spot | 160,128 | 330,170 | 450,176 |
+| Pip / Zed throwing spot (cursor tip) | 22,84 / 338,84 | 150,104 / 610,104 | 220,104 / 830,104 |
+| Momo in the fight | 10,110 | 96,132 | 150,136 |
+| Fern resting spot | 150,108 | 330,160 | 450,170 |
+| Gathered spots, 46.5-49 s and the still scene (Pip · Fern · Momo · Zed) | 40,92 · 196,92 · 150,116 · 304,116 | 230,144 · 400,144 · 350,164 · 520,164 | 330,152 · 560,152 · 450,172 · 680,172 |
+
+S spots were moved by the critic (review note R3): with the original ones Pip's label sat on the small pine for the
+whole fight and Fern's label hung 3 units below the box. The pills now sit over each bot's own fort or the open snow
+in front; Zed's pill is held at the right edge (slides under its arrow), which is allowed. Gathered spots are two rows
+of two, so the four labels of the still scene never touch.
+
+Tag rectangle model (stage units, cursor tip at `x, y`, from the homepage tag CSS [read]: arrow 18 × 20 offset −2/−1,
+pill `margin: 13px 0 0 -3px`): arrow `[x − 2, y − 1, 18, 20]` and pill `[x + 13, y + 12, W, 18]`, W = 90 (S, `.64rem`)
+or 100 (M and L, `.72rem`), the width of "Momo the bot", the longest name. The pill's bottom edge is at `y + 30`, so a
+resting cursor's tip must be at least 30 units above the box bottom. The browser verify measures the real rects
+(SN5) so a font change cannot silently break this.
 
 Rules every plan satisfies (unit-tested, 8.1): every cursor tip stays inside the stage; every tag and bubble rectangle
-stays inside the box; no ball apex is within 6 units of the top; trees never overlap forts; at every rest of 400 ms or
+stays inside the box (after holding at the right edge); no ball apex is within 6 units of the top; trees never overlap forts; at every rest of 400 ms or
 more no two tag rectangles intersect (brief crossings while travelling are allowed); the active painter's tag is on
 top (z order by last movement).
 
@@ -238,10 +257,15 @@ Inside the box, bottom to top:
 | 0 | `canvas.snowfield-base` | ground drifts, crest shadow, distant pale pines | on first draw and on resize only |
 | 1 | `canvas.snowfield-paint` | everything the bots paint, splat marks, baked ornaments | only the new segments each frame; fully only on resize/seek (4.4) |
 | 2 | `canvas.snowfield-fx` | flying balls, trails, ground shadows, puffs, swinging baubles, star sparkles | each frame **only while something is active**; the union of the active items' bounding boxes (+4 px) is cleared and redrawn; nothing active → untouched |
+
+The base canvas covers the whole box; the paint and fx canvases cover **only the stage rectangle** (centred, `left` =
+the stage offset), because nothing is ever painted outside the stage. At 1280 px that is 1040 instead of 1280 CSS px
+wide, at 1920 px 1040 instead of 1920: less memory and less to clear and composite on wide screens.
 | 3 | 4 × `span.snowfield-tag` | the labelled cursors | `transform` each frame |
 | 4 | 4 × `span.snowfield-bubble` | bubbles | text and visibility on events |
 
-All canvases and spans are `aria-hidden="true"`, `position: absolute; inset: 0` (spans `left: 0; top: 0`).
+All canvases and spans are `aria-hidden="true"`, `position: absolute` (base `inset: 0`; paint and fx at the stage
+rectangle; spans `left: 0; top: 0`).
 
 ### 4.2 The brush (Drawesome's painterly look)
 
@@ -251,10 +275,14 @@ All canvases and spans are `aria-hidden="true"`, `position: absolute; inset: 0` 
   4.4) and a fast-forward draws the same picture.
 - **Body**: each point-to-point piece is one opaque `lineTo` with round caps and its own width. Opaque, so joins never
   bead.
-- **Dry edge**: when a stroke finishes, its whole path is stroked once more, `width × 1.25`, in a darker shade of its
-  colour at alpha 0.22 (snow: the blue shadow at 0.5, offset +1.2 units down), with
-  `globalCompositeOperation = 'destination-over'`, so it shows only around the body: the watercolour edge that appears
-  as paint dries. One `stroke()` call per finished stroke.
+- **Dry edge** (fills and outlines): when a filled shape (a tier, a block, a bauble, the star, a splat) finishes, its
+  outline path is stroked once more, source-over, width 1.4 units, in a darker shade of its colour at alpha 0.35, on
+  the shape's own edge: the darker rim watercolour gets as it dries. One `stroke()` call per finished shape. (Review
+  note R1: the first draft used `destination-over` behind the body, which only shows over empty canvas; the snow
+  shadow on a bough, a bauble's rim on a tree and a splat's shadow on a fort wall would all have been invisible.)
+- **Snow shadow**: each snow piece (boughs, caps, mounds, fort blocks' lower edges, splats) draws its blue shadow piece
+  first, offset +1.2 units down, `rgba(110,150,190,.55)`, then its white body piece on top, both source-over, so the
+  shadow shows on pine and on snow alike. Two `stroke()` calls per snow piece.
 - **Fills** are inward loops along a shape's outline (outline, then 1-3 rings inward), never a back-and-forth scan,
   matching the homepage poster (`posterStrokes.js` header [read]).
 - **Flicks**: short tapered strokes, width 1-1.5, lighter tint, for needles, highlights and snow sparkle.
@@ -265,7 +293,8 @@ All canvases and spans are `aria-hidden="true"`, `position: absolute; inset: 0` 
 
 Backing size `round(cssSize × r)` with `r = min(devicePixelRatio, 3)` when the box is under 120,000 CSS px² (every
 phone box), else `min(devicePixelRatio, 2)`. Transform `setTransform(r × scale, 0, 0, r × scale, r × offsetX, 0)`.
-Memory: phone at DPR 3 ≈ 2.1 MB a canvas; desktop at DPR 2 ≈ 4.3 MB a canvas; three canvases. Text (tags, bubbles) is
+Memory: phone at DPR 3 ≈ 2.1 MB a canvas (the stage is nearly the box); desktop at DPR 2 ≈ 4.3 MB for the base and
+≈ 3.5 MB each for paint and fx (stage-sized, 4.1). Text (tags, bubbles) is
 DOM, so it is always crisp.
 
 ### 4.4 Seek, resize and determinism
@@ -376,7 +405,10 @@ export function activeAt(plan, t);          // the fx items alive at t (balls wi
 
 ### 6.2 `src/components/AdventSnowfield.jsx` (new, the lazy chunk) + `src/components/advent-snowfield.css`
 
-Default export `AdventSnowfield({ seed = DEFAULT_SEED })`, rendered inside the box. Owns the three canvases, the tags
+Default export `AdventSnowfield({ seed = DEFAULT_SEED })`, rendered inside the box. Tag markup:
+`span.snowfield-tag` (position: `transform` each frame) > `span.snowfield-tag-body` (the `is-wobbling` and wave
+animations, `transform-origin` at the arrow tip) > `svg` + `b` (the pill; `translateX` when held at the edge, as the
+homepage does). Three nested transforms, none fighting another. Owns the three canvases, the tags
 and bubbles, the frame loop, `IntersectionObserver`, `ResizeObserver`, `visibilitychange`, the reduced-motion query,
 the toggle listeners (5.3) and `resumeAt` (5.2). Drawing helpers (brush, dry edge, puff, ball, bauble, star) live here.
 The CSS file (tags, bubbles, `is-wobbling` keyframes, fade transition) is imported by this file, so Vite emits it with
@@ -425,11 +457,13 @@ seconds, 1 decimal), `data-loop`, `data-layout` (`S` | `M` | `L`).
 1. `buildPlan(L, 1225, 0)` is deep-equal across two calls; loops 0 and 1 differ only in the *(varies)* fields (2.5);
    fort, tree and spot positions equal.
 2. For S, M, L × loops 0-2, sampled every 10 ms over 0-60 s: every `cursorAt` inside the stage; no NaN anywhere; every
-   ball position at least 6 units below the top; every ball apex above the big tree's top by ≥ 8 units.
-3. Tag rectangles (estimated widths: S 70, M/L 80 units × 18) inside the box at every sample; no two intersect during
-   any interval of ≥ 400 ms in which both cursors are still.
-4. Every `throw` has exactly one `land`, one `puff` and (unless it hit a bough or a cursor) one `mark`; outcomes of
-   throws 1, 2, 4, 7, 8, 9 match 2.3.
+   ball position at least 6 units below the top; every ball that crosses the big tree's x range passes ≥ 8 units above
+   the top of the star.
+3. Tag rectangles (the model in 3.3, after right-edge holding) inside the box at every sample; no two intersect during
+   any interval of ≥ 400 ms in which both cursors are still; at the gathered spots none intersect.
+4. Every `throw` has exactly one `land`, one `puff` and (unless it hit a bough or a cursor) one `mark`; the throws are
+   rows 0-9 of 2.3 (row 8 is two balls, row 9 one big ball) plus the coda; outcomes of throws 0, 1, 2, 4, 7, 8, 9 match
+   2.3; throw 0 lands by 7.2 s. At most two bubbles are visible at any sample on S.
 5. Every ornament's hook point lies inside its tree's silhouette polygon; no two ornaments within 10 units; counts
    match 2.2.
 6. `activeAt(plan, STILL_T)` is empty (no ball, puff, bubble, swing, sparkle); at `STILL_T` every stroke with
@@ -458,13 +492,19 @@ saved to `--out` (default under the OS temp folder). PASS/FAIL per item; exit 1 
   `snowfieldFrame`. Sizes (gzip, from `dist/`): chunk JS ≤ 10 KB, chunk CSS ≤ 1.5 KB; with `--baseline-dist`:
   homepage entry (index JS + CSS + modulepreloads) growth ≤ 0.05 KB, `AdventPage` JS + CSS growth ≤ 1.2 KB.
 - **SN4 Determinism and frames.** Two fresh contexts per viewport with `ctx.clock.install` (fake time, frames driven
-  by `clock.runFor`), scrolled so the box is on screen; after the chunk has drawn, capture the box screenshot at scene
-  t = 3, 10, 18, 27, 33, 45, 48, 58 (run the fake clock until `data-t` reaches each value; frame-exact because rAF is
-  faked). Same viewport, same t → identical PNG hashes across the two contexts; consecutive t → different hashes; at
-  t = 58 the paint layer is empty (box pixels equal the t = 0.5 capture outside the tag areas). All 24 PNGs saved for
-  a human look.
+  by `clock.runFor`), scrolled so the box is on screen; after the chunk has drawn, at scene t = 3, 7, 10, 18, 27, 33, 45, 48, 58
+  (run the fake clock until `data-t` reaches each value; frame-exact because rAF is faked) hash the three snowfield
+  canvases' pixels (`getImageData`, SHA-256 in the page) plus the four tags' `transform` strings. The hashes cover the
+  scene's own layers only: a box screenshot would also contain the page-wide falling-snow canvas (`.season-snow`,
+  `position: fixed`, z-index 23, a separate module), which this test must not depend on. Same viewport, same t →
+  identical hashes across the two contexts; consecutive t → different hashes; at t = 58 the paint canvas is fully
+  transparent and the fx canvas is empty. A box screenshot at each t is still saved for a human look (24+ PNGs); at
+  t = 7 a ball or a puff is visible (throw 0).
 - **SN5 Phases.** `data-t` advances; `data-loop` becomes 1 after 60 scene seconds; `data-layout` is S / M / L at the
-  three widths; at t = 20.9 Zed's tag has `is-wobbling`; at t = 49.5 a bubble reads "Ta-da!".
+  three widths; at t = 6.9 and t = 20.9 Zed's tag has `is-wobbling` and its outer span's position is unchanged by the
+  wobble (the outer span's bounding box moves ≤ 3 px across the 600 ms beyond what `cursorAt` predicts); at t = 49.5 a
+  bubble reads "Ta-da!". At t = 48 (still) the four tags' real `getBoundingClientRect()`s lie inside the box and do not
+  intersect, at all three viewports.
 - **SN6 Frame cost.** Real clock, CDP `Emulation.setCPUThrottlingRate({ rate: 4 })`, 375 × 667 and 1280 × 800, box on
   screen, 20 s window. An init script wraps `requestAnimationFrame` and records each callback's duration by function
   name. PASS: `snowfieldFrame` median ≤ 2.5 ms, p95 ≤ 6 ms; all rAF callbacks together per frame median ≤ 4 ms;
@@ -530,3 +570,63 @@ files above.
    bundle).
 2. Bubble words: the eight in 2.3. Default: those.
 3. Loop: 60 s with a soft fade and a fresh start. Default: that.
+
+---
+
+## Review notes (spec critic, 2026-11-29)
+
+Checked against the code at 4d36f83 (`bots.js`, `JamPoster.jsx` tags and `placeTags`, `jam-poster.css` `.jam-tag`,
+`SeasonEffects.jsx`, `SeasonSnow.jsx`, `season-snow.css`, `advent.css` hero, hills and moon, `AdventPage.jsx` hero
+markup) and the owner's words. Nothing was built or run for this review; no gate was re-run (docs only).
+
+**Does it answer the owner?** Yes: bots drawing (labelled cursors, live strokes), snowballs, forts, throwing at each
+other, pine trees with snow on them, ornaments hung by the bots, plus a star and a garland. The tone is gentle (hits
+only wobble, eight harmless words, a truce). No real artist is named. Changes made:
+
+- **R1 Dry edge was invisible where it matters (fixed, 4.2).** `destination-over` paints behind everything already on
+  the paint layer, so it only shows over empty canvas. The snow's blue shadow on a pine bough, a bauble's darker rim on
+  a tree and a splat's shadow on a fort wall would all have vanished, and the "snow on the pines" would have read as
+  flat white streaks. Now: shapes get a source-over darker rim on their own outline at finish; snow draws its shadow
+  piece just before each body piece.
+- **R2 Pine tiers painted top to bottom would not read as a snowy pine (fixed, 2.2).** Each lower tier painted later
+  covers the skirt of the tier above, and the snow along each tier's whole top edge then becomes white stripes across
+  a triangle. Now tiers go bottom to top, snow runs along each tier's sloping upper edges, and the next tier covers its
+  middle, leaving white ledges on the shoulders: the classic snow-laden pine, legible at 375 px.
+- **R3 Phone labels covered the scene / left the box (fixed, 3.3).** The tag rect was underestimated (70 × 18; the
+  real tag is arrow plus a pill 13 px right and 12 px down, about 90 × 30 for "Momo the bot" at `.64rem`). With it,
+  Pip's pill sat on the small pine for the whole fight, and Fern's resting pill (S y 128, M y 170) hung below the box.
+  Added a precise rect model, moved the S fight spots, M/L Fern resting spots, and added gathered spots for the still
+  scene (none were specified), each checked against the model by hand; SN5 now measures the real rects.
+- **R4 The wobble would have broken the cursor (fixed, 2.3, 6.2).** A CSS `transform` animation on the positioned span
+  overrides its per-frame inline `transform`, snapping the cursor to the corner. The wobble now animates an inner body
+  element. "Ducks behind its wall" was impossible (DOM tags sit above the canvases); it is now a 14-unit drop.
+- **R5 The fight started only at 17 s (fixed, 2.2, 2.3).** Most phone visitors look at the hero for a few seconds
+  before scrolling to the doors, so the thing the owner asked for first would rarely be seen. Added throw 0 at 6.0-7.2
+  s (Pip lobs a ball at Zed mid-build, "Hee hee!").
+- **R6 L forts did not fit the timeline (fixed, 2.2).** 14 blocks × 0.9 s + crenellations + flag ran to about 15.5 s,
+  past the 14.0 s fight prep. Block time is now per layout (1.0 / 0.9 / 0.7 s) and all finish by 13.9 s with the throw-0
+  break.
+- **R7 Busy on phones (fixed, 2.3).** Four "Whoa!" bubbles plus four name tags on a 360-unit stage is a wall of text;
+  S shows at most two bubbles, always.
+- **R8 Determinism test would hash the falling snow (fixed, SN4).** `.season-snow` is a fixed full-page canvas above
+  the hero (z-index 23), so a box screenshot includes another module's flakes. SN4 now hashes the scene's own canvases
+  and tag transforms; screenshots are kept for human review only.
+- **R9 Stage-sized paint and fx canvases (4.1, 4.3).** Nothing is drawn outside the stage, so those two canvases no
+  longer span the full box: less memory and clearing on wide screens.
+- Apex rule now clears the star, not just the tree top (the coda throw crosses the tree after the star is on). I
+  checked the S throw from (22,84) to (338,84): at the tree's x the ball is at 0.99 of its apex, which reaches y 6, so
+  it clears the star top (about y 28) by over 8 units.
+
+**Checked and left as is:**
+- Layout numbers are consistent with the CSS: the hero's side padding is 16 px at every width (`advent.css:13`), so
+  the `-16px` full bleed and the `100cqw + 32px` terms hold; the phone box is `min(156, 162.5)` = 156 at 375; today's
+  door on Dec 1-3 stays in the first screen at 375 × 667 (row 1 ends at 651), later days need exactly 100 px more
+  scroll. The moon (`::after`, painted after the box) does not reach the box at any tier (desktop moon bottom ≈ 241 px
+  into the hero, box starts ≈ 385 px).
+- The toggle listener approach works: `SeasonEffects` writes the preference synchronously inside its React `onClick`
+  (`SeasonEffects.jsx:75-79`), and a `document` bubble listener runs after React's root listener.
+- Performance plan is realistic: incremental painting, ≤ 4 bots × a few pieces a frame, fx only while active, 30 fps
+  cap, rAF cancelled when idle. The one risk is the full `renderTo(48)` on L (≈ 4,500 per-piece `stroke()` calls, about
+  9,000 with snow shadows) at 4× throttle; the slicing fallback in 4.4 covers it, and SN7 will tell.
+- Season, lazy loading, accessibility and reduced-motion/Save-Data rules match the parent spec and the existing
+  `SeasonEffects` pattern.
