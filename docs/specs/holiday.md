@@ -46,7 +46,7 @@ discount, no countdown urgency on the Jam Pass blocks; no change to rooms, canva
 let holidayLoad = null;
 // The holiday chunk (docs/specs/holiday.md 2.1): one import() site, fetched only in season.
 export const loadHoliday = () => holidayLoad
-  || (seasonActive(localParts(), readSeasonOverride()) ? (holidayLoad = import("../holiday/index.js").catch(() => null)) : null);
+  || (computeActive() ? (holidayLoad = import("../holiday/index.js").catch(() => null)) : null);
 
 // The holiday module while the season is on for this visitor, else null.
 export function useHoliday(skip = false) {
@@ -57,6 +57,7 @@ export function useHoliday(skip = false) {
 }
 ```
 
+- `computeActive()` is the file's existing helper (the same test `useSeasonActive` uses); do not inline a second copy.
 - Off season `loadHoliday()` returns `null` and nothing is fetched. A failed import resolves to `null` (no retry, no
   error UI): the page is simply the normal page.
 - `useSeasonActive()` already re-checks every 30 s, so a tab open across 2026-12-31 → 2027-01-01 returns `null` within
@@ -108,9 +109,12 @@ today, `pictures` is never reassigned. That is what makes H1 (byte-identical fra
 
 ### 2.4 FamilyPage (/jam-pass, already a lazy chunk)
 
-`FamilyPage.jsx` imports `useSeasonActive`, `useHoliday` and the copy module `src/holiday/copy.js` statically (they land
-in the FamilyPage chunk, not the entry). The two copy lines (6.2) render **synchronously on the first render** from
-`useSeasonActive()` (no fetch, so no layout shift). The ribbon, bow and the hero-postcard overlay come from
+`FamilyPage.jsx` imports `useSeasonActive` and `useHoliday` (both already in the entry). The two copy lines (6.2, lines
+3 and 4) are written **inline in `FamilyPage.jsx`** and render **synchronously on the first render** from
+`useSeasonActive()` (no fetch, so no layout shift). They must not come from a module the holiday chunk also imports:
+Rollup would split such a shared module into its own chunk, statically imported by FamilyPage, so /jam-pass would
+request it **off season too** and fail H1(a). `src/holiday/copy.js` holds lines 1 and 2 (the gift tag) and is imported
+only by the holiday chunk. The ribbon, bow and the hero-postcard overlay come from
 `<xmas.CardWrap />` (first child of `.family-card`) and `<xmas.PostcardDecor />` (inside `figure.family-example`, after
 the `img`), both absolutely positioned.
 
@@ -149,8 +153,11 @@ A layer element the adapter appends as the stage's last child:
 </div>
 ```
 
-Positioned `absolute; left: 0; right: 0; top: -lift; pointer-events: none; z-index: 1` (name tags are `z-index: 2`,
-so they pass over it). The visitor's marker is unaffected (pointer events go through to `.jam-poster-top`). The poster's
+Positioned `absolute; left: 0; right: 0; top: -lift; height: calc(100% + lift); pointer-events: none; z-index: 1`
+(name tags are `z-index: 2`, so they pass over it). The explicit height matters: the entry rule `.jam-poster-stage canvas
+{ position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .5s }` also matches `.xmas-lights`, so
+the canvas fills this box; size its backing store with the same device-pixel-ratio rule the poster uses for its own two
+canvases (read once per layout, never per frame). The visitor's marker is unaffected (pointer events go through to `.jam-poster-top`). The poster's
 round fade must not touch it: `.jam-poster-stage[data-fading="true"] .xmas-poster canvas { opacity: 1; }`.
 
 Geometry, all from the stage width `W` and the page headline's type size `U = state.unit` (both fixed for a width, so a
@@ -216,7 +223,7 @@ no main-thread work), never more than one cycle per 2.4 s and a low contrast cha
 ### 3.5 The Christmas tree picture (an original drawing)
 
 Paper `672 × 1000` plan units (the Mona Lisa's aspect, so `pictureLayout` places it identically). Painted in the
-Mona Lisa's layered marker style (block-in, shapes, details, finale), from a vector scene authored in
+Mona Lisa's layered marker style (block-in, shapes, details, outlines, then the star alone), from a vector scene authored in
 `scripts/poster/build.mjs` (5.2). Coordinates are fractions of the paper (x right, y down).
 
 | Phase | Element | Shape | Ink (owner) |
@@ -236,12 +243,13 @@ Mona Lisa's layered marker style (block-in, shapes, details, finale), from a vec
 | 2 | ornaments | dabs r 0.022 at tier 1 (0.45,0.30) red, (0.55,0.33) cyan; tier 2 (0.40,0.45) pink, (0.52,0.41) gold, (0.62,0.48) blue; tier 3 (0.33,0.64) gold, (0.45,0.58) purple, (0.58,0.62) red, (0.68,0.66) cyan | each by its colour's owner: red `#e7472d`/gold `#ff9f1c` Pip, cyan `#4fd4e6`/blue `#3d8bf2` Momo, pink `#ff5fa2`/purple `#8f5bf0` Zed |
 | 2 | present ribbons | a cross on each box plus two-loop bows | A `#ff9f1c` (Pip), B `#ff5fa2` (Zed), C `#3d8bf2` (Momo) |
 | 2 | snowflakes in the sky | 7 small six-armed flakes (3 crossing strokes each) at (0.12,0.10) (0.30,0.06) (0.20,0.28) (0.08,0.48) (0.70,0.24) (0.90,0.36) (0.78,0.52), sizes 0.030 to 0.045 | `#fffdf6` (Momo) |
-| 3 finale | outline lines | each tier's scalloped bottom edge, the trunk's sides, the boxes' outlines | `#2d1668` dark violet (Zed, the Mona Lisa's own detail ink) |
-| 3 | **the star** (last mark) | five-pointed star centred (0.50, 0.135), outer r 0.075, inner r 0.032: filled with loops in `#ff9f1c`, centre `#ffdc9c` | Pip; `beats: 1` gives it a rest before it, `finale: 2` draws phase 3 twice as slowly |
+| 3 outlines | outline lines | each tier's scalloped bottom edge, the trunk's sides, the boxes' outlines | `#2d1668` dark violet (Zed, the Mona Lisa's own detail ink) |
+| 4 star | **the star** (last mark) | five-pointed star centred (0.50, 0.135), outer r 0.075, inner r 0.032: filled with loops in `#ff9f1c`, centre `#ffdc9c` | Pip alone (the other bots have no phase-4 jobs and colour letters or park). Its own phase, so the barrier guarantees it is the last mark (inside one phase the scheduler does not order different bots' last jobs). The plan carries `slowPhase: 4`: `finale: 2` draws the star twice as slowly and `beats: 1` gives it a rest before it; the outlines in phase 3 run at normal speed |
 
 Words: **DECK THE PAGE.** (14 characters, the same as PAINT WITH US.). Budgets (build.mjs and `test/poster-plan.test.mjs`):
 gzip ≤ 12 KB, raw ≤ 40 KB, pen-downs ≤ 16 per second, strokes shorter than half their width ≤ 8%, every bot ≥ 12% of
-the stroke length (the lowest by design is Pip; the horizon glow and the star are what keep it above 12%), 4 phases,
+the stroke length (the lowest by design is Pip; the horizon glow and the star are what keep it above 12%), 5 phases
+(`slowPhase: 4`),
 fixed seed `20261225`, reruns write the same bytes. ASSET_CREDITS.md gets a line: "Christmas tree poster picture,
 Santa hats: original drawings made for Drawesome (scripts/poster/build.mjs)".
 
@@ -273,8 +281,9 @@ there.
 Three phases appended **after** the Mona Lisa's four: H0 Pip paints the red body; H1 Momo the trim, its shade and the
 pompom while Pip adds the folds; H2 Zed draws the outline. Idle bots colour the remaining letters of PAINT WITH US. or
 park (the scheduler's normal behaviour). The hat takes ≈ 6 s at the Mona Lisa's pace, which is why `monaWithHat` has
-`seconds: 38` (32 + 6): the portrait itself is painted at the same speed as off season (H4 checks the rate is within
-3%). Then the round holds and fades as usual. `data-phase` runs 0 to 7 instead of 0 to 4.
+`seconds` ≈ 38. Do not guess it: the engine's rate is `makespan / seconds` (clamped), so set `seconds = 32 × merged
+makespan / Mona makespan` measured from the plans at 375 and 1280 px (one decimal, the same at both widths within 3%),
+and the portrait itself is then painted at the same speed as off season (H4 checks the rate is within 3%). Then the round holds and fades as usual. `data-phase` runs 0 to 7 instead of 0 to 4.
 
 ### 4.3 Plan format change (lazy code only)
 
@@ -283,19 +292,22 @@ three phases, idle bots `[[], [], []]`). `monaWithHat.load()` fetches both modul
 `src/holiday/pictures.js`:
 
 ```
-merged = { v: 1, id: 'mona-lisa', w, h, inks: union(mona.inks, hat.inks), finale: 3,
+merged = { v: 1, id: 'mona-lisa', w, h, inks: union(mona.inks, hat.inks), slowPhase: 3,
            bots: mona.bots.map((phases, i) => [...phases, ...remapInks(hat.bots[i])]) }
 ```
 
 If the hat module fails, `load()` returns the plain Mona plan (the round then runs at 38 s without a hat; acceptable).
 If Mona was already cached before the adapter arrived, that cached scene (no hat) is used for this page view.
 
-`src/utils/posterPicture.js` (a lazy chunk, not the entry) learns one optional key: `finale` (integer). `readPlan`
-accepts the key set `bots,h,id,inks,v,w` **or** `bots,finale,h,id,inks,v,w`; without `finale` a bot may have 1 to 4
-phases (unchanged), with it 1 to 8 and `0 ≤ finale < phases`. `decodePicture` returns `finale`, and `picturePhases`
-uses `scene.finale ?? scene.phases.length - 1` as the slow phase whose last `beats` jobs rest (so the eyes still get
-their slow finale and their beats; the hat is drawn at normal speed). Every existing plan has no `finale`, so its
-decode and phases are unchanged (unit test).
+`src/utils/posterPicture.js` (a lazy chunk, not the entry) learns one optional key: `slowPhase` (integer). It is
+**not** called `finale`: the picture entry's `finale` (posterPictures.js, passed as `picturePhases(scene, box,
+entry.finale, rand, entry.beats)`) is already the slow-down *factor* (3 for the Mona Lisa), and a plan key of the same
+name holding a phase *index* would be a trap. `readPlan` accepts the key set `bots,h,id,inks,v,w` **or**
+`bots,h,id,inks,slowPhase,v,w`; without `slowPhase` a bot may have 1 to 4 phases (unchanged), with it 1 to 8 and
+`0 ≤ slowPhase < phases`. `decodePicture` returns `slowPhase`, and `picturePhases` uses `scene.slowPhase ??
+scene.phases.length - 1` as the phase that is slowed by the entry's `finale` factor and whose last `beats` jobs rest
+(so the eyes still get their slow finale and their beats; the hat is drawn at normal speed). Every existing plan has
+no `slowPhase`, so its decode and phases are unchanged (unit test).
 
 ### 4.4 Captions
 
@@ -407,8 +419,9 @@ unchanged, including "A grown-up buys it. Cancel any time.")
 3. `A gift for the whole family’s drawing time: no ads for you in any room, no ads for your signed-in guests in the Art Jams you host, and art postcards of the pictures you paint together.`
 4. `A grown-up buys Jam Pass for their own account. There are no gift cards or gift codes.`
 
-Line 3 is `p.family-gift` (the card's body text style, `#494c42`); line 4 is `p.family-gift-note` (0.86 rem). Both come
-from `src/holiday/copy.js` and nowhere else. Poster type for the tree: `Deck the page.` (5). No other new visible text.
+Line 3 is `p.family-gift` (the card's body text style, `#494c42`); line 4 is `p.family-gift-note` (0.86 rem). Lines 3
+and 4 are inline in `FamilyPage.jsx` (2.4 says why); lines 1 and 2 live in `src/holiday/copy.js`. Each string exists in
+exactly one place. Poster type for the tree: `Deck the page.` (5). No other new visible text.
 Bot labels are the existing "Pip the bot" etc.
 
 ### 6.3 What the bots paint next to it
@@ -429,7 +442,11 @@ Painted on two overlays, `aria-hidden`, `pointer-events: none`:
     fur trim 98 × 20 centred on (305, 178), sitting on the head just behind the forehead; red body rising to a crown
     near (300, 100) and flopping back towards the tail; pompom r 12 near (366, 122), left of the sun's edge
     (the sun's left edge is at x ≈ 376 there); folds; ink outline `#181916`. The whale's eye stays uncovered.
-    Inks/owners as 4.1 (Pip red, Momo fur, Zed outline).
+    Inks/owners as 4.1 (Pip red, Momo fur, Zed outline). Why left of the eye and not above it: above the eye the hat
+    would sit on the orange-red sun and vanish; the birds rule out a forward flop. Legibility floor: on the phone
+    postcard (339 CSS px wide, scale 0.314) the trim must be at least 30 CSS px wide and the whole hat at least 34 × 26
+    CSS px; if the render at that size does not read as a Santa hat at a glance, scale the whole hat up about the trim
+    centre (up to 1.25×) before nudging anything else, keeping the pompom clear of the sun and the eye uncovered.
   - **Lights across the postcard's top**: tie points on the airmail border at y 22 to 30 postcard px across the full
     width, 4 swags sagging to y ≈ 52 (into the cream sky, above the stamp's top at y 65 and the sun's top at y 105),
     built by the same geometry code as 3.2 with `L` = 10 CSS px when the postcard is ≤ 400 px wide, else 12; bulbs
@@ -496,22 +513,36 @@ keys (so `accountDeletion.js` wipe lists are unchanged); the snow preference is 
 | Chunk | Contents | Cap (gzip) |
 |---|---|---|
 | entry (index JS + CSS) | 2.1, 2.2, 2.3 only | **+380 B** against a `dist/` built from `7c6f5d8` (headroom 430 B, keep 50 B spare); advent item 14 must still PASS against `19d3f00` |
-| `holiday-*.js` (`src/holiday/index.js` and its imports) | adapter, lights geometry, card engine, PassWrap / CardWrap / PostcardDecor, season list + plan merge, copy | 9 KB |
+| `holiday-*.js` (`src/holiday/index.js` and its imports) | adapter, lights geometry, card engine, PassWrap / CardWrap / PostcardDecor, season list + plan merge, the gift-tag copy (lines 1 and 2 only) | 9 KB |
 | `holiday-*.css` (`src/holiday/holiday.css`) | ribbon, bow, tag, overlays, glows, keyframes, the fade override | 2 KB |
 | `xmasTree-*.js` | the tree plan | 12 KB |
 | `monaHat-*.js` | the Mona hat plan | 3 KB |
 | `whaleHat-*.js` | the whale hat plan | 2.5 KB |
-| `FamilyPage-*.js` growth | copy import, hook, two `<p>`, two JSX lines | 0.6 KB |
+| `FamilyPage-*.js` growth | hooks, the two inline `<p>` lines (6.2, 3 and 4), two JSX lines; no new static import of any `src/holiday/*` module | 0.6 KB |
 
 When each is fetched: `holiday` on homepage or /jam-pass mount, in season only; `xmasTree` when the tree's slot is next
 (the poster's existing `prepare()` at 4 s of a headline round; never under Save-Data or reduced motion); `monaHat`
 with Mona's own load; `whaleHat` near the block (6.4). No other network: no fonts, images or third-party requests
 (the bow is inline SVG, the tag uses the already loaded Anton and body fonts).
 
+**The wiring costs entry bytes too, and they are easy to miss.** Besides the code of 2.1 to 2.3, the entry grows by
+(a) the `__vite__mapDeps` file names of the new dynamic import (the holiday JS and CSS and any shared chunk, about 25 B
+gzip each, hashes do not compress), and (b) one `export { x as Y }` binding for **every entry-resident name the
+holiday chunk imports** (`schedulePainters`, `flattenPainter`, `curvePoint`, `QUANTUM`, `BOTS`, `seeded`, `smooth`,
+`snowPreference`, `localParts`, `readSeasonOverride`, `seasonActive`, React's hooks and `createPortal` if not already
+exported, …; about 5 to 8 B gzip each). A rough estimate is ≈ 150 B (2.1) + ≈ 200 B (2.3) + ≈ 30 B (2.2) + ≈ 60 B
+(a) + ≈ 80 B (b), i.e. **at or over the 380 B cap**. So build order step 4 measures with a **stub
+`src/holiday/index.js` that already has its final import list** (every name it will import from the entry, each used
+once) and the real `holiday.css` import, not an empty stub. Keep the chunk's entry imports few: import each needed
+entry name once in `index.js` and pass it down, and prefer the chunk's own small copy of a trivial helper over a new
+entry export when the helper is under ~100 B.
+
 If the entry cap is missed, cut in this order: (1) shorten names and comments the minifier keeps (none should
 survive); (2) move `useHoliday` out of `useSeason.js` into the HomePage call site as a plain effect; (3) drop the
-"wait for the chunk" race in 2.3 step 1 (the lights then start at the next headline round when the chunk is late). Do
-not move holiday logic into the entry to "save a request".
+"wait for the chunk" race in 2.3 step 1 (the lights then start at the next headline round when the chunk is late);
+(4) drop the card engine's use of the entry planner (`schedulePainters`/`flattenPainter`) for a simple fixed per-bot
+job list in the chunk, which removes their entry exports. Do not move holiday logic into the entry to "save a
+request", and do not raise the 380 B cap: the remaining 50 B belong to the advent work.
 
 ---
 
@@ -541,7 +572,7 @@ fake clock), as `scripts/poster-verify.mjs` already does.
   `lights-25`, `lights-100`, `lights-round2` (the lights survived the fade). With the chunk route delayed 3 s: the
   first round starts by 1.8 s as today and the lights arrive in the next headline round.
 - **H3 Tree round.** Season order `xmas-tree, mona-lisa, snail, whale` (`data-pictures`, `data-round`); frames at
-  18%, 45%, 100%; `data-phase` reaches 4; the star is the last drawn mark (the last lights-free segment colour is
+  18%, 45%, 100%; `data-phase` reaches 5; only Pip draws in phase 4; the star is the last drawn mark (the last lights-free segment colour is
   `#ff9f1c` or `#ffdc9c` at the star's box); the caption is the headline caption; the caption box height is the same
   as off season (± 0 px) at 375 and 1280.
 - **H4 Mona hat.** `data-phase` runs to 7; frames `mona-hat-0` (portrait done, no hat), `mona-hat-50`, `mona-hat-100`;
@@ -581,7 +612,9 @@ fake clock), as `scripts/poster-verify.mjs` already does.
 - **H15 Placement and contrast.** No overlap between ribbon, bow, tag, card flakes and any text rect (Range rects),
   the price, the CTA, the JAM PASS label, the heading above the sheet, or the postcard picture area (tag); no
   horizontal scroll at 375 px; tag text contrast ≥ 4.5:1; the poster bulbs and wire cover ≤ 6% of the first row's
-  letter pixels (mask from the frame capture) and reach no lower than 15% of its cap height plus one bulb.
+  letter pixels (mask from the frame capture) and reach no lower than 15% of its cap height plus one bulb; the part of
+`.xmas-poster` above the stage (the `lift`) overlaps no text or control rect of the masthead above it at 375, 768 and
+1280 px.
 
 Frames go to `SHOTS=<dir>` (default under the OS temp folder) for a human look at 375 × 667 and 1280 × 800.
 
@@ -600,12 +633,13 @@ Frames go to `SHOTS=<dir>` (default under the OS temp folder) for a human look a
 `node --test test/holiday.test.mjs test/poster-plan.test.mjs test/poster-strokes.test.mjs test/poster-switch.test.mjs test/season.test.mjs`
 
 `test/holiday.test.mjs` (new): the three plans validate and fit their gzip/raw caps; the merged Mona plan validates
-with `finale: 3`, and `picturePhases` slows only phase 3 and rests only its last `beats` jobs; a plan without `finale`
+with `slowPhase: 3`, and `picturePhases` slows only phase 3 and rests only its last `beats` jobs; the tree validates
+with `slowPhase: 4` and only Pip has phase-4 jobs; a plan without `slowPhase`
 decodes exactly as before (deep-equal against the `7c6f5d8` decoder output for monaLisa, snail, whale); a plan with 5
-phases and no `finale` is rejected; lights geometry (counts, sag, every bulb inside the layer, owners by colour) at
+phases and no `slowPhase` is rejected; lights geometry (counts, sag, every bulb inside the layer, owners by colour) at
 widths 320 to 1400; flake placement never intersects a taken rect over 500 seeded layouts; the season list order and
 the `data-poster-pictures` rule; `loadHoliday` returns null off season and with override `off`; the copy strings
-against the H7 rules. `test/poster-plan.test.mjs`: budgets for the three new plan files. The regenerated
+against the H7 rules (lines 1 and 2 from `copy.js`; lines 3 and 4 by reading `FamilyPage.jsx` as text). `test/poster-plan.test.mjs`: budgets for the three new plan files. The regenerated
 `monaLisa.js` is byte-identical (sha256) to the committed one.
 
 ---
@@ -631,6 +665,56 @@ the source of truth), `SeasonBanner`, `SeasonSnow`, `SeasonEffects`, `accountDel
 ## 11. Build order
 
 1. `paintTarget` refactor; monaLisa.js sha gate. 2. Tree and hat scenes; render and look; budgets. 3. posterPicture
-`finale` key + unit tests. 4. Entry hooks (2.1 to 2.3) and measure the entry growth before writing anything else in
+`slowPhase` key + unit tests. 4. Entry hooks (2.1 to 2.3) with the stub chunk of section 8 (final import list)
+and measure the entry growth before writing anything else in
 the chunk. 5. Poster adapter and lights. 6. Card engine, ribbon, bow, tag, /jam-pass. 7. holiday-ui-verify H1 first
 (byte identity), then the rest; the existing gates; commit on `wip/holiday`.
+
+---
+
+## Review notes (spec critic, 2026-11-29)
+
+Checked against the code at `7c6f5d8` (`useSeason.js`, `JamPoster.jsx`, `posterPicture.js`, `posterPlan.js`,
+`posterPictures.js`, `HomePage.jsx`, `home-plans.css`, `jam-poster.css`, `FamilyPage.jsx`, `adventLocal.js`) and the
+postcard image (the whale's eye is at (371, 217) postcard px, as 6.3 says; the back runs at y ≈ 172 to 182 between
+x 280 and 330, so the trim centre (305, 178) sits on the head). No build, lint, test or verify script was run for this
+review; only the spec changed. What changed and why:
+
+1. **Plan key renamed `finale` → `slowPhase` (4.3, 9.3).** The picture entry already has `finale`, the slow-down
+   factor passed to `picturePhases` (`JamPoster.jsx:518`, Mona `finale: 3`). A plan key of the same name holding a
+   phase index (also 3 for the merged Mona) would read as the same thing and break silently when they differ.
+2. **The tree's star is its own phase (3.5, H3, 9.3).** Inside one phase the scheduler does not order different bots'
+   last jobs, so "the star is the last mark" in a shared phase 3 with Zed's outlines was not guaranteed. Now phase 3
+   is the outlines at normal speed and phase 4 is Pip's star alone (`slowPhase: 4`, entry `finale: 2`, `beats: 1`);
+   the barrier makes it last. `data-phase` reaches 5.
+3. **Copy module split (2.4, 6.2, 8).** `copy.js` imported by both FamilyPage (statically) and the holiday chunk would
+   become its own shared chunk that FamilyPage loads statically, so /jam-pass would request it **off season** and fail
+   H1(a). Lines 3 and 4 are now inline in `FamilyPage.jsx`; `copy.js` keeps the tag lines for the holiday chunk only.
+4. **Entry budget accounting (8, build order).** The +380 B plan left out two costs that land in the entry: the
+   `__vite__mapDeps` file names of the new import and one `export` binding per entry-resident name the chunk imports
+   (posterPlan, bots, strokes, season, adventLocal, React). A rough estimate puts the total at or over 380 B, so step 4
+   now measures with a stub chunk that has its final import list. Added cut (4) (the card engine without the entry
+   planner) and kept the cap. `loadHoliday` reuses the existing `computeActive()` instead of inlining its body again.
+5. **Poster lights layer box (3.2).** The entry rule `.jam-poster-stage canvas { inset: 0; height: 100%; transition }`
+   also matches `.xmas-lights`, so `.xmas-poster` needs an explicit height (`calc(100% + lift)`) and DPR sizing like the
+   poster's own canvases. H15 now also checks that the lift does not cover anything above the stage.
+6. **Mona hat timing (4.2).** `seconds: 38` is now derived from the measured makespans (the engine's rate is
+   `makespan / seconds`), not guessed, so H4's ±3% pace check can pass at both widths.
+7. **Whale hat legibility at 375 px (6.3).** At the phone postcard width (scale 0.314) the specified hat is about
+   31 × 28 CSS px. Added a floor (trim ≥ 30 CSS px, hat ≥ 34 × 26) and a rule to scale it up to 1.25× if the render
+   does not read as a hat. Recorded why it sits forward of the eye: the sun is directly above the eye and a red hat on
+   it would vanish.
+
+Checked and left as written:
+- **Copy is true.** The benefits named match the existing ones: "No ads for you, in any room" (HomePage), signed-in
+  guests ad-free in an Art Jam you host and art postcards (FamilyPage). No gift purchase, code, sending or redeeming is
+  stated or implied, and line 4 says so outright. "A grown-up buys it. Cancel any time." stays. The tag "Unwrap Jam Pass
+  / this holiday" is the wording the task gave as an example; it gives a child no instruction and has no price, urgency
+  or discount.
+- **Jan 1 revert.** Every entry hook is a no-op off season that uses no randomness, no chunk is requested, and H1
+  compares DOM, canvas hashes, pixels and request counts against a `7c6f5d8` build. H10 covers a tab that is open over
+  New Year.
+- **Placement.** On wide screens the postcard (`.plans-sheet > img`, absolute and vertically centred) leaves the top of
+  the card's right side clear, so the bow and tag fit there. On phones the card stacks under Free, and the 20 px
+  padding takes the ribbon. H15 asserts both.
+
