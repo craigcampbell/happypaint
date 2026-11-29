@@ -37,6 +37,21 @@ function displayNameFromRecord(rec) {
   return String(name).slice(0, 40);
 }
 
+// One listener for freshly verified records (server/email.js: the welcome email). It gets the record, the
+// token and the profile, is never awaited and can never change or break the verdict. Not called for cache
+// hits or on the account-deletion path (forErasure).
+let verifiedRecordListener = null;
+export function onVerifiedRecord(listener) {
+  verifiedRecordListener = typeof listener === 'function' ? listener : null;
+}
+function tellListener(rec, token, profile) {
+  if (!verifiedRecordListener) return;
+  try {
+    const pending = verifiedRecordListener(rec, token, profile);
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+  } catch { /* a listener problem never touches sign-in */ }
+}
+
 function remember(token, profile, ttl) {
   if (cache.size > MAX_CACHE) cache.clear();
   cache.set(token, { profile, exp: Date.now() + ttl });
@@ -70,6 +85,7 @@ export async function verifyAccessToken(token, { forErasure = false } = {}) {
     }
     const profile = { profileId: String(rec.id), displayName: displayNameFromRecord(rec) };
     remember(token, profile, OK_TTL_MS);
+    if (!forErasure) tellListener(rec, token, profile);
     // Only account erasure needs the verified email. Refresh it directly from
     // PocketBase, and keep it out of the shared identity cache and normal joins.
     if (forErasure && rec.verified === true && typeof rec.email === 'string') return { ...profile, verifiedEmail: rec.email.trim() };
@@ -93,4 +109,25 @@ export function forgetProfileTokens(profileId) {
     }
   }
   return dropped;
+}
+
+// How the account signs in, for the welcome email: the OAuth providers linked to it (["google"]), [] for
+// email and password only, or null when PocketBase could not say. The token is the account's own: PocketBase
+// lets an account list only its own links (_externalAuths, v0.23+). Never throws.
+export async function lookupSignInProviders(token, profileId) {
+  const { url } = cfg();
+  if (!url || !token || typeof token !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(String(profileId || ''))) return null;
+  try {
+    const filter = encodeURIComponent(`recordRef='${profileId}'`);
+    const res = await fetch(`${url}/api/collections/_externalAuths/records?perPage=20&fields=provider&filter=${filter}`, {
+      signal: AbortSignal.timeout(3000),
+      headers: { Authorization: token },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || !Array.isArray(data.items)) return null;
+    return [...new Set(data.items.map((item) => String(item?.provider || '').toLowerCase()).filter((p) => /^[a-z0-9_-]{1,30}$/.test(p)))];
+  } catch {
+    return null;
+  }
 }
