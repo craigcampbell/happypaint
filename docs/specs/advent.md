@@ -1105,7 +1105,7 @@ The season override is not an env var: `/admin` → Seasonal homepage (`seasonOv
 |---|---|
 | Homepage first load | +≤ 5 KB gzip, no new request, no layout shift (banner renders in the first paint from local data). |
 | Snow | lazy chunk ≤ 4 KB gzip, starts after `load` + idle, 30 fps cap, ≤ 70 flakes, stops when hidden, off for reduced motion / Save-Data / user toggle. |
-| The bots' snow day (`/advent` hero) | lazy chunk loaded after `load` + idle; 30 fps cap; stops when hidden, off screen or paused with the snow button; still scene for reduced motion / Save-Data; budgets and measurements in `docs/specs/advent-snow.md` 7 and its builder notes. |
+| The bots' snow day (`/advent` hero) | lazy chunk loaded after `load` + idle; 30 fps cap; stops when hidden, off screen or paused with the snow button; still scene for reduced motion / Save-Data; budgets and measurements in `docs/specs/advent-snow.md` 7 and its builder and fixer notes. |
 | `/advent` | one JSON request (≤ 10 KB), thumbnails lazy 480 w WebP (≈ 20-40 KB each), doors drawn without waiting for data. |
 | Day view | `view.webp` 960 w (≈ 60-120 KB) by default, the PNG only for large screens, print and download. |
 | Service worker | unchanged: `/api/*` is never intercepted [read `public/sw.js:62-70`], so advent JSON and images use HTTP caching only; the new lazy chunks are ordinary `/assets/` files. |

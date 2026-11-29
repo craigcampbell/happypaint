@@ -1,13 +1,17 @@
 // The bots' snow day in the /advent hero (docs/specs/advent-snow.md). A lazy
 // chunk, loaded after the page has loaded and gone idle (AdventPage's
-// SnowfieldBox). Three canvases (the ground, the bots' paint, the short-lived
-// fx) and four labelled cursors, all aria-hidden: the box carries the one text
-// alternative. The plan (utils/snowfieldPlan.js) decides every pixel from the
-// scene time alone; this file only advances the time and draws. The labelled
-// cursors and their bubbles are drawn on the top canvas (the homepage look,
-// with the fx; redrawn only when something on it moves): four DOM tags moved every frame cost about
-// 3.7 ms of style, paint and layerizing per frame at 4x CPU throttle on this
-// page, the canvas a fraction of that (docs/specs/advent-snow.md builder notes).
+// SnowfieldBox). The ground is inline SVG, drawn once per size; two canvases (the
+// bots' paint, and the short-lived fx with the labelled cursors) change as the
+// scene plays; all aria-hidden: the box carries the one text alternative. Every
+// canvas in the page is handed to the compositor again on every frame the page
+// draws, changed or not, so a still canvas for the ground cost as much as a moving
+// one (fixer D1). The plan (utils/snowfieldPlan.js) decides every pixel from the
+// scene time alone, where each label and bubble sits included (placeSteps, per box
+// geometry); this file only advances the time and draws. The labelled cursors and
+// their bubbles are drawn on the top canvas (the homepage look; redrawn only when
+// something on it moves): four DOM tags moved every frame cost about 3.7 ms of
+// style, paint and layerizing per frame at 4x CPU throttle on this page
+// (docs/specs/advent-snow.md builder notes).
 //
 // Runs at most 30 fps, only while the tab is visible, the box is on screen and
 // the snow is not paused (the existing snow button, read from its click and
@@ -17,12 +21,16 @@ import { useEffect, useRef } from "react";
 import { BOTS } from "../data/bots";
 import { ADVENT_LOCAL_KEY, snowPreference } from "../utils/adventLocal";
 import {
-  BOT_IDS, CLEAR_T, DEFAULT_SEED, FADE_S, FADE_T, INK, LAYOUTS, LOOP_S, STILL_T,
-  ballAt, buildPlan, crestY, cursorAt, hash3, layoutForWidth, planSteps, puffParticle, smooth, swingAngle, tagAlpha,
+  BOT_IDS, BUBBLE_WORDS, CLEAR_T, DEFAULT_SEED, FADE_S, FADE_T, INK, LAYOUTS, LOOP_S, STILL_T,
+  ballAt, bubbleRect, buildPlan, crestY, cursorAt, hash3, layoutForWidth, pillRect, pillSide, placeSteps, planSteps, puffParticle, smooth, swingAngle,
 } from "../utils/snowfieldPlan";
 
 // Scene time survives a visit to a day page and back (spec 5.2); never stored.
 let resumeAt = null;
+// The next loop's plan is built (in idle slices) from this scene time on.
+const NEXT_AT = 30;
+// Before a plan's labels are placed: every pill right of its arrow, every bubble above right.
+const UNPLACED = { switches: BOT_IDS.map(() => ({ start: 0, at: new Float64Array(0), to: new Uint8Array(0) })), bubbleSide: [] };
 
 const TAU = Math.PI * 2;
 const REDUCED = "(prefers-reduced-motion: reduce)";
@@ -33,7 +41,7 @@ export default function AdventSnowfield({ boxRef, seed = DEFAULT_SEED }) {
   const fx = useRef(null);
   useEffect(() => {
     const box = boxRef?.current;
-    if (!box || !base.current?.getContext) return undefined;
+    if (!box || !base.current || !paint.current?.getContext) return undefined;
     let scene = null;
     try {
       scene = createScene({ box, base: base.current, paint: paint.current, fx: fx.current, seed });
@@ -44,7 +52,7 @@ export default function AdventSnowfield({ boxRef, seed = DEFAULT_SEED }) {
   }, [boxRef, seed]);
   return (
     <>
-      <canvas ref={base} className="snowfield-base" aria-hidden="true" />
+      <div ref={base} className="snowfield-base" aria-hidden="true" />
       <canvas ref={paint} className="snowfield-paint" aria-hidden="true" />
       <canvas ref={fx} className="snowfield-fx" aria-hidden="true" />
     </>
@@ -52,11 +60,10 @@ export default function AdventSnowfield({ boxRef, seed = DEFAULT_SEED }) {
 }
 
 function createScene({ box, base, paint, fx, seed }) {
-  const bctx = base.getContext("2d");
   const pctx = paint.getContext("2d");
   const fctx = fx.getContext("2d");
   const lctx = fctx; // the top canvas carries the fx and the labels
-  if (!bctx || !pctx || !fctx) throw new Error("no canvas");
+  if (!pctx || !fctx) throw new Error("no canvas");
   let reducedQuery = null;
   try { reducedQuery = window.matchMedia(REDUCED); } catch { /* old browser */ }
   const saveData = navigator.connection?.saveData === true;
@@ -81,12 +88,14 @@ function createScene({ box, base, paint, fx, seed }) {
   let frames = 0;
   let renderJob = 0;
   let resizeTimer = 0;
-  let idle = 0;
   let boxW = 0;
   let boxH = 0;
   let scale = 1;
   let offX = 0;
   let offY = 0;
+  let nextJob = false; // the next loop's plan is being built
+  let placing = 0; // label placements under way
+  let geoKey = "";
   let fxShown = false; // something was on the fx layer last frame
   let shownT = "";
   const zOrder = BOTS.map((_, i) => i); // back to front: the bot that started moving or drawing last is on top
@@ -96,6 +105,8 @@ function createScene({ box, base, paint, fx, seed }) {
   const tmp3 = [0, 0, 0];
   const tmpB = [0, 0, 0];
   const tmp4 = [0, 0, 0, 0];
+  const side = [0, 0];
+  const rect = [0, 0, 0, 0];
   // Label geometry in box CSS px (the homepage tag: an 18 x 20 arrow, a pill from
   // (13, 13) with 7 px padding and a 1.5 px border, .64rem on phones, .72rem up).
   const font = { family: "sans-serif", tag: 11.52, bubble: 10.88 };
@@ -104,11 +115,14 @@ function createScene({ box, base, paint, fx, seed }) {
   const arrowSprites = [];
   const pillSprites = [];
   const bubbleSprites = new Map();
+  const bubbleW = {};
   let spriteR = 1;
   let stageW = 1;
   let stageH = 1;
-  const tagState = BOTS.map(() => ({ x: NaN, y: NaN, a: -1, r: 0, s: 0, active: 0 }));
-  const bubbleState = BOTS.map(() => ({ word: "", w: 60, x: NaN, y: NaN }));
+  const tagState = BOTS.map(() => ({ x: NaN, y: NaN, lx: NaN, ly: NaN, r: 0, s: 0, active: 0 }));
+  const bubbleState = BOTS.map(() => ({ word: "", side: 0, w: 60, x: NaN, y: NaN }));
+  // The label geometry the placement works in (box CSS px), kept current by measure().
+  const geo = { scale: 1, offX: 0, offY: 0, left: 0, right: 1, top: 0, bottom: 1, pillW, pillH: 18, bubbleW, bubbleH: 18 };
   // Test hooks (spec 6.2): the exact scene time and what the label layer drew last,
   // as plain numbers, and a seek that freezes the scene at a given time.
   const drawn = { t: 0, loop: 0, busy: true, tags: BOTS.map((b) => ({ id: b.id, x: 0, y: 0, alpha: 0, angle: 0, arrow: [0, 0, 0, 0], pill: [0, 0, 0, 0], text: `${b.name} the bot` })), bubbles: [] };
@@ -139,8 +153,6 @@ function createScene({ box, base, paint, fx, seed }) {
     offX = (boxW - L.w * scale) / 2;
     offY = boxH - L.h * scale;
     const r = Math.min(window.devicePixelRatio || 1, boxW * boxH < 120000 ? 3 : 2);
-    base.width = Math.round(boxW * r);
-    base.height = Math.round(boxH * r);
     const sw = L.w * scale;
     const sh = L.h * scale;
     // The paint and top canvases cover only the stage (nothing is drawn outside it).
@@ -155,7 +167,7 @@ function createScene({ box, base, paint, fx, seed }) {
     }
     stageW = sw;
     stageH = sh;
-    bctx.setTransform((base.width / boxW) * scale, 0, 0, (base.height / boxH) * scale, (base.width / boxW) * offX, (base.height / boxH) * offY);
+    Object.assign(geo, { scale, offX, offY, left: offX, right: Math.min(boxW, offX + sw), top: offY, bottom: boxH });
     pctx.setTransform(paint.width / L.w, 0, 0, paint.height / L.h, 0, 0);
     pctx.lineCap = "round";
     pctx.lineJoin = "round";
@@ -240,13 +252,22 @@ function createScene({ box, base, paint, fx, seed }) {
     bubbleSprites.clear();
     tagState.forEach((s) => { s.x = NaN; });
     bubbleState.forEach((s) => { s.word = ""; });
+    lctx.font = `800 ${font.bubble}px ${font.family}`;
+    for (const word of BUBBLE_WORDS) bubbleW[word] = lctx.measureText(word).width + 17;
+    geo.pillH = pillH;
+    geo.bubbleH = font.bubble * 1.25 + 6;
+    // What a placement depends on: when it changes, the labels are placed again.
+    geoKey = [boxW, boxH, ...pillW, geo.bubbleH, ...BUBBLE_WORDS.map((w) => bubbleW[w])].map((v) => v.toFixed(2)).join(",");
   };
-  const bubbleSprite = (word) => {
-    if (!bubbleSprites.has(word)) {
-      lctx.font = `800 ${font.bubble}px ${font.family}`;
-      const w = lctx.measureText(word).width + 17;
-      const h = font.bubble * 1.25 + 6;
-      bubbleSprites.set(word, { w, h, c: sprite(w + 4, h + 10, spriteR, (g) => {
+  // A bubble: white pill, dark edge, a tail at the lower left (above right of its bot)
+  // or the lower right (above left).
+  const bubbleSprite = (word, left) => {
+    const key = `${left ? 1 : 0}${word}`;
+    if (!bubbleSprites.has(key)) {
+      const w = bubbleW[word];
+      const h = geo.bubbleH;
+      const a = left ? w - 14 : 7; // the tail's root
+      bubbleSprites.set(key, { w, h, c: sprite(w + 4, h + 10, spriteR, (g) => {
         g.translate(2, 2);
         g.fillStyle = "#fff";
         g.strokeStyle = "#181916";
@@ -254,97 +275,75 @@ function createScene({ box, base, paint, fx, seed }) {
         g.lineJoin = "round";
         // The tail, then the pill over its top edge.
         g.beginPath();
-        g.moveTo(7, h - 1.5);
-        g.lineTo(9, h + 4.5);
-        g.lineTo(14, h - 1.5);
+        g.moveTo(a, h - 1.5);
+        g.lineTo(left ? a + 5 : a + 2, h + 4.5);
+        g.lineTo(a + 7, h - 1.5);
         g.fill();
         g.stroke();
         pill(g, 0.75, 0.75, w - 1.5, h - 1.5);
         g.fill();
         g.stroke();
-        g.fillRect(7.5, h - 2.4, 6, 1.6);
+        g.fillRect(a + 0.5, h - 2.4, 6, 1.6);
         g.fillStyle = "#181916";
         g.textBaseline = "middle";
         g.font = `800 ${font.bubble}px ${font.family}`;
         g.fillText(word, 8.5, h / 2 + 0.2);
       }) });
     }
-    return bubbleSprites.get(word);
+    return bubbleSprites.get(key);
   };
 
-  // ---- The ground (layer 0): drawn once per size --------------------------------------
+  // ---- The ground (layer 0): inline SVG, drawn once per size -------------------------
+  // Not a canvas: a still canvas is handed to the compositor again on every frame the page
+  // draws (the falling snow draws 30 a second), an SVG is painted once.
   const drawBase = () => {
     const L = layout;
-    const ctx = bctx;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, base.width, base.height);
-    ctx.restore();
     const x0 = -offX / scale - 2;
     const x1 = (boxW - offX) / scale + 2;
     const bottom = L.h + 2;
+    const out = [];
     // A far ridge, cool and pale, just above the crest.
-    ctx.fillStyle = "#cfdeec";
-    ctx.beginPath();
-    ctx.moveTo(x0, bottom);
-    for (let x = x0; x <= x1; x += 6) ctx.lineTo(x, crestY(L, x) - 7 - 5 * Math.sin(x / 71 + 1.3) - 3 * Math.sin(x / 29));
-    ctx.lineTo(x1, bottom);
-    ctx.fill();
+    let d = `M${n2(x0)} ${n2(bottom)}`;
+    for (let x = x0; x <= x1; x += 6) d += `L${n2(x)} ${n2(crestY(L, x) - 7 - 5 * Math.sin(x / 71 + 1.3) - 3 * Math.sin(x / 29))}`;
+    out.push(`<path fill="#cfdeec" d="${d}L${n2(x1)} ${n2(bottom)}Z"/>`);
     // Distant pale pines beyond the stage (M and L).
     if (L.name !== "S") {
       for (const side of [-1, 1]) {
         for (let k = 0; k < 6; k += 1) {
           const x = side < 0 ? -46 - k * 104 - (k % 2) * 18 : L.w + 46 + k * 104 + (k % 2) * 18;
           if (x < x0 - 20 || x > x1 + 20) continue;
-          const h = 34 + ((k * 37) % 17);
-          distantPine(ctx, x, crestY(L, x) - 4, h);
+          out.push(distantPine(x, crestY(L, x) - 4, 34 + ((k * 37) % 17)));
         }
       }
     }
     // The snowfield: warm white at the crest, melting into the wall over the last 14 units.
-    const grad = ctx.createLinearGradient(0, L.crest - 6, 0, L.h);
-    grad.addColorStop(0, "#fdfaf2");
-    grad.addColorStop(Math.max(0, (L.h - 14 - (L.crest - 6)) / (L.h - L.crest + 6)), "#f6f0e2");
-    grad.addColorStop(1, "#f7f0e1");
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(x0, bottom);
-    for (let x = x0; x <= x1; x += 4) ctx.lineTo(x, crestY(L, x));
-    ctx.lineTo(x1, bottom);
-    ctx.fill();
-    // Crest shadow and a bright rim.
-    ctx.lineCap = "round";
-    ctx.strokeStyle = "rgba(120,155,195,.32)";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    for (let x = x0; x <= x1; x += 4) ctx.lineTo(x, crestY(L, x) + 2.2);
-    ctx.stroke();
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    for (let x = x0; x <= x1; x += 4) ctx.lineTo(x, crestY(L, x) + 0.2);
-    ctx.stroke();
-    // Soft drifts across the field.
-    ctx.strokeStyle = "rgba(150,180,215,.22)";
-    ctx.lineWidth = 2.2;
+    const g0 = L.crest - 6;
+    out.push(`<defs><linearGradient id="snowfield-ground" gradientUnits="userSpaceOnUse" x1="0" y1="${g0}" x2="0" y2="${L.h}"><stop offset="0" stop-color="#fdfaf2"/><stop offset="${n2(Math.max(0, (L.h - 14 - g0) / (L.h - g0)))}" stop-color="#f6f0e2"/><stop offset="1" stop-color="#f7f0e1"/></linearGradient></defs>`);
+    const crest = (dy) => { let c = ""; for (let x = x0; x <= x1; x += 4) c += `${c ? "L" : "M"}${n2(x)} ${n2(crestY(L, x) + dy)}`; return c; };
+    out.push(`<path fill="url(#snowfield-ground)" d="M${n2(x0)} ${n2(bottom)}${crest(0).replace("M", "L")}L${n2(x1)} ${n2(bottom)}Z"/>`);
+    // Crest shadow and a bright rim; soft drifts across the field.
+    out.push(`<g fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="rgba(120,155,195,.32)" stroke-width="3" d="${crest(2.2)}"/><path stroke="#fff" stroke-width="1.4" d="${crest(0.2)}"/>`);
+    let drift = "";
     for (let k = 0; k < 3; k += 1) {
       const y = L.crest + (L.h - L.crest) * (0.32 + k * 0.2);
-      ctx.beginPath();
+      let pen = false;
       for (let x = x0; x <= x1; x += 6) {
-        const wave = Math.sin(x / (38 + k * 9) + k * 2.1) * 2.4;
-        if (Math.sin(x / (90 + k * 20) + k) > 0.15) ctx.lineTo(x, y + wave); else ctx.moveTo(x, y + wave);
+        const at = `${n2(x)} ${n2(y + Math.sin(x / (38 + k * 9) + k * 2.1) * 2.4)}`;
+        drift += Math.sin(x / (90 + k * 20) + k) > 0.15 && pen ? `L${at}` : `M${at}`;
+        pen = true;
       }
-      ctx.stroke();
     }
+    out.push(`<path stroke="rgba(150,180,215,.22)" stroke-width="2.2" d="${drift}"/></g>`);
     // A few sparkles in the snow.
-    ctx.fillStyle = "#ffffff";
+    let dots = "";
     for (let k = 0; k < 40; k += 1) {
       const x = x0 + hash3(k, 11, 3) * (x1 - x0);
       const y = crestY(L, x) + 4 + hash3(k, 12, 3) * (L.h - L.crest - 16);
-      ctx.beginPath();
-      ctx.arc(x, y, 0.6 + hash3(k, 13, 3) * 0.7, 0, TAU);
-      ctx.fill();
+      const r = 0.6 + hash3(k, 13, 3) * 0.7;
+      dots += `M${n2(x - r)} ${n2(y)}a${n2(r)} ${n2(r)} 0 1 0 ${n2(2 * r)} 0a${n2(r)} ${n2(r)} 0 1 0 ${n2(-2 * r)} 0Z`;
     }
+    out.push(`<path fill="#fff" d="${dots}"/>`);
+    base.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="${n2(boxW)}" height="${n2(boxH)}" viewBox="0 0 ${n2(boxW)} ${n2(boxH)}" preserveAspectRatio="none" focusable="false"><g transform="matrix(${n4(scale)} 0 0 ${n4(scale)} ${n2(offX)} ${n2(offY)})">${out.join("")}</g></svg>`;
     base.classList.add("is-drawn");
   };
 
@@ -447,7 +446,9 @@ function createScene({ box, base, paint, fx, seed }) {
     for (let k = 0; k < list.length; k += 1) if (time >= list[k].t0 && time < list[k].t1) return true;
     return false;
   };
-  const drawFx = (time) => {
+  // Two passes: everything under the labels, then the puffs over them (a hit bursts over
+  // the bot it lands on, fixer V2).
+  const drawFx = (time, puffs) => {
     const list = plan.fx;
     stageTransform();
     fctx.lineCap = "round";
@@ -455,6 +456,7 @@ function createScene({ box, base, paint, fx, seed }) {
     for (let k = 0; k < list.length; k += 1) {
       const it = list[k];
       if (time < it.t0 || time >= it.t1) continue;
+      if ((it.k === "puff") !== puffs) continue;
       if (it.k === "ball") drawBall(it, time);
       else if (it.k === "puff") drawPuff(it, time);
       else if (it.k === "swing") drawBauble(fctx, it.x, it.y, it.r, it.color, it.rim, swingAngle(it, time), clampUnit((time - it.t0) / (it.tDraw - it.t0)));
@@ -478,19 +480,40 @@ function createScene({ box, base, paint, fx, seed }) {
     fctx.beginPath();
     fctx.ellipse(x, gy, b.r * (1.5 - lift * 0.8), b.r * (0.5 - lift * 0.25), 0, 0, TAU);
     fctx.fill();
-    // Trail: the last four drawn positions.
-    for (let k = 4; k >= 1; k -= 1) {
-      const tt = time - k * 0.034;
-      if (tt < b.t0) continue;
-      ballAt(b, tt, tmpB);
-      fctx.fillStyle = TRAIL[k];
+    // Trail: a soft streak along the last 0.12 s of flight, narrowing and fading behind.
+    for (let k = 5; k >= 1; k -= 1) {
+      const ta = Math.max(b.t0, time - k * 0.024);
+      const tb = Math.max(b.t0, time - (k - 1) * 0.024);
+      if (tb <= ta) continue;
+      ballAt(b, ta, tmpB);
+      ballAt(b, tb, tmp4);
+      fctx.strokeStyle = TRAIL[k];
+      fctx.lineWidth = b.r * (1.9 - k * 0.3);
       fctx.beginPath();
-      fctx.arc(tmpB[0], tmpB[1], b.r * (0.75 - k * 0.08), 0, TAU);
-      fctx.fill();
+      fctx.moveTo(tmpB[0], tmpB[1]);
+      fctx.lineTo(tmp4[0], tmp4[1]);
+      fctx.stroke();
     }
     snowballAt(fctx, x, y, b.r, tmp3[2]);
   };
   const drawPuff = (it, time) => {
+    // A quick ring at the impact, so even a small burst reads.
+    const v0 = time - it.t0;
+    if (v0 < 0.22) {
+      const u = v0 / 0.22;
+      const rr = (3 + 10 * smooth(u)) * (it.s || 1) * (it.big ? 1.6 : 1);
+      fctx.globalAlpha = 0.9 * (1 - u);
+      fctx.strokeStyle = INK.shadow;
+      fctx.lineWidth = 2.6;
+      fctx.beginPath();
+      fctx.arc(it.x, it.y + 0.6, rr, 0, TAU);
+      fctx.stroke();
+      fctx.strokeStyle = INK.snow;
+      fctx.lineWidth = 1.6;
+      fctx.beginPath();
+      fctx.arc(it.x, it.y, rr, 0, TAU);
+      fctx.stroke();
+    }
     for (let k = 0; k < it.n; k += 1) {
       puffParticle(it, k, time, tmp4);
       if (tmp4[3] <= 0) continue;
@@ -549,16 +572,21 @@ function createScene({ box, base, paint, fx, seed }) {
     const fxNow = anyFx(time);
     let changed = force || fxNow || fxShown;
     fxShown = fxNow;
+    const placed = plan.placed || UNPLACED;
+    // Whole device pixels (labels are drawn snapped): a sub-pixel glide redraws nothing.
+    const px = (v) => Math.round(v * spriteR) / spriteR;
     for (let i = 0; i < BOT_IDS.length; i += 1) {
       const id = BOT_IDS[i];
       const st = tagState[i];
       cursorAt(plan, id, time, tmp);
-      // Whole device pixels (labels are drawn snapped): a sub-pixel glide redraws nothing.
-      const x = Math.round((offX + tmp[0] * scale) * spriteR) / spriteR;
-      const y = Math.round((offY + tmp[1] * scale) * spriteR) / spriteR;
-      const a = Math.round(tagAlpha(plan, id, time) * 50) / 50;
+      const x = px(offX + tmp[0] * scale);
+      const y = px(offY + tmp[1] * scale);
+      pillSide(placed, i, time, side);
+      pillRect(geo, i, x, y, side[0], side[1], rect);
+      const lx = px(rect[0]);
+      const ly = px(rect[1]);
       const sway = labelSway(plan, id, time);
-      if (x !== st.x || y !== st.y || a !== st.a || sway[0] !== st.r || sway[1] !== st.s) { changed = true; st.x = x; st.y = y; st.a = a; st.r = sway[0]; st.s = sway[1]; }
+      if (x !== st.x || y !== st.y || lx !== st.lx || ly !== st.ly || sway[0] !== st.r || sway[1] !== st.s) { changed = true; st.x = x; st.y = y; st.lx = lx; st.ly = ly; st.r = sway[0]; st.s = sway[1]; }
       st.active = lastActive(plan.tracks[id], time);
     }
     // The bot that started moving or drawing last is drawn on top (spec 3.3): a pure
@@ -573,45 +601,43 @@ function createScene({ box, base, paint, fx, seed }) {
     for (let i = 0; i < BOT_IDS.length; i += 1) {
       const st = bubbleState[i];
       let word = "";
-      for (const b of plan.bubbles) if (b.bot === BOT_IDS[i] && time >= b.t0 && time < b.t1) word = b.word;
-      if (word !== st.word) {
-        changed = true;
-        st.word = word;
-        if (word) st.w = bubbleSprite(word).w;
+      let left = 0;
+      for (let k = 0; k < plan.bubbles.length; k += 1) {
+        const b = plan.bubbles[k];
+        if (b.bot === BOT_IDS[i] && time >= b.t0 && time < b.t1) { word = b.word; left = placed.bubbleSide[k] || 0; }
       }
+      if (word !== st.word || left !== st.side) { changed = true; st.word = word; st.side = left; }
       if (word) {
         const tg = tagState[i];
-        const x = Math.max(offX + 2, Math.min(Math.min(boxW, offX + stageW) - st.w - 2, tg.x + 4));
-        const y = Math.max(offY + 2, tg.y - 24);
-        if (x !== st.x || y !== st.y) { changed = true; st.x = x; st.y = y; }
+        st.w = bubbleW[word];
+        bubbleRect(geo, st.w, tg.x, tg.y, left, rect);
+        if (rect[0] !== st.x || rect[1] !== st.y) { changed = true; st.x = rect[0]; st.y = rect[1]; }
       }
     }
     drawn.t = time;
     drawn.loop = loop;
-    drawn.busy = rendering || building > 0;
+    drawn.busy = rendering || building > 0 || placing > 0;
     if (!changed) return;
     fctx.setTransform(1, 0, 0, 1, 0, 0);
     fctx.clearRect(0, 0, fx.width, fx.height);
-    if (fxNow) drawFx(time);
+    if (fxNow) drawFx(time, false);
     // Labels are placed in box CSS px; the top canvas starts at the stage's corner.
-    fctx.setTransform(fx.width / stageW, 0, 0, fx.height / stageH, (-offX * fx.width) / stageW, (-offY * fx.height) / stageH);
-    const pillH = font.tag * 1.3 + 5;
+    const toBox = () => fctx.setTransform(fx.width / stageW, 0, 0, fx.height / stageH, (-offX * fx.width) / stageW, (-offY * fx.height) / stageH);
+    toBox();
+    const pillH = geo.pillH;
     // Whole device pixels keep the text crisp.
     const snap = (v) => Math.round((v - offX) * spriteR) / spriteR + offX;
     const snapY = (v) => Math.round((v - offY) * spriteR) / spriteR + offY;
     drawn.bubbles.length = 0;
-    const right = Math.min(boxW, offX + stageW);
     for (let z = 0; z < zOrder.length; z += 1) {
       const i = zOrder[z];
       const st = tagState[i];
       const d = drawn.tags[i];
       const W = pillW[i];
-      const held = Math.min(0, right - 2 - (st.x + 13 + W));
-      d.x = st.x; d.y = st.y; d.alpha = st.a; d.angle = st.r;
+      d.x = st.x; d.y = st.y; d.alpha = 1; d.angle = st.r;
       d.arrow[0] = st.x - 2; d.arrow[1] = st.y - 1; d.arrow[2] = 18; d.arrow[3] = 20;
-      d.pill[0] = st.x + 13 + held; d.pill[1] = st.y + 13; d.pill[2] = W; d.pill[3] = pillH;
-      if (st.a <= 0 || !arrowSprites[i]) continue;
-      fctx.globalAlpha = st.a;
+      d.pill[0] = st.lx; d.pill[1] = st.ly; d.pill[2] = W; d.pill[3] = pillH;
+      if (!arrowSprites[i]) continue;
       if (st.r || st.s) {
         // A wobble or a wave: turn about the arrow tip.
         fctx.save();
@@ -619,58 +645,116 @@ function createScene({ box, base, paint, fx, seed }) {
         fctx.rotate(st.r);
         fctx.translate(st.s, 0);
         fctx.drawImage(arrowSprites[i], -4, -3, 22, 24);
-        fctx.drawImage(pillSprites[i], 11 + held, 11, W + 4, pillH + 4);
+        fctx.drawImage(pillSprites[i], st.lx - st.x - 2, st.ly - st.y - 2, W + 4, pillH + 4);
         fctx.restore();
       } else {
-        const x = snap(st.x);
-        const y = snapY(st.y);
-        fctx.drawImage(arrowSprites[i], x - 4, y - 3, 22, 24);
-        fctx.drawImage(pillSprites[i], snap(x + 11 + held), y + 11, W + 4, pillH + 4);
+        fctx.drawImage(arrowSprites[i], snap(st.x) - 4, snapY(st.y) - 3, 22, 24);
+        fctx.drawImage(pillSprites[i], snap(st.lx) - 2, snapY(st.ly) - 2, W + 4, pillH + 4);
       }
     }
-    fctx.globalAlpha = 1;
     for (let i = 0; i < BOT_IDS.length; i += 1) {
       const st = bubbleState[i];
       if (!st.word) continue;
-      const b = bubbleSprite(st.word);
+      const b = bubbleSprite(st.word, st.side);
       drawn.bubbles.push({ id: BOT_IDS[i], word: st.word, rect: [st.x, st.y, b.w, b.h] });
       fctx.drawImage(b.c, snap(st.x) - 2, snapY(st.y) - 2, b.w + 4, b.h + 10);
     }
+    if (fxNow) drawFx(time, true);
   };
 
-  // ---- The frame loop ----------------------------------------------------------------
-  const scheduleNextPlan = () => {
-    const forLoop = loop + 1;
-    const name = layout.name;
-    const make = () => { idle = 0; if (!destroyed && !nextPlan) buildSliced(name, forLoop, (p) => { if (loop + 1 === forLoop && layout.name === name) nextPlan = p; }); };
-    if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(make, { timeout: 1500 });
-    else idle = window.setTimeout(make, 200);
+  // ---- Label placement and the next loop's plan, in idle slices ------------------------
+  // Places a plan's labels for the box as it is now (placeSteps, at most ~6 ms and 3 steps
+  // a slice); `done` runs when they are. A newer geometry takes over a placement under way,
+  // and with it whatever was waiting for that one.
+  const ensurePlaced = (p, done) => {
+    const key = geoKey;
+    if (p.placedKey === key) { done?.(); return; }
+    if (done) (p.waiters ||= []).push(done);
+    if (p.placingKey === key) return;
+    p.placingKey = key;
+    placing += 1;
+    const steps = placeSteps(p, { ...geo, pillW: pillW.slice(), bubbleW: { ...bubbleW } });
+    const slice = () => {
+      if (p.placingKey !== key) { placing -= 1; return; }
+      const begun = performance.now();
+      let r = steps.next();
+      for (let k = 1; !r.done && k < 3 && performance.now() - begun < 6; k += 1) r = steps.next();
+      if (!r.done) { whenIdle(slice); return; }
+      placing -= 1;
+      p.placingKey = "";
+      p.placed = r.value;
+      p.placedKey = key;
+      if (p === plan && !rendering) drawTop(t, true);
+      const waiting = p.waiters || [];
+      p.waiters = [];
+      waiting.forEach((fn) => fn());
+    };
+    whenIdle(slice);
   };
+  // From NEXT_AT on (and on any path that lands there: a resume, a resize, a seek), the next
+  // loop's plan is built and placed ahead of the wrap, never on the frame that needs it.
+  const ensureNextPlan = () => {
+    if (destroyed || !layout || nextJob) return;
+    const want = loop + 1;
+    if (nextPlan && nextPlan.loop === want && nextPlan.layout === layout) { ensurePlaced(nextPlan); return; }
+    nextPlan = null;
+    nextJob = true;
+    const name = layout.name;
+    buildSliced(name, want, (p) => {
+      nextJob = false;
+      if (loop + 1 !== want || layout.name !== name) return; // stale: the next frame asks again
+      nextPlan = p;
+      ensurePlaced(p);
+    });
+  };
+  const nextReady = () => nextPlan && nextPlan.loop === loop + 1 && nextPlan.layout === layout && nextPlan.placedKey === geoKey;
+
+  // ---- The frame loop ----------------------------------------------------------------
   const advance = (dt) => {
     t += dt;
+    if (t >= NEXT_AT) ensureNextPlan();
     if (t >= LOOP_S) {
-      t -= LOOP_S;
-      loop += 1;
-      plan = nextPlan && nextPlan.layout === layout ? nextPlan : buildPlan(layout.name, seed, loop);
-      nextPlan = null;
-      op = 0;
-      cleared = false;
-      clearPaint();
-      style = "";
-      lineW = -1;
+      if (!nextReady()) {
+        // Not built yet (only after a late resume or a resize): hold the last instant, the
+        // bots waiting at home, until it is.
+        t = LOOP_S - 1e-6;
+      } else {
+        t -= LOOP_S;
+        loop += 1;
+        plan = nextPlan;
+        nextPlan = null;
+        op = 0;
+        cleared = false;
+        clearPaint();
+        style = "";
+        lineW = -1;
+      }
     }
     if (!cleared) {
       const n = plan.opT.length;
       while (op < n && plan.opT[op] <= t) { runOp(op); op += 1; }
-      if (t >= CLEAR_T) { clearPaint(); cleared = true; scheduleNextPlan(); }
+      if (t >= CLEAR_T) { clearPaint(); cleared = true; }
     }
     setPaintOpacity(paintOpacity(t));
     drawTop(t);
   };
+  // The scene draws in the frames the falling snow draws in, about 30 a second. Every canvas
+  // on the page is handed to the compositor again on each frame in which any of them
+  // changed, so the two drawing on alternate frames doubled the cost of all of them
+  // (fixer D1; it varied from page load to page load). This callback runs after the snow's
+  // in each frame (the scene starts after the snow, on every path including the snow
+  // button, and each re-registers first thing; measured), so the snow has drawn this frame
+  // or not by now. Without the snow drawing, the scene keeps its own pace.
+  let snowEl = null;
+  let snowSeen = "";
+  let snowAt = -1e9;
   // Named so the browser verify can measure this callback alone (spec SN6).
   function snowfieldFrame(now) {
     raf = window.requestAnimationFrame(snowfieldFrame);
-    if (last && now - last < 31) return; // about 30 fps
+    if (!snowEl || !snowEl.isConnected) snowEl = document.querySelector("canvas.season-snow");
+    const seen = snowEl ? snowEl.dataset.frames || "" : "";
+    if (seen !== snowSeen) { snowSeen = seen; snowAt = now; }
+    if (last && (now - snowAt < 70 ? snowAt !== now || now - last < 20 : now - last < 31)) return;
     const dt = last ? Math.min(50, now - last) / 1000 : 0;
     last = now;
     advance(dt);
@@ -741,10 +825,10 @@ function createScene({ box, base, paint, fx, seed }) {
         drawBase();
         measurePills();
         const at = t;
-        if (layout === before && plan) { renderTo(at, () => update()); update(); return; }
+        if (layout === before && plan) { ensurePlaced(plan); renderTo(at, () => update()); update(); return; }
         rendering = true;
         update();
-        buildSliced(layout.name, loop, (p) => { plan = p; renderTo(at, () => update()); });
+        buildSliced(layout.name, loop, (p) => { plan = p; ensurePlaced(p, () => renderTo(at, () => update())); });
       }, 150);
     });
     resizer.observe(box);
@@ -759,6 +843,7 @@ function createScene({ box, base, paint, fx, seed }) {
     frozen = true;
     update();
     if (loopN !== loop) { loop = loopN; plan = buildPlan(layout.name, seed, loop); nextPlan = null; }
+    ensurePlaced(plan);
     renderTo(time, () => writeHooks());
   };
 
@@ -776,10 +861,11 @@ function createScene({ box, base, paint, fx, seed }) {
       drawBase();
       later(() => {
         measurePills();
-        document.fonts?.ready?.then(() => { if (!destroyed && plan) { measurePills(); drawTop(t, true); } });
+        // Web fonts change the label widths: measure again and place the labels again.
+        document.fonts?.ready?.then(() => { if (!destroyed && plan) { measurePills(); drawTop(t, true); ensurePlaced(plan); if (nextPlan) ensurePlaced(nextPlan); } });
         later(() => buildSliced(layout.name, loop, (p) => {
           plan = p;
-          renderTo(still ? STILL_T : t, () => { ready = true; writeHooks(); update(); });
+          ensurePlaced(p, () => renderTo(still ? STILL_T : t, () => { ready = true; writeHooks(); update(); }));
         }));
       });
     });
@@ -795,7 +881,6 @@ function createScene({ box, base, paint, fx, seed }) {
       window.cancelAnimationFrame(raf);
       window.clearTimeout(resizeTimer);
       pending.forEach((e) => { if (e.idle) window.cancelIdleCallback?.(e.idle); else window.clearTimeout(e.timer); });
-      if (idle) { window.cancelIdleCallback?.(idle); window.clearTimeout(idle); }
       observer?.disconnect();
       resizer?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
@@ -859,33 +944,20 @@ function labelSway(plan, id, time) {
   swayFrom(plan.waves, WAVE, id, time);
   return swayOut;
 }
-const TRAIL = ["", "rgba(255,253,247,.35)", "rgba(255,253,247,.25)", "rgba(255,253,247,.15)", "rgba(255,253,247,.05)"];
+const TRAIL = ["", "rgba(255,253,247,.55)", "rgba(255,253,247,.42)", "rgba(255,253,247,.3)", "rgba(255,253,247,.18)", "rgba(255,253,247,.08)"];
 
-function distantPine(ctx, x, y, h) {
-  ctx.fillStyle = "#a9c1d8";
+const n2 = (v) => String(Math.round(v * 100) / 100);
+const n4 = (v) => String(Math.round(v * 10000) / 10000);
+function distantPine(x, y, h) {
+  let fill = "";
+  let snow = "";
   for (let k = 0; k < 3; k += 1) {
     const yb = y - k * h * 0.26;
     const hw = h * (0.3 - k * 0.075);
-    ctx.beginPath();
-    ctx.moveTo(x - hw, yb);
-    ctx.lineTo(x, yb - h * 0.46);
-    ctx.lineTo(x + hw, yb);
-    ctx.closePath();
-    ctx.fill();
+    fill += `M${n2(x - hw)} ${n2(yb)}L${n2(x)} ${n2(yb - h * 0.46)}L${n2(x + hw)} ${n2(yb)}Z`;
+    snow += `M${n2(x - hw * 0.9)} ${n2(yb - 1)}L${n2(x - hw * 0.45)} ${n2(yb - h * 0.2)}M${n2(x + hw * 0.9)} ${n2(yb - 1)}L${n2(x + hw * 0.45)} ${n2(yb - h * 0.2)}`;
   }
-  ctx.strokeStyle = "rgba(255,255,255,.85)";
-  ctx.lineWidth = 2;
-  ctx.lineCap = "round";
-  for (let k = 0; k < 3; k += 1) {
-    const yb = y - k * h * 0.26;
-    const hw = h * (0.3 - k * 0.075);
-    ctx.beginPath();
-    ctx.moveTo(x - hw * 0.9, yb - 1);
-    ctx.lineTo(x - hw * 0.45, yb - h * 0.2);
-    ctx.moveTo(x + hw * 0.9, yb - 1);
-    ctx.lineTo(x + hw * 0.45, yb - h * 0.2);
-    ctx.stroke();
-  }
+  return `<path fill="#a9c1d8" d="${fill}"/><path fill="none" stroke="rgba(255,255,255,.85)" stroke-width="2" stroke-linecap="round" d="${snow}"/>`;
 }
 
 // A snowball: a soft blue rim on its lower right, a white body, a seam that turns.
@@ -906,14 +978,12 @@ function snowballAt(ctx, x, y, r, turn) {
 }
 
 // A bauble hanging from its hook's end at (x, y), turned by `angle`; `progress`
-// below 1 shows it half-coloured (the loop being drawn).
+// below 1 shows it half-coloured (the loop being drawn). A small gold cap sits on top.
 function drawBauble(ctx, x, y, r, color, rim, angle, progress) {
-  const cx = x + Math.sin(angle) * (r + 0.6);
-  const cy = y + Math.cos(angle) * (r + 0.6);
-  ctx.fillStyle = INK.gold;
-  ctx.beginPath();
-  ctx.arc(x + Math.sin(angle) * 0.6, y + Math.cos(angle) * 0.6, Math.max(0.9, r * 0.32), 0, TAU);
-  ctx.fill();
+  const sin = Math.sin(angle);
+  const cos = Math.cos(angle);
+  const cx = x + sin * (r + 0.6);
+  const cy = y + cos * (r + 0.6);
   ctx.strokeStyle = color;
   ctx.lineCap = "round";
   ctx.lineWidth = r;
@@ -921,15 +991,20 @@ function drawBauble(ctx, x, y, r, color, rim, angle, progress) {
   const a0 = -Math.PI / 2 + angle;
   ctx.arc(cx, cy, r * 0.5, a0, a0 + TAU * Math.max(0.02, progress));
   ctx.stroke();
-  if (progress < 1) return;
-  ctx.strokeStyle = rim;
-  ctx.lineWidth = 0.9;
+  if (progress >= 1) {
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TAU);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,.9)";
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.36, cy - r * 0.36, Math.max(0.6, r * 0.24), 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = INK.gold;
   ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, TAU);
-  ctx.stroke();
-  ctx.fillStyle = "rgba(255,255,255,.9)";
-  ctx.beginPath();
-  ctx.arc(cx - r * 0.36, cy - r * 0.36, Math.max(0.6, r * 0.24), 0, TAU);
+  ctx.ellipse(x + sin * 0.9, y + cos * 0.9, Math.max(1, r * 0.4), Math.max(0.7, r * 0.22), -angle, 0, TAU);
   ctx.fill();
 }
 

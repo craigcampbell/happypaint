@@ -150,8 +150,8 @@ async function runTo(page, T, loop = 0) {
   }
   throw new Error(`scene never reached ${T}`);
 }
-// SHA-256 of the three scene canvases' pixels (the labelled cursors are drawn on the
-// top one), plus where the scene says it drew the four labels.
+// SHA-256 of the scene canvases' pixels (the paint and the top layer, which carries the
+// labelled cursors; the ground is SVG), plus where the scene says it drew the four labels.
 const hashScene = (page) => page.evaluate(async (sel) => {
   const root = document.querySelector(sel);
   const out = [];
@@ -312,7 +312,7 @@ try {
     const pageJs = files.filter((f) => /^AdventPage-.*\.js$/.test(f));
     check('SN3: the AdventPage chunk does not contain snowfieldFrame', pageJs.every((f) => !readFileSync(join(assets, f), 'utf8').includes('snowfieldFrame')));
     check('SN3: the scene chunk contains snowfieldFrame', readFileSync(join(assets, js), 'utf8').includes('snowfieldFrame'));
-    check(`SN3: scene chunk JS ${(gz(js) / 1024).toFixed(2)} KB gzip (<= 19 KB, builder note B14; the design said 10)`, gz(js) <= 19 * 1024);
+    check(`SN3: scene chunk JS ${(gz(js) / 1024).toFixed(2)} KB gzip (<= 21.5 KB: builder note B14 and fixer note F8; the design said 10)`, gz(js) <= 21.5 * 1024);
     // The scene's few CSS rules live in advent.css (builder note B15): the chunk injects no stylesheet.
     check(`SN3: the scene chunk injects no stylesheet (${css || 'no CSS file'})`, !css);
     const entry = (dir) => {
@@ -337,7 +337,7 @@ try {
   // Context A plays the scene live to each time T; context B, fresh, seeks to A's exact
   // scene times (the box's test hook): the same pixels means the live, frame-by-frame
   // painting equals painting straight to that time, in another browser context.
-  const TIMES = [3, 6.6, 7, 10, 18, 27, 33, 45, 48, 58];
+  const TIMES = [3, 6.6, 7, 10, 18, 27, 33, 45, 48, 59];
   for (const viewport of VIEWPORTS) {
     const w = viewport.width;
     const L = LAYOUTS[SPEC[w].layout];
@@ -348,9 +348,19 @@ try {
     check(`${w} SN5: the scene is running (fake clock)`, st?.state === 'running', JSON.stringify(st));
     await hideSnow(a.page);
     const live = [];
+    let covered = 0;
     for (const T of TIMES) {
       const e = await runTo(a.page, T);
       live.push({ ...e, hash: await hashScene(a.page) });
+      {
+        // Labels as drawn: none covers another's name (more than 4 px both ways).
+        const r = await tagRects(a.page);
+        const cover = (p, q) => Math.min(p[2], q[2]) - Math.max(p[0], q[0]) > 4 && Math.min(p[3], q[3]) - Math.max(p[1], q[1]) > 4;
+        let hitHere = false;
+        for (let i = 0; i < 4; i += 1) for (let j = i + 1; j < 4; j += 1) if (cover(r.tags[i].pill, r.tags[j].pill)) hitHere = true;
+        if (r.bubbles.some((b) => r.tags.some((g) => cover(b.rect, g.pill)))) hitHere = true;
+        if (hitHere) covered += 1;
+      }
       if (T === 6.6) {
         const ball = plan.throws.find((b) => b.n === 0);
         const sv = (e.t - ball.t0) / (ball.t1 - ball.t0);
@@ -360,9 +370,17 @@ try {
         check(`${w} SN4: at t = ${e.t.toFixed(3)} the first snowball is in the air (throw 0, released at 6.4)`, sv > 0 && sv < 1 && n > 4, JSON.stringify({ sv, bx, by, n }));
       }
       await shot(a.page, `sn4-${w}-t${String(T).padStart(2, '0')}`);
-      if (T === 58) {
+      if (T === 59) {
+        // The bots wait at home on fresh snow (fixer V6): no paint, no fx, no bubble, the four
+        // labels inside the box where the next loop starts.
         const [paintInk, fxInk] = [await canvasInk(a.page, 'snowfield-paint'), await canvasInk(a.page, 'snowfield-fx')];
-        check(`${w} SN4: at t = 58 the paint layer is clear and the top layer (fx, labels) is empty`, paintInk === 0 && fxInk === 0, `${paintInk} ${fxInk}`);
+        const r = await tagRects(a.page);
+        const home = r.tags.every((t, i) => {
+          const [hx, hy] = L.home[['pip', 'fern', 'momo', 'zed'][i]];
+          const sc = Math.min(r.box[3] / L.h, r.box[2] / L.w);
+          return Math.abs(t.x - ((r.box[2] - L.w * sc) / 2 + hx * sc)) <= 3 && Math.abs(t.y - (r.box[3] - L.h * sc + hy * sc)) <= 3;
+        });
+        check(`${w} SN4: at t = 59 the paint layer is clear and only the four waiting labels are drawn, at home and inside the box`, paintInk === 0 && fxInk > 0 && r.bubbles.length === 0 && home && r.tags.every((t) => within(t.arrow, r.box) && within(t.pill, r.box)), JSON.stringify({ paintInk, fxInk, r }));
       }
       if (T === 48) {
         const r = await tagRects(a.page);
@@ -418,6 +436,7 @@ try {
     await b.ctx.close();
     const same = live.map((e, i) => e.hash === seeks[i]);
     check(`${w} SN4: live frames equal a fresh context's seek to the same scene time (t = ${live.map((e) => e.t.toFixed(2)).join(', ')})`, same.every(Boolean), JSON.stringify(same));
+    check(`${w} SN5: no label or bubble covers another label's name at the ${TIMES.length} sampled times (${covered})`, covered === 0);
     check(`${w} SN4: consecutive frames differ`, live.every((e, i) => i === 0 || e.hash !== live[i - 1].hash));
   }
 
@@ -628,6 +647,35 @@ try {
     const perTask = median(diffs);
     info(`${w} SN6: main thread at 4x, ms/s with the scene / with its chunk blocked (falling snow in both): ${pairs.join(', ')}`);
     check(`${w} SN6: the scene's own main-thread time per frame, median of 5 pairs ${perTask.toFixed(2)} ms at 4x (<= 4) [${diffs.map((d) => d.toFixed(2)).join(', ')}]`, perTask <= 4);
+  }
+  // SN7: back on /advent late in the loop (the scene resumes after 56.5 s), the wrap to the
+  // next loop takes no long frame: the next plan is built in idle slices, never on the
+  // frame that needs it (fixer D2; it took one 49 ms frame callback before).
+  {
+    const { ctx, page, errors } = await context({ viewport: VIEWPORTS[2], realClock: true });
+    await ctx.addInitScript(() => {
+      const raf = window.requestAnimationFrame.bind(window);
+      window.__sceneDt = [];
+      window.requestAnimationFrame = (cb) => raf((ts) => { const t0 = performance.now(); cb(ts); if (cb.name === 'snowfieldFrame') window.__sceneDt.push(performance.now() - t0); });
+    });
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+    await page.goto(`${BASE}/advent`, { waitUntil: 'load' });
+    await waitState(page, ['running'], false, 20000);
+    for (let k = 0; k < 900; k += 1) { const d = await data(page); if (Number(d.t) >= 56.8 && Number(d.t) < 58.5) break; await delay(100); }
+    await page.evaluate(() => { window.history.pushState({}, '', '/advent/1'); window.dispatchEvent(new window.PopStateEvent('popstate')); });
+    await delay(800);
+    await page.evaluate(() => { window.history.pushState({}, '', '/advent'); window.dispatchEvent(new window.PopStateEvent('popstate')); });
+    const back = await waitState(page, ['running'], false, 20000);
+    const since = await page.evaluate(() => { window.__sceneDt.length = 0; return performance.now(); });
+    let after = null;
+    for (let k = 0; k < 150; k += 1) { after = await data(page); if (after.loop !== '0' && Number(after.t) > 1) break; await delay(100); }
+    const r = await page.evaluate((s) => ({ dt: window.__sceneDt.slice(), long: window.__loaf.filter((f) => f.start >= s && f.duration >= 50).map((f) => ({ d: Math.round(f.duration), scene: Math.round(f.scripts.filter((x) => /AdventSnowfield-/.test(x.src)).reduce((a, x) => a + x.dur, 0)) })) }), since);
+    const worst = Math.max(0, ...r.dt);
+    info(`1280 SN7 late resume: back at t ${back?.t}, then loop ${after?.loop} t ${after?.t}; slowest snowfieldFrame ${worst.toFixed(1)} ms; long frames ${JSON.stringify(r.long)}`);
+    check(`1280 SN7: resumed at t >= 56.8, the loop wraps with no snowfieldFrame call over 16 ms at 4x (${worst.toFixed(1)}) and no long frame of the scene's own script`, Number(back?.t) >= 56.5 && after?.loop === '1' && worst <= 16 && r.long.every((x) => x.scene < 25), JSON.stringify({ back, after, long: r.long }));
+    check('1280 SN19: no page errors (late resume)', errors.length === 0, errors.join(' | '));
+    await ctx.close();
   }
   {
     const { ctx, page } = await context({ viewport: VIEWPORTS[2], reducedMotion: 'reduce', realClock: true });

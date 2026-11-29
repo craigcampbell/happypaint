@@ -721,3 +721,65 @@ rule that could not hold as written:
   "Hey!", "Whoa!"); Fern hangs ornaments, every bot hangs one in its own ink during the truce, Momo strings a garland,
   Zed puts the gold star on top; "Ta-da!", one last snowball, a wave, fresh snow, and it starts again (60 s loop).
 
+
+## Fixer notes, round 1 (2026-11-29)
+
+The first verify round (V1-V6 visual, D1-D4 function and performance) found label piles on phones, a weak fight
+on phones, digit-like ornament hooks, clipped labels at the edges, an empty strip at the end of every loop, a frame
+cost over budget at 1280, a long frame at the loop wrap after a late resume, a flaky timing test and a large chunk.
+What changed, and what supersedes which part of this spec:
+
+- **F1 Labels are placed, not fixed to the right (V1, V3; supersedes the tag model of 3.3).** Each pill takes one of
+  five places around its arrow: right and below (the homepage look), left, centred under the arrow, right and above,
+  left and above; each bubble sits above right or above left. `placeSteps(plan, geo)` (in `snowfieldPlan.js`, pure)
+  chooses them for the whole loop at 0.1 s samples from the box's real geometry (CSS px, the browser's measured pill
+  and bubble widths): per bot in turn a cheapest path (Viterbi) that charges for covering another pill or bubble
+  (most), another arrow, its own bubble, sliding under its own arrow at an edge, and each switch; each sample's cost
+  looks 0.3 s ahead, so a pill finishes its 0.3 s slide before the clash it avoids; both ends of the loop use one
+  set of places (the bots at home). Pills are also held inside the stage's bottom edge (they fell off it at 600 and
+  900 px). The page runs it in idle slices after each plan is built and again when the size or the fonts change; a
+  seek waits for it (`snowfieldDrawn.busy`). Measured on the committed build with the verifier's own capture (fake
+  clock, 240 samples over loop 0, opaque pills overlapping by more than 4 px both ways): 375 px 3 (was 40; single
+  samples at 0.25, 2.25 and 9.5 s, bots crossing while they travel), 768 px 1 (was 16), 1280 px 1 (was 9); a bubble
+  over a pill 1 at 375 (was 5); clipped labels 0 (was 5-7). A pill under another bot's arrow carries a fixed cost too:
+  in the plan-level simulation (six box sizes, three loops) that halved the samples with an arrow on a name (296 to
+  131), for two more brief crossings at 375 in the browser. Unit test 3 checks
+  the placed labels at 375/320, 768/600 and 1280/900.
+- **F2 The bots never leave the box (V5, V6; supersedes the 0.0-1.2 and 52.0-60.0 rows of 2.2).** Each layout has
+  home spots (`LAYOUTS.*.home`). A loop starts with the bots at home and sets off at 0.1 s (opening moves 0.8-0.9 s,
+  so painting starts 0.2-0.3 s earlier); Momo waits left of the big tree instead of right. After the wave the bots
+  walk home one after another (52.5-55.4 s), drift there and give a staggered hop at 59 s. The painting stays until
+  56.4 s and fades out by 58.0 (`FADE_T` 56.4, `CLEAR_T` 58.2). Bare snow now shows for about 3 s per loop with the
+  four bots waiting on it, instead of about 4.5 s of empty hills; no label ever crosses the box edge, and the tag
+  fade is gone (`plan.vis` and `tagAlpha` removed; every label is always fully shown). Unit test 10 checks the seam.
+- **F3 The fight reads on phones (V2; amends 2.3).** Thrown balls on S are radius 5.5 (was 4.5; M and L keep 5.5 and
+  6, since a larger ball cannot clear the big tree by 8 units there); the dotted trail is a tapered streak; every
+  landing starts with a quick ring; a hit's puff is bigger (14 particles, 1.35-1.55 times on S) and drawn above the
+  labels and bubbles; the giggle after a hit appears 0.25 s after the impact, so the burst shows first.
+- **F4 Ornament hooks (V4; amends 2.4).** The hook is a small wire curl in the darker gold, 0.8 wide, and the bauble
+  wears a gold cap; it no longer reads as a gold "1".
+- **F5 Frame cost (D1).** Two causes, both measured with traces in this headless Chromium: (1) every canvas in the
+  page is handed to the compositor again on every frame in which any canvas changed (ProduceCanvasResource ran 120
+  times a second with the scene frozen, 30 with its chunk blocked), so the still ground canvas cost as much as a
+  moving one: the ground is now inline SVG (`div.snowfield-base`); (2) the scene and the falling snow each drew at
+  30 fps on their own phase, and on page loads where they fell on alternate frames every canvas was produced twice
+  as often (240 a second instead of 120 in the fight): the scene now draws in the frames the snow draws in (its
+  frame callback runs after the snow's and reads the snow canvas's frame counter), and on its own 30 fps pace when
+  the snow is not drawing. A/B against 0f0529a at 4x, scene t 2-32 s, 4 alternating pairs: 1280 px 3.29 ms a frame
+  (3.19-3.67) vs 4.04 (3.78-4.44); 375 px 2.17 (2.08-2.75) vs 2.16 (2.01-4.07); the verify's SN6 on the committed
+  build: 1280 px 3.06 ms (pairs 2.94-3.73), 375 px 1.79 ms (1.67-2.70). Six of six traced loads aligned,
+  and after pausing and resuming with the snow button (2 and 6 presses, 3 loads each) the scene and the snow drew in
+  the same frames, 120 of 120 in 4 s. Outside the scene: after the snow button has been pressed, the falling snow's
+  own canvas is produced twice a frame (30 to 60 a second with the scene chunk blocked, about 20 ms/s more at 1x);
+  that is in `SeasonSnow`/the season layer, not changed here.
+- **F6 The wrap after a late resume (D2).** From 30 s on (and on any path that lands there: resume, resize, seek)
+  the next loop's plan is built and placed in idle slices; `advance()` never builds one. If it is not ready at
+  60 s the scene holds its last instant (the bots waiting at home) until it is. The verifier's repro: slowest frame
+  callback across the wrap 1.5 ms at 4x after a resume at 56.8 s (was 48.7 ms). New check SN7 (late resume).
+- **F7 Unit test 8 (D3)** asserts the fastest of 9 plan builds (< 5 ms) instead of the median: load slows some runs,
+  never the work. It also bounds the label placement (fastest of 5 < 25 ms; the page slices it).
+- **F8 Chunk size (D4, not fixed).** The chunk is about 20.9 KB gzip (was 18.3): the placement, the SVG ground and
+  the frame alignment. The event list moved out of the plan into `planEvents()` (tests only). SN3 checks <= 21.5 KB.
+- **F9 Verify script.** SN4 checks the seam at 59 s (paint clear, only the four waiting labels, at home, inside the
+  box) instead of an empty top layer at 58 s; SN5 counts labels or bubbles covering another label at the sampled
+  times; SN7 covers the late resume across the wrap.

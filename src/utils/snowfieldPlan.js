@@ -12,9 +12,11 @@ import { BOTS } from '../data/bots.js';
 export const LOOP_S = 60;
 export const STILL_T = 48;
 export const DEFAULT_SEED = 1225;
-export const FADE_T = 54.5;
+// The bots never leave the box: after the wave they walk back to their home spots and
+// wait there while the painting fades under fresh snow, then start again (fixer V5, V6).
+export const FADE_T = 56.4;
 export const FADE_S = 1.6;
-export const CLEAR_T = 56.5;
+export const CLEAR_T = 58.2;
 export const BOT_IDS = Object.freeze(['pip', 'fern', 'momo', 'zed']);
 export const BUBBLE_WORDS = Object.freeze(['Hee hee!', 'Got me!', 'Oops!', 'Missed me!', 'Brrr!', 'Hey!', 'Whoa!', 'Ta-da!']);
 export const INK = Object.freeze({
@@ -27,28 +29,31 @@ const BOT = Object.fromEntries(BOTS.map((b) => [b.id, b]));
 // keep every name tag on the open snow in front, clear of the trees and forts.
 export const LAYOUTS = Object.freeze({
   S: {
-    name: 'S', w: 360, h: 156, crest: 116, tagW: { pip: 74, fern: 80, momo: 89, zed: 77 }, tagH: 19, ball: 4.5, blockCap: 1.0, rows: [4, 3], star: 6.5, bubbles: 2, treePace: 0.85,
+    name: 'S', w: 360, h: 156, crest: 116, tagW: { pip: 74, fern: 80, momo: 89, zed: 77 }, tagH: 19, ball: 4.5, throwR: 5.5, puff: 1.35, blockCap: 1.0, rows: [4, 3], star: 6.5, bubbles: 2, treePace: 0.85,
     forts: { pip: { x0: 14, x1: 94, top: 92 }, zed: { x0: 264, x1: 344, top: 92 } },
     trees: [{ cx: 198, base: 118, h: 76, hw: 34, tiers: 3 }, { cx: 128, base: 118, h: 54, hw: 22, tiers: 2 }],
     ornaments: [7, 3],
     spots: { pipThrow: [22, 80], zedThrow: [338, 80], momoFight: [10, 114], fernRest: [150, 108], momoRest: [220, 36], fernWait: [256, 34] },
     gather: { pip: [24, 99], fern: [270, 99], momo: [158, 99], zed: [134, 121] },
+    home: { pip: [30, 70], fern: [226, 100], momo: [166, 92], zed: [330, 70] },
   },
   M: {
-    name: 'M', w: 760, h: 196, crest: 146, tagW: { pip: 81, fern: 88, momo: 98, zed: 85 }, tagH: 21, ball: 5.5, blockCap: 0.9, rows: [5, 4], star: 8, bubbles: 4, treePace: 1.26,
+    name: 'M', w: 760, h: 196, crest: 146, tagW: { pip: 81, fern: 88, momo: 98, zed: 85 }, tagH: 21, ball: 5.5, throwR: 5.5, puff: 1.15, blockCap: 0.9, rows: [5, 4], star: 8, bubbles: 4, treePace: 1.26,
     forts: { pip: { x0: 70, x1: 200, top: 118 }, zed: { x0: 560, x1: 690, top: 118 } },
     trees: [{ cx: 380, base: 148, h: 104, hw: 44, tiers: 4 }, { cx: 262, base: 148, h: 70, hw: 28, tiers: 3 }, { cx: 488, base: 148, h: 84, hw: 34, tiers: 3 }],
     ornaments: [8, 5, 4],
     spots: { pipThrow: [150, 104], zedThrow: [610, 104], momoFight: [80, 140], fernRest: [330, 160], momoRest: [470, 160], fernWait: [520, 40] },
     gather: { pip: [230, 135], fern: [400, 135], momo: [350, 160], zed: [520, 160] },
+    home: { pip: [110, 72], fern: [420, 128], momo: [330, 128], zed: [650, 72] },
   },
   L: {
-    name: 'L', w: 1040, h: 208, crest: 156, tagW: { pip: 81, fern: 88, momo: 98, zed: 85 }, tagH: 21, ball: 6, blockCap: 0.7, rows: [5, 4, 5], star: 8.5, bubbles: 4, treePace: 1.31,
+    name: 'L', w: 1040, h: 208, crest: 156, tagW: { pip: 81, fern: 88, momo: 98, zed: 85 }, tagH: 21, ball: 6, throwR: 6, puff: 1.1, blockCap: 0.7, rows: [5, 4, 5], star: 8.5, bubbles: 4, treePace: 1.31,
     forts: { pip: { x0: 120, x1: 290, top: 118 }, zed: { x0: 750, x1: 920, top: 118 } },
     trees: [{ cx: 520, base: 158, h: 114, hw: 48, tiers: 4 }, { cx: 360, base: 158, h: 76, hw: 30, tiers: 3 }, { cx: 660, base: 158, h: 92, hw: 38, tiers: 3 }],
     ornaments: [9, 6, 5],
     spots: { pipThrow: [220, 104], zedThrow: [830, 104], momoFight: [130, 142], fernRest: [450, 170], momoRest: [620, 172], fernWait: [700, 40] },
     gather: { pip: [330, 152], fern: [560, 152], momo: [450, 172], zed: [720, 172] },
+    home: { pip: [170, 72], fern: [570, 136], momo: [470, 136], zed: [870, 72] },
   },
 });
 
@@ -346,7 +351,7 @@ export function* planSteps(layoutName = 'S', seed = DEFAULT_SEED, loop = 0, tune
   const rng = seeded((seed + 7919 * loop) >>> 0);
   const plan = {
     layout: L, seed, loop, rng, noiseSeed: Math.floor(rng() * 1e6), strokes: [], bakes: [], fx: [], bubbles: [], wobbles: [], waves: [],
-    offs: { pip: [], fern: [], momo: [], zed: [] }, vis: {}, throws: [], ornaments: [], tracks: {}, tunePace,
+    offs: { pip: [], fern: [], momo: [], zed: [] }, throws: [], ornaments: [], tracks: {}, tunePace,
   };
   const S = L.name === 'S';
   const trees = L.trees.map((T, i) => treeGeom(T, rng, i === 0));
@@ -357,18 +362,15 @@ export function* planSteps(layoutName = 'S', seed = DEFAULT_SEED, loop = 0, tune
   plan.forts = forts;
   const starR = L.star;
   plan.star = { x: big.cx, y: big.top - starR * 0.55, r: starR };
-  const tr = {
-    pip: new Track('pip', [-26, L.forts.pip.top + 6]),
-    zed: new Track('zed', [L.w + 26, L.forts.zed.top + 6]),
-    fern: new Track('fern', [big.cx - 30, L.h + 34]),
-    momo: new Track('momo', [big.cx + 50, L.h + 34]),
-  };
+  const tr = Object.fromEntries(BOT_IDS.map((id) => [id, new Track(id, L.home[id])]));
   plan.tracks = { pip: tr.pip.segs, fern: tr.fern.segs, momo: tr.momo.segs, zed: tr.zed.segs };
   const unit = L.w / 360; // travel speeds scale with the stage
   const travel = (a, b, speed = 260) => clamp(0.14 + dist(a, b) / (speed * Math.sqrt(unit)), 0.16, 1.3);
 
-  // ---- Fern paints the pines, Momo loads them with snow (1.2-~13 s) ----
-  tr.momo.move([big.cx + big.hw + 10, big.base - big.h * 0.8], 1.2, -0.12);
+  // ---- Fern paints the pines, Momo loads them with snow (from ~0.8 s to ~13 s) ----
+  // Everyone sets off from home at 0.1 s (the loop before ended there).
+  for (const id of BOT_IDS) tr[id].hold(0.1);
+  tr.momo.move([big.cx - big.hw - 10, big.base - big.h * 0.8], 0.8, 0.12);
   yield;
   yield* scheduleTrees(plan, L, trees, tr.fern, tr.momo, travel);
   tr.momo.move(L.spots.momoRest, travel(tr.momo.pos, L.spots.momoRest));
@@ -385,7 +387,7 @@ export function* planSteps(layoutName = 'S', seed = DEFAULT_SEED, loop = 0, tune
     const t = tr[side];
     const f = forts[side];
     const first = f.blocks[0];
-    t.move([side === 'pip' ? first.x0 : first.x1, first.y1 - 1], 1.2, side === 'pip' ? 0.1 : -0.1);
+    t.move([side === 'pip' ? first.x0 : first.x1, first.y1 - 1], 0.9, side === 'pip' ? 0.1 : -0.1);
     const breakAt = side === 'pip' ? 5.7 : 6.0;
     f.blocks.forEach((b, k) => {
       if (k === best.nb) { t.hold(breakAt); throw0[side] = t.pos; t.hold(7.2); }
@@ -421,7 +423,7 @@ export function* planSteps(layoutName = 'S', seed = DEFAULT_SEED, loop = 0, tune
     for (let k = 0; k <= 16; k += 1) { const a = (k / 16) * TAU; loopPts.push(at[0] + Math.sin(a) * 3, at[1] - 2 + -Math.cos(a) * 2.2 + 2.2); }
     // Pip's track already holds there from 5.7; carve the scoop and wind-up into it.
     carvePath(tr.pip.segs, 5.76, 6.06, Float32Array.from(loopPts));
-    plan.fx.push({ k: 'scoop', t0: 5.76, t1: 6.06, bot: 'pip', r: L.ball });
+    plan.fx.push({ k: 'scoop', t0: 5.76, t1: 6.06, bot: 'pip', r: L.throwR });
     addThrow(plan, { n: 0, by: 'pip', t: 6.4, from: at, to: throw0.zed, outcome: 'hit', target: 'zed', words: ['Hee hee!'], flight: 0.5 });
   }
 
@@ -534,15 +536,21 @@ export function* planSteps(layoutName = 'S', seed = DEFAULT_SEED, loop = 0, tune
     const fl = flightTime(L, g.pip, g.zed);
     addThrow(plan, { n: 10, by: 'pip', t: 51.38 - fl, from: g.pip, to: g.zed, outcome: 'hit', target: 'zed', words: ['Hee hee!'], flight: fl, coda: true });
   }
+  // A wave, then each bot walks home (one after another, so the labels never cross in a
+  // heap) and waits there on the fresh snow with small idle drifts; a staggered hop just
+  // before the loop starts again. The home spots are where the next loop begins.
+  const homeOrder = ['zed', 'pip', 'momo', 'fern'];
   for (const id of BOT_IDS) {
-    plan.offs[id].push({ k: 'drift', t0: 46.6, t1: 50.0, ax: 2, ay: 1.2, period: 2 + BOT_IDS.indexOf(id) * 0.3, ph: BOT_IDS.indexOf(id) * 1.7 });
+    const k = BOT_IDS.indexOf(id);
+    plan.offs[id].push({ k: 'drift', t0: 46.6, t1: 50.0, ax: 2, ay: 1.2, period: 2 + k * 0.3, ph: k * 1.7 });
     plan.waves.push({ bot: id, t0: 52.0, t1: 52.4 });
     const t = tr[id];
-    const out = id === 'pip' ? [-30, t.pos[1] - 6] : id === 'zed' ? [L.w + 30, t.pos[1] - 6] : [t.pos[0] + (id === 'fern' ? -20 : 20), L.h + 40];
-    t.hold(52.4);
-    t.move(out, 2.1, id === 'pip' ? -0.1 : 0.1);
+    const go = 52.5 + homeOrder.indexOf(id) * 0.45;
+    t.hold(go);
+    t.move(L.home[id], Math.min(1.5, travel(t.pos, L.home[id])), id === 'zed' && L.name === 'S' ? 0.35 : 0.12);
     t.hold(LOOP_S);
-    plan.vis[id] = { in: [0, 1.2], out: [52.4, 54.5] };
+    plan.offs[id].push({ k: 'drift', t0: 55.4, t1: 58.9, ax: 1.6, ay: 1, period: 2.2 + k * 0.35, ph: k * 1.3 });
+    plan.offs[id].push({ k: 'hop', t0: 59.0 + k * 0.18, t1: 59.3 + k * 0.18, h: 5 });
   }
   yield;
   return yield* finish(plan);
@@ -616,14 +624,18 @@ function addThrow(plan, o) {
   plan.fx.push(ball);
   plan.throws.push(ball);
   const lifeP = o.big ? 0.9 : 0.55;
-  plan.fx.push({ k: 'puff', t0: t1, t1: t1 + lifeP, x: o.to[0], y: o.to[1], n: o.big ? 22 : 10, seed: plan.throws.length * 97 + plan.loop * 13 + 5, big: !!o.big });
+  // A hit bursts bigger (it lands on a bot's cursor), scaled up on the small stages.
+  const hitPuff = o.outcome === 'hit' || o.outcome === 'bough';
+  plan.fx.push({ k: 'puff', t0: t1, t1: t1 + lifeP, x: o.to[0], y: o.to[1], n: o.big ? 22 : hitPuff ? 14 : 10, s: plan.layout.puff * (hitPuff ? 1.15 : 1), seed: plan.throws.length * 97 + plan.loop * 13 + 5, big: !!o.big });
   if (o.outcome === 'wall') plan.bakes.push(splat(plan, t1, o.to, 'wall'));
   if (o.outcome === 'snow') plan.bakes.push(splat(plan, t1, o.to, o.big ? 'bigcrater' : 'crater'));
   if (o.outcome === 'hit') plan.wobbles.push({ bot: o.target, t0: t1, t1: t1 + 0.6 });
   if (o.duck) plan.offs.pip.push({ k: 'duck', t0: t1 - 0.45, t1: t1 + 0.15 });
   if (o.hop) plan.offs[o.hop].push({ k: 'hop', t0: t1, t1: t1 + 0.3, h: 6 });
   const speaker = o.wordsBy || (o.outcome === 'hit' || o.duck ? o.target : o.by);
-  if (o.words) plan.bubbles.push({ bot: speaker, t0: t1, t1: t1 + 1.2, word: o.words[0] });
+  // After a hit the burst shows first, then the giggle (fixer V2).
+  const say = hitPuff ? t1 + 0.25 : t1;
+  if (o.words) plan.bubbles.push({ bot: speaker, t0: say, t1: say + 1.2, word: o.words[0] });
   if (o.whoa) o.whoa.forEach((id, k) => plan.bubbles.push({ bot: id, t0: t1 + k * 0.12, t1: t1 + 1.2 + k * 0.12, word: 'Whoa!' }));
   return ball;
 }
@@ -631,7 +643,7 @@ function addThrow(plan, o) {
 // The flight of one ball: a parabola from the release point to the target.
 function lob(plan, o) {
   const L = plan.layout;
-  const r = o.big ? L.ball * 1.8 : L.ball;
+  const r = o.big ? L.ball * 1.8 : L.throwR;
   const flight = o.flight || flightTime(L, o.from, o.to);
   const t0 = o.t;
   const t1 = t0 + flight;
@@ -727,7 +739,7 @@ function* scheduleTrees(plan, L, trees, fern, momo, travel) {
           makeStroke(plan, { bot: 'fern', color: INK.trunk, width: tw, parts: [[[[tree.cx - tw * 0.3, tb], [tree.cx - tw * 0.25, tt]], 2]] }),
           makeStroke(plan, { bot: 'fern', color: INK.trunk, width: tw * 0.8, parts: [[[[tree.cx + tw * 0.35, tt], [tree.cx + tw * 0.3, tb]], 2]] }),
         ];
-        if (j === 0) f.move(startOf(trunk[0]), 1.2, 0.15);
+        if (j === 0) f.move(startOf(trunk[0]), 0.8, 0.15);
         else f.move(startOf(trunk[0]), fast(f.pos, startOf(trunk[0]), 460));
         trunk.forEach((sk, i) => { if (i) f.move(startOf(sk), 0.07, 0); f.draw(sk, 0.16 / pace); });
       }
@@ -896,18 +908,19 @@ function ornamentSpots(plan, trees, L, rng) {
 
 const ORNAMENT_COLORS = [BOT.pip.inks[0], BOT.fern.inks[0], BOT.momo.inks[0], BOT.zed.inks[0], BOT.pip.inks[1], BOT.momo.inks[1], BOT.zed.inks[1], INK.gold, INK.red];
 
-// One ornament: a gold hook (paint), then the bauble drawn and swinging on fx, baked at rest.
+// One ornament: a small wire hook in the darker gold (paint; a curl, so it never reads as
+// a digit), then the bauble with its cap, drawn and swinging on fx, baked at rest.
 function hangOrnament(plan, track, spot, color, travel, budget) {
   const L = plan.layout;
   const r = (L.name === 'S' ? 3.2 : 3.5) + plan.rng() * (L.name === 'S' ? 0.7 : 1.0);
   const hx = spot.x;
   const hy = spot.y;
-  const hook = makeStroke(plan, { bot: track.id, color: INK.gold, width: 1.2, parts: [[[[hx - 1.2, hy - 1.4], [hx - 0.2, hy - 1.8], [hx, hy - 0.8], [hx, hy + 3.4]], 1]] });
+  const hook = makeStroke(plan, { bot: track.id, color: INK.goldEdge, width: 0.8, parts: [[[[hx + 0.9, hy + 0.2], [hx + 1.1, hy - 0.9], [hx + 0.3, hy - 1.6], [hx - 0.7, hy - 1.3], [hx - 0.9, hy - 0.4], [hx - 0.2, hy + 0.4], [hx, hy + 1.2]], 0.7]] });
   const mv = Math.max(0.12, Math.min(budget - 0.46, travel(track.pos, startOf(hook), 300)));
   track.move(startOf(hook), mv);
   track.draw(hook, 0.14);
   const tDraw = 0.3;
-  const pivotY = hy + 3.4;
+  const pivotY = hy + 1.2;
   const loopPts = [];
   for (let k = 0; k <= 14; k += 1) { const a = -Math.PI / 2 + (k / 14) * TAU; loopPts.push(hx + Math.cos(a) * r * 0.55, pivotY + r + Math.sin(a) * r * 0.55); }
   const t0 = track.t;
@@ -1079,6 +1092,14 @@ function* finish(plan) {
   plan.fx.sort((a, b) => a.t0 - b.t0);
   plan.bubbles.sort((a, b) => a.t0 - b.t0);
   for (const id of BOT_IDS) plan.offs[id].sort((a, b) => a.t0 - b.t0);
+  delete plan.rng;
+  return plan;
+}
+
+// The plan's events in time order (throws, landings, puffs, swings, marks, wobbles,
+// bubbles, hops, the fade): for tests and tools; the page never needs the list, so it is
+// not built with the plan (and stays out of the page's chunk).
+export function planEvents(plan) {
   const events = [];
   for (const b of plan.throws) {
     events.push({ t: b.t0, type: 'throw', n: b.n, by: b.by, outcome: b.outcome });
@@ -1094,9 +1115,7 @@ function* finish(plan) {
   for (const b of plan.bubbles) events.push({ t: b.t0, type: 'bubble', bot: b.bot, word: b.word });
   for (const id of BOT_IDS) for (const o of plan.offs[id]) if (o.k === 'hop') events.push({ t: o.t0, type: 'hop', bot: id });
   events.push({ t: FADE_T, type: 'fade' });
-  plan.events = events.sort((a, b) => a.t - b.t);
-  delete plan.rng;
-  return plan;
+  return events.sort((a, b) => a.t - b.t);
 }
 
 // ---- Reading the plan at a time ---------------------------------------------------------------
@@ -1168,14 +1187,6 @@ export function cursorAt(plan, bot, t, out = [0, 0]) {
   return out;
 }
 
-// Tag opacity: fades in while gliding on stage, out while leaving, 0 while away.
-export function tagAlpha(plan, bot, t) {
-  const v = plan.vis[bot];
-  if (t < v.in[1]) return smooth(clamp((t - v.in[0]) / ((v.in[1] - v.in[0]) * 0.45), 0, 1));
-  if (t >= v.out[0]) return 1 - smooth(clamp((t - v.out[0] - (v.out[1] - v.out[0]) * 0.5) / ((v.out[1] - v.out[0]) * 0.5), 0, 1));
-  return 1;
-}
-
 // Ball centre at time t (and the seam angle), or null when not flying.
 export function ballAt(b, t, out = [0, 0, 0]) {
   const s = clamp((t - b.t0) / (b.t1 - b.t0), 0, 1);
@@ -1196,10 +1207,10 @@ export function puffParticle(item, k, t, out = [0, 0, 0, 0]) {
   const v = t - item.t0;
   const life = item.t1 - item.t0;
   const a = -Math.PI / 2 + (hash3(item.seed, k, 1) - 0.5) * Math.PI * 1.5;
-  const sp = (30 + hash3(item.seed, k, 2) * 30) * (item.big ? 1.5 : 1);
+  const sp = (30 + hash3(item.seed, k, 2) * 30) * (item.big ? 1.5 : 1) * (item.s || 1);
   out[0] = item.x + Math.cos(a) * sp * v;
   out[1] = item.y + Math.sin(a) * sp * v + 60 * v * v;
-  out[2] = (1.5 + hash3(item.seed, k, 3) * 2) * (item.big ? 1.25 : 1);
+  out[2] = (1.5 + hash3(item.seed, k, 3) * 2) * (item.big ? 1.25 : 1) * (item.s || 1);
   out[3] = clamp(1 - v / life, 0, 1);
   return out;
 }
@@ -1223,4 +1234,229 @@ export function activeAt(plan, t) {
 export function tagRects(layout, bot, x, y, right = layout.w) {
   const W = layout.tagW[bot];
   return { arrow: [x - 2, y - 1, 18, 20], pill: [Math.min(x + 13, right - W), y + 13, W, layout.tagH] };
+}
+
+// ---- Where the labels go (fixer V1, V3) ---------------------------------------------------------
+// A label's pill sits right of its arrow (the homepage look) or, when that would cover
+// another bot's label, arrow or bubble (or slide under its own arrow at the box's right
+// edge), left of it; a bubble sits above right or above left of its bot. Chosen once per
+// plan and box geometry, in box CSS px with the browser's real label sizes, over the whole
+// loop in LABEL_DT samples: a live frame, a seek and a replay agree. A pill slides between
+// sides over LABEL_SLIDE s, finished before the clash it avoids (each sample's cost looks
+// that far ahead). Both ends of the loop (the bots at home) use the same sides.
+//
+// geo: { scale, offX, offY, left, right, top, bottom, pillW: [per BOT_IDS], pillH,
+//        bubbleW: { word: width }, bubbleH }
+export const LABEL_DT = 0.1;
+export const LABEL_SLIDE = 0.3;
+
+// The pill rect [x, y, w, h] for a cursor tip at (x, y). `h` runs from 0 (right of the
+// arrow, the homepage look) through 0.5 (centred on the arrow) to 1 (left of it), `v` from
+// 0 (below the tip) to 1 (above it); in between the pill slides. Held inside the stage.
+export function pillRect(geo, i, x, y, h, v, out = [0, 0, 0, 0]) {
+  const W = geo.pillW[i];
+  const r = Math.max(geo.left + 2, Math.min(x + 13, geo.right - 2 - W));
+  const l = Math.min(geo.right - 2 - W, Math.max(x - 2 - W, geo.left + 2));
+  const under = 1 - Math.abs(2 * h - 1);
+  const below = y + 13 + 8 * under;
+  const above = y - 4 - geo.pillH;
+  out[0] = r + (l - r) * h;
+  out[1] = Math.max(geo.top + 1, Math.min(below + (above - below) * v, geo.bottom - 1 - geo.pillH));
+  out[2] = W;
+  out[3] = geo.pillH;
+  return out;
+}
+
+// A bubble's rect for a cursor tip at (x, y): above right (side 0) or above left (1).
+export function bubbleRect(geo, w, x, y, side, out = [0, 0, 0, 0]) {
+  const bx = side ? x + 4 - w : x + 4;
+  out[0] = Math.max(geo.left + 2, Math.min(geo.right - w - 2, bx));
+  out[1] = Math.max(geo.top + 2, y - 24);
+  out[2] = w;
+  out[3] = geo.bubbleH;
+  return out;
+}
+
+// [h, v] of each place a pill can take, and what it costs to use it (the homepage look,
+// right and below, wins a tie).
+export const LABEL_SIDES = Object.freeze([[0, 0], [1, 0], [0.5, 0], [0, 1], [1, 1]]);
+const SIDES = LABEL_SIDES;
+const SIDE_COST = [0, 40, 160, 260, 300];
+
+// The placement, all at once (tests); the page runs placeSteps in idle slices.
+export function placeLabels(plan, geo) {
+  return drain(placeSteps(plan, geo));
+}
+
+export function* placeSteps(plan, geo) {
+  const n = Math.round(LOOP_S / LABEL_DT);
+  const B = BOT_IDS.length;
+  const NS = SIDES.length;
+  const LOOK = Math.round(LABEL_SLIDE / LABEL_DT);
+  const SWITCH = 900; // a switch costs about as much as half a pill covered for one sample
+  const xs = new Float32Array(B * n);
+  const ys = new Float32Array(B * n);
+  const tmp = [0, 0];
+  for (let i = 0; i < B; i += 1) {
+    for (let k = 0; k < n; k += 1) {
+      cursorAt(plan, BOT_IDS[i], k * LABEL_DT, tmp);
+      xs[i * n + k] = geo.offX + tmp[0] * geo.scale;
+      ys[i * n + k] = geo.offY + tmp[1] * geo.scale;
+    }
+    yield;
+  }
+  // Every pill rect for every bot, place and sample, and every arrow rect: [x0, y0, x1, y1].
+  const pr = new Float32Array(B * NS * n * 4);
+  const ar = new Float32Array(B * n * 4);
+  const P = [0, 0, 0, 0];
+  for (let i = 0; i < B; i += 1) {
+    for (let k = 0; k < n; k += 1) {
+      const x = xs[i * n + k];
+      const y = ys[i * n + k];
+      const a = (i * n + k) * 4;
+      ar[a] = x - 1; ar[a + 1] = y - 1; ar[a + 2] = x + 16; ar[a + 3] = y + 19;
+      for (let s = 0; s < NS; s += 1) {
+        pillRect(geo, i, x, y, SIDES[s][0], SIDES[s][1], P);
+        const o = ((i * NS + s) * n + k) * 4;
+        pr[o] = P[0]; pr[o + 1] = P[1]; pr[o + 2] = P[0] + P[2]; pr[o + 3] = P[1] + P[3];
+      }
+    }
+    yield;
+  }
+  const sides = BOT_IDS.map(() => new Uint8Array(n));
+  // Bubbles: their rects for both sides at every sample of their life, [x0, y0, x1, y1].
+  const bubbles = plan.bubbles.map((bb) => {
+    const i = BOT_IDS.indexOf(bb.bot);
+    const k0 = Math.ceil(bb.t0 / LABEL_DT - 1e-9);
+    const k1 = Math.min(n - 1, Math.ceil(bb.t1 / LABEL_DT - 1e-9) - 1);
+    const w = geo.bubbleW[bb.word] || 60;
+    const rect = [new Float32Array(Math.max(0, k1 - k0 + 1) * 4), new Float32Array(Math.max(0, k1 - k0 + 1) * 4)];
+    for (let side = 0; side < 2; side += 1) {
+      for (let k = k0; k <= k1; k += 1) {
+        bubbleRect(geo, w, xs[i * n + k], ys[i * n + k], side, P);
+        const o = (k - k0) * 4;
+        rect[side][o] = P[0]; rect[side][o + 1] = P[1]; rect[side][o + 2] = P[0] + P[2]; rect[side][o + 3] = P[1] + P[3];
+      }
+    }
+    return { i, k0, k1, rect, side: 0 };
+  });
+  // The bubbles alive at each sample (most samples have none).
+  const alive = Array.from({ length: n }, () => []);
+  for (const bb of bubbles) for (let k = bb.k0; k <= bb.k1; k += 1) alive[k].push(bb);
+  // Overlap of rect a (in array A at offset oa) and b; `hard` is added for a real one.
+  const clash = (A, oa, Bq, ob, hard) => {
+    const w = Math.min(A[oa + 2], Bq[ob + 2]) - Math.max(A[oa], Bq[ob]);
+    if (w <= 0) return 0;
+    const h = Math.min(A[oa + 3], Bq[ob + 3]) - Math.max(A[oa + 1], Bq[ob + 1]);
+    if (h <= 0) return 0;
+    return w * h + (w > 2 && h > 2 ? hard : 0);
+  };
+  const pillAt = (i, s, k) => ((i * NS + s) * n + k) * 4;
+  // What bot i's pill in place s at sample k runs into (the others where they are now).
+  const pillCost = (i, s, k) => {
+    const o = pillAt(i, s, k);
+    let c = SIDE_COST[s] + 0.8 * clash(pr, o, ar, (i * n + k) * 4, 0); // under its own arrow at an edge
+    for (let j = 0; j < B; j += 1) {
+      if (j === i) continue;
+      c += clash(pr, o, pr, pillAt(j, sides[j][k], k), 500);
+      c += 0.5 * clash(pr, o, ar, (j * n + k) * 4, 600);
+    }
+    const here = alive[k];
+    for (let q = 0; q < here.length; q += 1) { const bb = here[q]; c += clash(pr, o, bb.rect[bb.side], (k - bb.k0) * 4, 500); } // its own bubble too
+    return c;
+  };
+  // At home (sample 0, which is also where the loop ends): the least covered combination.
+  const homeSide = BOT_IDS.map(() => 0);
+  {
+    let best = Infinity;
+    let pick = 0;
+    for (let m = 0; m < NS ** B; m += 1) {
+      for (let i = 0, v = m; i < B; i += 1, v = Math.floor(v / NS)) sides[i][0] = v % NS;
+      let c = 0;
+      for (let i = 0; i < B; i += 1) c += pillCost(i, sides[i][0], 0);
+      if (c < best - 1e-6) { best = c; pick = m; }
+    }
+    for (let i = 0, v = pick; i < B; i += 1, v = Math.floor(v / NS)) { homeSide[i] = v % NS; sides[i].fill(homeSide[i]); }
+  }
+  yield;
+  // Each bot in turn, the others fixed: the cheapest sequence of places (Viterbi, a cost
+  // per switch), with each sample's cost looking LABEL_SLIDE ahead and both ends at home.
+  const raw = SIDES.map(() => new Float32Array(n));
+  const cost = SIDES.map(() => new Float32Array(n));
+  const from = SIDES.map(() => new Uint8Array(n));
+  const acc = new Float64Array(NS);
+  const next = new Float64Array(NS);
+  const solveBot = (i) => {
+    for (let s = 0; s < NS; s += 1) for (let k = 0; k < n; k += 1) raw[s][k] = pillCost(i, s, k);
+    for (let s = 0; s < NS; s += 1) {
+      for (let k = 0; k < n; k += 1) {
+        let m = raw[s][k];
+        for (let d = 1; d <= LOOK && k + d < n; d += 1) if (raw[s][k + d] > m) m = raw[s][k + d];
+        cost[s][k] = m;
+      }
+    }
+    const h = homeSide[i];
+    for (let s = 0; s < NS; s += 1) acc[s] = s === h ? cost[s][0] : Infinity;
+    for (let k = 1; k < n; k += 1) {
+      for (let s = 0; s < NS; s += 1) {
+        let best = acc[s];
+        let bi = s;
+        for (let q = 0; q < NS; q += 1) if (q !== s && acc[q] + SWITCH < best) { best = acc[q] + SWITCH; bi = q; }
+        from[s][k] = bi;
+        next[s] = best + cost[s][k];
+      }
+      for (let s = 0; s < NS; s += 1) acc[s] = next[s];
+    }
+    let s = h;
+    for (let k = n - 1; k >= 0; k -= 1) { sides[i][k] = s; if (k) s = from[s][k]; }
+  };
+  // Each bubble on the side where it covers the least: labels, arrows (its own most),
+  // other bubbles.
+  const solveBubbles = () => {
+    for (const bb of bubbles) {
+      let best = Infinity;
+      for (let side = 0; side < 2; side += 1) {
+        const R = bb.rect[side];
+        let c = side ? 40 : 0;
+        for (let k = bb.k0; k <= bb.k1; k += 1) {
+          const o = (k - bb.k0) * 4;
+          for (let j = 0; j < B; j += 1) {
+            c += clash(R, o, pr, pillAt(j, sides[j][k], k), 500);
+            c += (j === bb.i ? 1.5 : 1) * clash(R, o, ar, (j * n + k) * 4, 0);
+          }
+          for (const ob of alive[k]) if (ob !== bb) c += clash(R, o, ob.rect[ob.side], (k - ob.k0) * 4, 500);
+        }
+        if (c < best) { best = c; bb.side = side; }
+      }
+    }
+  };
+  for (let round = 0; round < 3; round += 1) {
+    for (let i = 0; i < B; i += 1) { solveBot(i); yield; }
+    solveBubbles();
+  }
+  for (let i = 0; i < B; i += 1) { solveBot(i); yield; }
+  // Per bot: the place at the start and every switch after it (time, new place).
+  const switches = sides.map((sd) => {
+    const at = [];
+    const to = [];
+    for (let k = 1; k < n; k += 1) if (sd[k] !== sd[k - 1]) { at.push(k * LABEL_DT); to.push(sd[k]); }
+    return { start: sd[0], at: Float64Array.from(at), to: Uint8Array.from(to) };
+  });
+  return { switches, bubbleSide: bubbles.map((bb) => bb.side) };
+}
+
+// Where bot i's pill is at time t, as [h, v] for pillRect (sliding between places).
+export function pillSide(placed, i, t, out = [0, 0]) {
+  const sw = placed.switches[i];
+  const at = sw.at;
+  let lo = 0;
+  let hi = at.length - 1;
+  if (hi < 0 || t < at[0]) { out[0] = SIDES[sw.start][0]; out[1] = SIDES[sw.start][1]; return out; }
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (at[mid] <= t) lo = mid; else hi = mid - 1; }
+  const a = SIDES[lo ? sw.to[lo - 1] : sw.start];
+  const b = SIDES[sw.to[lo]];
+  const u = smooth(clamp((t - at[lo]) / LABEL_SLIDE, 0, 1));
+  out[0] = a[0] + (b[0] - a[0]) * u;
+  out[1] = a[1] + (b[1] - a[1]) * u;
+  return out;
 }
