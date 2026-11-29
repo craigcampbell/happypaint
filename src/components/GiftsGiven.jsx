@@ -1,7 +1,8 @@
 // "Gifts you’ve given" on My studio (docs/specs/gift.md 9.1, 10.7): only while
 // Jam Pass gifts are live and only for an account that has bought one. Each row
-// shows the plan, the day it was bought and its status (waiting, unwrapped on a
-// date, or canceled), never who unwrapped it, and opens the buyer's card.
+// shows the plan, the buyer's own To name while the note lasts, the day it was
+// bought and its status (waiting, unwrapped on a date, or canceled), never who
+// unwrapped it, and opens the buyer's card.
 import { useEffect, useState } from "react";
 import { GIFT_VOID_REASONS } from "../data/giftPass";
 import "./gifts-given.css";
@@ -41,13 +42,16 @@ export default function GiftsGiven({ session, billingConfig, onNavigate }) {
         <h2 id="studio-gifts-title">Gifts you’ve given</h2>
       </div>
       <ul className="studio-gift-list">
-        {gifts.map((gift) => (
-          <li key={gift.id} className="studio-gift">
-            <span className="studio-gift-what"><strong>{gift.label}</strong> · bought {shortDate(gift.createdAt)}{gift.test ? " · test" : ""}</span>
-            <span className={"studio-gift-status is-" + gift.status}>{statusOf(gift)}</span>
-            <a className="studio-link" href={`/gifts/${gift.id}`} onClick={go(`/gifts/${gift.id}`)}>Open card</a>
-          </li>
-        ))}
+        {gifts.map((gift) => {
+          const what = `${gift.label}${gift.to ? ` for ${gift.to}` : ""}, bought ${shortDate(gift.createdAt)}`;
+          return (
+            <li key={gift.id} className="studio-gift">
+              <span className="studio-gift-what"><strong>{gift.label}</strong>{gift.to ? ` for ${gift.to}` : ""} · bought {shortDate(gift.createdAt)}{gift.test ? " · test" : ""}</span>
+              <span className={"studio-gift-status is-" + gift.status}>{statusOf(gift)}</span>
+              <a className="studio-link" href={`/gifts/${gift.id}`} onClick={go(`/gifts/${gift.id}`)} aria-label={`Open card: ${what}. ${statusOf(gift)}`}>Open card</a>
+            </li>
+          );
+        })}
       </ul>
       {onSale ? <p className="studio-gift-more"><a className="studio-link" href="/gift/buy" onClick={go("/gift/buy")}>Give another gift</a></p> : null}
     </section>

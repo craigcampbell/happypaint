@@ -599,7 +599,9 @@ Errors: 503 `billing_not_configured`; 401; 429 `slow_down` (12/min); 400 `invali
 ### 7.3 `GET /api/gifts/mine` (Bearer)
 
 `200 { "gifts": [ { "id", "plan", "label", "status", "voidReason", "test", "createdAt", "redeemedAt",
-"voidedAt", "hasNote" } ] }`, newest first, at most 100. Never the recipient, never the code. 401 when signed out;
+"voidedAt", "hasNote", "to" } ] }`, newest first, at most 100. `to` is the buyer's own To name while the note lasts
+('' without one, and after unwrapping), so a buyer can tell same-day gifts apart (fixer round 1). Never the
+recipient's account, never the code. 401 when signed out;
 503 `unavailable` when the store is unreadable.
 
 ### 7.4 `GET /api/gifts/mine/:giftId` (Bearer, buyer only)
@@ -715,8 +717,9 @@ Errors: 401 `sign_in_required`; 400 `adult_confirmation_required`; 400 `invalid_
 Body `{ "paymentIntent": "pi_…" }` (shape `^pi_[A-Za-z0-9]{10,200}$`). The server hashes it into `paymentKey` and
 answers `200 { "found": true, "status", "voidReason", "plan", "live", "createdAt", "redeemedAt", "voidedAt",
 "selfRedeemed", "refunded", "disputeStatus", "fraudWarning" }` or `200 { "found": false }`. Never the code, the
-note, the buyer or the recipient. Rate limit 30/min. Registered whenever the gift module exists (also with the
-switch off), since refunds can arrive at any time. `LiveAdmin.jsx`'s gifts card gets one input ("Check a payment
+note, the buyer or the recipient. Rate limit 30/min. Answers while the switch is on, and with the switch off
+while the store holds any gift or gift time (`store.hasRows()`), since refunds can arrive at any time; with the
+switch off and nothing ever sold it falls through to the app's own 404 before the admin check, as before gifts. `LiveAdmin.jsx`'s gifts card gets one input ("Check a payment
 before refunding: paste the Stripe payment id") and shows the status line.
 
 Why: the gift terms promise a refund of an unredeemed gift within 14 days, and a refund of a redeemed gift is money
@@ -731,9 +734,18 @@ room chat gate passes a gift code in its printed form: `i got you a present 89BB
 already refused as a path). Friend codes have the same problem and are masked in public rooms
 (`maskFriendCodes`, `server.js:9447`, `server/messageGate.js:1850-1854` [read]); gift codes get the same rule:
 
-- `maskGiftCodes(text)` in `server/messageGate.js` (beside `maskFriendCodes`): replaces with `*` every run of the
-  gift alphabet, case-insensitive, of **12 or more** symbols once spaces, hyphens, dots and underscores between
-  groups are ignored, that holds at least one letter and one digit (a full code, or three or more of its groups).
+- `maskGiftCodes(text)` in `server/messageGate.js` (beside `maskFriendCodes`): replaces with `*` every symbol of a
+  run of the gift alphabet, case-insensitive, of **12 or more** symbols that holds at least one letter and one digit
+  (a full code, or three or more of its groups). Fixer round 1 (SEC1-1) widened what counts as one run, since
+  ordinary punctuation got around the first version: the text is read with marks, zero-width and other format
+  characters dropped, NFKC applied (fullwidth, circled, styled forms) and look-alike letters folded to Latin
+  (`server/lookalikes.js`); groups joined by up to 8 characters that are neither letters nor digits (any
+  punctuation, symbol, emoji or space: `/ , + | :`, single spaced-out characters) are one stretch; stretches of 4 or
+  more symbols with up to 24 characters of anything between them (`89BB then HKMD`, `89BB-HKMD and then VDQ8…`)
+  are one run. Ordinals and clock times (`23rd`, `25th`, `9pm`) and a 3- or 6-digit hex colour after `#` are never
+  groups, so dates and palettes in titles still pass. Known limit: a code split across several chat lines, or
+  spelled out in words ("eight nine bee bee"), is not caught; the code's 92.9 bits and the unwrap lockout are the
+  real defense, the mask stops casual sharing.
 - `maskPublic` (`server.js:9447`) applies it in public rooms whenever gifts are live, after `maskFriendCodes`.
   Private rooms (people who invited each other) are not masked, so "here's your gift, Mum" works in a family room.
 - `checkEventText` refuses text that `maskGiftCodes` would change as `contact_details` (beside the friend-code line,
@@ -762,7 +774,12 @@ already refused as a path). Friend codes have the same problem and are masked in
 
 A locked request answers 423 with `retryAfterSec` without looking the code up. Valid lookups never count. The
 counters are in memory and reset on restart; with 92.9-bit codes they are a courtesy against noise, not the
-defense (4.1). The IP key is the client address from `clientIp` (Cloudflare header only when trusted).
+defense (4.1). The IP key is the client address from `clientIp` (Cloudflare header only when trusted); an IPv6
+address counts by its /64 (`attemptIpKey` in `server/giftPass.js`, fixer round 1, SEC1-3), since one home or
+phone network hands out many addresses inside it. Known cost, kept on purpose: the IP lock also refuses a valid
+code from that address (a lock that let the right code through would tell a guesser which code is right), so
+ten bad codes from one shared address (a school, a carrier's shared IPv4) hold every family behind it for 15
+minutes, thirty for a day. See open question Q20.
 
 ---
 
@@ -881,7 +898,7 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | Id | Text |
 |---|---|
 | C-BUY-1 (h1) | Give a Jam Pass |
-| C-BUY-2 (lead) | A gift for a grown-up who loves to draw with their people: ad-free Art Jams, coloring pages and art postcards. You get a code and a card to share. |
+| C-BUY-2 (lead) | A gift for a grown-up who loves to draw with their people: ad-free Art Jams, coloring pages and art postcards. You get a code and a card to share. Without AI coloring (`aiColoringEnabled` false): "ad-free Art Jams and art postcards" (fixer round 1). |
 | C-BUY-3 (radiogroup label) | Choose a gift |
 | C-BUY-4 (radio) | {C-PLAN-month} · {display} |
 | C-BUY-5 (radio) | {C-PLAN-year} · {display} |
@@ -974,7 +991,7 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 |---|---|
 | C-PRINT-1 | To unwrap your gift, go to drawesome.art/gift and enter this code: |
 | C-PRINT-2 | {code} |
-| C-PRINT-3 | {C-TERMS-SHORT} |
+| C-PRINT-3 | {C-TERMS-SHORT}; on the recipient's print after unwrapping (a keepsake, no code): A Jam Pass gift, unwrapped on {date}. (fixer round 1) |
 
 ### 10.6 Unwrap page (`/gift`)
 
@@ -1000,7 +1017,8 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-UNWRAP-18 (already, mine) | This gift is already on your account. |
 | C-UNWRAP-19 (test) | This is a test gift from Stripe test mode. It gives ad-free Jam Pass for testing, without AI coloring pages or Buddy. |
 | C-UNWRAP-20 (note gone hint) | Keep this card if you’d like it: the note isn’t saved after you unwrap. |
-| C-UNWRAP-ERR invalid_code | That doesn’t look like a gift code. Codes have 20 letters and numbers (no vowels, and no 0, 1, L, S or Z). |
+| C-UNWRAP-ERR invalid_code | That doesn’t look like a gift code. Codes have 20 letters and numbers (no vowels, and no 0, 1, L, S, Y or Z). |
+| C-UNWRAP-ERR empty (client only, fixer round 1) | Type or paste the gift code first. |
 | C-UNWRAP-ERR gift_not_found | We couldn’t find a gift with that code. Check it and try again. |
 | C-UNWRAP-ERR gift_already_redeemed | This gift has already been unwrapped. |
 | C-UNWRAP-ERR gift_canceled | This gift was canceled, so it can’t be unwrapped. Ask the person who sent it. |
@@ -1013,7 +1031,7 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | Id | Text |
 |---|---|
 | C-ME-1 (h2) | Gifts you’ve given |
-| C-ME-2 (row) | {C-PLAN-…} · bought {date} |
+| C-ME-2 (row) | {C-PLAN-…} · bought {date}; with a To name: {C-PLAN-…} for {To} · bought {date}. The row's "Open card" link is named "Open card: {plan}[ for {To}], bought {date}. {status}" for screen readers (fixer round 1) |
 | C-ME-3 (row status) | {C-CARD-9 / C-CARD-10 / C-CARD-11} |
 | C-ME-4 (row link) | Open card |
 | C-ME-5 (section foot, when on sale) | Give another gift |
@@ -1052,8 +1070,12 @@ again, and the optional To, From and message the buyer writes. The note and the 
 gift is unwrapped. The buyer never sees who unwrapped a gift. The account that unwraps a gift keeps a record of its
 gift time and its adult confirmation. If the buyer deletes their account, a gift that hasn’t been unwrapped still works for its
 recipient, but the buyer’s link, note and encrypted code are erased. If the recipient deletes their account, their
-gift time is removed. Gift pages never load Google Analytics, and the code in a gift link is never sent to our
-server.
+gift time is removed. Gift pages never load Google Analytics. The code is kept out of page addresses, so it is not
+sent to us or to analytics when a page loads; it is sent to our server only to check or unwrap the gift, and is
+never stored or logged in readable form.
+
+(Fixer round 1: the first wording said the code "is never sent to our server", which was false: checking and
+unwrapping send it in the request body, 7.6 and 7.7. Only the address-bar fragment stays off the server.)
 
 And in the analytics bullet (`PrivacyPage.jsx:30`): "Pages for planned events never load it." becomes "Pages for
 planned events and gifts never load it." (only while gifts are on; otherwise the sentence is unchanged).
@@ -1150,7 +1172,8 @@ Reused unchanged: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CHECKOUT
 With `GIFT_PASS_ENABLED` unset and no unredeemed or dispute-voided gift in the store (always true before the
 first sale):
 
-- `/api/gifts/*` → 404 (the admin lookup, 7.10, is admin-only and invisible to people); `/gift…` paths show
+- `/api/gifts/*` and `POST /api/admin/gifts/lookup` → the app's own 404 (the lookup answers only while the switch
+  is on or the store holds any gift or gift time, 7.10; fixer round 1, SEC1-4); `/gift…` paths show
   today's unknown-path page (the homepage) with today's headers, and the gift chunk is never fetched;
 - `/api/billing/config`, `/api/billing/me`, `/api/admin/billing` answer byte for byte as today (the gift module
   adds keys only when on or holding rows); the integration test compares them with a server started from `main`'s
@@ -1452,6 +1475,19 @@ buying and every link but keeps redeemed time, the file, and (while any sold cod
     signing in (the owner's card idea). The note passes the same checks as event names (no contact details,
     secrecy or meet-ups, no rude words), but mild phrases like "From your secret friend" pass. Option: show only
     the plan before sign-in and the note after a grown-up signs in. Default: show it.
+20. **Shared-address lockout (added in fixer round 1).** Ten bad codes from one network address lock code checks
+    from that address for 15 minutes (thirty in a day: 24 hours), and the lock also refuses a valid code, because a
+    lock that let the right code through would tell a guesser when they had it. At a school or behind a phone
+    carrier's shared IPv4 address, one person typing junk can therefore hold up every family behind that address.
+    IPv6 is counted by network (/64), so an attacker can't dodge the count by changing address there. Option: a
+    higher IP limit for signed-in unwraps (the per-account limit of 5 still applies), which trades a little noise
+    protection for fewer shared-address lockouts; the codes' 92.9 bits are the real defense either way. Default:
+    keep the limits as specified.
+21. **Mask side effects (added in fixer round 1).** The wider gift-code mask (7.11) can also star out an ordinary
+    public chat line made of many short consonant-and-number words joined by punctuation (for example a chess line
+    or "gg wp 2 thx brb hmm"), and refuses such a line as a Wall title. Dates ("23rd, 24th & 25th"), times
+    ("7pm"), hex colours ("#ff8822") and normal sentences pass. A code split over several chat lines or spelled
+    out in words still gets through; the mask stops casual sharing, not a determined adult.
 
 ---
 

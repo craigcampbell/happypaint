@@ -146,7 +146,7 @@ function BuyPage({ config, onNavigate }) {
     <Page onNavigate={onNavigate} className="gift-buy">
       <header className="gift-hero">
         <h1>Give a Jam Pass</h1>
-        <p className="gift-lead">A gift for a grown-up who loves to draw with their people: ad-free Art Jams, coloring pages and art postcards. You get a code and a card to share.</p>
+        <p className="gift-lead">A gift for a grown-up who loves to draw with their people: {config?.aiColoringEnabled ? "ad-free Art Jams, coloring pages and art postcards" : "ad-free Art Jams and art postcards"}. You get a code and a card to share.</p>
       </header>
       {canceled ? <p className="gift-message" role="status">Nothing was charged. You can come back whenever you’re ready.</p> : null}
       <div className="gift-buy-layout">
@@ -446,7 +446,7 @@ function CardPage({ giftId, onNavigate }) {
 // ---- /gift (unwrap) -----------------------------------------------------------------------------
 
 const UNWRAP_ERRORS = {
-  invalid_code: "That doesn’t look like a gift code. Codes have 20 letters and numbers (no vowels, and no 0, 1, L, S or Z).",
+  invalid_code: "That doesn’t look like a gift code. Codes have 20 letters and numbers (no vowels, and no 0, 1, L, S, Y or Z).",
   gift_not_found: "We couldn’t find a gift with that code. Check it and try again.",
   gift_already_redeemed: "This gift has already been unwrapped.",
   gift_canceled: "This gift was canceled, so it can’t be unwrapped. Ask the person who sent it.",
@@ -506,6 +506,7 @@ function UnwrapPage({ config, onNavigate }) {
 
   const submitCode = (event) => {
     event.preventDefault();
+    if (!typed.trim()) { setError("Type or paste the gift code first."); return; }
     const value = normalizeGiftCode(typed);
     if (!value) { setError(UNWRAP_ERRORS.invalid_code); return; }
     check(value);
@@ -556,7 +557,8 @@ function UnwrapPage({ config, onNavigate }) {
       <div className="gift-print-cut">
         <GiftCard label={label} to={shownNote?.to} from={shownNote?.from} message={shownNote?.message} test={test} />
       </div>
-      <p className="gift-print-terms">{GIFT_TERMS_SHORT}</p>
+      {/* Once unwrapped the print is a keepsake: no unwrap instructions. */}
+      <p className="gift-print-terms">{result ? `A Jam Pass gift, unwrapped on ${longDate(Date.now())}.` : GIFT_TERMS_SHORT}</p>
     </div>
   ) : null;
 

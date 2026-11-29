@@ -5,7 +5,7 @@
 //   npm run build
 //   TMPDIR=<short folder> node scripts/gift-ui-verify.mjs [--shots <dir>] [part ...]
 //
-// Parts (all by default): buy, thanks, card, print, unwrap, motion, share, me, pass, home, signin, ga, account,
+// Parts (all by default): buy, thanks, card, print, unwrap, motion, share, me, pass, home, privacy, signin, ga, account,
 // contrast, off, lockout (last: it locks the browser's address out of code checks for 15 minutes).
 //
 // A cloud build (VITE_PB_URL = an in-process mock account service with JWT-shaped tokens) in a scratch folder,
@@ -33,7 +33,7 @@ import { createGiftStore, giftPaymentKey, giftSessionKey } from '../server/giftS
 import { formatGiftCode } from '../src/data/giftPass.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ALL_PARTS = ['buy', 'thanks', 'card', 'print', 'unwrap', 'motion', 'share', 'me', 'pass', 'home', 'signin', 'ga', 'account', 'contrast', 'off', 'lockout'];
+const ALL_PARTS = ['buy', 'thanks', 'card', 'print', 'unwrap', 'motion', 'share', 'me', 'pass', 'home', 'privacy', 'signin', 'ga', 'account', 'contrast', 'off', 'lockout'];
 const args = process.argv.slice(2);
 let SHOTS = null;
 const chosen = [];
@@ -256,6 +256,22 @@ async function layoutOk(page, label, width) {
   if (width === 375) check(`${label} 375: buttons are at least 44px tall`, m.small.length === 0, JSON.stringify(m.small));
 }
 const textOf = (page) => page.evaluate(() => document.body.innerText);
+// Pages in a PDF Chrome printed: each page object is "/Type /Page" (the page tree is "/Type /Pages").
+const pdfPages = (buffer) => (buffer.toString('latin1').match(/\/Type\s*\/Page(?![a-z])/g) || []).length;
+// Tab (as a keyboard user) until the checkbox has focus; then what its label shows.
+async function keyboardFocusRing(page) {
+  for (let i = 0; i < 40; i += 1) {
+    await page.keyboard.press('Tab');
+    if (await page.evaluate(() => document.activeElement?.type === 'checkbox')) break;
+  }
+  return page.evaluate(() => {
+    const box = document.activeElement;
+    if (box?.type !== 'checkbox') return { focused: false };
+    const label = box.closest('label');
+    const ring = (el) => { const cs = getComputedStyle(el); return cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) >= 2 ? `${cs.outlineStyle} ${cs.outlineWidth} ${cs.outlineColor}` : ''; };
+    return { focused: true, focusVisible: box.matches(':focus-visible'), ring: ring(box) || (label ? ring(label) : '') };
+  });
+}
 // innerText follows text-transform (the card's kicker is upper case), so the match ignores case.
 const waitText = (page, re, timeout = 15000) => page.waitForFunction((source) => new RegExp(source, 'i').test(document.body.innerText), re.source, { timeout }).then(() => true, () => false);
 
@@ -279,6 +295,10 @@ try {
         check('buy: the preview follows the plan', await page.locator('.gift-buy-preview .gift-card-title').innerText() === '1 month of Jam Pass');
         let body = null;
         await page.route('**/api/gifts/checkout', async (route) => { body = route.request().postDataJSON(); await route.fulfill({ json: { url: 'https://checkout.stripe.test/c/pay/cs_test_ui' } }); });
+        const ring = await keyboardFocusRing(page);
+        check('buy: the adult box shows a focus ring from the keyboard', ring.focused && ring.focusVisible && ring.ring, JSON.stringify(ring));
+        if (ring.focused) await shot(page, 'buy-375-checkbox-focused');
+        check('buy: without AI coloring the lede promises no coloring pages', !/coloring pages/.test(await page.locator('.gift-lead').innerText()));
         await page.getByLabel('I am an adult and authorize this purchase.').check();
         await shot(page, 'buy-375-ready');
         await button.click();
@@ -383,6 +403,21 @@ try {
     await page.screenshot({ path: join(SHOTS, 'print-preview.png'), fullPage: true });
     await page.pdf({ path: join(SHOTS, 'print-preview.pdf'), format: 'Letter', printBackground: true });
     await context.close();
+    // One sheet of paper, at phone and desktop width, A4 and Letter, with and without backgrounds (UX1-PRINT-2PAGES).
+    for (const width of [375, 1280]) {
+      const run = await open({ id: 'grandma', width, height: width === 375 ? 667 : 800 });
+      await run.page.goto(`${BASE}/gifts/${G.card.id}`);
+      await waitText(run.page, /Waiting to be unwrapped/);
+      const counts = [];
+      for (const format of ['A4', 'Letter']) {
+        for (const printBackground of [true, false]) {
+          const pdf = await run.page.pdf({ format, printBackground });
+          counts.push(`${format}${printBackground ? '+bg' : ''}:${pdfPages(pdf)}`);
+        }
+      }
+      check(`print ${width}: the buyer card prints on one page`, counts.every((c) => c.endsWith(':1')), counts.join(' '));
+      await run.context.close();
+    }
   }
 
   // ---- unwrap ---------------------------------------------------------------------------------------------
@@ -415,6 +450,10 @@ try {
       check(`unwrap ${width}: signed in, the adult box`, await waitText(page, /I am an adult, and this Jam Pass is for my account/));
       await layoutOk(page, 'unwrap-signed-in', width);
       await shot(page, `unwrap-${width}-signed-in`);
+      if (width === 375) {
+        const ring = await keyboardFocusRing(page);
+        check('unwrap: the adult box shows a focus ring from the keyboard', ring.focused && ring.focusVisible && ring.ring, JSON.stringify(ring));
+      }
       await page.getByLabel('I am an adult, and this Jam Pass is for my account.').check();
       await page.getByRole('button', { name: 'Unwrap my Jam Pass' }).click();
       const ok = await waitText(page, /Your Jam Pass is on!/);
@@ -425,6 +464,13 @@ try {
       else check(`unwrap ${width}: lasts until a date`, await waitText(page, /It lasts until .* nothing is charged/));
       await layoutOk(page, 'unwrap-success', width);
       await shot(page, `unwrap-${width}-success`);
+      if (width === 1280) {
+        // Print this card after unwrapping: a keepsake on one page, with no unwrap instructions (UX1-PRINT-AFTER-UNWRAP-COPY).
+        const printed = await page.locator('.gift-print-area').evaluate((el) => el.textContent);
+        check('unwrap: the keepsake print has no unwrap instructions', !/Unwraps on a grown-up/.test(printed) && /unwrapped on/i.test(printed), printed.slice(-120));
+        const pages = pdfPages(await page.pdf({ format: 'Letter', printBackground: true }));
+        check('unwrap: the keepsake prints on one page', pages === 1, `${pages} pages`);
+      }
       check(`unwrap ${width}: no page errors`, errors.length === 0, errors.join(' | '));
       await context.close();
     }
@@ -445,7 +491,8 @@ try {
       ['not-found', '2345-6789-BCDF-GHJK-MNPQ', /couldn’t find a gift with that code/, null],
       ['canceled', formatGiftCode(G.void.code), /This gift was canceled/, null],
       ['already', formatGiftCode(G.redeemed.code), /already been unwrapped/, null],
-      ['bad-shape', 'HELLO-WORLD', /That doesn’t look like a gift code/, null],
+      ['bad-shape', 'HELLO-WORLD', /That doesn’t look like a gift code\. Codes have 20 letters and numbers \(no vowels, and no 0, 1, L, S, Y or Z\)/, null],
+      ['empty', '', /Type or paste the gift code first/, null],
     ]) {
       const { context, page } = await open({ id, width: 375 });
       await page.goto(`${BASE}/gift`);
@@ -496,6 +543,13 @@ try {
       const rows = await page.locator('.studio-gift').count();
       check(`me ${width}: one row per gift`, rows === 8, `${rows} rows`);
       check(`me ${width}: never who unwrapped it`, !(await textOf(page)).includes('cousin'));
+      if (width === 375) {
+        const rows = await page.locator('.studio-gift').evaluateAll((els) => els.map((el) => ({
+          text: el.querySelector('.studio-gift-what')?.innerText || '', name: el.querySelector('a')?.getAttribute('aria-label') || '' })));
+        const sam = rows.find((r) => /for Sam/.test(r.text));
+        check('me: a row shows the buyer’s own To name', Boolean(sam) && /^Open card: 1 month of Jam Pass for Sam, bought .+\. Waiting to be unwrapped$/.test(sam.name), JSON.stringify(sam));
+        check('me: each Open card link names its gift and status', rows.every((r) => /^Open card: .+ of Jam Pass.*, bought .+\. .+/.test(r.name)), JSON.stringify(rows.map((r) => r.name)));
+      }
       await layoutOk(page, 'me', width);
       await page.locator('#studio-gifts-title').scrollIntoViewIfNeeded();
       await shot(page, `me-${width}-gifts`);
@@ -565,6 +619,18 @@ try {
     await page.goto(`${BASE}/`);
     await sleep(2000);
     check('home: not on sale, no gift link', await page.getByRole('link', { name: 'Give Jam Pass as a gift' }).count() === 0);
+    await context.close();
+  }
+
+  // ---- privacy --------------------------------------------------------------------------------------------
+  if (PARTS.has('privacy')) {
+    const { context, page } = await open({ width: 375 });
+    await page.goto(`${BASE}/privacy`);
+    const shown = await waitText(page, /Jam Pass gifts, when available/);
+    const text = await textOf(page);
+    // The code is sent to the server to check or unwrap a gift (UX1-PRIVACY-CODE-SENT).
+    check('privacy: the gifts bullet says when the code reaches the server', shown && !/never sent to our server/.test(text)
+      && /sent to our server only to check or unwrap the gift/.test(text));
     await context.close();
   }
 

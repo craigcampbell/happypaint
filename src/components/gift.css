@@ -71,6 +71,8 @@
 .gift-saved, .gift-copied { margin: 8px 0 0 !important; min-height: 1.5em; font-weight: 700; color: #1d6b3a !important; }
 .gift-check { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; margin: 0 0 14px; font-weight: 700; line-height: 1.35; cursor: pointer; }
 .gift-check input { width: 20px; height: 20px; flex: none; margin: 1px 0 0; accent-color: #0878d1; }
+/* The site theme takes the outline off inputs; the label shows keyboard focus instead, as .gift-plan does. */
+.gift-check:focus-within { outline: 3px solid #0878d1; outline-offset: 2px; border-radius: 6px; }
 .gift-kid { padding: 10px 12px; border-left: 4px solid #0878d1; background: #e7f4ff; color: #12324d !important; }
 
 /* /gift/buy */
@@ -361,6 +363,8 @@
 .gift-print-area { display: none; }
 @media print {
   @page { margin: 0.5in; }
+  /* index.css gives html, body and #root a full-screen min-height, which printed a blank second page. */
+  html:has(.gift-print-area), html:has(.gift-print-area) body, html:has(.gift-print-area) #root { min-height: 0 !important; }
   body:has(.gift-print-area) { background: #fff !important; }
   body:has(.gift-print-area) > :not(#root) { display: none !important; }
   .gift-page { min-height: 0; background: #fff; }
