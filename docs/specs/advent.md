@@ -619,6 +619,14 @@ All responses `Cache-Control: no-store`. Writes require `Content-Type: applicati
 - Layout: a full-width band, `min-height: 96px` (phone) / `120px` (≥ 768 px), a 64 px inline SVG easel with a wrapped
   canvas and bow on the left, text in the middle, a CTA link on the right (below the text on phones). The whole band is
   one `<a href="/advent">` (`onNavigate` on plain clicks), so there is one tab stop.
+- Phones (≤ 599 px wide, or ≤ 760 px wide and ≤ 500 px tall), when the next element is the poster masthead
+  (`.jam-masthead`): the poster stays the hero and keeps its exact place (on Jan 2 its primary button ends at 841.8 of
+  844 at 390 × 844, so nothing can sit above it). The banner becomes a sticker in the masthead's empty top-right corner
+  beside the kicker, out of the page flow (`position: absolute`, static top), above the stage: the 24 px easel (hidden
+  below 360 px), the countdown (or the phase's line) and a small red CTA pill. The kicker, the sub sentence and, before
+  Dec 1, "The first door opens December 1" are visually hidden there, so the link's name keeps every word. A curated
+  masthead without the poster keeps the card above it. Release gate: `scripts/poster-verify.mjs` item 4 (fold check)
+  with the season on; checked in `scripts/advent-ui-verify.mjs` items 1 and 16.
 - Copy (exact):
   - before Dec 1 (local): kicker "Advent calendar", line "The first door opens December 1", countdown line, CTA "See the calendar".
   - Dec 1 to Dec 24: kicker "Advent calendar", countdown line, sub "A new coloring page behind a wrapped door every day.", CTA "Open today's door".
@@ -1016,7 +1024,8 @@ scratch `DATA_DIR`, `ADVENT_PLACEHOLDERS=on`, `ADVENT_CLOCK_FILE`), Playwright C
 **768 × 1024** and **1280 × 800**, `timezoneId` per item, `page.clock.install({ time })` matching the server clock.
 Screenshots to `scratchpad/pw/advent/<role>/shots/`. PASS/FAIL per item.
 
-1. Homepage Dec 3 (America/New_York): banner visible above the masthead, countdown text matches the computed value,
+1. Homepage Dec 3 (America/New_York): banner visible above the masthead (on phones: the sticker inside the masthead's
+   corner, and the poster's stage and button exactly where they are on Jan 2), countdown text matches the computed value,
    link goes to `/advent`; snow canvas appears within 4 s, `pointer-events: none`, `aria-hidden`; layout-shift sum
    (`PerformanceObserver` type `layout-shift`, buffered) ≤ 0.02 and not larger than the Jan 2 baseline + 0.01; three
    viewports screenshotted.
