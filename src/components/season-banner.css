@@ -36,7 +36,9 @@
 .season-banner:hover { transform: translateY(-2px); box-shadow: 0 3px 0 rgba(24, 25, 22, .35), 0 14px 32px rgba(24, 48, 36, .28); }
 .artwall-home .artwall-main a.season-banner:focus-visible, .season-banner:focus-visible { outline: 3px solid #1f4d3a; outline-offset: 4px; box-shadow: 0 0 0 2px #fff; }
 .season-banner-easel { width: 64px; height: 70px; filter: drop-shadow(0 4px 3px rgba(0, 0, 0, .3)); }
-.season-banner-gift { transform-origin: 60px 52px; animation: season-banner-sway 4.8s ease-in-out infinite; }
+/* The gift starts to sway after 4 s (tilted until then): its animationstart event, which React's root
+   listener handles, would otherwise land in the poster's first frame (poster-verify item 20). */
+.season-banner-gift { transform-origin: 60px 52px; animation: season-banner-sway 4.8s ease-in-out 4s infinite both; }
 @keyframes season-banner-sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
 .season-banner-text { display: grid; gap: 4px; min-width: 0; }
 .season-banner-kicker { color: #f5d77f; font: 800 .78rem/1.2 var(--body-font, system-ui); letter-spacing: .12em; text-transform: uppercase; }
@@ -72,10 +74,12 @@
   .season-banner:has(+ .jam-masthead) :is(.season-banner-line, .season-banner-count) { font: 800 clamp(.7rem, 3.3vw, .8rem)/1.12 var(--display-font); }
   .season-banner:has(+ .jam-masthead) .season-banner-cta { grid-column: auto; justify-self: start; min-height: 0; margin-top: 3px; padding: 3px 8px 4px; font-size: clamp(.64rem, 3vw, .72rem); }
 }
-/* No room for the easel beside the words on the narrowest phones. */
+/* No room for the easel beside the words on the narrowest phones; a slightly smaller pill so
+   "Open today's door" stays inside the sticker's border at 320 px. */
 @media (max-width: 359px) {
-  .season-banner:has(+ .jam-masthead) { grid-template-columns: auto; padding-inline: 8px; }
+  .season-banner:has(+ .jam-masthead) { grid-template-columns: auto; padding-inline: 6px; }
   .season-banner:has(+ .jam-masthead) .season-banner-easel { display: none; }
+  .season-banner:has(+ .jam-masthead) .season-banner-cta { padding-inline: 6px; font-size: .6rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .season-banner, .season-banner-gift { animation: none !important; transition: none !important; }
