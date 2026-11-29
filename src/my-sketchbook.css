@@ -127,7 +127,9 @@
     radial-gradient(circle at 1px 1px, rgba(24, 25, 22, .09) 1px, transparent 1.5px) 0 0 / 22px 22px,
     radial-gradient(ellipse at 50% 30%, #fbf7ea 0%, var(--msb-desk) 55%, #e9e2cb 100%);
   color: var(--msb-ink); font-family: var(--body-font, system-ui);
-  overflow-x: hidden;
+  /* clip, not hidden: hidden makes the viewer its own scroll box and the sticky page bar
+     never sticks while the page scrolls (focus fixer V2-F1). */
+  overflow-x: clip;
 }
 .msb-viewer--status { align-items: stretch; justify-content: flex-start; }
 .msb-viewer--status > .dw-loader { flex: 1; }
@@ -240,6 +242,9 @@
 .msb-page-meta { margin: 6px 0 0; font: 600 .85rem/1.3 var(--body-font); color: #5b5a50; }
 .msb-under-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px 16px; margin: 14px 0 6px; }
 
+/* The page bar stays on screen at every size, like the corner of a real sketchbook page:
+   sticky, so a tall page or the owner's banner never pushes it below the fold, and once the
+   reader scrolls to the end it rests under the page text again. */
 .msb-pagebar {
   position: sticky; bottom: 0; z-index: 5;
   display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px;
@@ -290,7 +295,7 @@
   .msb-stage { padding-top: 36px; }
   .msb-book { width: min(640px, calc(100vw - 96px), calc((100svh - 300px) * var(--msb-ratio))); }
   .msb-sheet { padding: 40px 22px 22px; }
-  .msb-pagebar { position: static; width: min(100% - 32px, 520px); margin: 18px auto 28px; border: 2px solid var(--msb-ink); box-shadow: 5px 5px 0 var(--msb-ink); background: var(--msb-paper); padding: 10px 12px; }
+  .msb-pagebar { bottom: calc(12px + env(safe-area-inset-bottom)); width: min(100% - 32px, 520px); margin: 18px auto 28px; border: 2px solid var(--msb-ink); box-shadow: 5px 5px 0 var(--msb-ink); background: var(--msb-paper); padding: 10px 12px; }
   .msb-under { order: 0; flex: 0 0 auto; }
 }
 /* Landscape tablets and desktop: the spiral moves to the left edge, arrows beside the book. */

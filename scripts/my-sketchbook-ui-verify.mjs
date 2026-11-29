@@ -451,6 +451,46 @@ async function ownerOnViewer(size) {
   await page.context().close();
 }
 
+// Focus fixer V2-F1: the page bar (Prev / Page x of N / Next) is on screen without scrolling,
+// like the pages of a real sketchbook: on a portrait page, for visitors and for the owner
+// (whose banner pushes the book down), after a turn, and it never covers the page itself.
+// Scrolled to the very end it sits under the page text again, so nothing hides behind it.
+async function pageBarInView(size) {
+  for (const who of [null, 'ann']) {
+    const tag = `page bar ${size.name} ${who ? 'owner' : 'visitor'}`;
+    const { page, errors } = await newPage(size, { id: who });
+    await page.goto(`${server.base}/ist?=sunny_otter_42&p=3`); // page 3 is portrait (900 x 1200)
+    if (who) await page.waitForSelector('.msb-owner-banner');
+    await page.waitForSelector('.msb-page-img');
+    await sleep(400);
+    const measure = () => page.evaluate(() => {
+      const box = (sel) => { const r = document.querySelector(sel)?.getBoundingClientRect(); return r ? [Math.round(r.top), Math.round(r.bottom)] : null; };
+      return { bar: box('.msb-pagebar'), sheet: box('.msb-sheet'), vh: window.innerHeight, scrolled: Math.round(window.scrollY), text: document.querySelector('.msb-pagebar-count')?.textContent };
+    });
+    const onScreen = (m) => Boolean(m.bar) && m.bar[0] >= 0 && m.bar[1] <= m.vh;
+    const portrait = await measure();
+    check(`${tag}: on a portrait page the bar is on screen without scrolling`, portrait.scrolled === 0 && onScreen(portrait), JSON.stringify(portrait));
+    check(`${tag}: the bar never covers the page`, Boolean(portrait.sheet && portrait.bar) && portrait.sheet[1] <= portrait.bar[0], JSON.stringify(portrait));
+    await shot(page, `pagebar-${who ? 'owner' : 'visitor'}-${size.name}`);
+    await page.locator('.msb-pagebar-btn').last().click({ timeout: 5000 });
+    await until(async () => (await page.locator('.msb-sr').textContent()) === 'Page 4 of 30', 'page 4');
+    await sleep(350);
+    const landscape = await measure();
+    check(`${tag}: after Next the bar is still on screen and says Page 4 of 30`, landscape.scrolled === 0 && onScreen(landscape) && /Page 4 of 30/.test(landscape.text || ''), JSON.stringify(landscape));
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await sleep(250);
+    const lastControl = who ? 'Share this picture' : 'Report this page';
+    const clear = await page.getByText(lastControl, { exact: true }).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(hit) && (hit === el || el.contains(hit));
+    });
+    check(`${tag}: scrolled to the end, "${lastControl}" is not under the bar`, clear);
+    check(`${tag}: no page errors`, errors.length === 0, errors.join(' | '));
+    await page.context().close();
+  }
+}
+
 async function ownerFlow(size) {
   const tag = `owner ${size.name}`;
   const who = `bob${size.name}`;
@@ -606,6 +646,7 @@ try {
     await viewerDeepLink(size);
     await viewerMissing(size);
     await ownerOnViewer(size);
+    await pageBarInView(size);
     await ownerFlow(size);
     await ownerList(size);
     await anonymousOwnerPage(size);
