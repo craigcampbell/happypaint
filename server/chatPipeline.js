@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 import { CHAT_IN_FLIGHT, CHAT_IN_FLIGHT_ROUND, CHAT_MAX } from '../src/data/chatCheck.js';
 import { CHAT_GATE_REFUSALS } from './chatCoolOffs.js';
 import { DOT_CLASS } from './lookalikes.js';
-import { AT_GLUE, addressShapedName, cleanMessage, looselyShapedName, providerShapedName } from './messageGate.js';
+import { AT_GLUE, addressShapedName, cleanMessage, contactDetail, looselyShapedName, providerShapedName } from './messageGate.js';
 
 // The pre-gate limiter (5.2 step 4): it bounds the gate's work before anything async. Generous on purpose, so the
 // flood guard (8 per 10 s per socket, 20 in a live round) still decides normal pacing, and a school class behind one
@@ -168,12 +168,43 @@ export function chatGateInput(text, names) {
 // "lily.art" here, "@Gmail come look" with a "Gmail Pal") is still refused, but when this rest of the line is no contact
 // talk it counts toward neither the cool-off nor the signals report (gateChatLine's `forCount`), so a child is never
 // paused for mentioning a friend with an odd name. "@Gmail Pal email me" and "write to sam @gmail dot com" still count.
+// A friend's name typed without an @ is read the same way when the gate reads that name on its own as a contact detail
+// ("lilyartdotcom", "Sam at Gmail") or an @ would turn it into an address ("lily.art"): each whole-word occurrence becomes the
+// plain word "Pal" here, so "lilyartdotcom look" with a "lilyartdotcom" in the room is refused but not counted (focus round 9,
+// FV8V-3). A name that is no contact detail on its own stays as typed: "sam at gee mail" with a "Gee Mail" here, and "sam at
+// lilyart dot com" with a "Sam" here, still count.
 export function chatNamesRemoved(text, names) {
-  const line = String(text ?? '');
-  if (!line.includes('@')) return line;
-  let out = line;
-  for (const name of namesIn(line, names)) out = replaceMentions(out, name, () => ' ');
+  let out = String(text ?? '');
+  if (out.includes('@')) for (const name of namesIn(out, names)) out = replaceMentions(out, name, () => ' ');
+  for (const name of bareContactNamesIn(out, names)) out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_@])${escapeRe(name)}(?![\\p{L}\\p{N}\\p{M}_])`, 'giu'), 'Pal');
   return out;
+}
+// Whether the gate reads a display name, on its own, as a contact detail or as an address after an @ (kept for the last 1,000
+// names: a room's names come back on every line).
+const contactNames = new Map();
+function contactShapedName(name) {
+  let shaped = contactNames.get(name);
+  if (shaped === undefined) {
+    const clean = cleanMessage(name);
+    shaped = Boolean(clean) && (contactDetail(clean) !== null || addressShapedName(clean));
+    if (contactNames.size >= 1000) contactNames.delete(contactNames.keys().next().value);
+    contactNames.set(name, shaped);
+  }
+  return shaped;
+}
+// The room's names that `line` holds as typed (case-insensitive) and that are contact-shaped in every spelling, lower-cased,
+// longest first.
+function bareContactNamesIn(line, names) {
+  const lower = line.toLowerCase();
+  const spellings = new Map();
+  for (const name of names || []) {
+    const tidy = String(name ?? '').trim();
+    if (!tidy || !lower.includes(tidy.toLowerCase())) continue;
+    const key = tidy.toLowerCase();
+    if (!spellings.has(key)) spellings.set(key, []);
+    spellings.get(key).push(tidy);
+  }
+  return [...spellings.entries()].filter(([, all]) => all.every(contactShapedName)).map(([key]) => key).sort((a, b) => b.length - a.length);
 }
 
 // A private room's code in public chat (5.9): every 6- or 8-symbol token from the room-code alphabet

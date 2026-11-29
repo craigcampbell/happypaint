@@ -862,6 +862,36 @@ test('a Chinese, Japanese or Korean name here or seen never lets an email to an 
   }
 });
 
+test('a friend whose name is a contact detail on its own never gets the sender counted; "com" for "come" is delivered (focus round 9, FV8V-3)', async () => {
+  // Typed without an @: refused when the line is a contact detail, never counted for the name alone.
+  for (const [name, line] of [['lilyartdotcom', 'lilyartdotcom look'], ['Sam at Gmail', 'hi Sam at Gmail'], ['lily.club', 'write to sam at lily.club']]) {
+    const names = chatMentionNames({ present: ['Velvet Lynx', name] });
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names, state, publicRoom }), { refused: 'contact_details' }, `${line} with ${name}`);
+        assert.equal(chatRefusalCategory(lastRefusal), null, `${line} with ${name}: not counted`);
+      }
+    }
+  }
+  for (const [name, line] of [['Point Com', 'hi Point Com'], ['Dawt', 'look at Dawt com on'], ['Full Stop', 'the Full Stop com on']]) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', name] }) }), { delivered: line }, `${line} with ${name}`);
+  }
+  // A name that is no contact detail on its own excuses nothing, and contact talk around a contact-shaped name still counts.
+  for (const [name, line] of [['Gee Mail', 'sam at gee mail'], ['Sam', 'sam at lilyart dot com'], ['Sam', 'sam at lilyart.club'], ['lilyartdotcom', 'email me at lilyartdotcom'],
+    ['lilyartdotcom', 'lilyartdotcom call me 555 123 4567']]) {
+    assert.deepEqual(await roomSays(line, { names: chatMentionNames({ present: ['Velvet Lynx', name] }) }), { refused: 'contact_details' }, `${line} with ${name}`);
+    assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line} with ${name}: counted`);
+  }
+  const nobody = ['Velvet Lynx'];
+  for (const line of [`look at this ${cp(0x1F534)} com`, `look at me ${cp(0x1F7E5)} com`, 'the full stop com on', 'at the end dawt com', 'he is at school dott com']) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { delivered: line }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+      }
+    }
+  }
+});
+
 // The round-8 reader (focus round 8, FV7V-1, FV7V-2): the round-7 reader with Greek accented vowels, the middle-dot l, emoji
 // and square dots (test/fixtures/lookalike-oracle.mjs), parenthesized letters, a glued "dot" before an ending, the spelled dot
 // words dawt, dott, doht and "full stop", "kom" for "com", "gee mail" and app names split by a space. It reads the swap

@@ -877,3 +877,17 @@ test('chat focus round 8 (FV7V-2, FV7V-6): a glued "dotcom", spaced emoji and sq
     assert.equal(gate(text).ok, true, text);
   }
 });
+
+test('chat focus round 9 (FV8V-3): "com" for "come" after a spelled or symbol dot, and round-8 dot words after an article, place, sentence word or greeting, are ordinary', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  for (const text of [`look at this ${c(0x1F534)} com`, `look at this ${c(0x1F534)} com!!`, `look at this ${c(0x25FD)} com pls`, `look at me ${c(0x1F7E5)} com`,
+    `meet me at the ${c(0x1F534)} com`, 'the full stop com on', 'at the end dawt com', 'he is at school dott com', 'hi point com', 'look at dawt com on',
+    'you missed the point com', 'whats the point com', 'cool dawt com']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // A name before the dot is still a site's name.
+  for (const text of [`sam at lilyart ${c(0x1F534)} com`, `look at lilyart ${c(0x1F534)} com`, 'he is at lilyart dott com', 'sam at lilyart dott com', 'lilyart dawt com',
+    'lilyart full stop com', 'lilyart point com', 'my site is lilyart dawt com', 'sam at lilyart full stop com']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+});

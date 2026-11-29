@@ -348,12 +348,17 @@ const sentenceGoesOn = (rest) => { const word = wordAfter(rest); return word !==
 const ME_NOT_ENDING = /^\s+(?:too|2|and|n|or|either|neither|first|next|also|as|to)\b/i;
 const meNot = (e, rest) => e.toLowerCase() === 'me' && ME_NOT_ENDING.test(rest);
 // After "at" or a spaced @: an everyday-word ending that reads as the start of the next sentence. Never with more than one
-// dot ("lily.parker@ a.j.club"): a sentence is not "x.y.z".
-function sentenceAfterAt(local, firstLabel, e, rest, more = '') {
+// dot ("lily.parker@ a.j.club"): a sentence is not "x.y.z". `spelled`: the dot was spelled out or was a symbol (the readings
+// of dotsSpelled and the other dots in contactDetail), where "com" is also "come" after a place, a pronoun or a determiner:
+// "look at this \u{1F534} com", "look at me \u{1F7E5} com", "he is at school dott com" (focus round 9, FV8V-3). "sam at lilyart
+// \u{1F534} com" is an address, as before.
+function sentenceAfterAt(local, firstLabel, e, rest, more = '', spelled = false) {
   if (meNot(e, rest)) return true;
+  const label = firstLabel.toLowerCase();
+  if (spelled && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label))) return true;
   if (more || !WORDY.has(e.toLowerCase())) return false;
   const word = local.toLowerCase().replace(/^.*[^\p{L}\p{N}'’]/u, '').replace(/['’]/g, '');
-  return PLACE_WORDS.has(firstLabel.toLowerCase()) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
+  return PLACE_WORDS.has(label) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
 }
 // Each match of a global pattern that `keep` accepts; true at the first one. `keep(match, text)`.
 function anyMatch(pattern, text, keep) {
@@ -556,11 +561,12 @@ const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)$
 // \u5C0F\u660E\u3002\u4E2D\u56FD", "write to sam at \u5C0F\u660E dot \u4E2D\u56FD" are addresses, "look at \u5C0F\u660E\u3002\u6211\u7231\u4F60" is not (focus round 9, FV8V-2). The same in the spaced
 // email below ("email sam @ \u5C0F\u660E\u3002\u4E2D\u56FD").
 const endingHere = (e, name, text, local) => realEnding(e, name) || (realEnding(e) && (ADDRESS_ASK.test(text) || isNamePart(local)));
-const spelledAt = (m, text) => {
+const spelledAtWith = (spelled) => (m, text) => {
   const [, local, at, first, tail] = m;
   const plainAt = /^\s+at\s+$/i.test(at);
-  return endingsOf(tail, restOf(m, text)).some(({ e, more, rest }) => endingHere(e, first, text, local) && !(plainAt && sentenceAfterAt(local, first, e, rest, more)));
+  return endingsOf(tail, restOf(m, text)).some(({ e, more, rest }) => endingHere(e, first, text, local) && !(plainAt && sentenceAfterAt(local, first, e, rest, more, spelled)));
 };
+const spelledAt = spelledAtWith(false);
 // A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
 // reads "d o t", "d-o-t", "period" as "dot" and "c o m" after it as "com"). Any real ending that is no everyday word, and
 // the short list it always had, also with a digit for a letter ("lilyart dot c0m": chat focus round 6, FV5-6). Focus round 8
@@ -568,10 +574,14 @@ const spelledAt = (m, text) => {
 // on" is "come on"), a "dot" glued to the name before com, net or org ("lilyartdotcom": no word ends so), and "kom" for
 // "com" ("lilyart dot kom").
 const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
-const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])[a-z0-9-]{2,}${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto|dawt|doht|full\\s?stop)\\s|\\spoint\\s(?=com${ENDS_THERE})|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org)|d[o0]t(?=(?:com|net|org)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
+// The label is captured, and so is a round-8 dot word (dawt, doht, full stop, point): before one of those an article, a
+// determiner, a place or time word, a sentence word, a greeting or "at" is no site's name ("the full stop com on", "at the end
+// dawt com", "hi point com", "look at dawt com on": focus round 9, FV8V-3), while "lilyart dawt com" still counts.
+const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])([a-z0-9-]{2,})${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\s(dawt|doht|full\\s?stop)\\s|\\s(point)\\s(?=com${ENDS_THERE})|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org)|d[o0]t(?=(?:com|net|org)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
 const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
 const spelledDot = (m, text) => {
-  const e = m[1].toLowerCase().replace(/^kom$/, 'com');
+  if ((m[2] || m[3]) && NOT_A_BARE_LABEL.has(m[1].toLowerCase())) return false;
+  const e = m[4].toLowerCase().replace(/^kom$/, 'com');
   if (meNot(e, restOf(m, text))) return false; // "see you at lunch dot me too" (focus round 7, FV6-5)
   const letters = /^[a-z]*/.exec(e)[0];
   if (letters.length >= 2 && (DOT_WORD_ENDINGS.has(letters) || (TLDS.has(letters) && !WORDY.has(letters)))) return true;
@@ -592,6 +602,7 @@ const spelledDot = (m, text) => {
 // that hold a glued "dot" end in a two-letter one ("anecdotes", "antidotes", "anecdotal", "herodotus", Italian "prodotto",
 // French "radoter"), and only "endothermes" in a longer one; and "kom" after a spelled dot is "com" ("sam at lilyart dot kom").
 const NOT_A_LABEL = new Set('a an the this that these those my your ur yur his her its our their some any no every each one polka'.split(' '));
+const NOT_A_BARE_LABEL = new Set([...NOT_A_LABEL, ...PLACE_WORDS, ...SENTENCE_WORDS, ...'at to on in of for with from by hi hey hello hiya yo'.split(' ')]);
 const DOT_WORD = '(?:d[o0]t|dawt|dott|doht|full\\s?stop|punto|punkt|ponto|point)';
 const DOT_SPELLED = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}-])([\\p{L}\\p{N}\\p{M}-]+)(?:\\s*[([{<]\\s*${DOT_WORD}\\s*[)\\]}>]\\s*|\\s+${DOT_WORD}\\s+)(?=[\\p{L}\\p{N}])(?!d[o0]t(?![\\p{L}\\p{N}])(?!${ENDS_THERE_BODY}))`, 'giu');
 const DOT_HINT = /d[o0]t|dawt|doht|full\s?stop|punto|punkt|ponto|point/i;
@@ -609,6 +620,8 @@ const URL_START = /(?:https?:\/\/|www\.)/i;
 // (focus round 8, FV7V-4).
 const SITE_RULE = rule((text) => text.includes('.') && (anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1]))));
 const SPELLED_AT_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAt));
+// The same on a reading whose dots were spelled out or symbols (contactDetail's `dotted`), with "com" also read as "come".
+const SPELLED_AT_SPELLED_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAtWith(true)));
 // A digit typed for a letter in a dotted ending that then spells one of the strong endings ("lilyart.c0m", "sam@kidmail.n3t",
 // "lily.0rg"): read as that ending, as the spelled form already is ("lilyart dot c0m": focus round 7, FV6-3).
 const ENDING_WITH_DIGIT = /(?<=[\p{L}\p{N}]\.)(?:c[o0]m|n[e3][t7]|[o0]r[g9]|[e3]du|g[o0]v|[i1]nf[o0]|b[i1][z2])(?![\p{L}\p{N}])/giu;
@@ -1451,7 +1464,7 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   if (dotted.length) {
     if (dotted.some((v) => AT_GLUED.test(v))) return 'at';
     if (dotted.some((v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
-    if (dotted.some((v) => SPELLED_AT_RULE.test(v) || SPELLED_AT_RULE.test(despaceBefore(v)))) return 'spelled';
+    if (dotted.some((v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
     if (dotted.some((v) => spacedEmail.test(despace(v)))) return 'at';
   }
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
