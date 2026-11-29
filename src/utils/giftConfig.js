@@ -20,19 +20,19 @@ export function fetchBillingConfig() {
   return pending;
 }
 
-// { loading, config, gifts }: `gifts` is the config's gifts object, or null.
+// { loading, config, gifts }: `gifts` is the config's gifts object, or null. While `enabled` and no answer has
+// come yet, `loading` is true from the very first render (the router must not flash another page meanwhile).
 export function useGiftConfig(enabled = true) {
-  const [state, setState] = useState({ loading: Boolean(enabled), config: null, gifts: null });
+  const [state, setState] = useState({ answered: false, config: null, gifts: null });
   useEffect(() => {
-    if (!enabled) { setState({ loading: false, config: null, gifts: null }); return undefined; }
+    if (!enabled) return undefined;
     let active = true;
-    setState((current) => ({ ...current, loading: true }));
     fetchBillingConfig().then((config) => {
       if (!active) return;
       const gifts = config?.gifts && typeof config.gifts === "object" ? config.gifts : null;
-      setState({ loading: false, config, gifts });
+      setState({ answered: true, config, gifts });
     });
     return () => { active = false; };
   }, [enabled]);
-  return state;
+  return { loading: Boolean(enabled) && !state.answered, config: enabled ? state.config : null, gifts: enabled ? state.gifts : null };
 }

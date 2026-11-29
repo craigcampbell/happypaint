@@ -490,7 +490,7 @@ try {
   // ---- me -------------------------------------------------------------------------------------------------
   if (PARTS.has('me')) {
     for (const width of WIDTHS) {
-      const { context, page } = await open({ id: 'grandma', width, onSale: true });
+      const { context, page, requests } = await open({ id: 'grandma', width, onSale: true });
       await page.goto(`${BASE}/me`);
       check(`me ${width}: Gifts you’ve given`, await waitText(page, /Gifts you’ve given/) && await waitText(page, /Waiting to be unwrapped/) && await waitText(page, /Canceled: refunded/));
       const rows = await page.locator('.studio-gift').count();
@@ -500,8 +500,10 @@ try {
       await page.locator('#studio-gifts-title').scrollIntoViewIfNeeded();
       await shot(page, `me-${width}-gifts`);
       if (width === 375) {
+        const before = requests.length;
         await page.getByRole('link', { name: 'Open card' }).first().click();
         check('me: Open card opens the buyer card in the app', await waitText(page, /Your Jam Pass gift/));
+        check('me: no homepage flash on the way to the card', !requests.slice(before).some((u) => /\/api\/daily/.test(u)));
         const pushed = await page.evaluate(() => window.__pushes);
         check('me: analytics was off before the gift page was pushed', pushed.some((p) => /\/gifts\/gft_/.test(p.url) && p.flag), JSON.stringify(pushed));
       }
@@ -609,8 +611,11 @@ try {
     check('ga: the homepage does not set the flag', !(await flagged(page)));
     const link = page.locator('.plan-pass').getByRole('link', { name: 'Give Jam Pass as a gift' });
     await link.waitFor({ timeout: 15000 });
+    const before = requests.length;
     await link.click();
     await waitText(page, /Give a Jam Pass/);
+    // A homepage flashed while the router waits for the config would mount again and ask for its feeds.
+    check('ga: no homepage flash on the way to the gift page', !requests.slice(before).some((u) => /\/api\/daily/.test(u)));
     const pushes = await page.evaluate(() => window.__pushes);
     check('ga: the flag was set before the gift page address was pushed', pushes.some((p) => p.url === '/gift/buy' && p.flag), JSON.stringify(pushes));
     check('ga: no collect request names a gift path', !requests.some((u) => /collect/.test(u) && /gift/.test(decodeURIComponent(u))));
