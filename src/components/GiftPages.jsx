@@ -19,7 +19,8 @@ import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth"
 import { createInviteCode } from "../utils/social";
 import { isCanceled } from "../utils/cancellation";
 import {
-  GIFT_PLANS, GIFT_TERMS, GIFT_TERMS_SHORT, GIFT_VOID_REASONS, formatGiftCode, giftPlan, giftTimeWords, normalizeGiftCode,
+  GIFT_PLANS, GIFT_TERMS, GIFT_TERMS_CONTACT, GIFT_TERMS_SHORT, GIFT_VOID_REASONS, formatGiftCode, giftPlan, giftTimeWords,
+  normalizeGiftCode,
 } from "../data/giftPass";
 import "./gift.css";
 
@@ -59,6 +60,19 @@ async function call(path, { method = "GET", token, body } = {}) {
   const res = await fetch(path, { method, headers, cache: "no-store", body: body === undefined ? undefined : JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data: data || {} };
+}
+
+// The gift terms, with "our contact page" as a link to it (how to ask for a refund).
+function GiftTerms({ onNavigate }) {
+  const at = GIFT_TERMS.indexOf(GIFT_TERMS_CONTACT);
+  if (at < 0) return <p className="gift-fine">{GIFT_TERMS}</p>;
+  return (
+    <p className="gift-fine">
+      {GIFT_TERMS.slice(0, at)}
+      <a href="/contact" onClick={link(onNavigate, "/contact")}>{GIFT_TERMS_CONTACT}</a>
+      {GIFT_TERMS.slice(at + GIFT_TERMS_CONTACT.length)}
+    </p>
+  );
 }
 
 function Page({ onNavigate, children, className = "", print = null }) {
@@ -184,7 +198,7 @@ function BuyPage({ config, onNavigate }) {
           {onSale && gifts?.tax ? <p className="gift-small">Plus tax where it applies.</p> : null}
           {error ? <p className="gift-error" role="alert">{error}</p> : null}
           {session ? <p className="gift-small"><a href="/me" onClick={link(onNavigate, "/me")}>Your gifts are listed in My studio.</a></p> : null}
-          <p className="gift-fine">{GIFT_TERMS}</p>
+          <GiftTerms onNavigate={onNavigate} />
         </section>
       </div>
     </Page>
@@ -410,9 +424,9 @@ function CardPage({ giftId, onNavigate }) {
             </section>
           ) : (
             <p className="gift-note-line">
-              {gift.status === "unredeemed"
-                ? "We can’t show this code right now. If you saved it, it still works. If you didn’t, contact us and we can refund this gift while it hasn’t been unwrapped."
-                : "This gift’s code isn’t shown any more."}
+              {gift.status === "unredeemed" ? (
+                <>We can’t show this code right now. If you saved it, it still works. If you didn’t, <a href="/contact" onClick={link(onNavigate, "/contact")}>contact us</a> and we can refund this gift while it hasn’t been unwrapped.</>
+              ) : "This gift’s code isn’t shown any more."}
             </p>
           )}
           {gift.editable ? (
@@ -435,7 +449,7 @@ function CardPage({ giftId, onNavigate }) {
           ) : (
             <p className="gift-small">The note can’t be changed after the gift is unwrapped.</p>
           )}
-          <p className="gift-fine">{GIFT_TERMS}</p>
+          <GiftTerms onNavigate={onNavigate} />
           <p className="gift-small"><a href="/me" onClick={link(onNavigate, "/me")}>All your gifts in My studio</a></p>
         </div>
       </div>
@@ -576,7 +590,7 @@ function UnwrapPage({ config, onNavigate }) {
               {result.already ? "This gift is already on your account." : saved ? "Your gift is saved" : "Your Jam Pass is on!"}
             </h1>
             {!result.already && saved ? (
-              <p>You already have a Jam Pass subscription, so your {giftTimeWords({ months })} of gift time will start when your subscription ends. To start it sooner, turn off renewal in Manage billing; your gift takes over on {gift.takesOverAt ? longDate(gift.takesOverAt) : "the day your subscription ends"}.</p>
+              <p>You already have a Jam Pass subscription, so your {giftTimeWords({ months })} of gift time will start when your subscription ends. If you turn off renewal in Manage billing, your gift takes over {gift.takesOverAt ? `on ${longDate(gift.takesOverAt)}` : "when your current billing period ends"}.</p>
             ) : null}
             {!result.already && !saved && gift.until ? (
               <p>{result.stacked ? `Added to your Jam Pass. It now lasts until ${longDate(gift.until)}.` : `It lasts until ${longDate(gift.until)}. When it ends, Jam Pass simply ends; nothing is charged.`}</p>

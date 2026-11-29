@@ -159,7 +159,7 @@ overwritten by an empty state (credits rule, `coloringCredits.js:12-14` [read]);
     "<profileId>": { purchaseLock: null | { reason: "dispute_lost", at: ms }, updatedAt: ms }
   },
   alerts: { unmatchedPayments: 0, erasedAccountPayments: 0, refundedAfterRedeem: 0, disputedAfterRedeem: 0,
-            fraudWarnings: 0, selfRedeemedDisputes: 0, notesRefused: 0, notesSevere: 0,
+            fraudWarnings: 0, selfRedeemedDisputes: 0, notesRefused: 0, notesSevere: 0, refundsFailed: 0,
             lastAt: ms | 0, seen: ["<32 hex>", ...] },   // seen: last 200 alert keys
   lastEventAt: ms | 0
 }
@@ -179,7 +179,12 @@ expiry) lives on the buyer's billing record as `giftCheckout`, beside `creditChe
    `scrub`. None awaits.
 2. `status` moves only `unredeemed → redeemed`, `unredeemed → void`, and `void → unredeemed` (only when the void
    came from a dispute that Stripe now reports `won`, `warning_closed` or `prevented`, `refunded === 0` and no
-   fraud warning was seen). `redeemed` is final. A `fraud_warning` void is final in v1 (the owner refunds it).
+   fraud warning was seen). `redeemed` is final. A `fraud_warning` void is final in v1 (the owner refunds it). A
+   dispute that ended `lost` is final too (`disputeLostAt`). The restore does not need `codeBox`: the code hash
+   alone unwraps a gift, so a gift whose buyer deleted their account during the dispute comes back for the
+   recipient (fixer round 2, SEC2-1); only the buyer's re-show copy is gone. A refund void stays void even if the
+   refund later fails (Stripe lowers `amount_refunded`): that counts one `refundsFailed` alert so the owner refunds
+   again (SEC2-5, Q22).
 3. `codeBox` exists only while `buyer !== null` and either `status === 'unredeemed'` or `status === 'void'` with
    `voidReason === 'disputed'` (kept hidden so a won dispute restores a showable code). It is deleted on
    unwrapping, on a refund void, on a fraud-warning void, when a dispute ends `lost`, and on buyer deletion. It is
@@ -470,8 +475,11 @@ idempotent, so the one that already ran converges again.
 `gifts.claims(event)`: a `checkout.session.*` event whose object has `mode === 'payment'` and
 `metadata.kind === 'jam_pass_gift'`; or a `charge.refunded`, `charge.refund.updated`, `charge.dispute.created`,
 `charge.dispute.updated`, `charge.dispute.closed`, `radar.early_fraud_warning.created` or
-`radar.early_fraud_warning.updated` event while `STRIPE_PRODUCT_GIFT` and both gift prices are set (so a deployment
-without gifts never reads PaymentIntents for gifts: today's behavior). None of these types is in
+`radar.early_fraud_warning.updated` event while `STRIPE_PRODUCT_GIFT` and both gift prices are set, or while the
+store holds any gift or gift time (`store.hasRows()`, fixer round 2, SEC2-4: a refund must still cancel a sold code
+after the owner took the gift prices out). A deployment that never sold a gift never reads PaymentIntents for
+gifts: today's behavior. A gift-kind charge event while the store is unreadable answers 500 (not processed), so
+Stripe sends it again once the file is fixed. None of these types is in
 `FAMILY_EVENT_TYPES` (`billing.js:13-19` [read]), so claiming them takes nothing from the subscription path.
 
 The gift module (store + webhook handler) is **always constructed**, and `claims`/`handleEvent` do **not** look at
@@ -526,6 +534,15 @@ the buyer's lock (or the lock key `gift:<paymentKey>` when the buyer was erased)
   alert counter (and `selfRedeemedDisputes` when `selfRedeemed`), leave the holder's time alone (D13, 17 Q3).
 - dispute `lost` → buyer `purchaseLock = { reason: 'dispute_lost' }` (whatever the gift's status).
 - no row for `paymentKey` yet (refund before the grant) → nothing; the grant's step 6 applies it.
+- `amount_refunded` now lower than the refund already recorded (a refund that failed or was canceled) → the gift
+  stays as it is and one `refundsFailed` alert is counted (once per gift); the admin card lists it under "Need a
+  refund in Stripe" and the lookup says the refund failed (fixer round 2, SEC2-5). An unknown amount is never
+  read as 0.
+
+The grant (6.5) first looks for a gift already made from the payment or the session and, if there is one, answers
+with it (after reconciling) before any other check, so a late or repeated `checkout.session.completed` after the
+buyer deleted their account, or after the gift prices changed, never counts a "manual refund" alert for a payment
+that already became a gift (fixer round 2, SEC2-2).
 
 Fraud warnings: for a `radar.early_fraud_warning.*` event the object names `payment_intent` (or `charge`, whose
 PaymentIntent is read); the reconcile also lists `stripe.radar.earlyFraudWarnings.list({ payment_intent, limit: 1
@@ -693,7 +710,7 @@ Errors: 401 `sign_in_required`; 400 `adult_confirmation_required`; 400 `invalid_
 - `GET /api/admin/billing` (`getOperationalStatus`, `billing.js:473-501`): adds `gifts: { mode: 'off'|'paused'|
   'ready'|'redeem_only'|'misconfigured'|'store_unreadable', reason, catalogValidated, salesPaused,
   adaptivePricingParam, sold, unredeemed, redeemed, voided, holdersRunning, holdersSaved, unmatchedPayments,
-  erasedAccountPayments, fraudWarnings, refundedAfterRedeem, disputedAfterRedeem, selfRedeemedDisputes,
+  erasedAccountPayments, fraudWarnings, refundsFailed, refundedAfterRedeem, disputedAfterRedeem, selfRedeemedDisputes,
   notesRefused, notesSevere, lastAlertAt, lastGiftEventAt, rows }` only when the gift module is configured
   or holds rows. `LiveAdmin.jsx` (around `874-905`) shows one "Jam Pass gifts" card when `billing.gifts` exists.
 
@@ -716,7 +733,7 @@ Errors: 401 `sign_in_required`; 400 `adult_confirmation_required`; 400 `invalid_
 
 Body `{ "paymentIntent": "pi_…" }` (shape `^pi_[A-Za-z0-9]{10,200}$`). The server hashes it into `paymentKey` and
 answers `200 { "found": true, "status", "voidReason", "plan", "live", "createdAt", "redeemedAt", "voidedAt",
-"selfRedeemed", "refunded", "disputeStatus", "fraudWarning" }` or `200 { "found": false }`. Never the code, the
+"selfRedeemed", "refunded", "disputeStatus", "fraudWarning", "refundFailed" }` or `200 { "found": false }`. Never the code, the
 note, the buyer or the recipient. Rate limit 30/min. Answers while the switch is on, and with the switch off
 while the store holds any gift or gift time (`store.hasRows()`), since refunds can arrive at any time; with the
 switch off and nothing ever sold it falls through to the app's own 404 before the admin check, as before gifts. `LiveAdmin.jsx`'s gifts card gets one input ("Check a payment
@@ -743,9 +760,16 @@ already refused as a path). Friend codes have the same problem and are masked in
   punctuation, symbol, emoji or space: `/ , + | :`, single spaced-out characters) are one stretch; stretches of 4 or
   more symbols with up to 24 characters of anything between them (`89BB then HKMD`, `89BB-HKMD and then VDQ8…`)
   are one run. Ordinals and clock times (`23rd`, `25th`, `9pm`) and a 3- or 6-digit hex colour after `#` are never
-  groups, so dates and palettes in titles still pass. Known limit: a code split across several chat lines, or
-  spelled out in words ("eight nine bee bee"), is not caught; the code's 92.9 bits and the unwrap lockout are the
-  real defense, the mask stops casual sharing.
+  groups, so dates and palettes in titles still pass. Fixer round 2 (SEC2-3): a letter or digit outside the
+  alphabet inside a code (`89BBoHKMD…`, `g.join('lol')`, `0`, `1`, `é`) made the whole word not count. Now a word
+  with such joiners is one group of its symbols when it has at most one joiner per three symbols and 4 or more
+  symbols with a digit 2-9 (7 or more without one); otherwise a word with a digit gives its runs of 3 or more
+  symbols, runs at most 3 characters apart joined. Plain words never count (fragments like `NGTH`, `GHT`, `TCH`
+  are everywhere in English), and names like `Batman123`, `Tommy99`, `bluebird22` do not add up. Known limits: a
+  code split across several chat lines, spelled out in words ("eight nine bee bee"), or with a joiner after every
+  symbol or two (`8o9oBoB…`) is not caught; three or more short names with digits in a row (`Max99 Bob22 Ted33`)
+  are starred (Q21). The code's 92.9 bits, the unwrap lockout and the AI chat check are the real defense; the mask
+  stops casual sharing.
 - `maskPublic` (`server.js:9447`) applies it in public rooms whenever gifts are live, after `maskFriendCodes`.
   Private rooms (people who invited each other) are not masked, so "here's your gift, Mum" works in a family room.
 - `checkEventText` refuses text that `maskGiftCodes` would change as `contact_details` (beside the friend-code line,
@@ -830,7 +854,10 @@ it needs one, it goes in the wipe lists in the same commit.
 - "Test gift" ribbon in the top-right corner for `test`.
 - Unwrap animation (recipient page, on success): the bow scales to 0 and the ribbon bands slide out over 600 ms;
   none under `prefers-reduced-motion: reduce`.
-- Long names wrap; the message is clamped to 6 lines on screen (full text on print).
+- Long names wrap and the whole message always shows (fixer round 2, UX2-1: the first version clamped it to 6
+  lines, which hid the end of a 200-character note from the recipient, who cannot read it anywhere else after
+  unwrapping). In the landscape layout the card is at least 7:5 and grows taller when the tag needs it; the
+  printed card with the longest note (200 characters, 40-character names) still fits 7 in × 5 in on one page.
 
 ### 9.3 Layouts
 
@@ -885,7 +912,7 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 |---|---|
 | C-PLAN-month | 1 month of Jam Pass |
 | C-PLAN-year | 1 year of Jam Pass |
-| C-TERMS | A Jam Pass gift gives the grown-up account that unwraps it Jam Pass for 1 month or 1 year. It doesn’t renew, and nothing is charged when it ends. Gift codes don’t expire, have no cash value, can’t be exchanged for cash except where the law requires it, and can’t be resold. Anyone with the code can unwrap the gift, so share it only with the person it’s for. Ask us within 14 days to refund a gift that hasn’t been unwrapped; a refund cancels the code. |
+| C-TERMS | A Jam Pass gift gives the grown-up account that unwraps it Jam Pass for 1 month or 1 year. It doesn’t renew, and nothing is charged when it ends. Gift codes don’t expire, have no cash value, can’t be exchanged for cash except where the law requires it, and can’t be resold. Anyone with the code can unwrap the gift, so share it only with the person it’s for. To refund a gift that hasn’t been unwrapped, ask us within 14 days on our contact page; a refund cancels the code. ("our contact page" links to `/contact`, fixer round 2) |
 | C-TERMS-SHORT (print) | Unwraps on a grown-up Drawesome account. Doesn’t renew. No cash value. Doesn’t expire. |
 | C-STRIPE-1 (Checkout submit text) | You’ll get a gift code and a card to share right after paying. The gift doesn’t renew. Gift codes don’t expire, have no cash value and can’t be resold. |
 | C-OFF-1 (title) | Gifts aren’t available right now |
@@ -963,7 +990,7 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-CARD-14 (intro) | Share the link, or print the card and give it in person. Whoever has the code can unwrap the gift, so send it only to the person it’s for. |
 | C-CARD-15 (unwrap hint) | They open the link, or go to drawesome.art/gift and type the code, then sign in with a grown-up account. |
 | C-CARD-16 (redeemed/void, no code) | This gift’s code isn’t shown any more. |
-| C-CARD-17 (decrypt failed) | We can’t show this code right now. If you saved it, it still works. If you didn’t, contact us and we can refund this gift while it hasn’t been unwrapped. |
+| C-CARD-17 (decrypt failed) | We can’t show this code right now. If you saved it, it still works. If you didn’t, contact us and we can refund this gift while it hasn’t been unwrapped. ("contact us" links to `/contact`) |
 | C-CARD-18 (restored after dispute) | Good news: this gift works again. |
 | C-CARD-19 (stamp) | Unwrapped |
 | C-CARD-20 (stamp) | Canceled |
@@ -1011,7 +1038,7 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-UNWRAP-12 (h1, success running) | Your Jam Pass is on! |
 | C-UNWRAP-13 (success running) | It lasts until {date}. When it ends, Jam Pass simply ends; nothing is charged. |
 | C-UNWRAP-14 (h1, success saved) | Your gift is saved |
-| C-UNWRAP-15 (success saved) | You already have a Jam Pass subscription, so your {N months / 1 year} of gift time will start when your subscription ends. To start it sooner, turn off renewal in Manage billing; your gift takes over on {renewsAt date}. |
+| C-UNWRAP-15 (success saved) | You already have a Jam Pass subscription, so your {N months / 1 year} of gift time will start when your subscription ends. If you turn off renewal in Manage billing, your gift takes over on {renewsAt date}. (fixer round 2: the date holds only if renewal is turned off) |
 | C-UNWRAP-16 (buttons) | Start an Art Jam · Manage billing (saved case only) · Print this card |
 | C-UNWRAP-17 (success, stacked) | Added to your Jam Pass. It now lasts until {date}. |
 | C-UNWRAP-18 (already, mine) | This gift is already on your account. |
@@ -1042,7 +1069,8 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-ME-10 (plan heading, gift running) | Jam Pass (gift) |
 | C-FAM-1 (badge) | Gift Jam Pass |
 | C-FAM-2 (h2) | Your Jam Pass is a gift |
-| C-FAM-3 | It lasts until {date}. It doesn’t renew, and nothing is charged when it ends. |
+| C-FAM-3 | It lasts until {date}. It doesn’t renew, and nothing is charged when it ends. Ending soon: Your gift Jam Pass ends on {date}. It doesn’t renew, and nothing is charged when it ends. |
+| C-FAM-3a (ending soon, below C-FAM-3) | Ending soon. A grown-up can keep Jam Pass going with a subscription. (fixer round 2: the date and the promise once each) |
 | C-FAM-4 (link) | Keep Jam Pass after your gift |
 | C-FAM-5 (under the revealed buy box) | Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost. |
 | C-FAM-6 (saved, under the subscription card) | {C-ME-8} To start it sooner, turn off renewal in Manage billing. |
@@ -1050,6 +1078,11 @@ US spelling. Curly apostrophes as the site uses. `{…}` are values. Strings liv
 | C-HOME-1 (homepage plan card link, when on sale) | Give Jam Pass as a gift |
 | C-SIGNUP-1 (return `/gift`) | Back to your gift → |
 | C-SIGNUP-2 (return `/gift/buy`) | Continue to the gift → |
+| C-SIGNUP-3 (h1: return `/gift`, `/gift/buy`, `/gifts/…`; fixer round 2) | Sign in to unwrap your gift · Sign in to give a Jam Pass · Sign in to see your gift |
+| C-SIGNUP-4 (lead, return `/gift`) | A Jam Pass gift is unwrapped on a grown-up’s Drawesome account. Sign in, or create a free account, and you’ll come straight back to your gift. (signed in: Continue to unwrap your Jam Pass gift.) |
+| C-SIGNUP-5 (lead, return `/gift/buy`) | A Jam Pass gift is bought by a grown-up on their own Drawesome account. Sign in or create a free account, then choose 1 month or 1 year. (signed in: Continue to choose a gift and pay securely through Stripe.) |
+| C-SIGNUP-6 (lead, return `/gifts/…`) | Sign in with the account you used to buy the gift to see its code and card. |
+| C-SIGNUP-7 (guest exit) | Back to the gift → (to `/gift#CODE`, a full page load) · Back to the gift choices → (to `/gift/buy?plan=…`); never a room |
 
 ### 10.8 FAQ (shown only while gifts are on)
 
@@ -1185,7 +1218,8 @@ first sale):
 - what does differ, all invisible to people: the new client chunk exists in `dist/`; FAQ and Privacy pages make one
   extra `GET /api/billing/config` to decide (17 Q8); `index.html`'s GA rule also skips `/gift…` addresses (it
   can only drop analytics, never add any); the gift webhook handler claims gift-kind checkout events (none exist
-  before a sale) and, if the gift price env lines are set, charge and fraud-warning events (6.4).
+  before a sale) and, if the gift price env lines are set (or a gift was ever sold), charge and fraud-warning
+  events (6.4).
 
 With the switch off but a `.gift-pass.json` holding redeemed time (turned off after selling), gift time is still
 honored and still shows in `/api/billing/me` and My studio's plan line; refunds and disputes still process if the
@@ -1487,7 +1521,16 @@ buying and every link but keeps redeemed time, the file, and (while any sold cod
     public chat line made of many short consonant-and-number words joined by punctuation (for example a chess line
     or "gg wp 2 thx brb hmm"), and refuses such a line as a Wall title. Dates ("23rd, 24th & 25th"), times
     ("7pm"), hex colours ("#ff8822") and normal sentences pass. A code split over several chat lines or spelled
-    out in words still gets through; the mask stops casual sharing, not a determined adult.
+    out in words still gets through; the mask stops casual sharing, not a determined adult. Fixer round 2 also
+    reads codes with stray letters inside (`89BBoHKMD…`); the cost is that three or more short names with
+    numbers in a row ("Max99 Bob22 Ted33") are starred while gifts are live. Single names, words and sentences
+    with numbers pass.
+22. **A refund that fails (added in fixer round 2).** A refund cancels a code that hasn't been unwrapped at once. If the
+    refund then fails in Stripe (the money stays with Drawesome), the code stays canceled and the admin card counts
+    it under "Need a refund in Stripe" as a failed refund, so you can refund again or contact the buyer. Option:
+    bring the code back when a refund fails. Default: keep it canceled, since the buyer asked for their money back.
+23. **Owner review of the gift terms' refund line (added in fixer round 2).** The terms now say to ask for a refund
+    "on our contact page" (linked). Have it read with the rest of the terms (Q5).
 
 ---
 

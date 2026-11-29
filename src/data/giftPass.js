@@ -49,8 +49,10 @@ export const GIFT_PATH = /^\/gifts?(?:\/|$)/;
 export const GIFT_TERMS = 'A Jam Pass gift gives the grown-up account that unwraps it Jam Pass for 1 month or 1 year. ' +
   'It doesn’t renew, and nothing is charged when it ends. Gift codes don’t expire, have no cash value, can’t be ' +
   'exchanged for cash except where the law requires it, and can’t be resold. Anyone with the code can unwrap the ' +
-  'gift, so share it only with the person it’s for. Ask us within 14 days to refund a gift that hasn’t been ' +
-  'unwrapped; a refund cancels the code.';
+  'gift, so share it only with the person it’s for. To refund a gift that hasn’t been unwrapped, ask us within ' +
+  '14 days on our contact page; a refund cancels the code.';
+// The words of GIFT_TERMS the gift pages show as a link to /contact.
+export const GIFT_TERMS_CONTACT = 'our contact page';
 export const GIFT_TERMS_SHORT = 'Unwraps on a grown-up Drawesome account. Doesn’t renew. No cash value. Doesn’t expire.';
 // Shown above the pay button in Stripe Checkout (custom_text.submit, at most 1200 characters).
 export const GIFT_CHECKOUT_NOTE = 'You’ll get a gift code and a card to share right after paying. The gift doesn’t ' +

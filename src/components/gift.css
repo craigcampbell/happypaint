@@ -2,7 +2,8 @@
    panels with the Jam Pass card's offset shadow, and one blue (ribbon) primary
    button. Phone first; the gift card switches to its 7:5 landscape layout when
    its own box is 460 px or wider (container query), which includes the printed
-   7 in card. */
+   7 in card. The card always shows the whole note: a long one makes it taller
+   rather than cutting the message off (UX2-1). */
 .gift-page {
   min-height: 100vh;
   color: #181916;
@@ -269,15 +270,10 @@
 .gift-card .gift-card-kicker { margin: 0 0 4px; font: 800 .78rem/1.25 var(--body-font); letter-spacing: .08em; text-transform: uppercase; color: #3b3d34; }
 .gift-card .gift-card-title { margin: 0 0 8px; font: 800 clamp(1.35rem, 5cqi, 1.75rem)/1.08 var(--display-font); letter-spacing: -.03em; color: #101010; }
 .gift-card .gift-card-message {
-  display: -webkit-box;
   margin: 0 0 6px;
-  overflow: hidden;
   font-style: italic;
   line-height: 1.4;
   color: #101010;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-  line-clamp: 6;
 }
 .gift-card .gift-card-from { margin: 0; font-weight: 750; color: #101010; }
 .gift-card .gift-card-code { margin: 12px 0 0; }
@@ -325,24 +321,25 @@
 .gift-card-stamp.is-void { color: #b91c1c; }
 
 @container (min-width: 460px) {
-  .gift-card { aspect-ratio: 7 / 5; padding-top: 0; }
+  /* At least 7:5, and taller when the tag needs it (the tag is in the flow, centered on the card). */
+  .gift-card {
+    display: flex;
+    align-items: center;
+    min-height: calc(100cqi * 5 / 7);
+    padding: 4.3cqi 5cqi 4.3cqi calc(30% + 15cqi);
+  }
   .gift-ribbon-v { left: calc(30% - 2.8cqi); width: 5.6cqi; }
   .gift-ribbon-h { top: calc(38% - 2.8cqi); height: 5.6cqi; }
   .gift-bow { width: 26cqi; left: calc(30% - 13cqi); top: calc(38% - 10.3cqi); }
   .gift-card-tag {
-    position: absolute;
-    left: calc(30% + 15cqi);
-    right: 5cqi;
-    top: 50%;
-    min-height: 46%;
-    max-height: 88%;
-    transform: translateY(-50%);
+    flex: 1;
+    min-width: 0;
+    min-height: calc(100cqi * 5 / 7 * .46);
     display: flex;
     flex-direction: column;
     justify-content: center;
     margin: 0;
     padding: 3.2cqi 3.6cqi;
-    overflow: hidden;
   }
   .gift-card-stamp { right: auto; left: calc(30% + 15cqi + 24.5cqi); top: 50%; transform: translate(-50%, -50%) rotate(-8deg); }
 }
@@ -365,6 +362,8 @@
   @page { margin: 0.5in; }
   /* index.css gives html, body and #root a full-screen min-height, which printed a blank second page. */
   html:has(.gift-print-area), html:has(.gift-print-area) body, html:has(.gift-print-area) #root { min-height: 0 !important; }
+  /* The page's own grey would print under the card with "Background graphics" on (UX2-3). */
+  html:has(.gift-print-area) { background: #fff !important; }
   body:has(.gift-print-area) { background: #fff !important; }
   body:has(.gift-print-area) > :not(#root) { display: none !important; }
   .gift-page { min-height: 0; background: #fff; }
@@ -373,7 +372,6 @@
   .gift-print-cut { width: 7in; margin: 0.15in auto 0; outline: 1.5px dashed #555; outline-offset: 0.12in; }
   .gift-print-area .gift-card-frame { max-width: none; width: 7in; }
   .gift-print-area .gift-card { box-shadow: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .gift-print-area .gift-card .gift-card-message { display: block; -webkit-line-clamp: unset; line-clamp: none; }
   .gift-print-line { margin: 0.45in 0 0.08in; text-align: center; font-size: 13pt; }
   .gift-print-code { margin: 0; text-align: center; font: 700 20pt/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .08em; }
   .gift-print-terms { margin: 0.25in 0 0; text-align: center; font-size: 10pt; color: #333; }

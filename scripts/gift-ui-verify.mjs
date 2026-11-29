@@ -5,7 +5,7 @@
 //   npm run build
 //   TMPDIR=<short folder> node scripts/gift-ui-verify.mjs [--shots <dir>] [part ...]
 //
-// Parts (all by default): buy, thanks, card, print, unwrap, motion, share, me, pass, home, privacy, signin, ga, account,
+// Parts (all by default): buy, thanks, card, print, unwrap, note, motion, share, me, pass, home, privacy, signin, ga, account,
 // contrast, off, lockout (last: it locks the browser's address out of code checks for 15 minutes).
 //
 // A cloud build (VITE_PB_URL = an in-process mock account service with JWT-shaped tokens) in a scratch folder,
@@ -33,7 +33,7 @@ import { createGiftStore, giftPaymentKey, giftSessionKey } from '../server/giftS
 import { formatGiftCode } from '../src/data/giftPass.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ALL_PARTS = ['buy', 'thanks', 'card', 'print', 'unwrap', 'motion', 'share', 'me', 'pass', 'home', 'privacy', 'signin', 'ga', 'account', 'contrast', 'off', 'lockout'];
+const ALL_PARTS = ['buy', 'thanks', 'card', 'print', 'unwrap', 'note', 'motion', 'share', 'me', 'pass', 'home', 'privacy', 'signin', 'ga', 'account', 'contrast', 'off', 'lockout'];
 const args = process.argv.slice(2);
 let SHOTS = null;
 const chosen = [];
@@ -154,6 +154,11 @@ async function startServer(env = {}, dataDir = mkdtempSync(join(TMP, 'data-'))) 
 
 // ---- Seed ---------------------------------------------------------------------------------------------------
 const NOTE = { to: 'Maya', from: 'Grandma Jo', message: 'Merry Christmas, Maya! A whole year of painting together. Love you lots.' };
+// Long notes (UX2-1): a realistic 190-character message, and 198 characters with 40-character names.
+const LONG_NOTE = { to: 'Maya', from: 'Grandma Jo',
+  message: 'Merry Christmas, Maya! I hope this whole year of Jam Pass brings you lots and lots of happy painting with your friends, your cousins and me. I cannot wait to see what you make. Love, Grandma' };
+const LONGEST_NOTE = { to: 'Maximiliana Theodora Montgomery-Smithson', from: 'Grandma Josephine Bartholomew-Fitzgerald',
+  message: 'Merry Christmas, Maya! I hope this whole year of Jam Pass brings you lots and lots of happy painting with your friends, your cousins and me. I cannot wait to see all you make. Love you lots, Grandma' };
 const DATA = mkdtempSync(join(TMP, 'data-gifts-'));
 const G = {};
 {
@@ -175,6 +180,9 @@ const G = {};
   mint('acct', 'giver', 'month');
   mint('signin', 'aunt', 'month', { note: { to: 'Robin', from: 'Pat', message: 'Happy painting!' } });
   mint('nocode', 'grandma', 'year');
+  mint('long', 'jo', 'year', { note: LONG_NOTE });
+  mint('longest', 'jo', 'year', { note: LONGEST_NOTE });
+  mint('longok', 'jo', 'month', { note: LONGEST_NOTE });
   store.redeem({ code: G.redeemed.code, profileId: 'cousin', coverage: { covers: false, endMs: null }, gate: {}, termsVersion: 'gift-ui-terms' });
   store.syncPayment(G.void.paymentKey, { refunded: 1500 });
   // A gift whose buyer copy was sealed under a key this server does not hold: the card cannot show it (C-CARD-17).
@@ -225,9 +233,12 @@ async function open({ id, width = 375, height = 844, onSale = false, reducedMoti
   if (onSale) {
     await context.route('**/api/billing/config', async (route) => {
       // route.fetch runs in Node, which does not know Chrome's gifts.test mapping.
-      const res = await route.fetch({ url: route.request().url().replace('//gifts.test:', '//127.0.0.1:') });
-      const body = await res.json();
-      await route.fulfill({ response: res, json: { ...body, ...ON_SALE } });
+      // A context closed mid-request disposes the response; nothing is left to answer then.
+      try {
+        const res = await route.fetch({ url: route.request().url().replace('//gifts.test:', '//127.0.0.1:') });
+        const body = await res.json();
+        await route.fulfill({ response: res, json: { ...body, ...ON_SALE } });
+      } catch { /* closed */ }
     });
   }
   const page = await context.newPage();
@@ -274,6 +285,23 @@ async function keyboardFocusRing(page) {
 }
 // innerText follows text-transform (the card's kicker is upper case), so the match ignores case.
 const waitText = (page, re, timeout = 15000) => page.waitForFunction((source) => new RegExp(source, 'i').test(document.body.innerText), re.source, { timeout }).then(() => true, () => false);
+// The card's whole note is on screen: nothing clipped in the message, the tag or the card, and at least 7:5 when wide.
+const noteOnCard = (page, scope = '.gift-main') => page.evaluate((sel) => {
+  const card = document.querySelector(`${sel} .gift-card`);
+  const msg = card?.querySelector('.gift-card-message');
+  if (!msg) return { ok: false, why: 'no message' };
+  const tag = card.querySelector('.gift-card-tag');
+  const [c, t, m] = [card, tag, msg].map((el) => el.getBoundingClientRect());
+  const from = card.querySelector('.gift-card-from')?.getBoundingClientRect();
+  const wide = card.parentElement.getBoundingClientRect().width >= 460;
+  const parts = {
+    msg: [msg.scrollHeight, msg.clientHeight], tag: [tag.scrollHeight, tag.clientHeight], card: [Math.round(c.width), Math.round(c.height)],
+    inTag: m.bottom <= t.bottom + 0.5 && (!from || from.bottom <= t.bottom + 0.5), inCard: t.bottom <= c.bottom + 0.5 && t.top >= c.top - 0.5,
+    ratio: !wide || c.height >= (c.width * 5) / 7 - 1.5,
+  };
+  return { ok: msg.scrollHeight <= msg.clientHeight + 1 && tag.scrollHeight <= tag.clientHeight + 1 && parts.inTag && parts.inCard && parts.ratio,
+    text: msg.innerText, ...parts };
+}, scope);
 
 const gifts = await startServer({ GIFT_PASS_ENABLED: 'true' }, DATA);
 const BASE = gifts.base;
@@ -373,6 +401,14 @@ try {
       await page.goto(`${BASE}/gifts/${G[name].id}`);
       check(`card ${name}: ${re.source}`, await waitText(page, re));
       if (name !== 'test') check(`card ${name}: no code on the page`, (await textOf(page)).includes(formatGiftCode(G[name].code)) === false);
+      if (name === 'nocode') {
+        // UX2-6: "contact us" and the terms' "our contact page" both open /contact.
+        check('card nocode: “contact us” is a link to the contact page', await page.locator('.gift-note-line a[href="/contact"]').innerText().catch(() => '') === 'contact us');
+        check('card nocode: the terms link to the contact page', await page.locator('.gift-fine a[href="/contact"]').innerText().catch(() => '') === 'our contact page');
+        await page.locator('.gift-note-line a[href="/contact"]').click({ timeout: 5000 }).catch(() => {});
+        await page.waitForURL(/\/contact$/, { timeout: 10000 }).catch(() => {});
+        check('card nocode: the link opens /contact', new URL(page.url()).pathname === '/contact', page.url());
+      }
       await shot(page, `card-375-${name}`);
       await context.close();
     }
@@ -398,6 +434,9 @@ try {
       };
     });
     check('print: only the print area shows', m.area && !m.nav && !m.main && !m.footer, JSON.stringify({ ...m, text: undefined }));
+    // UX2-3: with "Background graphics" on, nothing grey prints under the card.
+    const htmlGround = await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+    check('print: the page ground is white in print', htmlGround === 'rgb(255, 255, 255)', htmlGround);
     check('print: the card is 7 in wide and 5 in tall', Math.abs(m.width - 672) <= 2 && Math.abs(m.height - 480) <= 3, `${m.width} x ${m.height}`);
     check('print: the unwrap line, the code and the short terms', /drawesome\.art\/gift and enter this code/.test(m.text) && m.text.includes(formatGiftCode(G.card.code)) && /No cash value/.test(m.text));
     await page.screenshot({ path: join(SHOTS, 'print-preview.png'), fullPage: true });
@@ -416,6 +455,25 @@ try {
         }
       }
       check(`print ${width}: the buyer card prints on one page`, counts.every((c) => c.endsWith(':1')), counts.join(' '));
+      await run.context.close();
+    }
+    // The recipient's card before unwrapping, and a card with the longest note: one white sheet each.
+    for (const [label, id, path, width] of [['recipient', null, `/gift#${formatGiftCode(G.card.code)}`, 375], ['longest note', 'jo', `/gifts/${G.longest.id}`, 768]]) {
+      const run = await open({ id, width });
+      await run.page.goto(BASE + path);
+      await waitText(run.page, label === 'recipient' ? /Someone sent you a gift!/ : /Waiting to be unwrapped/);
+      const counts = [];
+      for (const format of ['A4', 'Letter']) counts.push(`${format}:${pdfPages(await run.page.pdf({ format, printBackground: true }))}`);
+      check(`print ${label}: one page with backgrounds on`, counts.every((c) => c.endsWith(':1')), counts.join(' '));
+      const pdfPath = join(SHOTS, `print-${label.replace(/\s/g, '-')}-Letter-bg.pdf`);
+      await run.page.pdf({ path: pdfPath, format: 'Letter', printBackground: true });
+      await run.page.emulateMedia({ media: 'print' });
+      const ground = await run.page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+      check(`print ${label}: the page ground is white in print`, ground === 'rgb(255, 255, 255)', ground);
+      if (label === 'longest note') {
+        const fit = await noteOnCard(run.page, '.gift-print-area');
+        check('print longest note: the whole note is on the printed card', fit.ok && /Love you lots, Grandma/.test(fit.text), JSON.stringify({ ...fit, text: fit.text?.slice(-40) }));
+      }
       await run.context.close();
     }
   }
@@ -483,6 +541,8 @@ try {
       await page.getByRole('button', { name: 'Unwrap my Jam Pass' }).click();
       check('unwrap saved: the gift waits for the subscription', await waitText(page, /Your gift is saved/) && await waitText(page, /1 year of gift time will start when your subscription ends/));
       check('unwrap saved: Manage billing is offered', await page.getByRole('button', { name: 'Manage billing' }).count() === 1);
+      // UX2-5: the take-over date is what happens if renewal is turned off, not a fixed start.
+      check('unwrap saved: the date is the one if renewal is turned off', await waitText(page, /If you turn off renewal in Manage billing, your gift takes over on /) && !/To start it sooner/.test(await textOf(page)));
       await shot(page, 'unwrap-375-saved');
       await context.close();
     }
@@ -505,6 +565,43 @@ try {
       await shot(page, `unwrap-375-error-${name}`);
       await context.close();
     }
+  }
+
+  // ---- note (UX2-1): the recipient and the buyer read the whole note at every width -------------------------
+  if (PARTS.has('note')) {
+    for (const width of WIDTHS) {
+      for (const name of ['long', 'longest']) {
+        const { context, page } = await open({ width, height: width === 375 ? 844 : 900 });
+        await page.goto(`${BASE}/gift#${formatGiftCode(G[name].code)}`);
+        await waitText(page, /Someone sent you a gift!/);
+        const fit = await noteOnCard(page);
+        const ending = name === 'long' ? /what you make\. Love, Grandma/ : /all you make\. Love you lots, Grandma/;
+        check(`note ${width} ${name}: the recipient sees the whole note`, fit.ok && ending.test(fit.text), JSON.stringify({ ...fit, text: fit.text?.slice(-40) }));
+        if (name === 'longest') check(`note ${width} longest: both 40-character names are on the card`, /Maximiliana Theodora Montgomery-Smithson/i.test(await page.locator('.gift-main .gift-card').innerText())
+          && /From Grandma Josephine Bartholomew-Fitzgerald/.test(await page.locator('.gift-main .gift-card').innerText()));
+        await layoutOk(page, `note-${name}`, width);
+        await page.locator('.gift-main .gift-card').screenshot({ path: join(SHOTS, `note-${width}-${name}-recipient.png`) });
+        await context.close();
+      }
+      const buyer = await open({ id: 'jo', width });
+      await buyer.page.goto(`${BASE}/gifts/${G.longest.id}`);
+      await waitText(buyer.page, /Waiting to be unwrapped/);
+      const fit = await noteOnCard(buyer.page);
+      check(`note ${width}: the buyer's card shows the whole note`, fit.ok && /Love you lots, Grandma/.test(fit.text), JSON.stringify({ ...fit, text: fit.text?.slice(-40) }));
+      await buyer.page.locator('.gift-main .gift-card').screenshot({ path: join(SHOTS, `note-${width}-longest-buyer.png`) });
+      await buyer.context.close();
+    }
+    // After unwrapping (the note is not kept), the success view still shows all of it.
+    const { context, page } = await open({ id: 'notereader', width: 1280 });
+    await page.goto(`${BASE}/gift#${formatGiftCode(G.longok.code)}`);
+    await waitText(page, /I am an adult/);
+    await page.getByLabel('I am an adult, and this Jam Pass is for my account.').check();
+    await page.getByRole('button', { name: 'Unwrap my Jam Pass' }).click();
+    await waitText(page, /Your Jam Pass is on!/);
+    const fit = await noteOnCard(page);
+    check('note 1280: after unwrapping the whole note is on the card', fit.ok && /Love you lots, Grandma/.test(fit.text), JSON.stringify({ ...fit, text: fit.text?.slice(-40) }));
+    await shot(page, 'note-1280-longest-success');
+    await context.close();
   }
 
   // ---- motion ---------------------------------------------------------------------------------------------
@@ -583,6 +680,13 @@ try {
       await page.goto(`${BASE}/jam-pass`);
       check(`pass ${name} ${width}: ${re.source}`, await waitText(page, re));
       check(`pass ${name} ${width}: the gift link`, await page.getByRole('link', { name: 'Give Jam Pass as a gift' }).count() === 1);
+      if (name === 'ending') {
+        // UX2-4: the end date and the no-charge promise once each.
+        const card = await page.locator('#family-membership').innerText();
+        const date = /ends on ([A-Z][a-z]+ \d{1,2}, \d{4})/.exec(card)?.[1] || '';
+        const times = (needle) => card.split(needle).length - 1;
+        check(`pass ending ${width}: the end date is said once`, Boolean(date) && times(date) === 1 && times('charged') === 1, JSON.stringify({ date, dates: times(date), charged: times('charged') }));
+      }
       if (name === 'running' && width === 375) {
         await page.getByRole('button', { name: 'Keep Jam Pass after your gift' }).click();
         check('pass: keeping Jam Pass explains the pause', await waitText(page, /Subscribing now pauses your gift time/));
@@ -643,6 +747,19 @@ try {
     await page.getByRole('button', { name: 'Sign in or create an account to unwrap' }).click();
     await page.waitForURL(/\/signup\?return=%2Fgift#/, { timeout: 10000 }).catch(() => {});
     check('signin: the sign-in page keeps the code in its fragment', new URL(page.url()).hash === `#${code}`, page.url());
+    // UX2-2: the page talks about the gift, and the way out goes back to it.
+    check('signin: the heading and lead are about the gift', await waitText(page, /Sign in to unwrap your gift/) && await waitText(page, /straight back to your gift/)
+      && !/Keep your gallery across devices/.test(await textOf(page)));
+    await shot(page, 'signin-375-gift-heading');
+    await page.getByRole('button', { name: 'Back to the gift →' }).click({ timeout: 5000 }).catch(() => {});
+    await page.waitForURL(/\/gift#/, { timeout: 10000 }).catch(() => {});
+    check('signin: “Back to the gift” returns to the gift with its code', new URL(page.url()).pathname === '/gift' && new URL(page.url()).hash === `#${code}`
+      && await waitText(page, /Someone sent you a gift!/), page.url());
+    if (new URL(page.url()).pathname === '/gift') {
+      await page.getByRole('button', { name: 'Sign in or create an account to unwrap' }).click();
+      await page.waitForURL(/\/signup\?return=%2Fgift#/, { timeout: 10000 }).catch(() => {});
+    }
+    await waitText(page, /Sign in to unwrap your gift/, 3000);
     await page.getByRole('button', { name: 'Already have an account? Log in' }).click();
     await page.fill('input[type=email]', 'roundtrip@example.test');
     await page.fill('input[type=password]', 'not-a-real-password');
@@ -652,6 +769,17 @@ try {
     check('signin: signed in, ready to unwrap', await waitText(page, /I am an adult, and this Jam Pass is for my account/));
     await shot(page, 'signin-375-back-on-gift');
     await context.close();
+    for (const width of [768, 1280]) {
+      const buy = await open({ width, onSale: true });
+      await buy.page.goto(`${BASE}/signup?return=${encodeURIComponent('/gift/buy?plan=year')}`);
+      check(`signin buy ${width}: the heading and lead are about giving a gift`, await waitText(buy.page, /Sign in to give a Jam Pass/) && await waitText(buy.page, /bought by a grown-up on their own Drawesome account/));
+      await shot(buy.page, `signin-${width}-gift-buy`);
+      await buy.page.getByRole('button', { name: 'Back to the gift choices →' }).click({ timeout: 5000 }).catch(() => {});
+      await buy.page.waitForURL(/\/gift\/buy/, { timeout: 10000 }).catch(() => {});
+      check(`signin buy ${width}: the way out goes back to the buy page`, new URL(buy.page.url()).pathname === '/gift/buy' && new URL(buy.page.url()).searchParams.get('plan') === 'year'
+        && await waitText(buy.page, /Give a Jam Pass/), buy.page.url());
+      await buy.context.close();
+    }
   }
 
   // ---- analytics ------------------------------------------------------------------------------------------

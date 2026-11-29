@@ -192,11 +192,11 @@ export default function FamilyPage({ onNavigate }) {
                 <span className="family-active-badge">{giftRunning ? "Gift Jam Pass" : billing.active ? "Pass active" : "Billing needs attention"}</span>
                 <h2>{giftRunning ? "Your Jam Pass is a gift" : billing.active ? "Your Jam Pass" : "Manage your Jam Pass"}</h2>
                 <p>{giftRunning
-                  ? `It lasts until ${giftDate(gift.until)}. It doesn’t renew, and nothing is charged when it ends.`
+                  ? `${gift.endingSoon ? `Your gift Jam Pass ends on ${giftDate(gift.until)}.` : `It lasts until ${giftDate(gift.until)}.`} It doesn’t renew, and nothing is charged when it ends.`
                   : billing.active
                   ? "Start an Art Jam and share the room link to invite someone to draw with you."
                   : "Update your payment method or review the subscription securely in Stripe."}</p>
-                {giftRunning && gift.endingSoon ? <p className="family-renewal">Your gift Jam Pass ends on {giftDate(gift.until)}. Nothing will be charged. A grown-up can keep Jam Pass going with a subscription.</p> : null}
+                {giftRunning && gift.endingSoon ? <p className="family-renewal">Ending soon. A grown-up can keep Jam Pass going with a subscription.</p> : null}
                 {savedWords ? <p className="family-renewal">You have {savedWords} of gift Jam Pass saved. It starts when your subscription ends. To start it sooner, turn off renewal in Manage billing.</p> : null}
                 {!giftRunning && billing.renewsAt ? <p className="family-renewal">{billing.cancelAtPeriodEnd ? "Ends" : "Renews"} {new Date(billing.renewsAt).toLocaleDateString()}</p> : null}
                 {billing.active && <button type="button" className="primary-action" onClick={openRoom}>Start an Art Jam</button>}
