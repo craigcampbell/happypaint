@@ -107,6 +107,11 @@ export function createStrokeBuffer() {
     // passes (prepareStrokeCommit), the ink rect the floor works on.
     floor: false,
     floorRect: null,
+    // wwedge: set by the commit passes of a Wet Wash stroke with an edge band to lay on the target
+    // (brushes.js makeEdgePool: a multiply stroke's whole band, or a stroke's overflow chunks'
+    // band): { rect, draw(targetCtx, opacity) }, laid once by commit() just before the buffer.
+    // null for every other stroke.
+    extra: null,
     // The world->buffer transform as one reused object (see base()).
     _base: { s: 1, tx: 0, ty: 0 },
 
@@ -184,6 +189,19 @@ export function createStrokeBuffer() {
       return { x0: this.x0, y0: this.y0, w: this.w, h: this.h };
     },
 
+    // The world rect a commit changed on its target: bounds(), grown by what `extra` laid
+    // outside it (wwedge: a Wet Wash stroke's edge band over its overflow chunks). The commit
+    // sites mark this dirty for the wet-mix mirror; identical to bounds() for every other stroke.
+    dirtyBounds() {
+      const e = this.extra && this.extra.rect;
+      if (!e) {
+        return this.bounds();
+      }
+      const x0 = Math.min(this.x0, e.x0);
+      const y0 = Math.min(this.y0, e.y0);
+      return { x0, y0, w: Math.max(this.x0 + this.w, e.x0 + e.w) - x0, h: Math.max(this.y0 + this.h, e.y0 + e.h) - y0 };
+    },
+
     // The buffer ctx's world-origin transform, { s: 1, tx: -x0, ty: -y0 }, as
     // ONE stable object: mutated by ensure()/reset(), never reallocated, so a
     // renderer can hold it for the whole stroke (across grows) with no
@@ -216,6 +234,13 @@ export function createStrokeBuffer() {
           floorTiles(this.canvas, this.ctx, this.x0, this.y0, tc, rx, ry, rw, rh);
         }
       }
+      // wwedge: the stroke's edge band laid on the target (see `extra`), once, after the floor
+      // has read the target and before the buffer lands over it.
+      if (this.extra && this.extra.draw) {
+        const draw = this.extra.draw;
+        this.extra.draw = null; // once per buffer; the rect stays for dirtyBounds()
+        draw(targetCtx, opacity);
+      }
       targetCtx.save();
       targetCtx.globalAlpha = opacity;
       targetCtx.globalCompositeOperation = composite;
@@ -230,6 +255,7 @@ export function createStrokeBuffer() {
       }
       this.canvas = null;
       this.ctx = null;
+      this.extra = null;
       this.w = 0;
       this.h = 0;
       this._base.tx = 0;
