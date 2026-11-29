@@ -162,6 +162,7 @@ export default function HomePage({ onNavigate }) {
             </ul>
             <DiscoveryLink href="/jam-pass" onNavigate={onNavigate} className="plan-cta">{plans?.display?.monthly ? 'Get Jam Pass' : 'See Jam Pass'} <span aria-hidden="true">↗</span></DiscoveryLink>
             <p className="plan-small">A grown-up buys it. Cancel any time.</p>
+            {plans?.gifts?.purchases && <p className="plan-small"><DiscoveryLink href="/gift/buy" onNavigate={onNavigate} style={{ color: "inherit", fontWeight: 700 }}>Give Jam Pass as a gift</DiscoveryLink></p>}
           </div>
           <img src="/media/family-postcard.webp" alt="A finished art postcard with a whale drawing and a personal note for Nana." width="900" height="600" loading="lazy" />
         </div>

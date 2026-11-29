@@ -18,6 +18,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
 import MyRooms from "./MyRooms";
+import GiftsGiven from "./GiftsGiven";
 import useMyRooms from "../hooks/useMyRooms";
 import { fetchBoardQuota, filterRoomsByRoles } from "../utils/boardsApi";
 import { SiteSponsorSlot } from "../utils/ads";
@@ -113,16 +114,30 @@ function Plan({ session, onNavigate, billingConfig }) {
     onNavigate(href);
   };
   const hasPass = Boolean(billing?.active);
+  // Jam Pass gift time (/api/billing/me has `gift` only for an account with gift time to show).
+  const gift = billing?.gift || null;
+  const giftRunning = hasPass && billing.source === "gift";
+  const giftDate = ms => new Date(ms).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+  const giftSaved = gift?.state === "saved"
+    ? (gift.savedMonths >= 12 && gift.savedMonths % 12 === 0 ? (gift.savedMonths === 12 ? "1 year" : `${gift.savedMonths / 12} years`)
+      : gift.savedMonths > 0 ? `${gift.savedMonths} ${gift.savedMonths === 1 ? "month" : "months"}${gift.savedDays > 0 ? ` and ${gift.savedDays} ${gift.savedDays === 1 ? "day" : "days"}` : ""}`
+      : `${gift.savedDays} ${gift.savedDays === 1 ? "day" : "days"}`) : "";
   return <>
     <section className={"studio-plan" + (hasPass ? " has-pass" : "")} aria-labelledby="studio-plan-title">
       <div>
         <p className="studio-label">Your plan</p>
-        <h2 id="studio-plan-title">{hasPass ? "Jam Pass" : "Free"}</h2>
-        {hasPass
+        <h2 id="studio-plan-title">{giftRunning ? "Jam Pass (gift)" : hasPass ? "Jam Pass" : "Free"}</h2>
+        {giftRunning
+          ? <p>{gift.endingSoon
+            ? `Your gift Jam Pass ends on ${giftDate(gift.until)}. Nothing will be charged. A grown-up can keep Jam Pass going with a subscription.`
+            : `Jam Pass, a gift, until ${giftDate(gift.until)}. Nothing is charged when it ends.`}</p>
+          : hasPass
           ? <p>No ads for you, or for anyone you invite to a room you host.{config?.aiBuddyEnabled ? " Ask Buddy the bot to draw with you in a room you host." : ""}{billing.renewsAt ? ` ${billing.cancelAtPeriodEnd ? "Ends" : "Renews"} ${new Date(billing.renewsAt).toLocaleDateString()}.` : ""}</p>
           : billing?.manageable
             ? <p>Your Jam Pass billing needs attention. Update your payment method to keep painting ad-free.</p>
             : <p>Draw in any room for free. Free rooms show one small ad.{config?.display?.monthly ? ` Jam Pass removes ads for you and your guests for ${config.display.monthly}.` : ""}</p>}
+        {giftSaved ? <p>You have {giftSaved} of gift Jam Pass saved. It starts when your subscription ends.</p> : null}
+        {gift?.state === "ended" && gift.endedAt ? <p>Your gift Jam Pass ended on {giftDate(gift.endedAt)}. Thanks for painting with us!</p> : null}
         {creditsEnabled && credits && Number.isSafeInteger(credits.balance) && (
           <p className="studio-credits"><span>Page credits: <strong>{credits.balance}</strong></span>
             {creditsOnSale && <><a className="studio-link" href="/credits" onClick={go("/credits")}>Add page credits</a>{" "}</>}
@@ -134,7 +149,9 @@ function Plan({ session, onNavigate, billingConfig }) {
         {error && <p role="alert">{error}</p>}
       </div>
       <div className="studio-plan-actions">
-        {hasPass || billing?.manageable
+        {giftRunning && !billing.manageable
+          ? <a className="studio-button" href="/jam-pass" onClick={go("/jam-pass")}>Keep Jam Pass after your gift</a>
+          : hasPass || billing?.manageable
           ? <button type="button" className="studio-button" disabled={busy} onClick={manage}>{busy ? "Opening Stripe…" : "Manage billing"}</button>
           : <a className="studio-button is-loud" href="/jam-pass" onClick={go("/jam-pass")}>{config?.display?.monthly ? "Get Jam Pass" : "See Jam Pass"} <span aria-hidden="true">↗</span></a>}
         {((hasPass && billing.aiColoringPaid === true) || credits?.hasPages === true) && <a className="studio-link" href="/coloring-book" onClick={go("/coloring-book")}>My Coloring Book</a>}
@@ -511,6 +528,7 @@ export default function MyStudioPage({ onNavigate }) {
       </header>
       {!ready ? <p role="status">Checking your account…</p> : <>
         <Plan session={session} onNavigate={onNavigate} billingConfig={billingConfig} />
+        <GiftsGiven session={session} billingConfig={billingConfig} onNavigate={onNavigate} />
         <StudioRooms key={session?.access_token || "device"} session={session} billingConfig={billingConfig} onNavigate={onNavigate} />
         <SavedArt key={"art-" + (session?.user?.id || "device")} session={session} />
         <Invites session={session} onNavigate={onNavigate} />

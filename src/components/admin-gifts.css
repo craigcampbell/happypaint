@@ -1,0 +1,14 @@
+/* The payment check on the admin "Jam Pass gifts" card. */
+.admin-gift-lookup { display: grid; gap: 8px; margin-top: 16px; max-width: 640px; }
+.admin-gift-lookup label { font-weight: 700; }
+.admin-gift-lookup > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-gift-lookup input {
+  flex: 1 1 260px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1.5px solid #26281f;
+  border-radius: 6px;
+  font: 1rem/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.admin-gift-lookup button { min-height: 44px; padding: 8px 18px; font-weight: 700; cursor: pointer; }
+.admin-gift-lookup p { margin: 0; font-weight: 700; }

@@ -4,6 +4,7 @@
 import GuideLinks from "./GuideLinks";
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
+import { useGiftConfig } from "../utils/giftConfig";
 
 function QA({ q, children }) {
   return (
@@ -15,6 +16,8 @@ function QA({ q, children }) {
 }
 
 export default function FaqPage({ onNavigate }) {
+  // Jam Pass gifts: the answer shows only while gifts are on sale or can be bought.
+  const { gifts } = useGiftConfig();
   return (
     <div className="site-page field-guide">
       <SiteNav onNavigate={onNavigate} current="/faq" />
@@ -59,6 +62,18 @@ export default function FaqPage({ onNavigate }) {
         <QA q="Can I email a drawing?">
           <p>Download your drawing and attach the image to an email. In a private Art Jam hosted by a Jam Pass member, you can also turn the canvas into an art postcard with a personal note. <a href="/jam-pass">Explore Jam Pass</a>.</p>
         </QA>
+
+        {gifts && !gifts.redeemOnly ? (
+          <QA q="Can I give Jam Pass as a gift?">
+            <p>
+              Yes. A grown-up with a Drawesome account can buy 1 month or 1 year of Jam Pass as a gift on
+              the <a href="/gift/buy" onClick={(e) => { e.preventDefault(); onNavigate("/gift/buy"); }}>gift page</a>. You get a code, a link and a card you can share or print; Drawesome doesn’t send any email.
+              The person you give it to opens the link (or goes to drawesome.art/gift and types the code) and unwraps it with their own grown-up account.
+              A gift doesn’t renew and nothing is charged when it ends. If they already have a Jam Pass subscription, the gift waits and starts when their subscription ends.
+              Codes don’t expire and have no cash value. You can see whether your gifts have been unwrapped in My studio.
+            </p>
+          </QA>
+        ) : null}
 
         <QA q="Do you need an account?">
           <p>

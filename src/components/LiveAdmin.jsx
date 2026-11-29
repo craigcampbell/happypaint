@@ -8,6 +8,7 @@ import AdminPaintBots from "./AdminPaintBots";
 import AdminPaintBuddy from "./AdminPaintBuddy";
 import { DmReportActions, DmReportHeader, DmSnapshotNote } from "./AdminDmReport";
 import AdminChatCheck from "./AdminChatCheck";
+import AdminGifts from "./AdminGifts";
 import { ChatLineMark, ChatReportActions, ChatReportHeader, ChatSnapshotNote } from "./AdminChatReport";
 import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "../utils/adminAuth";
 
@@ -917,6 +918,7 @@ export default function LiveAdmin({ onNavigate }) {
         </section>
       ) : null}
 
+      {billing?.gifts ? <AdminGifts status={billing.gifts} adminKey={adminKey} onUnauthorized={endSession} /> : null}
       <AdminPaintBuddy adminKey={adminKey} onUnauthorized={endSession} />
       <AdminChatCheck adminKey={adminKey} onUnauthorized={endSession} />
 

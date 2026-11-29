@@ -43,13 +43,22 @@ export default function AccountPanel({ onClose, onDeleted }) {
   // before the unused-credits warning is on screen.
   const [confirmArmed, setConfirmArmed] = useState(false);
   const [creditsSettled, setCreditsSettled] = useState(false);
+  // Jam Pass gifts (only while gifts are live): codes this account bought that nobody has
+  // unwrapped (their only copy goes with the account) and this account's own gift time.
+  const [giftsLive, setGiftsLive] = useState(false);
+  const [giftWarnings, setGiftWarnings] = useState({ unredeemed: 0, time: "" });
+  const [giftsSettled, setGiftsSettled] = useState(false);
 
   useEffect(() => {
     if (!isCloudConfigured) return undefined;
     let active = true;
     fetch("/api/billing/config", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
-      .then((config) => { if (active) setBuddyEnabled(config?.aiBuddyEnabled === true); })
+      .then((config) => {
+        if (!active) return;
+        setBuddyEnabled(config?.aiBuddyEnabled === true);
+        setGiftsLive(Boolean(config?.gifts));
+      })
       .catch(() => {});
     return () => { active = false; };
   }, []);
@@ -101,7 +110,31 @@ export default function AccountPanel({ onClose, onDeleted }) {
       setCreditsSettled(false);
     };
   }, [confirmDelete, token]);
-  const confirmReady = confirmArmed && (!token || creditsSettled);
+  useEffect(() => {
+    if (!confirmDelete || !token || !giftsLive) return undefined;
+    let active = true;
+    const controller = new AbortController();
+    const giveUp = window.setTimeout(() => controller.abort(), 8000);
+    const read = (path) => fetch(path, { cache: "no-store", headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null)).catch(() => null);
+    Promise.all([read("/api/gifts/mine"), read("/api/billing/me")]).then(([mine, me]) => {
+      if (!active) return;
+      const unredeemed = Array.isArray(mine?.gifts) ? mine.gifts.filter((gift) => gift.status === "unredeemed").length : 0;
+      const gift = me?.gift;
+      const time = gift?.state === "running" && gift.until ? new Date(gift.until).toLocaleDateString()
+        : gift?.state === "saved" ? (gift.savedMonths > 0 ? `${gift.savedMonths} ${gift.savedMonths === 1 ? "month" : "months"} saved` : `${gift.savedDays} days saved`)
+        : "";
+      setGiftWarnings({ unredeemed, time: time ? (gift.state === "running" ? `until ${time}` : time) : "" });
+    }).finally(() => { if (active) setGiftsSettled(true); });
+    return () => {
+      active = false;
+      window.clearTimeout(giveUp);
+      controller.abort();
+      setGiftWarnings({ unredeemed: 0, time: "" });
+      setGiftsSettled(false);
+    };
+  }, [confirmDelete, token, giftsLive]);
+  const confirmReady = confirmArmed && (!token || creditsSettled) && (!token || !giftsLive || giftsSettled);
 
   const handleEmail = async (event) => {
     event?.preventDefault?.();
@@ -282,6 +315,17 @@ export default function AccountPanel({ onClose, onDeleted }) {
             <p className="account-note compliance" role="status">
               You have {unusedCredits} unused page {unusedCredits === 1 ? "credit" : "credits"}. Deleting your account removes them and
               they can’t be refunded afterwards. To ask for a refund of a pack you haven’t used, <a href="/contact">contact us</a> before deleting.
+            </p>
+          ) : null}
+          {confirmDelete && token && giftWarnings.unredeemed > 0 ? (
+            <p className="account-note compliance" role="status">
+              You have {giftWarnings.unredeemed} {giftWarnings.unredeemed === 1 ? "gift" : "gifts"} that haven’t been unwrapped. They keep working for
+              whoever has the code, but after you delete your account you can’t see the codes again. Copy or print them first from My studio.
+            </p>
+          ) : null}
+          {confirmDelete && token && giftWarnings.time ? (
+            <p className="account-note compliance" role="status">
+              Your gift Jam Pass ({giftWarnings.time}) ends when you delete your account.
             </p>
           ) : null}
           {confirmDelete ? (
