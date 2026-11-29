@@ -363,9 +363,15 @@ const NATURAL_DABS = {
   "watercolor-wet": {
     spacing: 0.11,
     minSize: 0.36,
-    flow: 0.16,
+    // wwedge (the owner, 2026-11-28: "more translucent but slightly more
+    // opaque at the edges"): a thinner film (flow 0.16 -> 0.1, mean centre
+    // darkness 0.22 -> 0.17) with the edge pool, a gentle band of denser
+    // pigment along the outer edge of the whole stroke (applyEdgePool),
+    // edge-to-centre darkness ~1.1 at size 30 and ~1.3 at size 90.
+    flow: 0.1,
     shape: "wash",
     sprite: "washSoft",
+    edgePool: 0.5,
     scatter: 0.015,
     rotJitter: 0.5,
     sizeJitter: 0.03,

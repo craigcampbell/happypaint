@@ -46,6 +46,10 @@ the rings; it is needed to get a soft edge without them.
    Unchanged: `minSize`, `rotJitter`, `dry`, `startFlow`, `bleed`, `wetEdge`, `blend`, `mixModel`, `mix`, `pickup`,
    `drag`, `charge`, `pool`.
 
+   Follow-up (`wip/wwedge-engine`, [wwedge.md](wwedge.md)): after these renders the owner asked for a more translucent
+   Wet Wash with a slightly darker edge. That branch takes Wet Wash `flow` 0.16 -> 0.1 and adds the `edgePool` field
+   (an engine change of its own, with its own 48-hour rule), and re-freezes v4-wclook. Watercolor is unchanged.
+
 Why these values:
 - **Jitters down, bloom off**: with a soft dab the stroke sums to one film, so the jitters only need to keep the edge
   alive. `sizeJitter` 0.03 and `scatter` 0.015 (the sprite draft had 0.06 and 0.025) lower the edge scallop a further

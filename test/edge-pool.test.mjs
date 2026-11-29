@@ -32,6 +32,15 @@ test("normalizeInlineDab keeps edgePool only as a positive number on a wash dab"
   assert.deepEqual(rest, normalizeInlineDab(plain));
 });
 
+test("presets: Wet Wash pools at its edge, Watercolor and every other brush do not", () => {
+  assert.equal(getAuthoringDab("watercolor-wet").dab.edgePool, 0.5);
+  assert.equal(getAuthoringDab("watercolor-wet").dab.flow, 0.1);
+  for (const id of ["watercolor", "marker", "pencil", "crayon", "paint", "gouache", "oil", "knife", "acrylic", "glow"]) {
+    const authoring = getAuthoringDab(id);
+    assert.equal("edgePool" in (authoring.dab || {}), false, id);
+  }
+});
+
 test("a renderer without the field exposes no edge pool; with it, the commit's share", () => {
   const settings = (dab) => ({ brush: "watercolor-wet", color: "#3366cc", size: 40, seed: 7, v: 3, dab });
   const wet = { ...getAuthoringDab("watercolor-wet").dab, edgePool: 0.5 };
