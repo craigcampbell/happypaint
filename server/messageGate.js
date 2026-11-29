@@ -508,16 +508,27 @@ const ADDRESS_ASK = /(?<![\p{L}\p{N}])(?:e-?mail\w*|mail(?:s|ed|ing|box)?|gmail|
 // none ("hi @\u5C0F\u660E\u3002\u6211\u7231\u4F60", "thanks @...", "\u8C22\u8C22 @...", "lol. @..."). Focus round 10 (FV9V-3): up to six symbols that are no clause mark,
 // spaced or not, may stand between ("sam \u{1F642}\u{1F642}\u{1F642} @..."), and "hit me up" or "hit up" right before the @ asks for an
 // address as a name part does ("hit me up @..."; "hmu" and "visit" are name parts already). Not "go to" or "check out": ".\u6211\u7231\u4F60"
-// ("I love you") is an ending too, and "go to @\u5C0F\u660E\u3002\u6211\u7231\u4F60" is a mention. Each pattern starts only at a word start or reads at
-// most six symbols with their spaces, so it runs in linear time.
-const BEFORE_AT_SYMBOLS = /(?:\s?[^\s\p{L}\p{N}\p{M}@\uFF0C\u3002\uFF01\uFF1F\u3001\uFF1B\uFF1A,.!?;:]){1,6}$/u;
+// ("I love you") is an ending too, and "go to @\u5C0F\u660E\u3002\u6211\u7231\u4F60" is a mention. Each pattern starts only at a word start, so it
+// runs in linear time. Focus round 11 (FV10V-3): any number of such symbols, each with up to one space before it ("sam
+// \u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642} @..."), read back from the @ one character at a time (symbolsTrimmed): linear time.
+const BEFORE_AT_SYMBOL = /^[^\s\p{L}\p{N}\p{M}@\uFF0C\u3002\uFF01\uFF1F\u3001\uFF1B\uFF1A,.!?;:]$/u;
+function symbolsTrimmed(words) {
+  let end = words.length;
+  while (end > 0) {
+    const low = words.charCodeAt(end - 1);
+    const start = end > 1 && low >= 0xDC00 && low <= 0xDFFF && words.charCodeAt(end - 2) >= 0xD800 && words.charCodeAt(end - 2) <= 0xDBFF ? end - 2 : end - 1;
+    if (!BEFORE_AT_SYMBOL.test(words.slice(start, end))) break;
+    end = start > 0 && /\s/u.test(words[start - 1]) ? start - 1 : start;
+  }
+  return words.slice(0, end);
+}
 const ASK_BEFORE_AT = /(?<![\p{L}\p{N}])hit\s+(?:me\s+)?up$/iu;
 const LAST_WORD = /(?<![\p{L}\p{N}\p{M}._%+'\u2019-])[\p{L}\p{N}\p{M}._%+'\u2019-]+$/u;
 const NOT_A_NAME_PART = new Set([...SENTENCE_WORDS, ...TAIL_WORDS, ...'hi hey hello hiya heya yo sup thank thanks dear and to for with from'.split(' '),
   ...'\u8C22\u8C22 \u8B1D\u8B1D \u4F60\u597D \u60A8\u597D \u55E8 \u54C8\u54C8 \u3042\u308A\u304C\u3068\u3046 \u3053\u3093\u306B\u3061\u306F \uC548\uB155 \uC548\uB155\uD558\uC138\uC694 \uACE0\uB9C8\uC6CC'.split(' ')]);
 const isNamePart = (word) => Boolean(word) && !/[.]$/.test(word) && !NOT_A_NAME_PART.has(word.toLowerCase().replace(/['\u2019]/g, ''));
 const namePartBeforeAt = (before) => {
-  const words = before.trimEnd().replace(BEFORE_AT_SYMBOLS, '').trimEnd();
+  const words = symbolsTrimmed(before.trimEnd()).trimEnd();
   return isNamePart(LAST_WORD.exec(words)?.[0]) || ASK_BEFORE_AT.test(words);
 };
 // An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention. An

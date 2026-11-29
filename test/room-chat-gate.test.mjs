@@ -1156,6 +1156,21 @@ test('with the friend here or seen, an email to an internationalised ending writ
   }
 });
 
+test('with a Chinese friend here or seen, a name part behind any number of symbols before "@name<full stop><ending>" is refused, not counted (focus round 11, FV10V-3)', async () => {
+  const rosters = [chatMentionNames({ present: ['Velvet Lynx', '小明'] }), chatMentionNames({ present: ['Velvet Lynx'], seen: ['小明'] })];
+  const smile = cp(0x1F642);
+  for (const names of rosters) {
+    for (const line of [`sam ${smile.repeat(7)} @小明。中国`, `sam ${'✨'.repeat(8)} @小明。中国`, `sam ${'♥'.repeat(8)} @小明。中国`,
+      `sam ${Array(7).fill(smile).join(' ')} @小明。中国`, `sam ${'~'.repeat(20)} @小明。中国`]) {
+      assert.deepEqual(await roomSays(line, { names }), { refused: 'contact_details' }, line);
+      assert.equal(chatRefusalCategory(lastRefusal), null, `${line}: not counted`);
+    }
+    for (const line of [`hi ${smile.repeat(8)} @小明。中国`, `lol ${smile.repeat(9)} @小明。中国`]) {
+      assert.deepEqual(await roomSays(line, { names }), { delivered: line }, line);
+    }
+  }
+});
+
 test('"the dot com bubble" and the like are refused but never counted (focus round 11, FV10V-4)', async () => {
   for (const line of ['the dot com bubble', 'at the dot com party', 'i am at the dot com']) {
     for (const state of [FILTERS, CHECKED]) {
