@@ -573,6 +573,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     let tagWidths = BOTS.map(() => 110);
     let lastWidth = 0;
     let warmedFor = 0; // the start() token whose letters have been through the warm-up
+    let xWait = null; // in season: the holiday chunk, waited for (briefly) before the first plan
 
     // Holding a round: while its letters' fills are being worked out, or while
     // a resize settles, nothing is planned and nothing advances. Only the
@@ -740,6 +741,8 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
             if (!glyphCache.has(key)) glyphCache.set(key, null);
           }
         }
+        // In season the first round is planned once, with the lights, when their chunk comes in time.
+        if (xWait) { hold(token); xWait.then(() => proceed(token)); return; }
         release();
         const planned = view.picture ? pictureJobs(view, state.seed, tagWidths, state.unit) : headlineJobs(view, state.seed, tagWidths, state.x);
         state.bots = planned.bots;
@@ -925,7 +928,8 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     // In season, the holiday chunk's adapter adds the lights (docs/specs/holiday.md 2.3);
     // replay starts the current round again, fast-forwarded to where it is.
     if (!preview && seasonActive(localParts(), readSeasonOverride())) {
-      import('../holiday/holiday.js').then(m => { if (!state.disposed) state.x = m.poster({ host, state, paused: pausedRef, pictures, setPictures: list => { pictures = list; }, replay: () => start(state.elapsed) }); }).catch(() => {});
+      const chunk = import('../holiday/holiday.js').then(m => { if (!state.disposed) state.x = m.poster({ host, state, paused: pausedRef, pictures, setPictures: list => { pictures = list; }, replay: () => start(state.elapsed) }); }).catch(() => {});
+      xWait = Promise.race([chunk, new Promise(resolve => window.setTimeout(resolve, 700))]).then(() => { xWait = null; });
     }
 
     const resize = new ResizeObserver(() => {

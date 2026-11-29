@@ -400,7 +400,8 @@ the visitor already has a pass (`billing.active || billing.manageable`).
 ### 6.2 Copy (every string, final)
 
 Rules applied: true; aimed at grown-ups; Jam Pass is bought by a grown-up **for their own account**; there is no gift
-purchase, gift code, sending or redeeming, so none is said or implied; benefits named are exactly the existing ones
+purchase, gift code, sending or redeeming, so none is said or implied (and line 4 says nothing either way about gift
+codes, so it stays true if the Gift Jam Pass work on `wip/gift` ships); benefits named are exactly the existing ones
 (no ads for the holder in any room, no ads for their signed-in guests in the Art Jams they host, art postcards); no
 prices other than the existing ones, no urgency, no discount; nothing addressed to a child, nothing telling a child to
 ask anyone. The site-ui-verify `BANNED` list (`show a grown-up|ask (a|your) (grown-up|parent)|unlimited|forever`)
@@ -417,7 +418,7 @@ unchanged, including "A grown-up buys it. Cancel any time.")
 /jam-pass, the "Get a Jam Pass" card (in season, not for an active or manageable pass), right under its heading:
 
 3. `A gift for the whole family’s drawing time: no ads for you in any room, no ads for your signed-in guests in the Art Jams you host, and art postcards of the pictures you paint together.`
-4. `A grown-up buys Jam Pass for their own account. There are no gift cards or gift codes.`
+4. `A grown-up buys Jam Pass, signed in to their own account.`
 
 Line 3 is `p.family-gift` (the card's body text style, `#494c42`); line 4 is `p.family-gift-note` (0.86 rem). Lines 3
 and 4 are inline in `FamilyPage.jsx` (2.4 says why); lines 1 and 2 live in `src/holiday/copy.js`. Each string exists in
@@ -588,7 +589,7 @@ fake clock), as `scripts/poster-verify.mjs` already does.
   active pass (seed `.billing.json` as site-ui-verify `seedJamPass` does, with a mock auth endpoint as its cloud runs);
   `.plan-pass li` texts and `.plan-small` identical to off season; the price text identical with `buyable`; holiday
   strings match none of `/gift (code|card)s? (to|for)|send (it|a|the|jam)|redeem|buy (it )?for (someone|a friend|them|your)|limited|hurry|only \d|sale|% off|discount|deal|free trial|ask (a|your) (grown-up|parent)|show a grown-up|unlimited|forever|\$|\d/i`
-  except the literal "no gift cards or gift codes" sentence, which is checked by exact match.
+  and none says "gift card" or "gift code".
 - **H8 Calm.** `reducedMotion: 'reduce'`: everything finished at first paint; `document.getAnimations()` on holiday
   elements is empty; rAF calls counted by an init-script wrapper are 0 after 1 s on a scrolled-to card (the poster is
   still, as today). Save-Data (init script defining `navigator.connection = { saveData: true }`): no `xmasTree` or
@@ -783,3 +784,56 @@ Built on `wip/holiday` as specified, with these departures (each measured, not g
     repainted every frame, in most of its long commits.
 13. **Verify clocks**: wall-clock times are converted to instants in each case's time zone (a plain `new Date(...)` is
     read in the test machine's zone, which put "2026-11-27 23:59 Tokyo" in season).
+
+## Fixer notes, round 1 (2026-11-29)
+
+Defects from the first verification (visual V1 to V6, performance D1 to D4), each reproduced before and after.
+
+1. **D1, long tasks while the bots paint the Jam Pass block.** Traces of the card run at 4x CPU throttle (375 px,
+   2.625 DPR) found the cost was not the card's own canvases: while anything on the page painted (the bots' tags
+   moving, the card's ink), the browser copied the poster's off-screen canvases out again on every frame
+   (`Canvas2DResourceProviderSharedImage::ProduceCanvasResource`), which kept the main thread busy 99% of the time
+   (`7c6f5d8`: 63%). With the stage's canvases hidden, those copies stopped and frames ran at 60 per second again. So
+   `posterLights.js` marks the stage `data-xmas-away` while it is more than a screen from view (an
+   IntersectionObserver with `rootMargin: 100% 0px`) and `holiday.css` gives its canvases `visibility: hidden` then;
+   they are back a screen before they can be seen. H9 checks both directions. Tried and dropped: the card's ink as SVG
+   paths revealed with `stroke-dasharray` (its paint cost more than the canvases once the poster was quiet), and
+   `will-change` on the card layers or on the poster's canvases (no change). Measurements: item 9.
+2. **D2, the round-0 replay.** In season the poster now holds the first round's plan for the holiday chunk, at most
+   0.7 s after the font (`xWait` in `JamPoster.jsx`, inside `proceed`, after the stage is sized, so nothing moves and
+   H11 holds). When the chunk is in time, round 0 is planned once, with the lights, and is never replayed; when it is
+   later, the round starts without it and the builder's replay (under 1 s) or next-round rules apply as before (H2's
+   late-chunk cases). Off season `xWait` is null and nothing waits: poster-verify's path is unchanged.
+3. **V3, a small reflow mid-run.** `cardPaint.js` used to finish at once (no bots) on any size change. Now a change of
+   at most 1 px in the postcard's size, 6 px in its position and 12 px in the card's height only lays the overlay
+   again and the bots go on; anything bigger finishes as before. The sheet is observed too, so the overlay follows the
+   postcard when something above it grows. New H6 check (the card 2 px taller 0.6 s into the run): `3044b8d` went
+   straight to `done`; now the bots keep painting and the overlay ends exactly on the postcard.
+4. **V1/D3, the gift tag over the JAM PASS label under 375 px.** Below 375 px the tag is squarer (UNWRAP / JAM PASS /
+   this holiday, `width: 4.3em`), without the string, its hole end tucked under the bow's left loop. H15 now runs at
+   320, 360, 375, 414, 768, 861, 1024 and 1280 px (3044b8d failed 320 and 360).
+5. **V4, a bigger bow** where the card has room: 76 px from 400 to 600 px (was 64), 84 px from 601 px (was 70), 96 px on
+   the homepage card from 861 px (was 76) and 92 px on /jam-pass (was 76); the knots, strings and the tag's place move
+   with it. Under 400 px it stays 64 px: the tag needs that room.
+6. **V6, name tags on top of each other.** In the card run a working bot's label that would cover another working
+   bot's drops a line (22 px) below it, eased over a few frames, and comes back up once they part. Sampled every
+   100 ms of a run, a label covered another in 57 of 80 samples at 1280 px and 68 of 80 at 375 px before; now 12 and 8
+   (the rest are labels passing each other mid-ease).
+7. **V2, /jam-pass line 4** is now `A grown-up buys Jam Pass, signed in to their own account.` It says nothing either way
+   about gift codes, so it stays true if the Gift Jam Pass work (`wip/gift`: signed-in grown-up buyers) ships. When the
+   two branches meet, the gift work may want its own holiday line; this one needs no change for it.
+8. **Not changed**: V5 (bulbs hanging over the top of the picture frame and the letters at 1280 px: a taste call the
+   verifier accepted as lights hung in front) and D4 (poster-verify's 600 ms start-up limit: the season is off there,
+   and the holiday's only code in that path is the `seasonActive` test and a null `xWait`).
+9. **Measurements** (375 x 667, 2.625 DPR, 4x CPU throttle, season on by the override, machine load about 3 to 4).
+   A trace of 6 s of the card run: main thread busy 5933 ms (`3044b8d`), 5716 ms (now), 3777 ms (`7c6f5d8`, no card);
+   frames 298, 350, 360; canvas copies 2133, 1426, 1208 ms; longest task 31, 26, 19 ms. What the card run still costs
+   is about 5 ms a frame at 4x (layer updates for the moving name tags about 2 ms, style and script about 2 ms, its own
+   canvases under 1 ms). Long tasks over 50 ms in the 10 s after scrolling to the block, four runs each without
+   tracing: `3044b8d` 1, 1, 1, 0 (each about 80 ms after the scroll); now 0, 0, 0, 0. H12 (three runs each against
+   `7c6f5d8`): the block 0, 0, 0 against 0, 0, 0; the start a median of 4 long tasks against 2, the longest 81 ms against
+   71 ms (the first verification had 104 against 61). In the full gate run H12 passed again (start 4 against 2, longest
+   77 against 54 ms; block median 0), but its first run had three block tasks of 57 to 64 ms in the same run as a 218 ms
+   start task, a load spike from other runs on the machine; runs 2 and 3 had none. H13: the homepage entry +289 to
+   +306 B gzip against `7c6f5d8` across builds (cap 380), the holiday JS 8895 B, its CSS 1451 B. H2: the lights layer
+   is now in place before round 0 is released (no replay).

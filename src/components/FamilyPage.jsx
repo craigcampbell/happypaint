@@ -210,7 +210,7 @@ export default function FamilyPage({ onNavigate }) {
                 <h2>Get a Jam Pass</h2>
                 {seasonOn && <>
                   <p className="family-gift">A gift for the whole family’s drawing time: no ads for you in any room, no ads for your signed-in guests in the Art Jams you host, and art postcards of the pictures you paint together.</p>
-                  <p className="family-gift-note" style={{ fontSize: ".86rem" }}>A grown-up buys Jam Pass for their own account. There are no gift cards or gift codes.</p>
+                  <p className="family-gift-note" style={{ fontSize: ".86rem" }}>A grown-up buys Jam Pass, signed in to their own account.</p>
                 </>}
                 {price && <>
                   <div className="family-price-toggle" role="group" aria-label="Billing frequency">

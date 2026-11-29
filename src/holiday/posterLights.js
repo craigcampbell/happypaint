@@ -97,6 +97,13 @@ export function poster({ host, state, paused, pictures, setPictures, replay }) {
   const watch = () => { if (!tick && !disposed) tick = window.setInterval(still, 250); still(); };
   const seen = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => { visible = entries[entries.length - 1].isIntersecting; }) : null;
   seen?.observe(host);
+  // More than a screen away, the poster's canvases are not drawn at all (CSS, data-xmas-away): while
+  // the bots paint the Jam Pass block, every frame made the browser copy them out again, off screen,
+  // and that put long tasks on a slow phone. They are back a screen before they can be seen.
+  const away = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+    host.toggleAttribute('data-xmas-away', !entries[entries.length - 1].isIntersecting);
+  }, { rootMargin: '100% 0px' }) : null;
+  away?.observe(host);
   // The bulbs are all on once the second lights phase has ended.
   const phases = new MutationObserver(() => { if (!done && state.n === round && Number(host.dataset.phase) >= 2) lit(); });
   phases.observe(host, { attributes: true, attributeFilter: ['data-phase'] });
@@ -118,6 +125,8 @@ export function poster({ host, state, paused, pictures, setPictures, replay }) {
     window.clearInterval(season);
     window.clearTimeout(settle);
     seen?.disconnect();
+    away?.disconnect();
+    host.removeAttribute('data-xmas-away');
     phases.disconnect();
     resized.disconnect();
     layer.remove();

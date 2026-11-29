@@ -695,10 +695,41 @@ try {
     }
   }
 
+  // ---- H6: a small reflow mid-run (the card 2 px taller, as when its price comes in late) --------
+  if (want('H6')) {
+    const { ctx, page, seen } = await open(head, { viewport: PHONE, buyable: true });
+    await settle(page);
+    await page.waitForSelector('.xmas-postcard', { state: 'attached', timeout: 10000 });
+    await page.evaluate(() => document.querySelector('.plans-sheet').scrollIntoView({ block: 'center' }));
+    await delay(300);
+    await until(page, () => document.querySelector('.xmas-postcard').dataset.xmas === 'painting', { step: 50, limit: 3000 });
+    await run(page, 600);
+    await page.evaluate(() => { const small = document.querySelector('.plan-pass .plan-small'); small.style.marginTop = `${parseFloat(getComputedStyle(small).marginTop) + 2}px`; });
+    await delay(100);
+    await run(page, 400);
+    await delay(100);
+    const mid = await page.evaluate(() => ({ state: document.querySelector('.xmas-postcard').dataset.xmas, busy: [...document.querySelectorAll('.xmas-bots .jam-tag')].filter(t => !t.hasAttribute('data-idle')).length }));
+    await until(page, () => document.querySelector('.xmas-postcard').dataset.xmas === 'done', { step: 100, limit: 15000 });
+    const fit = await page.evaluate(() => {
+      const over = document.querySelector('.xmas-postcard');
+      const img = document.querySelector('.plans-sheet > img');
+      // The overlay is the image's content box (at 375 px the image has no transform, and a top border only).
+      const a = over.getBoundingClientRect();
+      const b = img.getBoundingClientRect();
+      const cs = getComputedStyle(img);
+      const px = name => parseFloat(cs[name]) || 0;
+      const left = b.left + px('borderLeftWidth') + px('paddingLeft');
+      const top = b.top + px('borderTopWidth') + px('paddingTop');
+      return Math.max(Math.abs(a.left - left), Math.abs(a.top - top), Math.abs(a.width - img.clientWidth), Math.abs(a.height - img.clientHeight));
+    });
+    check(`H6: the card 2 px taller mid-run: the bots go on painting (${mid.state}, ${mid.busy} at work) and the overlay ends on the postcard (${fit.toFixed(2)} px)`, mid.state === 'painting' && mid.busy > 0 && fit <= 0.5 && !seen.errors.length, JSON.stringify({ mid, fit, errors: seen.errors }));
+    await ctx.close();
+  }
+
   // ---- H7: the copy --------------------------------------------------------------------------
   if (want('H7')) {
     const banned = /gift (code|card)s? (to|for)|send (it|a|the|jam)|redeem|buy (it )?for (someone|a friend|them|your)|limited|hurry|only \d|sale|% off|discount|deal|free trial|ask (a|your) (grown-up|parent)|show a grown-up|unlimited|forever|\$|\d/i;
-    const line4 = 'A grown-up buys Jam Pass for their own account. There are no gift cards or gift codes.';
+    const line4 = 'A grown-up buys Jam Pass, signed in to their own account.';
     const texts = {};
     for (const [name, time] of [['season', SEASON], ['off', OFF]]) {
       const { ctx, page } = await open(head, { viewport: PHONE, time, buyable: true, clock: 'fixed' });
@@ -720,7 +751,7 @@ try {
     check('H7: the gift tag reads "Unwrap Jam Pass this holiday", first in the card, in season only', texts.season.tag === 'Unwrap Jam Pass this holiday' && texts.season.first === 'xmas-pass' && texts.off.tag === null, JSON.stringify(texts));
     check('H7: the card\'s bullets, price and "A grown-up buys it. Cancel any time." are unchanged in season', JSON.stringify(texts.season.lis) === JSON.stringify(texts.off.lis) && texts.season.small === 'A grown-up buys it. Cancel any time.' && texts.season.small === texts.off.small && texts.season.price === texts.off.price && texts.season.price === '$4.99/month or $49/year', JSON.stringify(texts));
     check('H7: /jam-pass shows the two gift lines in season only', texts.season.gift.length === 2 && texts.season.gift[1] === line4 && texts.off.gift.length === 0, JSON.stringify(texts));
-    check('H7: no holiday line pushes, discounts, hurries or promises a gift purchase', [texts.season.tag, texts.season.gift[0]].every(line => !banned.test(line)), JSON.stringify(texts.season));
+    check('H7: no holiday line pushes, discounts, hurries, promises a gift purchase or says whether gift codes exist', [texts.season.tag, ...texts.season.gift].every(line => !banned.test(line) && !/gift (card|code)/i.test(line)), JSON.stringify(texts.season));
     // An active Jam Pass: the ribbon and bow, no gift lines (an account run, as site-ui-verify's).
     const cloud = await cloudRuntime();
     const dataDir = mkdtempSync(join(TMP, 'data-cloud-'));
@@ -769,10 +800,23 @@ try {
     // The card: off screen it waits, hidden it waits, the snow paused finishes it.
     await page.evaluate(() => document.querySelector('.plans-sheet').scrollIntoView({ block: 'center' }));
     await page.waitForSelector('.xmas-postcard[data-xmas="painting"]', { timeout: 5000 });
+    // More than a screen away, the poster's canvases are not drawn (D1: they were copied out again on
+    // every frame of the card run); back within a screen, they are.
+    const away = () => page.evaluate(() => {
+      const host = document.querySelector('.jam-poster-stage');
+      const r = host.getBoundingClientRect();
+      const far = r.bottom < -innerHeight || r.top > 2 * innerHeight;
+      return { far, marked: host.hasAttribute('data-xmas-away'), hidden: [...host.querySelectorAll('canvas')].map(c => getComputedStyle(c).visibility === 'hidden') };
+    });
+    await delay(200);
+    const there = await away();
+    check(`H9: scrolled to the Jam Pass block, the poster's canvases are drawn only within a screen of view (far ${there.far})`, there.marked === there.far && there.hidden.every(h => h === there.far), JSON.stringify(there));
     await delay(400);
     const where = () => page.evaluate(() => [...document.querySelectorAll('.xmas-bots .jam-tag')].map(t => t.style.transform).join('|'));
     await page.evaluate(() => window.scrollTo(0, 0));
     await delay(150);
+    const back = await away();
+    check('H9: back at the top, the poster\'s canvases are drawn', !back.marked && back.hidden.every(h => !h), JSON.stringify(back));
     const a = await where();
     await delay(700);
     check('H9: off screen the card run stops', a === (await where()));
@@ -919,7 +963,7 @@ try {
 
   // ---- H15: placement and contrast -------------------------------------------------------------
   if (want('H15')) {
-    for (const width of [375, 768, 861, 1024, 1280]) {
+    for (const width of [320, 360, 375, 414, 768, 861, 1024, 1280]) {
       const { ctx, page } = await open(head, { viewport: { width, height: 900 }, clock: 'fixed', buyable: true });
       await settle(page);
       await page.waitForSelector('.xmas-bow', { timeout: 10000 });

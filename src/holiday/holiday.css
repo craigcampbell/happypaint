@@ -7,6 +7,8 @@
    ever-changing canvases made every frame's compositor commit several times dearer on a phone. */
 .xmas-poster { position: absolute; left: 0; right: 0; top: calc(-1 * var(--lift, 0px)); height: 0; pointer-events: none; }
 .jam-poster-stage[data-fading="true"] .xmas-poster .xmas-lights { opacity: 1; }
+/* More than a screen away (posterLights.js): the poster's canvases are not drawn at all. */
+.jam-poster-stage[data-xmas-away] canvas { visibility: hidden; }
 .xmas-postcard { position: absolute; pointer-events: none; }
 .xmas-postcard canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 canvas.xmas-glows { position: absolute; inset: 0 0 auto; width: 100%; opacity: 0; transition: none; }
@@ -69,15 +71,26 @@ canvas.xmas-glows { position: absolute; inset: 0 0 auto; width: 100%; opacity: 0
   position: absolute; right: var(--knot); top: var(--ky, var(--ry)); width: var(--string); height: 1.5px; background: #fffdf0;
   transform: rotate(var(--string-turn)); transform-origin: 100% 50%;
 }
+/* A phone narrower than 375 px has no room for the tag beside the JAM PASS label: the tag turns
+   squarer (UNWRAP / JAM PASS / this holiday) and tucks its hole end under the bow's left loop. */
+@media (max-width: 374px) {
+  .xmas-pass { --string: 0px; }
+  .xmas-tag { top: 2px; right: calc(var(--knot) + var(--bow) / 2 - 8px); padding: 4px 18px 5px 9px; --tag-turn: -3deg; }
+  .xmas-tag b { white-space: normal; width: 4.3em; }
+}
+/* A big bow wherever the card has the room for it (under 400 px the tag needs that room). */
+@media (min-width: 400px) and (max-width: 600px) {
+  .xmas-pass { --knot: 38px; --bow: 76px; --string: 61px; --string-turn: -13.3deg; }
+}
 @media (min-width: 601px) {
-  .xmas-pass { --rw: 14px; --rx: 10px; --ry: 10px; --knot: 36px; --bow: 70px; --string: 58px; --string-turn: -14deg; }
+  .xmas-pass { --rw: 14px; --rx: 10px; --ry: 10px; --knot: 42px; --bow: 84px; --string: 65px; --string-turn: -12.5deg; }
   .xmas-tag b { font-size: 1.02rem; }
 }
 @media (min-width: 861px) {
   /* The top band runs just above the JAM PASS label; the bow sits on the card's corner, over the
      crossing, without reaching up to the big heading above the sheet. */
-  .plan-pass > .xmas-pass { --rw: 16px; --rx: 44px; --ry: calc(clamp(20px, 3vw, 38px) - 11px); --ky: 30px; --knot: 44px; --bow: 76px; --string: 57px; --string-turn: 5deg; }
-  .xmas-pass-family { --rw: 16px; --rx: 14px; --ry: 13px; --knot: 40px; --bow: 76px; }
+  .plan-pass > .xmas-pass { --rw: 16px; --rx: 44px; --ry: calc(clamp(20px, 3vw, 38px) - 11px); --ky: 30px; --knot: 50px; --bow: 96px; --string: 67px; --string-turn: 5deg; }
+  .xmas-pass-family { --rw: 16px; --rx: 14px; --ry: 13px; --knot: 46px; --bow: 92px; }
   .xmas-tag { top: 2px; right: calc(var(--knot) + var(--bow) / 2 + 8px); padding: 5px 22px 6px 12px; }
   .xmas-tag b { font-size: 1rem; }
 }

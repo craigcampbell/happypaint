@@ -222,14 +222,14 @@ test('the postcard overlay mirrors a transformed image', () => {
 test('the copy is true, for grown-ups, and pushes nobody (6.2)', () => {
   const family = readFileSync(join(ROOT, 'src/components/FamilyPage.jsx'), 'utf8');
   const line3 = 'A gift for the whole family’s drawing time: no ads for you in any room, no ads for your signed-in guests in the Art Jams you host, and art postcards of the pictures you paint together.';
-  const line4 = 'A grown-up buys Jam Pass for their own account. There are no gift cards or gift codes.';
+  const line4 = 'A grown-up buys Jam Pass, signed in to their own account.';
   assert.deepEqual(TAG, ['Unwrap Jam Pass', 'this holiday']);
   assert.equal(family.split(line3).length, 2, 'line 3 is in FamilyPage.jsx once');
   assert.equal(family.split(line4).length, 2, 'line 4 is in FamilyPage.jsx once');
   const banned = /gift (code|card)s? (to|for)|send (it|a|the|jam)|redeem|buy (it )?for (someone|a friend|them|your)|limited|hurry|only \d|sale|% off|discount|deal|free trial|ask (a|your) (grown-up|parent)|show a grown-up|unlimited|forever|\$|\d/i;
-  for (const line of [...TAG, line3]) assert.ok(!banned.test(line), line);
-  // The one sentence that names gift cards says there are none.
-  assert.ok(/There are no gift cards or gift codes\.$/.test(line4));
+  for (const line of [...TAG, line3, line4]) assert.ok(!banned.test(line), line);
+  // Nothing says whether gift codes exist (true today and if the Gift Jam Pass work ships).
+  for (const line of [...TAG, line3, line4]) assert.ok(!/gift (card|code)/i.test(line), line);
   // No /jam-pass line comes from a module the holiday chunk also imports (it would load off season).
   assert.ok(!/from ["']\.\.\/holiday\//.test(family));
 });

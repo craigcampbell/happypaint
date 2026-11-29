@@ -112,14 +112,19 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
   let disposed = false;
   const surface = s => (s === 'p' ? ctx : flakes[Number(s.slice(1))]?.ctx);
 
-  // Lays the overlay over the image and sizes both canvases (one layout read).
-  const measure = () => {
+  // Lays the overlay over the image: { box, matrix }.
+  const layOver = () => {
     const cs = getComputedStyle(img);
     const t = cs.transform;
     const m = t && t !== 'none' ? new DOMMatrix(t) : null;
     const matrix = m && [m.a, m.b, m.c, m.d, m.e, m.f];
     const box = mirrorBox(exactBox(img, cs, matrix));
     Object.assign(over.style, { left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px', transform: m ? t : '', transformOrigin: `${box.origin[0]}px ${box.origin[1]}px` });
+    return { box, matrix };
+  };
+  // Lays the overlay over the image and sizes both canvases (one layout read).
+  const measure = () => {
+    const { box, matrix } = layOver();
     const scale = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = Math.round(box.width * scale);
     canvas.height = Math.round(box.height * scale);
@@ -273,14 +278,29 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     flakes = [];
   };
   const setGlows = glows => paintGlows(over, canvas, glows, geo.box.width, Math.min(geo.box.height, Math.ceil(Math.max(0, ...glows.map(g => g.at[1] + g.size / 2)))));
+  // Where each bot's name label is drawn: a label that would cover another working bot's drops a
+  // line below it (eased, so labels never jump), and comes back up once they have parted.
+  const drops = BOTS.map(() => 0);
   const placeTags = () => {
+    const shown = [];
     run.bots.forEach((bot, i) => {
       const tag = tags[i];
       const x = Math.min(geo.w, Math.max(0, bot.at[0]));
-      tag.style.transform = `translate(${x.toFixed(1)}px, ${bot.at[1].toFixed(1)}px)`;
+      const y = bot.at[1];
+      tag.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
       const held = Math.min(0, geo.w - run.widths[i] - x);
-      tag.lastChild.style.transform = held ? `translateX(${held.toFixed(1)}px)` : '';
-      tag.toggleAttribute('data-idle', bot.i >= bot.segs.length);
+      const idle = bot.i >= bot.segs.length;
+      let want = 0;
+      for (let tries = 0; !idle && tries < 3; tries += 1) {
+        const hit = shown.some(o => Math.abs(o.x - (x + held)) < Math.max(o.w, run.widths[i]) - 8 && Math.abs(o.y - (y + want)) < 20);
+        if (!hit) break;
+        want += 22;
+      }
+      drops[i] += (want - drops[i]) * 0.35;
+      if (Math.abs(drops[i] - want) < 0.5) drops[i] = want;
+      if (!idle) shown.push({ x: x + held, y: y + drops[i], w: run.widths[i] });
+      tag.lastChild.style.transform = held || drops[i] ? `translate(${held.toFixed(1)}px, ${drops[i].toFixed(1)}px)` : '';
+      tag.toggleAttribute('data-idle', idle);
     });
   };
   const setState = (next) => { state = next; over.dataset.xmas = next; };
@@ -392,6 +412,15 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
   };
   document.addEventListener('visibilitychange', visibility);
   // A resize mid-run finishes at once at the new size; afterwards the finished decoration is redrawn.
+  // A small reflow mid-run (the card a few px taller once its price or a font is in, and the
+  // postcard below it nudged down) only lays the overlay again, and the bots go on painting.
+  const nudged = () => {
+    const was = geo.box;
+    const { box } = layOver();
+    return Math.abs(box.width - was.width) <= 1 && Math.abs(box.height - was.height) <= 1
+      && Math.abs(box.left - was.left) <= 6 && Math.abs(box.top - was.top) <= 6
+      && (!geo.cardBox || (Math.abs(card.clientWidth - geo.cardBox.w) <= 1 && Math.abs(card.clientHeight - geo.cardBox.h) <= 12));
+  };
   let settle = 0;
   // (Only a real change of size counts: an observer reports every box once when it starts watching.)
   const sizes = new Map();
@@ -404,10 +433,15 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     }
     if (!changed) return;
     window.clearTimeout(settle);
-    settle = window.setTimeout(() => { if (state === 'painting' || state === 'done') finish(); }, 120);
+    settle = window.setTimeout(() => {
+      if (state === 'painting' && nudged()) return;
+      if (state === 'painting' || state === 'done') finish();
+    }, 120);
   });
   resized.observe(img);
   if (card) resized.observe(card);
+  // (The sheet too: whatever grows above the postcard moves it without resizing it.)
+  if (sheet !== card) resized.observe(sheet);
   // The calm see it all at once, without waiting to scroll. (Nothing is measured before the
   // block is wanted: no layout read while the page loads.)
   if (calm.reduced() || calm.saveData) { loadHat(); start(); }
