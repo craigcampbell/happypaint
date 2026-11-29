@@ -522,8 +522,9 @@ This needs the Dockerfile line in 5.1 to be deployed first.
 
 ### 6.0 Public API [design]
 
-All public routes: `rateOk('advent:' + clientIp(req), 240, 60_000)` (JSON) and `rateOk('advent-img:' + ip, 600, 60_000)`
-(images); over the limit → `429 { error: 'slow_down' }`, `no-store`. No authentication, no cookies read, nothing logged
+All public routes: `rateOk('advent:' + clientIp(req), 240, 60_000)` (JSON) and `rateOk('advent-img:' + ip, 1500, 60_000)`
+(images; a revalidation answered `304` is not counted, so a school or a home behind one address can open the archive on
+many devices: focus round 1, V1S-3, was 600); over the limit → `429 { error: 'slow_down' }`, `no-store`. No authentication, no cookies read, nothing logged
 per visitor beyond the existing page-view counter.
 
 **`GET /api/advent`** → `200`, `Cache-Control: public, max-age=60`
