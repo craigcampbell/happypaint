@@ -1074,3 +1074,24 @@ test('contact details are refused in every room and state, before anything else 
     }
   }
 });
+
+test('"com" for "come" after an ellipsis or a round dot with a space beside it is delivered in every room and state; an address there is refused and counted (focus round 10, FV9V-1)', async () => {
+  const nobody = ['Velvet Lynx'];
+  for (const line of ['look at this... com on', 'im at home... com play', 'look at me ... com on', `look at this ${cp(0x26AA)} com on`, `look at this ${cp(0x2026)} com on`,
+    'look at that... com here', 'im at school ... com later', `look at this ${cp(0x25CF)} com on`, `look at the moon ${cp(0x26AA)} com see`, `im at lunch ${cp(0x26AB)} com`]) {
+    const said = cleanMessage(line);
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { delivered: said }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+      }
+    }
+  }
+  for (const line of ['sam at lilyart... com', `sam at lilyart ${cp(0x26AA)} com`, `go to lilyart ${cp(0x2022)} club`, `lilyart ${cp(0x26AA)} com`, 'sam at me... com']) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line}: counted`);
+      }
+    }
+  }
+});

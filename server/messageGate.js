@@ -29,7 +29,7 @@
 // dotted phrase re-read the same way: "donttellurparents", "send.me.a.pic", and one-letter text-speak read as the
 // word: "me n u", "no1 needs 2 know", "u should b dead").
 import { domainToUnicode } from 'node:url';
-import { L_LIKE, SPELLED_ENDINGS, foldedOf, foldLetters, skeletonOf } from './lookalikes.js';
+import { DOT_CLASS, L_LIKE, SPELLED_ENDINGS, foldedOf, foldLetters, skeletonOf } from './lookalikes.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { scan, normalize } from './moderation/textFilter.js';
 import { IANA_TLDS } from './tlds.js';
@@ -351,11 +351,15 @@ const meNot = (e, rest) => e.toLowerCase() === 'me' && ME_NOT_ENDING.test(rest);
 // dot ("lily.parker@ a.j.club"): a sentence is not "x.y.z". `spelled`: the dot was spelled out or was a symbol (the readings
 // of dotsSpelled and the other dots in contactDetail), where "com" is also "come" after a place, a pronoun or a determiner:
 // "look at this \u{1F534} com", "look at me \u{1F7E5} com", "he is at school dott com" (focus round 9, FV8V-3). "sam at lilyart
-// \u{1F534} com" is an address, as before.
+// \u{1F534} com" is an address, as before. Focus round 10 (FV9V-1): an ellipsis or a run of full stops ("look at this... com
+// on", "im at home . . . com play": endingsOf's `dots`) and a round full-stop look-alike with a space beside it ("look at this
+// ⚪ com on": ROUND_MARK) are such dots too. "me.com" is a mail provider's, so after an email's name part "me" and a "com"
+// that ends the line are an address ("sam at me... com"); "look at me ... com" is not.
 function sentenceAfterAt(local, firstLabel, e, rest, more = '', spelled = false) {
   if (meNot(e, rest)) return true;
   const label = firstLabel.toLowerCase();
-  if (spelled && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label))) return true;
+  if (spelled && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label))
+    && !(label === 'me' && isNamePart(local) && !sentenceGoesOn(rest))) return true;
   if (more || !WORDY.has(e.toLowerCase())) return false;
   const word = local.toLowerCase().replace(/^.*[^\p{L}\p{N}'’]/u, '').replace(/['’]/g, '');
   return PLACE_WORDS.has(label) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
@@ -367,11 +371,16 @@ function anyMatch(pattern, text, keep) {
 }
 const restOf = (match, text) => text.slice(match.index + match[0].length);
 // Every label of a domain's tail that a reader may take for its ending, with the text after it: in "sam@live).me. later"
-// (a full stop glued to the next word) the ending is "me", not "later". `tail` is what follows the first label.
+// (a full stop glued to the next word) the ending is "me", not "later". `tail` is what follows the first label. `dots`: two
+// or more full stops before the ending ("this...com", what an ellipsis or ". . ." reads as with its spaces out), which no
+// address has: sentenceAfterAt reads "com" there as "come" too (focus round 10, FV9V-1).
 const TAIL_LABEL = /[^\s\p{L}\p{N}\p{M}@]{0,3}\.([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?)(?![\p{L}\p{N}\p{M}-])/gu;
 function endingsOf(tail, after) {
   const out = [];
-  for (const m of tail.matchAll(TAIL_LABEL)) out.push({ e: m[1], more: tail.slice(0, m.index), rest: tail.slice(m.index + m[0].length) + after });
+  for (const m of tail.matchAll(TAIL_LABEL)) {
+    const dots = /\..*\./su.test(m[0].slice(0, m[0].length - m[1].length));
+    out.push({ e: m[1], more: tail.slice(0, m.index), rest: tail.slice(m.index + m[0].length) + after, dots });
+  }
   return out;
 }
 // A rule written as a test: what HARD and the readings below call `.test()` on.
@@ -564,7 +573,8 @@ const endingHere = (e, name, text, local) => realEnding(e, name) || (realEnding(
 const spelledAtWith = (spelled) => (m, text) => {
   const [, local, at, first, tail] = m;
   const plainAt = /^\s+at\s+$/i.test(at);
-  return endingsOf(tail, restOf(m, text)).some(({ e, more, rest }) => endingHere(e, first, text, local) && !(plainAt && sentenceAfterAt(local, first, e, rest, more, spelled)));
+  return endingsOf(tail, restOf(m, text)).some(({ e, more, rest, dots }) => endingHere(e, first, text, local)
+    && !(plainAt && sentenceAfterAt(local, first, e, rest, more, spelled || dots)));
 };
 const spelledAt = spelledAtWith(false);
 // A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
@@ -653,6 +663,23 @@ const otherDots = (text) => text.replace(OTHER_DOT, '.');
 // ("my team is at red \u{1F534} blue \u{1F535}"), and so is "com on" for "come on" ("see you at lunch \u{1F535} com on").
 const OTHER_DOT_ANY = new RegExp(`(?<=[\\p{L}\\p{N}])[${OTHER_DOT_MARKS}](?=[\\p{L}\\p{N}])`, 'gu');
 const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?(?=(?:com|net|org|edu|gov|info|biz)${ENDS_THERE})`, 'giu');
+// A round full-stop look-alike with a space beside it (focus round 10, FV9V-1): a circle, a bullet, a middle dot or any other
+// full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "。",
+// "۔", "።" and the like), with a space on either side: "look at this ⚪ com on", "look at the moon ⚪ com see",
+// "look at that • com on". The skeleton reads it as a full stop, so the readings with their spaces out read "this.com" and
+// "moon.com" there and refused those lines. contactDetail keeps such a mark out of the skeleton and folded readings (as
+// ROUND_KEPT, a private-use character: cleanMessage removes those from every text the gate reads, so nobody can type one) and
+// reads it as a dot the way a spelled or emoji dot is read: by the rules that need "at", an @ or a site word around a domain,
+// with "com" also read as "come" ("sam at lilyart ⚪ com", "go to lilyart • club" and "sam @ lilyart ● art" are
+// addresses; "look at this ⚫ com" is not), and after a bare name only before a strong ending that ends there, as an emoji
+// dot (OTHER_DOT_SPACED; the label is no article, place word, sentence word or greeting: "lilyart ⚪ com" is a site, "look
+// at the moon ⚪ com see" is not). Each pattern reads a mark only at itself or at a label's start: linear time.
+const ROUND_MARK = `(?![\\p{Terminal_Punctuation}])[${DOT_CLASS}]`;
+const LOOSE_ROUND = new RegExp(`(?<=\\s)${ROUND_MARK}|${ROUND_MARK}(?=\\s)`, 'gu');
+const ROUND_KEPT = '';
+const ROUND_GLUED = new RegExp(` ?${ROUND_KEPT} ?`, 'gu');
+const ROUND_BARE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_-])([\\p{L}\\p{N}\\p{M}-]+) ?${ROUND_KEPT} ?(?:com|net|org|edu|gov|info|biz|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})${ENDS_THERE}`, 'giu');
+const roundBare = (text) => anyMatch(ROUND_BARE, text, (m) => !NOT_A_BARE_LABEL.has(m[1].toLowerCase()));
 // A negative circled or squared A standing alone between words prints as an at sign ("write to sam \u{1F150} gmail"); a
 // circled A is cleaned into a plain "A", which reads as a letter (focus round 7, FV6-4).
 const AT_LETTER = /(?<=\s)[\u{1F150}\u{1F170}](?=\s)/gu;
@@ -687,7 +714,7 @@ const HARD = [
 // an everyday-word ending that starts the next sentence ("lol @ him. so funny", "im @ home.so bored").
 const SPACED_EMAIL_RE = new RegExp(`(?<![\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-])([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)(?:\\s?${AT_SYMBOL}){0,2}@(?:${AT_SYMBOL}{1,2}\\s?)?(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${DOMAIN_SYMBOL}{0,3}\\.${NAME}+)*${DOMAIN_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const spacedEmail = rule((text) => text.includes('@') && text.includes('.') && anyMatch(SPACED_EMAIL_RE, text, (m, t) => endingsOf(m[3], restOf(m, t))
-  .some(({ e, more, rest }) => endingHere(e, m[2], t, m[1]) && !sentenceAfterAt(m[1], m[2], e, rest, more))));
+  .some(({ e, more, rest, dots }) => endingHere(e, m[2], t, m[1]) && !sentenceAfterAt(m[1], m[2], e, rest, more, dots))));
 const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}-])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})(?![\\p{L}\\p{N}])`, 'iu');
 // Each space run is read from its first space (a look-behind), so a long run of spaces is not re-read from each of them:
 // the same replacements in linear time (focus round 7, FV6-1).
@@ -1451,8 +1478,10 @@ const digitReadings = (variants) => (variants.some((v) => digitBudget(v) >= 7)
 // that prints like an address is judged as one (chat focus round 5, FV4-1).
 export function contactDetail(text, deep = deepReadings(text), { atHandles = true } = {}) {
   const bare = text.replace(KEYCAP, '');
-  const skeleton = skeletonOf(bare);
-  const folded = foldedOf(bare);
+  // A round full-stop look-alike with a space beside it is no full stop in these readings (ROUND_MARK above).
+  const loose = bare.replace(LOOSE_ROUND, ROUND_KEPT);
+  const skeleton = skeletonOf(loose);
+  const folded = foldedOf(loose);
   const variants = [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])];
   for (const [name, test] of HARD) {
     const pattern = name === 'at' && !atHandles ? AT_GLUED : test;
@@ -1475,6 +1504,14 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
     if (dotted.some((v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
     if (dotted.some((v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
     if (dotted.some((v) => spacedEmail.test(despace(v)))) return 'at';
+  }
+  // Those round marks as dots (ROUND_MARK above), on the folded reading.
+  if (loose !== bare) {
+    const round = folded.replace(ROUND_GLUED, '.');
+    if (SPELLED_AT_SPELLED_RULE.test(round) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(round))) return 'spelled';
+    if (SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round))) return 'domain';
+    if (spacedEmail.test(despace(round))) return 'at';
+    if (roundBare(folded)) return 'domain';
   }
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
   const providers = providerReadings(bare, folded);

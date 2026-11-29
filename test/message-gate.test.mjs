@@ -923,3 +923,22 @@ test('chat focus round 9 (FV8V-4): the stop button, fisheye, large circle and ci
     assert.equal(gate(text).ok, true, text);
   }
 });
+
+test('chat focus round 10 (FV9V-1): "com" for "come" after an ellipsis, a run of full stops or a round full-stop look-alike with a space beside it is ordinary; an address is not', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  const [white, black, circle, ring, bullet] = [c(0x26AA), c(0x26AB), c(0x25CF), c(0x25CB), c(0x2022)];
+  for (const text of ['look at this... com on', 'look at this ... com on', `look at this${c(0x2026)} com on`, 'look at that... com here', 'im at home... com play',
+    'im at school ... com later', 'look at me ... com on', 'look at this ... com', 'look at this . . . com on', 'look at this .. com on', 'look at this...com on',
+    `look at this ${white} com on`, `look at the moon ${white} com see`, `look at this ${circle} com on`, `look at that ${ring} com on`, `look at that ${bullet} com on`,
+    `look at this${white} com on`, `look at this ${white}com on`, `look at this ${black} com`, `im at lunch ${black} com`, `look at this ${white} com!!`,
+    `look at me ${white} com`, `glaring at me... com on`, `my team ${circle} red ${circle} blue`]) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // A site's name before the dot, a bare name before a strong ending that ends there, and "me.com" after an email's name part.
+  for (const text of ['sam at lilyart... com', 'sam at lilyart ... com', 'sam at lilyart...com', `sam at lilyart ${white} com`, `sam at lilyart ${circle} club`,
+    `sam at lilyart${white} club`, `go to lilyart ${white} club`, `visit lilyart ${bullet} art`, `sam @ lilyart ${circle} art`, `email me at lilyart ${white} com`,
+    `lilyart ${white} com`, `lilyart ${circle} net`, `lilyart${white} com`, `lilyart ${white}com pls`, `lilyart ${white} co.uk`, `lilyart${white}com`,
+    'sam at me... com', `sam at me ${white} com`, `sam at me ${c(0x1F534)} com`, 'sam at lilyart. com', 'look at this. com on']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+});
