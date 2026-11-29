@@ -142,7 +142,7 @@ test('17. admin: 401 without the key; a saved series shows publicly; a stale rev
   assert.equal((await fetch(`${s.base}/api/admin/event-calendar/settings`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: 0, settings: { faith: false } }) })).status, 401);
   const doc = await (await admin('/api/admin/event-calendar')).json();
   assert.equal(doc.revision, 0);
-  assert.equal(doc.series.length, 48);
+  assert.equal(doc.series.length, 49); // 48 seeds + the advent calendar (docs/specs/advent.md D17)
   let res = await admin('/api/admin/event-calendar/series/valentines-day', 'PUT', { revision: 0, series: { prompt: 'Draw a card for a friend far away.' } });
   assert.equal(res.status, 200);
   assert.equal((await res.json()).revision, 1);

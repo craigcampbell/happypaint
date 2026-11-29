@@ -223,14 +223,14 @@ test('3, 7, 8, 12. placeholders: released days serve four images; WS sheet guard
   if (HAS_DIST) {
     s.setClock('2026-12-03T09:00:00Z');
     let html = await (await s.get('/advent/5')).text();
-    assert.match(html, /<title>Advent Coloring Calendar 2026: a free page every day \| Drawesome<\/title>/);
+    assert.match(html, /<title[^>]*>Advent Coloring Calendar 2026: a free page every day \| Drawesome<\/title>/);
     assert.equal(html.includes('Winter Mandala'), false, 'no day words before release');
     s.setClock('2026-12-04T10:00:00Z');
     await s.get('/api/advent');
     html = await (await s.get('/advent/5')).text();
-    assert.match(html, /<title>Day 5: Winter Mandala \| Drawesome Advent Calendar<\/title>/);
+    assert.match(html, /<title[^>]*>Day 5: Winter Mandala \| Drawesome Advent Calendar<\/title>/);
     html = await (await s.get('/advent')).text();
-    assert.match(html, /<title>Advent Coloring Calendar 2026: a free page every day \| Drawesome<\/title>/);
+    assert.match(html, /<title[^>]*>Advent Coloring Calendar 2026: a free page every day \| Drawesome<\/title>/);
     assert.match(await (await s.get('/sitemap.xml')).text(), /\/advent</);
   } else {
     t.diagnostic('dist/ missing: SEO cases skipped');
