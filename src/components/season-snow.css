@@ -1,0 +1,14 @@
+/* Falling snow (SeasonSnow.jsx) and its pause button (SeasonEffects.jsx). The
+   canvas sits under the page-ink trail (24) and the nav (30) and never takes a
+   pointer; the button sits bottom-left, the page-ink tray bottom-right. */
+.season-snow { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 23; pointer-events: none; }
+.season-snow-toggle {
+  position: fixed; z-index: 35; left: max(14px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom));
+  display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0;
+  border: 1.5px solid #2c4a6b; border-radius: 50% 46% 52% 48%; background: #fffaf0; color: #2c4a6b; cursor: pointer;
+  box-shadow: 2px 3px 0 rgba(30, 45, 70, .55);
+}
+.season-snow-toggle:hover { background: #eef5fb; }
+.season-snow-toggle:focus-visible { outline: 3px solid #1f4d3a; outline-offset: 2px; }
+.season-snow-toggle.is-off { color: #6f7d8c; }
+@media print { .season-snow, .season-snow-toggle { display: none !important; } }

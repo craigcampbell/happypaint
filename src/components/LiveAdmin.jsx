@@ -5,6 +5,8 @@ import AdminColoringModeration from "./AdminColoringModeration";
 import AdminColoringCredits from "./AdminColoringCredits";
 import AdminContactInbox from "./AdminContactInbox";
 import AdminPaintBots from "./AdminPaintBots";
+import AdminSeason from "./AdminSeason";
+import AdminAdvent from "./AdminAdvent";
 import AdminPaintBuddy from "./AdminPaintBuddy";
 import { DmReportActions, DmReportHeader, DmSnapshotNote } from "./AdminDmReport";
 import AdminChatCheck from "./AdminChatCheck";
@@ -13,7 +15,7 @@ import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "
 
 function currentTab() {
   const tab = window.location.hash.slice(1);
-  return ["users", "content", "chat", "ai-coloring", "contact"].includes(tab) ? tab : "overview";
+  return ["users", "content", "chat", "ai-coloring", "advent", "contact"].includes(tab) ? tab : "overview";
 }
 
 function formatUptime(s) {
@@ -510,6 +512,9 @@ export default function LiveAdmin({ onNavigate }) {
         <button type="button" className={page === "ai-coloring" ? "is-active" : ""} aria-current={page === "ai-coloring" ? "page" : undefined} onClick={() => openTab("ai-coloring")}>
           AI coloring
         </button>
+        <button type="button" className={page === "advent" ? "is-active" : ""} aria-current={page === "advent" ? "page" : undefined} onClick={() => openTab("advent")}>
+          Advent
+        </button>
         <button type="button" className={page === "chat" ? "is-active" : ""} onClick={() => openTab("chat")}>
           Chat log {chatFeed.blocked24h ? <span className="admin-badge">{chatFeed.blocked24h} blocked</span> : null}
         </button>
@@ -520,6 +525,7 @@ export default function LiveAdmin({ onNavigate }) {
 
       {page === "ai-coloring" && <AdminColoringCredits adminKey={adminKey} onUnauthorized={endSession} />}
       {page === "ai-coloring" && <AdminColoringModeration adminKey={adminKey} onUnauthorized={endSession} />}
+      {page === "advent" && <AdminAdvent adminKey={adminKey} onUnauthorized={endSession} />}
       {page === "contact" && <AdminContactInbox key={adminKey} adminKey={adminKey} openCount={metrics?.contactOpen} onUnauthorized={endSession} />}
 
       {page === "overview" ? (
@@ -714,6 +720,7 @@ export default function LiveAdmin({ onNavigate }) {
       ) : null}
 
       <AdminPaintBots adminKey={adminKey} onUnauthorized={endSession} />
+      <AdminSeason adminKey={adminKey} onUnauthorized={endSession} />
 
       <section className="admin-section">
         <h2>Reports {openReports.length ? <span className="admin-badge">{openReports.length} open</span> : null}</h2>

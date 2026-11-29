@@ -18,7 +18,8 @@ import {
   releaseBrushSprites,
 } from "./utils/brushes";
 import { BRUSH_TIP_ALPHA, brushTipExtent, drawBrushTip } from "./utils/brushTip";
-import { sheetFullUrl } from "./utils/sheetAssets";
+import { adventSheetUrl, sheetFullUrl } from "./utils/sheetAssets";
+import { ADVENT_SHEET_RE, adventSheetDay, adventSheetId } from "./data/advent";
 import { createMixMap } from "./utils/mixMap";
 import {
   CANVAS_WIDTH,
@@ -804,7 +805,7 @@ async function migrateDeviceArtToAccount(deviceKey, token) {
   }
 }
 
-export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialCalendarEvent = null, initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "" }) {
+export default function StudioApp({ initialJoinCode = "", initialPrompt = "", initialLocal = false, initialEvent = "", initialCalendarEvent = null, initialColoring = false, initialBookOutline, initialMakePage = false, initialSheet = "", initialAdventDay = null }) {
   const drawingEvent = initialLocal ? getCommunityEvent(initialEvent) : null;
   const displayCanvasRef = useRef(null);
   const displayContextRef = useRef(null);
@@ -1529,6 +1530,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [showSheetModal, setShowSheetModal] = useState(false);
   const colorEntryRef = useRef(initialColoring ? "joining" : "");
   const requestedOutline = useRef(/^ai_[a-f0-9]{24}$/.test(initialBookOutline || "") ? initialBookOutline : null);
+  // "Color it" from an advent day page (/advent/N): the room opens on that page.
+  const requestedAdvent = useRef(Number.isInteger(initialAdventDay) && initialAdventDay >= 1 && initialAdventDay <= 25 ? initialAdventDay : null);
   const [startWithGenerator, setStartWithGenerator] = useState(initialMakePage);
   const [awaitingBookSheet, setAwaitingBookSheet] = useState("");
 
@@ -9438,6 +9441,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         };
         img.src = src;
       };
+      // Advent pages ("advent:7"): served by the server once released and published.
+      const adventDay = adventSheetDay(id);
+      if (adventDay) {
+        applySrc(adventSheetUrl(adventDay));
+        return;
+      }
       // Library sheets (id is "lib:<filename>") are served as a static PNG.
       if (id.startsWith("lib:")) {
         applySrc(sheetFullUrl(id.slice(4)));
@@ -10216,8 +10225,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             loadSheetImage(null);
           }
           if (colorEntryRef.current === "joining") {
-            colorEntryRef.current = data.audience === "friends" && !data.hasSheet && !data.locked
-              && !data.sketchbook && !data.inkOnly && !data.storybook && !data.phone ? "choose" : "";
+            const friendsRoom = data.audience === "friends" && !data.hasSheet && !data.locked
+              && !data.sketchbook && !data.inkOnly && !data.storybook && !data.phone;
+            // The public room this person just made for an advent page. Without accounts that
+            // room has no owner (no host), and setting a sheet there is open to every member.
+            const adventPublic = requestedAdvent.current && data.audience === "kid_safe" && !data.hasSheet && !data.locked
+              && (data.isHost || !isCloudConfigured);
+            colorEntryRef.current = friendsRoom || adventPublic ? "choose" : "";
           }
           // Join curtain: the room answered. Only the history frame that
           // follows actually puts art on the canvas, so this is not "done" yet.
@@ -12132,12 +12146,15 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   }, [loadSheetImage, showToast, initialLocal]);
 
   // Homepage poster link (/draw?sheet=<id>): open that library sheet on the private canvas.
+  // An advent day (/draw?advent=7) arrives as "advent:7" and is used as is.
   const openedInitialSheet = useRef(false);
   useEffect(() => {
-    if (!initialLocal || openedInitialSheet.current || !/^[a-z0-9-]{1,120}$/.test(initialSheet)) return;
+    const advent = ADVENT_SHEET_RE.test(initialSheet);
+    if (!initialLocal || openedInitialSheet.current || (!advent && !/^[a-z0-9-]{1,120}$/.test(initialSheet))) return;
     openedInitialSheet.current = true;
-    setSheetId(`lib:${initialSheet}`);
-    loadSheetImage(`lib:${initialSheet}`);
+    const id = advent ? initialSheet : `lib:${initialSheet}`;
+    setSheetId(id);
+    loadSheetImage(id);
   }, [initialLocal, initialSheet, loadSheetImage]);
 
   // Apply a library sheet or a private generated page from the modal. Picking a sheet starts a fresh page,
@@ -13668,8 +13685,13 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     colorEntryRef.current = "";
     const id = requestedOutline.current;
     requestedOutline.current = null;
-    if (id || initialMakePage) window.history.replaceState({}, "", window.location.href);
-    if (id && canUseAiPages && !historyCount) {
+    const adventDay = requestedAdvent.current;
+    requestedAdvent.current = null;
+    if (id || initialMakePage || adventDay) window.history.replaceState({}, "", window.location.href);
+    if (adventDay && !historyCount) {
+      setAwaitingBookSheet(adventSheetId(adventDay));
+      mpRef.current?.sendSheet(adventSheetId(adventDay));
+    } else if (id && canUseAiPages && !historyCount) {
       setAwaitingBookSheet(id);
       mpRef.current?.sendSheet(id);
     } else {
@@ -13682,7 +13704,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     const timer = window.setTimeout(() => {
       setAwaitingBookSheet("");
       setShowSheetModal(true);
-      showToast("This outline couldn’t be opened. Choose a page to try again.");
+      showToast(awaitingBookSheet.startsWith("advent:") ? "This page couldn’t be opened. Choose a page to try again." : "This outline couldn’t be opened. Choose a page to try again.");
     }, 10000);
     return () => window.clearTimeout(timer);
   }, [awaitingBookSheet, sheetId, showToast]);

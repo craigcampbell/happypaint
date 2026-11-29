@@ -12,6 +12,10 @@ export const LEGACY_PAGE_META = {
     "title": "The Fridge Wall: Drawesome gallery",
     "description": "A community gallery of drawings by Drawesome artists. Heart your favorites, watch animated posts, and remix the ones you love."
   },
+  "/advent": {
+    "title": "Advent Coloring Calendar 2026: a free page every day | Drawesome",
+    "description": "Open a wrapped door every day from December 1 to 25 for a free Christmas coloring page. Color it online on your own or with friends, print it, or download it. No account needed."
+  },
   "/inktober": {
     "title": "Inktober on Drawesome, one shared ink & pencil mural",
     "description": "Draw the official Inktober prompt of the day in ink and pencil on one big shared mural, a fresh prompt every day of October. Free, no account needed. Independent fan participation; not affiliated with or endorsed by Inktober."

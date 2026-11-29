@@ -1,0 +1,39 @@
+/* /admin: the Seasonal homepage card (AdminSeason.jsx) and the Advent tab (AdminAdvent.jsx). */
+.admin-season-choices { display: grid; gap: 8px; margin: 0 0 10px; padding: 0; border: 0; }
+.admin-season-choices legend { margin-bottom: 6px; }
+.admin-season-choice { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; background: #fff; border: 1px solid #d5dfe2; border-radius: 12px; cursor: pointer; }
+.admin-season-choice.is-on { border-color: #1f4d3a; box-shadow: inset 0 0 0 1px #1f4d3a; }
+.admin-season-choice input { margin-top: 4px; width: 18px; height: 18px; }
+.admin-season-choice > span { display: grid; gap: 2px; }
+.admin-season-choice > span > span { color: #47596a; font-size: .9rem; }
+.admin-advent-summary p { margin: 4px 0; }
+.admin-advent-summary meter { width: min(420px, 100%); height: 14px; }
+.admin-advent-warn { color: #a3271d; }
+.admin-advent-btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.admin-advent-btns button, .admin-advent-upload button { min-height: 40px; padding: 6px 12px; border: 1px solid #22394f; border-radius: 8px; background: #fff; color: #172638; font: inherit; font-weight: 700; cursor: pointer; }
+.admin-advent-btns button:disabled { opacity: .5; cursor: not-allowed; }
+.admin-advent-days { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.admin-advent-day { padding: 12px 14px; background: #fff; border: 1px solid #d5dfe2; border-radius: 12px; }
+.admin-advent-day.is-hidden { background: #f7f2f2; }
+.admin-advent-head { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.admin-advent-num { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #fdf3dc; border: 1px solid #d9c389; font-size: 1.05rem; }
+.admin-advent-words { display: grid; gap: 2px; min-width: 0; }
+.admin-advent-chip { padding: 4px 10px; border-radius: 999px; font-size: .8rem; font-weight: 800; background: #eef1f4; white-space: nowrap; }
+.admin-advent-chip.is-published { background: #dcefe2; color: #17482f; }
+.admin-advent-chip.is-review { background: #fff1c9; color: #6a4b00; }
+.admin-advent-chip.is-failed { background: #fbe0dd; color: #8d1f16; }
+.admin-advent-chip.is-generating, .admin-advent-chip.is-queued { background: #dfeaf8; color: #1d3f6b; }
+.admin-advent-error { margin: 8px 0 0; color: #8d1f16; font-weight: 700; }
+.admin-advent-pics { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.admin-advent-pics figure { margin: 0; width: min(260px, 100%); }
+.admin-advent-pics figcaption { font-size: .85rem; color: #47596a; }
+.admin-advent-pic { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: contain; background: #fff repeating-conic-gradient(#f2f2f2 0 25%, #fff 0 50%) 0 0 / 16px 16px; border: 1px solid #d5dfe2; border-radius: 6px; }
+.admin-advent-pic.is-loading { background: #f4f6f8; }
+.admin-advent-upload { margin-top: 6px; }
+.admin-advent-upload summary { cursor: pointer; font-weight: 700; min-height: 32px; }
+.admin-advent-upload label { display: grid; gap: 4px; margin: 8px 0; font-size: .9rem; }
+.admin-advent-upload input:not([type=file]) { min-height: 36px; padding: 4px 8px; border: 1px solid #b9c6cf; border-radius: 6px; font: inherit; }
+@media (max-width: 600px) {
+  .admin-advent-head { grid-template-columns: 36px minmax(0, 1fr); }
+  .admin-advent-chip { grid-column: 2; justify-self: start; }
+}

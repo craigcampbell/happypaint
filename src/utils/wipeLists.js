@@ -37,6 +37,7 @@ export const LOCAL_STORAGE_KEYS = [
   // and Wall posts. The next visit mints a fresh one, so anonymous painting keeps
   // working after the wipe.
   "drawesome:userkey:v1",
+  "drawesome:advent:v1", // opened advent doors + snow on/off (utils/adventLocal)
   "drawesome:streak:v1", // drawing-streak days (App.jsx)
   "drawesome:profile:v1", // painter name + colour (App.jsx)
   // PocketBase SDK's own sign-in record. signOut() clears it too; listing it

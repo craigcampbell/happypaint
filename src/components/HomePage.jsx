@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import CuratedHeader from './CuratedHeader';
+import SeasonBanner from './SeasonBanner';
 import JumpBackIn from './JumpBackIn';
 import useCuratorContent from '../hooks/useCuratorContent';
 import useHomeDrawingPrompts from '../hooks/useHomeDrawingPrompts';
@@ -84,6 +85,7 @@ export default function HomePage({ onNavigate }) {
   return <div className="site-page discovery-page discovery-home artwall-home">
     <SiteNav onNavigate={onNavigate} current="/" />
     <main className="discovery-main artwall-main" id="main-content">
+      <SeasonBanner onNavigate={onNavigate} />
       <CuratedHeader page="home" content={content} onNavigate={onNavigate} />
       <JumpBackIn onNavigate={onNavigate} />
 
