@@ -3,14 +3,23 @@
 // visitor's own date, or the admin override written onto <html>), so from
 // January 1 the homepage DOM is exactly what it was before. One link, one tab
 // stop; no fetch, so it is in the first paint and nothing shifts.
+import { Fragment } from "react";
 import useSeason from "../hooks/useSeason";
-import { countdownLong, countdownShort } from "../data/season";
+import { countdownLong, countdownPieces } from "../data/season";
 import "./season-banner.css";
+
+// "21 days 12 hrs 0 min until Christmas", wrapping only between whole units
+// (never "0 / min"). Shared with the advent page's hero.
+export function CountdownShort({ countdown }) {
+  return countdownPieces(countdown).map((piece, i) => (
+    <Fragment key={i}>{i ? " " : ""}<span className="season-nowrap">{piece}</span></Fragment>
+  ));
+}
 
 function Countdown({ countdown }) {
   return (
     <time className="season-banner-count" dateTime="2026-12-25">
-      <span aria-hidden="true">{countdownShort(countdown)}</span>
+      <span aria-hidden="true"><CountdownShort countdown={countdown} /></span>
       <span className="season-visually-hidden">{countdownLong(countdown)}</span>
     </time>
   );

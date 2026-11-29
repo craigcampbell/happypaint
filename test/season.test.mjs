@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  SEASON, christmasCountdown, countdownLong, countdownShort, isArchive, readSeasonOverride, seasonActive, seasonPhase,
+  SEASON, christmasCountdown, countdownLong, countdownPieces, countdownShort, isArchive, readSeasonOverride, seasonActive, seasonPhase,
 } from '../src/data/season.js';
 
 const p = (y, m, d) => ({ y, m, d });
@@ -69,6 +69,12 @@ test('countdown words, with singulars', () => {
   assert.equal(countdownLong({ days: 17, hours: 9, minutes: 41 }), '17 days, 9 hours and 41 minutes until Christmas');
   assert.equal(countdownLong({ days: 1, hours: 1, minutes: 1 }), '1 day, 1 hour and 1 minute until Christmas');
   assert.equal(countdownLong({ days: 0, hours: 0, minutes: 1 }), '0 days, 0 hours and 1 minute until Christmas');
+});
+
+test('the short countdown comes in whole pieces, so a phone wraps it between units (never "0 / min")', () => {
+  assert.deepEqual(countdownPieces({ days: 21, hours: 12, minutes: 0 }), ['21 days', '12 hrs', '0 min', 'until Christmas']);
+  assert.deepEqual(countdownPieces({ days: 1, hours: 1, minutes: 1 }), ['1 day', '1 hr', '1 min', 'until Christmas']);
+  assert.equal(countdownPieces({ days: 11, hours: 11, minutes: 0 }).join(' '), countdownShort({ days: 11, hours: 11, minutes: 0 }));
 });
 
 test('January 1: inactive and archive, so the homepage is the old one', () => {

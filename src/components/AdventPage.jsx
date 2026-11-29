@@ -16,7 +16,8 @@ import AdventDoor from "./AdventDoor";
 import PrintSheet from "./PrintSheet";
 import { printWhenDecoded } from "../utils/printSheet";
 import { ADVENT_DAYS, daysUntil, localDoorPhase, localParts, parseAdventDay } from "../data/advent";
-import { christmasCountdown, countdownLong, countdownShort, isArchive, seasonPhase } from "../data/season";
+import { christmasCountdown, countdownLong, isArchive, seasonPhase } from "../data/season";
+import { CountdownShort } from "./SeasonBanner";
 import { markDoorOpened, openedDoors } from "../utils/adventLocal";
 import { getSession, isCloudConfigured } from "../utils/auth";
 import { createInviteCode } from "../utils/social";
@@ -30,12 +31,20 @@ function opensIn(n) {
   return n === 1 ? "tomorrow" : `in ${n} days`;
 }
 
+// A door this visitor's date has reached that the server has not released yet.
+function anyDoorWaiting(doc, parts) {
+  return (doc?.days || []).some((d) => !d.released && localDoorPhase(d.day, parts) !== "locked");
+}
+
 // The calendar's data: one GET /api/advent, refetched (no-store) while a door
-// waits for the server (a device clock running ahead), per D2.
+// waits for the server (a device clock running ahead), per D2. The first GET may
+// come from the browser's 60 s cache, so if that copy already leaves a door
+// waiting (a reload just after midnight in UTC+14), it asks the server once more
+// at once, past the cache.
 function useAdventData() {
   const [doc, setDoc] = useState(null);
   const [status, setStatus] = useState("loading");
-  const load = useCallback(async (fresh = false) => {
+  const load = useCallback(async function loadDoc(fresh = false) {
     try {
       const res = await fetch("/api/advent", fresh ? { cache: "no-store" } : undefined);
       if (!res.ok) throw new Error("load_failed");
@@ -43,12 +52,26 @@ function useAdventData() {
       if (!Array.isArray(body?.days)) throw new Error("bad_doc");
       setDoc(body);
       setStatus("ready");
+      if (!fresh && anyDoorWaiting(body, localParts())) loadDoc(true);
     } catch {
       setStatus((current) => (current === "ready" ? "ready" : "error"));
     }
   }, []);
   useEffect(() => { load(); }, [load]);
   return { doc, status, load, retry: () => { setStatus("loading"); load(true); } };
+}
+
+// D2: while a door waits for the server, refetch once after 60 s, then every 5 minutes.
+function useWaitingRefetch(waiting, load) {
+  useEffect(() => {
+    if (!waiting) return undefined;
+    let interval = 0;
+    const first = window.setTimeout(() => {
+      load(true);
+      interval = window.setInterval(() => load(true), 5 * 60_000);
+    }, 60_000);
+    return () => { window.clearTimeout(first); window.clearInterval(interval); };
+  }, [waiting, load]);
 }
 
 // The visitor's local date, re-read every 30 s and when the tab comes back.
@@ -127,16 +150,7 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
   const navTimer = useRef(0);
   const finishRef = useRef(null);
 
-  // D2: a door waiting for the server refetches once after 60 s, then every 5 minutes.
-  useEffect(() => {
-    if (!anyWaiting) return undefined;
-    let interval = 0;
-    const first = window.setTimeout(() => {
-      load(true);
-      interval = window.setInterval(() => load(true), 5 * 60_000);
-    }, 60_000);
-    return () => { window.clearTimeout(first); window.clearInterval(interval); };
-  }, [anyWaiting, load]);
+  useWaitingRefetch(anyWaiting, load);
   useEffect(() => () => window.clearTimeout(navTimer.current), []);
 
   const open = (day) => {
@@ -183,7 +197,7 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
           {!archive && countdown && phase !== "after" ? (
             <p className="advent-count">
               <time dateTime="2026-12-25">
-                <span aria-hidden="true">{countdownShort(countdown)}</span>
+                <span aria-hidden="true"><CountdownShort countdown={countdown} /></span>
                 <span className="season-visually-hidden">{countdownLong(countdown)}</span>
               </time>
             </p>
@@ -319,7 +333,7 @@ function ColorChoices({ day, onNavigate }) {
   );
 }
 
-function DayView({ day, onNavigate, doc, status, retry, parts }) {
+function DayView({ day, onNavigate, doc, status, retry, load, parts }) {
   const archive = isArchive(parts);
   const local = archive ? "past" : localDoorPhase(day, parts);
   const serverDay = doc?.days?.find((d) => d.day === day) || null;
@@ -330,6 +344,7 @@ function DayView({ day, onNavigate, doc, status, retry, parts }) {
   const ready = local !== "locked" && serverDay?.released && serverDay.status === "ready";
   const waiting = local !== "locked" && status === "ready" && serverDay && !serverDay.released;
   const comingSoon = local !== "locked" && serverDay?.released && serverDay.status === "coming_soon";
+  useWaitingRefetch(Boolean(waiting), load);
 
   useEffect(() => {
     document.title = ready ? `Day ${day}: ${serverDay.title} | Drawesome Advent Calendar` : "Advent Calendar | Drawesome";
@@ -469,7 +484,7 @@ export default function AdventPage({ onNavigate, day: dayText = "" }) {
       <SharedDefs />
       <main className="advent-main" id="main-content">
         {day
-          ? <DayView day={day} onNavigate={navigate} doc={doc} status={status} retry={retry} parts={parts} />
+          ? <DayView day={day} onNavigate={navigate} doc={doc} status={status} retry={retry} load={load} parts={parts} />
           : <Calendar onNavigate={navigate} doc={doc} status={status} retry={retry} load={load} parts={parts} invalidDay={invalidDay} />}
       </main>
       <SiteFooter onNavigate={onNavigate} />

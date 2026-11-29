@@ -78,9 +78,15 @@ export function christmasCountdown(date = new Date()) {
 
 const unit = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
+// ['17 days', '9 hrs', '41 min', 'until Christmas']: the short countdown in pieces
+// that must not break inside, so a narrow screen wraps it between whole units.
+export function countdownPieces(c) {
+  return [unit(c.days, 'day', 'days'), unit(c.hours, 'hr', 'hrs'), `${c.minutes} min`, 'until Christmas'];
+}
+
 // "17 days 9 hrs 41 min until Christmas"
 export function countdownShort(c) {
-  return `${unit(c.days, 'day', 'days')} ${unit(c.hours, 'hr', 'hrs')} ${c.minutes} min until Christmas`;
+  return countdownPieces(c).join(' ');
 }
 
 // "17 days, 9 hours and 41 minutes until Christmas"
