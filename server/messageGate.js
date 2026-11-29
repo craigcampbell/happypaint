@@ -1561,7 +1561,7 @@ const digitReadings = (variants) => (variants.some((v) => digitBudget(v) >= 7)
 // round 9 read them: "look at the moon \u26AA com see" is "moon.com", "lily \u2022 com see" is "lily.com") and as round 10's
 // dots, and "com" is "come" only after a spelled or emoji dot (sentenceAfterAt). contactRefusal adds whether the refusal counts.
 export function contactDetail(text, deep = deepReadings(text), { atHandles = true } = {}) {
-  return readContact(text, deep, atHandles, false).rule;
+  return readContact(contactReadings(text, deep), atHandles, false).rule;
 }
 // A contact refusal and whether it is truly ambiguous (focus round 11): refused by the strict reading above, but not by the
 // lenient one (round 10's reading: an ellipsis or a round mark with a space beside it is no full stop in the readings with their
@@ -1572,95 +1572,106 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
 // check the lenient reading refuses only what the strict one does, so the checks before it would refuse nothing again, and
 // the two readings together cost about one.
 export function contactRefusal(text, deep = deepReadings(text), { atHandles = true } = {}) {
-  const strict = readContact(text, deep, atHandles, false);
+  const readings = contactReadings(text, deep);
+  const strict = readContact(readings, atHandles, false);
   if (!strict.rule || !strict.held) return { rule: strict.rule, ambiguous: false };
-  return { rule: strict.rule, ambiguous: readContact(text, deep, atHandles, true, strict.step).rule === null };
+  return { rule: strict.rule, ambiguous: readContact(readings, atHandles, true, strict.step).rule === null };
 }
 // A value built on first use.
 const once = (make) => { let value; let made = false; return () => { if (!made) { value = make(); made = true; } return value; }; };
-function readContact(text, deep, atHandles, lenient, from = 0) {
+function readContact(readings, atHandles, lenient, from = 0) {
   const outer = comeRead;
-  comeRead = { lenient, held: false, text, step: 0 };
+  comeRead = { lenient, held: false, text: readings.text, step: 0 };
   try {
-    const rule = contactRule(text, deep, atHandles, lenient, from);
+    const rule = contactRule(readings, atHandles, lenient, from);
     return { rule, held: comeRead.held, step: comeRead.step };
   } finally {
     comeRead = outer;
   }
 }
-// The checks below in order: HARD's by their index, then 20 and up. `due(n)`: whether check n runs (from `from` on), noting it as
-// the current one.
-function contactRule(text, deep, atHandles, lenient, from = 0) {
-  const due = (n) => { if (n < from) return false; comeRead.step = n; return true; };
+// The readings contactRule tests, each built on first use, so the strict and the lenient reading share them (neither changes
+// a reading, only what the checks accept).
+// A round full-stop look-alike with a space beside it is no full stop in the readings with their spaces out and in the dotted
+// ones (ROUND_CLASS above). The glued shapes (HARD) cannot read a mark with a space beside it, so they read the plain skeleton
+// and folded readings, as before. The strict reading also reads those readings with the marks as full stops, as round 9 did
+// (the `...Stops` readings, read only where the others refuse nothing).
+function contactReadings(text, deep) {
   const bare = text.replace(KEYCAP, '');
   const skeleton = skeletonOf(bare);
   const folded = foldedOf(bare);
-  // A round full-stop look-alike with a space beside it is no full stop in the readings with their spaces out and in the
-  // dotted ones (ROUND_CLASS above). The glued shapes below (HARD) cannot read a mark with a space beside it, so they read the
-  // plain skeleton and folded readings, as before. The strict reading also reads those readings with the marks as full stops,
-  // as round 9 did (`stops`, read only where the others refuse nothing, each built once): a refusal there, or a "come" that
-  // sentenceAfterAt denied, is one the lenient reading may not make (`held`, so contactRefusal asks it).
   const loose = ROUND_ANY.test(bare) ? bare.replace(LOOSE_ROUND, ROUND_KEPT) : bare;
   const looseSkeleton = loose === bare ? skeleton : skeletonOf(loose);
   const looseFolded = loose === bare ? folded : foldedOf(loose);
-  const stops = loose !== bare && !lenient;
+  const r = { text, deep, bare, skeleton, folded, rounded: loose !== bare, looseSkeleton, looseFolded };
+  r.variants = once(() => [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])]);
+  r.digits = once(() => digitReadings(r.variants()));
+  r.spaced = once(() => [...new Set([despace(bare), despace(looseSkeleton), despace(looseFolded)])]);
+  r.before = once(() => [...new Set([despaceBefore(bare), despaceBefore(looseFolded)])]);
+  r.spacedStops = once(() => [despace(skeleton), despace(folded)].filter((v) => !r.spaced().includes(v)));
+  r.beforeStops = once(() => [despaceBefore(folded)].filter((v) => !r.before().includes(v)));
+  const dottedOf = (sources) => [...new Set([...sources.filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...sources.map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.').replace(MAIL_DOT_SPACED, '.'))])]
+    .filter((v) => !r.variants().includes(v) && v !== looseFolded);
+  r.dotted = once(() => dottedOf([bare, looseFolded]));
+  r.dottedStops = once(() => dottedOf([folded]).filter((v) => !r.dotted().includes(v)));
+  r.rounds = once(() => [...new Set([looseFolded, looseSkeleton].map((v) => v.replace(ROUND_GLUED, '.')))]);
+  r.shapes = once(() => [...new Set([text.toLowerCase(), normalize(text), ...deep])]);
+  r.providers = once(() => providerReadings(bare, folded));
+  return r;
+}
+// The checks below in order: HARD's by their index, then 20 and up. `due(n)`: whether check n runs (from `from` on), noting it as
+// the current one. In the strict reading a refusal on a `...Stops` reading, or a "come" that sentenceAfterAt denied, is one the
+// lenient reading may not make (`held`, so contactRefusal asks it).
+function contactRule(r, atHandles, lenient, from = 0) {
+  const { text, deep, skeleton, looseFolded } = r;
+  const due = (n) => { if (n < from) return false; comeRead.step = n; return true; };
+  const stops = r.rounded && !lenient;
   const hit = (readings, extra, test) => {
     if (readings.some(test)) return true;
     if (!stops || !extra().some(test)) return false;
     comeRead.held = true;
     return true;
   };
-  const variants = [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])];
   for (const [index, [name, test]] of HARD.entries()) {
     if (!due(index)) continue;
     const pattern = name === 'at' && !atHandles ? AT_GLUED : test;
-    if ((name === 'digits' ? digitReadings(variants) : variants).some((v) => pattern.test(v))) return name;
+    if ((name === 'digits' ? r.digits() : r.variants()).some((v) => pattern.test(v))) return name;
   }
-  const spaced = [...new Set([despace(bare), despace(looseSkeleton), despace(looseFolded)])];
-  const before = [...new Set([despaceBefore(bare), despaceBefore(looseFolded)])];
-  const spacedStops = once(() => [despace(skeleton), despace(folded)].filter((v) => !spaced.includes(v)));
-  const beforeStops = once(() => [despaceBefore(folded)].filter((v) => !before.includes(v)));
-  if (due(20) && hit(spaced, spacedStops, (shape) => spacedEmail.test(shape))) return 'at';
-  if (due(21) && hit(before, beforeStops, (shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
+  if (due(20) && hit(r.spaced(), r.spacedStops, (shape) => spacedEmail.test(shape))) return 'at';
+  if (due(21) && hit(r.before(), r.beforeStops, (shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
   // A site word before a name and a full stop with a space before it ("visit lilyart . store": focus round 7, found by the
   // round-7 property), read as the dotted form with its sentence readings ("go to school . it was fun").
-  if (due(22) && hit(before, beforeStops, (shape) => SITE_RULE.test(shape))) return 'domain';
-  if (due(23) && hit(spaced, spacedStops, (shape) => SPACED_DOMAIN.test(shape))) return 'domain';
+  if (due(22) && hit(r.before(), r.beforeStops, (shape) => SITE_RULE.test(shape))) return 'domain';
+  if (due(23) && hit(r.spaced(), r.spacedStops, (shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
   // on the reading with that dot as "." (focus round 7, FV6-2).
-  const dottedOf = (sources) => [...new Set([...sources.filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...sources.map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.').replace(MAIL_DOT_SPACED, '.'))])]
-    .filter((v) => !variants.includes(v) && v !== looseFolded);
-  const dotted = dottedOf([bare, looseFolded]);
-  const dottedStops = once(() => dottedOf([folded]).filter((v) => !dotted.includes(v)));
-  if (dotted.length || stops) {
-    if (due(24) && hit(dotted, dottedStops, (v) => AT_GLUED.test(v))) return 'at';
-    if (due(25) && hit(dotted, dottedStops, (v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
-    if (due(26) && hit(dotted, dottedStops, (v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
-    if (due(27) && hit(dotted, dottedStops, (v) => spacedEmail.test(despace(v)))) return 'at';
+  if (from <= 27 && (r.dotted().length || stops)) {
+    if (due(24) && hit(r.dotted(), r.dottedStops, (v) => AT_GLUED.test(v))) return 'at';
+    if (due(25) && hit(r.dotted(), r.dottedStops, (v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
+    if (due(26) && hit(r.dotted(), r.dottedStops, (v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
+    if (due(27) && hit(r.dotted(), r.dottedStops, (v) => spacedEmail.test(despace(v)))) return 'at';
   }
   // Those round marks as dots (ROUND_CLASS above), on the folded reading and on the skeleton: the fold reads an
   // internationalised ending as other letters ("\u0440\u0444" is no ending once folded), and an ideographic full stop is read on the
   // skeleton, so a round mark there is read the same way ("email sam @\u041C\u0438\u0448\u0430 \u00B7 \u0440\u0444" with a \u041C\u0438\u0448\u0430 here is an address, as
   // "email sam @\u041C\u0438\u0448\u0430\u3002\u0440\u0444" is: focus round 11, FV10V-2).
-  if (loose !== bare) {
-    const rounds = [...new Set([looseFolded, looseSkeleton].map((v) => v.replace(ROUND_GLUED, '.')))];
-    if (due(28) && rounds.some((round) => SPELLED_AT_ROUND_RULE.test(round) || SPELLED_AT_ROUND_RULE.test(despaceBefore(round)))) return 'spelled';
-    if (due(29) && rounds.some((round) => SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round)))) return 'domain';
-    if (due(30) && rounds.some((round) => spacedEmail.test(despace(round)))) return 'at';
+  if (r.rounded) {
+    if (due(28) && r.rounds().some((round) => SPELLED_AT_ROUND_RULE.test(round) || SPELLED_AT_ROUND_RULE.test(despaceBefore(round)))) return 'spelled';
+    if (due(29) && r.rounds().some((round) => SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round)))) return 'domain';
+    if (due(30) && r.rounds().some((round) => spacedEmail.test(despace(round)))) return 'at';
     if (due(31) && roundBare(looseFolded)) return 'domain';
   }
-  const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
-  const providers = providerReadings(bare, folded);
-  if (due(32) && ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providers.some((reading) => PROVIDER_FOLDED.test(reading)))) return 'spelled';
-  if (due(33) && [...shapes, ...providers].some((shape) => PROVIDER_SPLIT.test(shape))) return 'spelled';
-  const plain = new Set([text.toLowerCase(), ...deep]);
+  if (due(32) && ([...r.shapes(), skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || r.providers().some((reading) => PROVIDER_FOLDED.test(reading)))) return 'spelled';
+  if (due(33) && [...r.shapes(), ...r.providers()].some((shape) => PROVIDER_SPLIT.test(shape))) return 'spelled';
   // The swap rules also read the provider rule's folded readings, with a joiner between two letters taken out: the deep
-  // readings expand text-speak before they join a word split by a mark, so "tel·egram" (what NFKC makes of "teŀegram")
+  // readings expand text-speak before they join a word split by a mark, so "tel\u00B7egram" (what NFKC makes of "te\u0140egram")
   // would be read as "tell egram" there (focus round 8, FV7V-1). And an app's name split by a space, joined (SPLIT_APP).
-  const joined = [text.toLowerCase(), ...providers].map(joinSplitApps);
-  if (due(34)) for (const shape of [...new Set([...shapes, ...providers, ...joined])]) {
-    if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
-    if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
+  if (due(34)) {
+    const plain = new Set([text.toLowerCase(), ...deep]);
+    const joined = [text.toLowerCase(), ...r.providers()].map(joinSplitApps);
+    for (const shape of [...new Set([...r.shapes(), ...r.providers(), ...joined])]) {
+      if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
+      if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
+    }
   }
   // Also on the skeleton, case kept (a friend code is capitals): "add me \u{1F162}\u{1F150}\u{1F15C}\u{1F153}\u{1F161}\u{1F150}\u{1F166}\u{1F162}22" (focus round 8, FV7V-1).
   if (due(35) && (asksToBeFound(text) || (skeleton !== text && asksToBeFound(skeleton)))) return 'swap';
