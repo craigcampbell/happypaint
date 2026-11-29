@@ -228,14 +228,6 @@ export const SEED_SERIES = [
     prompt: 'Draw a dragon with an unusual hobby.', more: ['Draw the smallest dragon in the world.'],
   },
   {
-    // Links out to /inktober. A draft until the Inktober machinery and prompts are
-    // updated for 2027 (server/inktober.js is fixed to 2026 today).
-    id: 'inktober', title: 'Inktober', emoji: '🖋️', kind: 'drawesome', region: 'world', rule: fixed(10, 1), days: 31, room: null, path: '/inktober',
-    blurb: 'Inktober: a month of daily ink drawing prompts. Independent community participation, not affiliated with or endorsed by Inktober.',
-    prompt: 'Try an Inktober prompt in your own style.',
-    published: false, verifyBy: '2027-09-01',
-  },
-  {
     // Links out to /advent (server/advent.js). A one-off for 2026: the advent calendar is
     // fixed to that year today, so the series has a single occurrence.
     id: 'advent-calendar', title: 'Advent Coloring Calendar', emoji: '🎁', kind: 'drawesome', region: 'world',

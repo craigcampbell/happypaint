@@ -1,7 +1,7 @@
-/* Seasonal marketing UI: Inktober event page, Paint Jar page, and the
+/* Seasonal marketing UI: Paint Jar page, and the
    homepage seasonal banner / room cards / prompt-artwork strips.
    Mobile-first; honors prefers-reduced-motion. Loaded by the seasonal
-   components (HomePage / InktoberPage / PaintJarPage); reuses the global
+   components (SiteNav / PlanetPage); reuses the global
    wall-card / open-room-card / primary-action styles from App.css. */
 
 /* ---- Nav auth CTA (Sign in / My account beside Draw now) ------------------ */
@@ -190,56 +190,7 @@
   min-height: 36px;
 }
 
-/* ---- Inktober page -------------------------------------------------------- */
-.ink-page {
-  min-height: 100vh;
-  background:
-    radial-gradient(900px 420px at 85% -8%, rgba(124, 58, 237, 0.16), transparent 70%),
-    radial-gradient(700px 380px at 8% 4%, rgba(56, 189, 248, 0.12), transparent 70%),
-    #f6f3ee;
-  padding-bottom: 64px;
-}
-.ink-main { max-width: 1060px; margin: 0 auto; padding: 22px 16px 0; }
-.ink-hero {
-  border-radius: 24px;
-  padding: clamp(20px, 5vw, 40px);
-  color: #f5f0ff;
-  background:
-    radial-gradient(circle at 88% 12%, rgba(196, 181, 253, 0.18) 0 56px, transparent 57px),
-    radial-gradient(circle at 6% 88%, rgba(240, 171, 252, 0.12) 0 40px, transparent 41px),
-    linear-gradient(120deg, #17122a 0%, #2a1a4e 60%, #3b2568 100%);
-  border: 1.5px solid rgba(167, 139, 250, 0.4);
-  box-shadow: 0 16px 40px rgba(24, 12, 48, 0.3);
-}
-.ink-eyebrow {
-  margin: 0 0 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.14em;
-  font-size: 0.78rem;
-  font-weight: 800;
-  color: #c4b5fd;
-}
-.ink-hero h1 {
-  margin: 0 0 8px;
-  font-family: var(--display-font);
-  font-size: clamp(1.7rem, 6vw, 2.6rem);
-  line-height: 1.08;
-}
-.ink-hero-sub { margin: 0; max-width: 58ch; color: #ddd3f7; font-weight: 600; line-height: 1.5; }
-.ink-phase-card {
-  margin-top: 18px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 14px 16px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(196, 181, 253, 0.35);
-}
-.ink-phase-prompt { flex: 1 1 220px; }
-.ink-phase-prompt strong { display: block; font-size: 1.2rem; }
-.ink-phase-prompt small { color: #cdbffa; font-weight: 700; }
+/* ---- Ink pill button (the sketchbook reader's Watch live) ------------------ */
 .ink-join-btn {
   display: inline-flex;
   align-items: center;
@@ -256,140 +207,6 @@
   text-decoration: none;
 }
 .ink-join-btn:hover { background: #ddd0fe; }
-
-/* Catch-up strip inside the active hero card: every official prompt day is
-   one tap (a missed day gets its own page; the server stamps the prompt).
-   Dark-card colours; the chips reuse the reader's .skb-days layout. */
-.ink-catchup {
-  flex: 1 1 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(196, 181, 253, 0.25);
-}
-.ink-catchup-label {
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #cdbffa;
-}
-.ink-phase-card .ink-catchup-days {
-  padding: 0;
-}
-.ink-phase-card .ink-catchup-days button {
-  min-width: 2.6em;
-  min-height: 40px;
-  color: #f3eeff;
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(196, 181, 253, 0.45);
-}
-.ink-phase-card .ink-catchup-days button:hover {
-  background: rgba(196, 181, 253, 0.3);
-}
-.ink-phase-card .ink-catchup-days button[aria-current="true"] {
-  background: #c4b5fd;
-  color: #241442;
-  border-color: #c4b5fd;
-}
-
-.ink-live {
-  margin-top: 16px;
-}
-.ink-live-toggle {
-  min-height: 44px;
-  padding: 8px 18px;
-  border-radius: 999px;
-  border: 2px solid rgba(196, 181, 253, 0.6);
-  background: transparent;
-  color: #e5dcff;
-  font-weight: 800;
-  cursor: pointer;
-}
-.ink-live-canvas {
-  margin-top: 12px;
-  border-radius: 16px;
-  overflow: hidden;
-  background: #fff;
-  aspect-ratio: 8 / 5;
-  max-height: 420px;
-  box-shadow: 0 12px 30px rgba(24, 12, 48, 0.35);
-}
-.ink-live-canvas canvas { width: 100%; height: 100%; display: block; }
-
-.ink-controls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin: 26px 0 14px;
-}
-.ink-controls label { font-weight: 800; color: #2e2440; }
-.ink-controls select {
-  min-height: 46px;
-  padding: 8px 14px;
-  border-radius: 12px;
-  border: 2px solid #4c1d95;
-  background: #fff;
-  font: inherit;
-  font-weight: 700;
-  color: #2e1065;
-  max-width: 100%;
-}
-.ink-selected-prompt { color: #5b21b6; font-weight: 700; }
-
-.ink-gallery .wall-masonry { margin-top: 4px; }
-.ink-gallery .wall-card { background: #fff; }
-.ink-day-badge {
-  display: inline-block;
-  margin-top: 4px;
-  padding: 2px 10px;
-  border-radius: 999px;
-  background: #ede9fe;
-  color: #5b21b6;
-  font-size: 0.8rem;
-  font-weight: 800;
-}
-.ink-card-link {
-  display: inline-block;
-  margin-top: 6px;
-  color: #2457b8;
-  font-weight: 800;
-  font-size: 0.9rem;
-}
-.ink-status, .ink-error {
-  padding: 26px 18px;
-  text-align: center;
-  border-radius: 16px;
-  background: #fff;
-  border: 1.5px dashed #c9c2dc;
-  color: #4b4260;
-  font-weight: 700;
-}
-.ink-error { border-color: #f0a8b8; color: #9f1239; }
-.ink-error button, .ink-status button {
-  margin-top: 10px;
-  min-height: 44px;
-  padding: 8px 18px;
-  border-radius: 999px;
-  border: none;
-  background: #4c1d95;
-  color: #fff;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.ink-about {
-  margin-top: 30px;
-  padding: 18px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.75);
-  border: 1px solid #e3ddf0;
-  color: #453a5e;
-  font-size: 0.95rem;
-  line-height: 1.55;
-}
-.ink-about h2 { margin: 0 0 8px; font-size: 1.1rem; color: #2e2440; }
-.ink-about a { color: #4c1d95; font-weight: 800; }
 
 /* ---- Paint Jar page ------------------------------------------------------- */
 .jar-page {

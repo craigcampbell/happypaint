@@ -377,7 +377,7 @@ export default function MySketchbookViewer({ onNavigate }) {
                 <p className="msb-cover-count">{total} {total === 1 ? "page" : "pages"}</p>
                 {book.inktober ? (
                   <a className="msb-inktober-card" href={book.inktober.url} onClick={go(book.inktober.url)}>
-                    <span aria-hidden="true">✒️</span> See my Inktober 2026 sketchbook
+                    <span aria-hidden="true">✒️</span> See my October 2026 sketchbook
                   </a>
                 ) : null}
                 <button type="button" className="msb-button is-loud msb-cover-open" onClick={() => turn(1, "next")}>Open the sketchbook <span aria-hidden="true">→</span></button>

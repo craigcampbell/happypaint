@@ -8,7 +8,7 @@ export const CURATOR_PAGES = Object.freeze({
 export const CURATOR_PALETTES = ['paper', 'acid', 'vermilion'];
 export const CURATOR_ART = ['ink', 'orbit', 'none'];
 export const QUICK_JOIN_PATH = '/api/rooms/quick-join';
-export const CURATOR_LINKS = [QUICK_JOIN_PATH, '/wall', '/draw', '/gallery', '/events', '/studios', '/rooms', '/inktober', '/events/little-joys', '/events/draw-for-rhoam'];
+export const CURATOR_LINKS = [QUICK_JOIN_PATH, '/wall', '/draw', '/gallery', '/events', '/studios', '/rooms', '/events/little-joys', '/events/draw-for-rhoam'];
 const defaults = {
   home: { kicker: 'Multiplayer drawing', title: 'Come draw\nwith us.', description: 'Join a public Art Jam to draw with someone new, or share a private canvas with friends and family.', note: 'Free to join · Ad-supported rooms', ctaLabel: 'Join an Art Jam', ctaHref: QUICK_JOIN_PATH, palette: 'acid', art: 'ink' },
   gallery: { kicker: '', title: 'Community\ngallery.', description: 'Browse finished drawings, look up an artist, or open a sketchbook to see how an idea developed.', note: '', ctaLabel: 'Open the Fridge Wall', ctaHref: '/wall', palette: 'paper', art: 'orbit' },

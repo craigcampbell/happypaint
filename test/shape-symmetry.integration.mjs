@@ -12,6 +12,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { freshCode, joinRoom, startServer } from "./harness/botsServer.mjs";
+import { SimClient } from "./harness/client.mjs";
 
 const SHAPE = { kind: "shape", tool: "rect", start: { x: 400, y: 300 }, end: { x: 900, y: 700 }, opts: { color: "#e63946", size: 12, opacity: 1, fillShape: false } };
 const shapeOps = (client) => client.all("op").map((message) => message.op).filter((op) => op.kind === "shape");
@@ -56,23 +57,18 @@ test("a shape's symmetry travels in its canonical form, is stored, and junk mean
   }
 });
 
-test("the ink-only room still refuses shapes, symmetric or not", async () => {
+// The only ink-only room (the October ink mural) closed with its event on 2026-11-29
+// (docs/specs/october-event-retired.md): nobody can join it to send a shape at all.
+test("the closed ink-only room refuses the join itself", async () => {
   const server = await startServer();
-  const clients = [];
+  const client = new SimClient(server.wsBase, { room: "INKTOBER", name: "painter" });
   try {
-    const painter = await joinRoom(server, clients, "INKTOBER", { name: "painter" });
-    const friend = await joinRoom(server, clients, "INKTOBER", { name: "friend" });
-    painter.sendOp({ ...SHAPE, opts: { ...SHAPE.opts, symmetry: { mode: "quad", copies: 4 } } });
-    const ink = {
-      kind: "draw", strokeId: "ink-after", end: true,
-      points: [{ x: 100, y: 100, pressure: 0.5 }, { x: 300, y: 120, pressure: 0.5 }],
-      settings: { brush: "ink", color: "#111111", size: 8, opacity: 1, variation: 0, seed: 3 },
-    };
-    painter.sendOp(ink);
-    await friend.waitFor((message) => message.type === "op" && message.op.strokeId === "ink-after", { timeoutMs: 4000, label: "the ink stroke" });
-    assert.equal(shapeOps(friend).length, 0);
+    await assert.rejects(client.connect({ timeoutMs: 4000 }));
+    assert.ok(client.messages.some((message) => message.type === "room_blocked" && message.reason === "room_closed"), JSON.stringify(client.messages));
+    assert.equal(client.messages.some((message) => message.type === "connected"), false);
+    assert.equal(client.closeInfo?.code, 1008);
   } finally {
-    await Promise.all(clients.map((client) => client.close().catch(() => {})));
+    await client.close().catch(() => {});
     await server.stop();
   }
 });

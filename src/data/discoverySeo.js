@@ -20,7 +20,7 @@ const PAGES = {
   },
   '/gallery': {
     title: 'Community Art Gallery: Drawings & Doodles | Drawesome',
-    description: 'Explore drawings, doodles and public sketchbooks made on Drawesome. Find inspiration, discover artists, and join community drawing events for free.',
+    description: 'Explore drawings and doodles made on Drawesome. Find inspiration, discover artists, and join community drawing events for free.',
     heading: 'Discover what people are making',
   },
   '/studios': {
@@ -37,11 +37,6 @@ const PAGES = {
     title: 'Free Online Drawing Canvas: Draw Your Own | Drawesome',
     description: 'Start a private, browser-local drawing without an account. Doodle, sketch and paint with free drawing tools. Only share your artwork when you choose.',
     heading: 'Your canvas. Your pace.',
-  },
-  '/inktober': {
-    title: 'Inktober 2026: Drawing Prompts & Community Art | Drawesome',
-    description: 'Explore Inktober drawings and public sketchbooks, try the daily ink prompt, or draw together. Free independent community participation on Drawesome.',
-    heading: 'Inktober at Drawesome',
   },
 };
 

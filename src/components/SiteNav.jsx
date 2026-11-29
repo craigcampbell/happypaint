@@ -30,7 +30,7 @@ const PRIMARY = [
 // Grouped destinations: dropdowns at desktop, headed sections in the sheet.
 // A link with `season` shows only while useSeasonNavLink() returns that value:
 // "Advent calendar" first while the winter season is on, "Holidays 2026" (the
-// /advent archive) after Inktober, the other past event, once it is over.
+// /advent archive) once it is over, after The Wall.
 const GROUPS = [
   {
     id: "explore",
@@ -41,7 +41,6 @@ const GROUPS = [
       { href: "/events", label: "Events calendar" },
       { href: "/studios", label: "Artist studios" },
       { href: "/wall", label: "The Wall" },
-      { href: "/inktober", label: "Inktober" },
       { href: "/advent", label: "Holidays 2026", season: "holidays" },
       { href: "/planet", label: "Painted Planet" },
       { href: "/news", label: "What's new" },

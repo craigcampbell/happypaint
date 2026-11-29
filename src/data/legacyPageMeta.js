@@ -16,10 +16,6 @@ export const LEGACY_PAGE_META = {
     "title": "Advent Coloring Calendar 2026: a free page every day | Drawesome",
     "description": "Open a wrapped door every day from December 1 to 25 for a free Christmas coloring page. Color it online on your own or with friends, print it, or download it. No account needed."
   },
-  "/inktober": {
-    "title": "Inktober on Drawesome, one shared ink & pencil mural",
-    "description": "Draw the official Inktober prompt of the day in ink and pencil on one big shared mural, a fresh prompt every day of October. Free, no account needed. Independent fan participation; not affiliated with or endorsed by Inktober."
-  },
   "/planet": {
     "title": "The Painted Planet, color the world’s flags together on Drawesome",
     "description": "A world map painted by the Drawesome community: hover a country to see how much it has drawn, click it to color that country’s flag together, and watch the shared nature scene grow with every stroke."

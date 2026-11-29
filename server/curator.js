@@ -12,6 +12,22 @@ function defaults() {
     draft: getCuratorDefaults(page), published: getCuratorDefaults(page), updatedAt: null, publishedAt: null,
   }])) };
 }
+// The October ink event and its page retired on 2026-11-29. Copy that links to that
+// page or names the event (stock or the editor's own) reads as the page's default,
+// keeping the editor's palette and art, so no stored edit can show it again.
+const RETIRED_COPY = /inktober/i;
+function retireEventCopy(stored) {
+  if (!object(stored) || !object(stored.pages)) return;
+  for (const page of pageKeys) {
+    const entry = stored.pages[page];
+    if (!object(entry)) continue;
+    for (const key of ['draft', 'published']) {
+      const content = entry[key];
+      if (!object(content) || !Object.values(content).some((value) => typeof value === 'string' && RETIRED_COPY.test(value))) continue;
+      entry[key] = { ...getCuratorDefaults(page), palette: content.palette, art: content.art };
+    }
+  }
+}
 function validStore(stored) {
   if (!exactKeys(stored, ['revision', 'pages']) || !Number.isSafeInteger(stored.revision) || stored.revision < 0 || !exactKeys(stored.pages, pageKeys)) return false;
   return pageKeys.every((page) => {
@@ -30,7 +46,6 @@ const previousCopy = {
   ],
   gallery: [{ kicker: 'Made by people. Not a perfection contest.', title: 'THE ART\nIS THE POINT.', description: 'Explore drawings shared by the community.', note: 'look a little closer.', ctaLabel: 'Make your own', ctaHref: '/draw' }],
   events: [
-    { kicker: '', title: 'Drawing\ninvitations.', description: 'Choose a community prompt. Each invitation opens its own drawing activity and explains how to share your contribution.', note: '', ctaLabel: 'Explore Inktober', ctaHref: '/inktober' },
     { kicker: 'A reason to pick up a brush.', title: 'GOOD IDEAS.\nOPEN INVITATIONS.', description: 'Find a shared idea. Draw your own contribution.', note: 'come as you are.', ctaLabel: 'Start drawing', ctaHref: '/draw' },
   ],
   studios: [{ kicker: 'A window into somebody’s world.', title: 'ARTIST\nSTUDIOS.', description: 'Watch public studios. Drawing stays with the artist and approved painters.', note: 'watch first. join on your terms.', ctaLabel: 'Draw privately', ctaHref: '/draw' }],
@@ -41,6 +56,7 @@ export function createCurator({ dataDir }) {
   let document = defaults();
   try {
     const stored = JSON.parse(readFileSync(file, 'utf8'));
+    retireEventCopy(stored);
     if (!validStore(stored)) throw new Error('Invalid Curator store');
     // Other pages' defaults can be saved alongside a curated publication.
     // Recognize old stock text without changing an editor's own copy or art.

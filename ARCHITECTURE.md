@@ -536,8 +536,9 @@ alerts, latency and one test check, `server/chatCheck.js`);
 `/api/sketchbook/...` (singular: personal sketchbooks, `server/mySketchbookRoutes.js`; owner
 routes under `/me`, public `/u/:handle`, `/u/:handle/pages`, `/img/:imageId/:variant` checked
 live on every request; 404 except `/config` unless `SKETCHBOOK_ENABLED=true`) +
-`/api/admin/sketchbook/...` + `/sketchbook-card/<handle>.jpg` (link preview). The Inktober
-books keep `/api/sketchbooks` (plural);
+`/api/admin/sketchbook/...` + `/sketchbook-card/<handle>.jpg` (link preview). The October
+books keep `/api/sketchbooks` (plural; closed to new books and pages since 2026-11-29, see
+docs/specs/october-event-retired.md);
 `/api/admin/email` (+ `/accounts`, `/preview`, `/send`, `/test`, `/refresh-status`;
 Resend sends and limits, `server/email.js`, 503 `email_disabled` when off);
 `/coloring-sheets/full|thumbs/*` (static). SPA fallback 404s on `/api/` +

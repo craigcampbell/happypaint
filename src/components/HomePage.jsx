@@ -7,7 +7,7 @@ import useHomeDrawingPrompts from '../hooks/useHomeDrawingPrompts';
 import { drawingIdeaPath } from '../utils/drawingPrompts';
 import SiteNav from "./SiteNav";
 import SiteFooter from "./SiteFooter";
-import { ArtworkCards, BookCards, DiscoveryLink, EventInvitations } from "./DiscoveryPage";
+import { ArtworkCards, DiscoveryLink, EventInvitations } from "./DiscoveryPage";
 import "./discovery.css";
 import "./artwall-home.css";
 import "./print-wall.css";
@@ -31,7 +31,6 @@ export default function HomePage({ onNavigate }) {
   const prompts = useHomeDrawingPrompts();
   const [feeds, setFeeds] = useState({
     art: { status: "loading", items: [] },
-    books: { status: "loading", items: [] },
     daily: { status: "loading", item: null },
   });
   const [attempt, setAttempt] = useState(0);
@@ -57,7 +56,6 @@ export default function HomePage({ onNavigate }) {
     const controller = new AbortController();
     const sources = [
       ["art", "/api/wall?sort=new&limit=6", "posts"],
-      ["books", "/api/sketchbooks?event=inktober-2026&limit=3", "books"],
       ["daily", "/api/daily", null],
     ];
     for (const [key, url, list] of sources) {
@@ -204,18 +202,6 @@ export default function HomePage({ onNavigate }) {
         </div>
         <EventInvitations onNavigate={onNavigate} />
       </section>
-
-      {feeds.books.status !== "ready" || feeds.books.items.length ? (
-        <section className="artwall-books" aria-labelledby="home-books-title">
-          <div className="artwall-section-heading">
-            <h2 id="home-books-title">Open sketchbooks</h2>
-            <DiscoveryLink href="/inktober" onNavigate={onNavigate}>Explore Inktober <span aria-hidden="true">↗</span></DiscoveryLink>
-          </div>
-          {feeds.books.status === "ready" && feeds.books.items.length
-            ? <BookCards books={feeds.books.items} onNavigate={onNavigate} />
-            : <FeedNotice status={feeds.books.status} onRetry={retry} empty="No public sketchbooks here yet." />}
-        </section>
-      ) : null}
 
       <section className="artwall-together" aria-labelledby="home-together-title">
         <div className="print-together-intro">

@@ -12,7 +12,7 @@ import useCuratorContent from '../hooks/useCuratorContent';
 // exactly what the server sends, as plain text.
 //
 // Studio creation is POST /api/rooms with
-//   { audience: "artist_public", title, description, tags, inktober }
+//   { audience: "artist_public", title, description, tags, event }
 // and an Authorization: Bearer token from the session prop. Creation requires
 // a verified account; the SERVER is the source of truth for that, when
 // accounts are unconfigured it answers accounts_required and we show the
@@ -53,8 +53,8 @@ const GALLERY_LIMITS = {
 
 const EVENTS = COMMUNITY_EVENTS.map((event) => ({ id: event.id, label: event.title }));
 
-// Deep links: /gallery?q=&tag=&event= pre-select the filters (the Inktober
-// page links here with ?event=inktober-2026). Read once at mount; values are
+// Deep links: /gallery?q=&tag=&event= pre-select the filters (an invitation
+// page links here with ?event=<id>). Read once at mount; values are
 // plain bounded text and the server re-validates everything anyway.
 function readInitialFilters() {
   try {
@@ -211,7 +211,6 @@ export default function ArtistGalleryPage({ onNavigate, session = null, pageSize
           description: description.trim().slice(0, GALLERY_LIMITS.description),
           tags: parseTags(tagsInput),
           event: createEvent || null,
-          inktober: createEvent === "inktober-2026",
         }),
       });
       const payload = await res.json().catch(() => null);
@@ -487,7 +486,6 @@ export default function ArtistGalleryPage({ onNavigate, session = null, pageSize
                 <option value="">No event</option>
                 {EVENTS.map((event) => <option key={event.id} value={event.id}>{event.label}</option>)}
               </select>
-              {createEvent === "inktober-2026" ? <p>During October, this studio uses ink &amp; pencil tools and the daily Inktober prompt. Your mural is not wiped when the prompt changes.</p> : null}
               {getCommunityEvent(createEvent)?.sensitive ? <p>A space for kindness, not competition. Joining an event does not publish your studio or its artwork.</p> : null}
               {createError ? (
                 <p className="ag-form-error" role="alert">{createError}</p>

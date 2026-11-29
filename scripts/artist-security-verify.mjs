@@ -16,12 +16,13 @@
 //   6. friends -> artist publish 409s on active game/phone/storybook/
 //      animation state and leaves the private room UNCHANGED; a clean
 //      conversion still works
-//   7. INKTOBER + retired DINOS murals refuse ordinary member wipe_request /
-//      clear countdown; the admin moderation wipe is retained
-//   8. wall event attribution: INKTOBER self-submission still stamps (prompt
-//      participation, not proof of medium), but an artist-studio stamp
-//      requires the poster to be the verified owner or an approved painter -
-//      a stranger quoting the room code gets NO event, offline rooms included
+//   7. the retired DINOS mural refuses ordinary member wipe_request /
+//      clear countdown; the admin moderation wipe is retained. The October
+//      ink mural (INKTOBER) closed on 2026-11-29: it refuses every join, its
+//      file is kept, and posts quoting it carry no stamp
+//   8. wall event attribution: an artist-studio stamp requires the poster to
+//      be the verified owner or an approved painter - a stranger quoting the
+//      room code gets NO event, offline rooms included
 import { spawn } from "child_process";
 import http from "http";
 import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, copyFileSync } from "fs";
@@ -41,7 +42,7 @@ mkdirSync(SCRATCH, { recursive: true });
 writeFileSync(CLOCK_FILE, "2026-10-05T12:00:00.000Z");
 
 // Pre-seed BEFORE boot:
-//  SECWALL, an OFFLINE Inktober-opted-in artist studio (owner sec_owner1,
+//  SECWALL, an OFFLINE artist studio joined to the little-joys invitation (owner sec_owner1,
 //    approved painter sec_paint2). Never joined before the wall tests, so the
 //    persisted-file attribution path is exercised, not just the live one.
 //  SECFRN, a private friends room with art: a spectate probe (even through
@@ -53,8 +54,7 @@ writeFileSync(path.join(SCRATCH, ".rooms", "SECWALL.json"), JSON.stringify({
   ownerProfileId: "sec_owner1",
   painters: ["sec_paint2"],
   title: "Offline Ink Studio",
-  inktober: true,
-  gallery: { listed: true, description: "offline studio", tags: ["ink"], publishedAt: "2026-10-01T00:00:00.000Z", event: "inktober-2026", moderationHidden: false },
+  gallery: { listed: true, description: "offline studio", tags: ["ink"], publishedAt: "2026-10-01T00:00:00.000Z", event: "little-joys", moderationHidden: false },
   opCount: 1, savedAt: Date.now(), createdAt: Date.now() - 86400000,
 }));
 writeFileSync(path.join(SCRATCH, ".rooms", "SECWALL.history.json"), JSON.stringify({
@@ -74,9 +74,8 @@ writeFileSync(path.join(SCRATCH, ".rooms", "DINOS.json"), JSON.stringify({
 writeFileSync(path.join(SCRATCH, ".rooms", "DINOS.history.json"), JSON.stringify({
   history: [{ kind: "draw", strokeId: "dino1", points: [{ x: 3, y: 3 }], userId: "u_dino", opId: 1 }],
 }));
-// The INKTOBER mural as production has it: a public (kid_safe) seasonal room.
-// Without a file getRoom would default it to 'friends', and, with accounts
-// configured in this suite, guest joiners would be turned away at the door.
+// The INKTOBER mural as production has it: a public (kid_safe) seasonal room,
+// closed since 2026-11-29 (it must stay on disk and never open).
 writeFileSync(path.join(SCRATCH, ".rooms", "INKTOBER.json"), JSON.stringify({
   audience: "kid_safe", listed: true, title: "Ink & Pencil", opCount: 0,
   savedAt: Date.now(), createdAt: Date.now() - 86400000,
@@ -365,25 +364,22 @@ const run = async () => {
   check("a clean friends room still converts on publish", goodPub.status === 200 && goodPub.json?.audience === "artist_public", JSON.stringify(goodPub.json).slice(0, 160));
 
   // ==========================================================================
-  // F. Protected murals: INKTOBER + retired DINOS refuse member wipe requests
+  // F. Protected murals: retired DINOS refuses member wipe requests; the closed
+  //    October ink mural never opens at all (2026-11-29)
   // ==========================================================================
-  const inkA = await connect("INKTOBER");
-  const inkB = await connect("INKTOBER");
-  const inkStroke = sendDraw(inkA, { brush: "ink", color: "#111", size: 5 });
-  check("INKTOBER mural accepts ink", !!(await gotStroke(inkB, inkStroke)));
-  inkA.ws.send(JSON.stringify({ type: "wipe_request" }));
-  const inkDeny = await waitFor(inkA, (m) => m.type === "wipe_req_denied", 1500);
-  check("INKTOBER member wipe_request is refused (protected mural)",
-    !!inkDeny && inkDeny.reason === "protected" && !allOf(inkB, "wipe_req").length,
-    JSON.stringify(inkDeny));
-  inkA.ws.send(JSON.stringify({ type: "clear" }));
-  const inkDeny2 = await waitFor(inkA, (m) => m.type === "wipe_req_denied" && m !== inkDeny, 1500);
-  check("INKTOBER bare clear cannot degrade into a wipe countdown either",
-    !!inkDeny2 && inkDeny2.reason === "protected" && !allOf(inkB, "wipe_req").length,
-    JSON.stringify(inkDeny2));
-  const inkC = await connect("INKTOBER");
-  check("the shared INKTOBER art is still there for the next visitor",
-    !!(await waitFor(inkC, (m) => m.type === "history" && (m.ops || []).some((op) => op.strokeId === inkStroke))));
+  const inkTry = await new Promise((done) => {
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws?room=INKTOBER`);
+    const seen = [];
+    ws.on("open", () => ws.send(JSON.stringify({ type: "auth", token: null })));
+    ws.on("message", (raw) => { try { seen.push(JSON.parse(String(raw))); } catch { /* binary */ } });
+    ws.on("close", (code) => done({ code, seen }));
+    ws.on("error", () => {});
+    setTimeout(() => { ws.terminate(); done({ code: 0, seen }); }, 3000);
+  });
+  check("the closed INKTOBER mural refuses a join (room_blocked room_closed)",
+    inkTry.code === 1008 && inkTry.seen.some((m) => m.type === "room_blocked" && m.reason === "room_closed") && !inkTry.seen.some((m) => m.type === "connected"),
+    JSON.stringify(inkTry));
+  check("...and its file is kept", existsSync(path.join(SCRATCH, ".rooms", "INKTOBER.json")));
 
   const dinoA = await connect("DINOS");
   check("retired DINOS mural loads its preserved art",
@@ -395,11 +391,11 @@ const run = async () => {
   check("the DINOS art survives the refused wipe",
     !!(await waitFor(dinoB, (m) => m.type === "history" && (m.ops || []).some((op) => op.strokeId === "dino1"))));
 
-  const admClear = await api("/api/admin/rooms/INKTOBER/clear", { method: "POST", adminKey });
+  const admClear = await api("/api/admin/rooms/DINOS/clear", { method: "POST", adminKey });
   check("admin moderation wipe is retained on the protected mural", admClear.status === 200 && admClear.json?.ok === true, JSON.stringify(admClear));
-  const inkD = await connect("INKTOBER");
+  const dinoD = await connect("DINOS");
   check("the admin wipe actually cleared the mural",
-    !!(await waitFor(inkD, (m) => m.type === "history" && (m.ops || []).length === 0)));
+    !!(await waitFor(dinoD, (m) => m.type === "history" && (m.ops || []).length === 0)));
 
   // ==========================================================================
   // G. Wall event attribution: artist-studio stamps need owner/approved painter
@@ -419,17 +415,17 @@ const run = async () => {
   const painterPost = await wallPost({ frames: [PNG], durationMs: 400, userKey: "dk_x", title: "painter ink", room: "SECWALL" }, "painter_token");
   const painterMeta = painterPost.json?.id ? (await api(`/api/wall/${painterPost.json.id}`)).json?.post : null;
   check("the APPROVED PAINTER (persisted ACL, offline room) is stamped",
-    painterPost.status === 200 && painterMeta && painterMeta.event === "inktober-2026" && (painterMeta.tags || []).includes("inktober"),
+    painterPost.status === 200 && painterMeta && painterMeta.event === "little-joys" && !(painterMeta.tags || []).includes("inktober"),
     painterMeta && `event=${painterMeta.event} day=${painterMeta.eventDay}`);
   const ownerPost = await wallPost({ frames: [PNG], durationMs: 400, userKey: "dk_x", title: "owner ink", room: "SECWALL" }, "owner_token");
   const ownerMeta = ownerPost.json?.id ? (await api(`/api/wall/${ownerPost.json.id}`)).json?.post : null;
   check("the verified OWNER is stamped",
-    ownerPost.status === 200 && ownerMeta && ownerMeta.event === "inktober-2026" && ownerMeta.eventDay === 5,
+    ownerPost.status === 200 && ownerMeta && ownerMeta.event === "little-joys" && ownerMeta.eventDay === null,
     ownerMeta && `event=${ownerMeta.event} day=${ownerMeta.eventDay}`);
   const sharedPost = await wallPost({ frames: [PNG], durationMs: 400, userKey: "dk_secshared1", title: "shared mural ink", room: "INKTOBER" });
   const sharedMeta = sharedPost.json?.id ? (await api(`/api/wall/${sharedPost.json.id}`)).json?.post : null;
-  check("the shared INKTOBER room still self-stamps (prompt participation)",
-    sharedPost.status === 200 && sharedMeta && sharedMeta.event === "inktober-2026",
+  check("a post quoting the closed INKTOBER room is ordinary art (no stamp since 2026-11-29)",
+    sharedPost.status === 200 && sharedMeta && sharedMeta.event === null,
     sharedMeta && `event=${sharedMeta.event}`);
 
   // ==========================================================================

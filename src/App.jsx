@@ -211,8 +211,6 @@ import { fetchBoardQuota } from "./utils/boardsApi";
 import ShareArtSheet from "./components/ShareArtSheet";
 import PlanEventSheet from "./components/PlanEventSheet";
 import SketchbookRoomBanner from "./components/SketchbookRoomBanner";
-import { openSketchbookPrompt } from "./utils/sketchbookApi";
-import { saveGuestSketchbook } from "./utils/guestSketchbook";
 import BrushPreview from "./components/BrushPreview";
 import BrushQuickMenu from "./components/BrushQuickMenu";
 import ColorWheelPicker from "./components/ColorWheelPicker";
@@ -381,7 +379,7 @@ const FINGER_PAINT_BRUSHES = new Set(["paint", "watercolor", "gouache", "smudge"
 // own tighter set above.)
 const FUN_BRUSHES = new Set(["marker", "crayon", "paint", "watercolor", "watercolor-wet", "gouache", "glow", "spray", "smudge", "goo", "eraser"]);
 
-// Ink-only (Ink & Pencil / INKTOBER) rooms: the server accepts ink, pencil
+// Ink-only rooms (the retired Ink & Pencil mural): the server accepts ink, pencil
 // and eraser draw ops ONLY, so every local path must stay inside the same set
 //, anything else would paint locally but never reach the room (divergent
 // art). The eraser is a draw-op brush setting, not a separate tool.
@@ -1504,12 +1502,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // Today's drawing prompt for this room (sent in the 'connected' payload),
   // shown as a dismissible chip over the canvas top.
   const [roomPrompt, setRoomPrompt] = useState(null);
-  // Seasonal (Inktober) room state from the server handshake / seasonal_prompt
-  // pushes: inkOnly restricts the studio to ink/pencil/eraser, seasonalEvent
-  // marks the room as part of the event (export theming, share copy).
+  // Ink-only room state from the server handshake: inkOnly restricts the studio
+  // to ink/pencil/eraser (the retired Ink & Pencil mural).
   const inkOnlyRef = useRef(false);
   const [inkOnly, setInkOnly] = useState(false);
-  const [seasonalEvent, setSeasonalEvent] = useState(null);
   // The calendar event holding this room now ({ id, title, emoji, href } from the
   // handshake and seasonal_prompt; calendar rooms only): the publish dialog offers it.
   const [roomCalendarEvent, setRoomCalendarEvent] = useState(null);
@@ -1560,8 +1556,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     return true;
   }, []);
 
-  // Ink-only tool snap, shared by the handshake, friends->artist conversions
-  // (room_profile) and Inktober phase flips (seasonal_prompt): force the
+  // Ink-only tool snap, run by the handshake: force the
   // brush tool + an ink-safe brush so nothing already in hand can paint
   // divergent art the room would refuse at the boundary.
   const applyInkOnlyTools = useCallback((on) => {
@@ -1583,13 +1578,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   const [showInviteFriend, setShowInviteFriend] = useState(false); // "Invite a friend" to this room through the inbox (chat spec 2.6)
   const inboxToastAtRef = useRef(0); // the last "something new in your Inbox" note (inbox_hint), at most one a minute
   const [showShareArt, setShowShareArt] = useState(false); // "Share this picture" sheet (the painting only, no room link)
-  // Inktober sketchbook page rooms (docs/SKETCHBOOKS-CONTRACT.md): the banner
-  // under the room bar resolves the pinned page metadata ONCE per room/auth
-  // and hands it up, so the invite sheet pins its card to THIS page's
-  // server-stamped year/day/prompt, never the rotating daily prompt. Null =
-  // ordinary room (or unresolved/failed lookup): the sheet falls back to the
-  // live event. App remounts per room (Router keys on the room code), and the
-  // banner re-reports on auth changes, so this can never go stale.
+  // October sketchbook page rooms (docs/SKETCHBOOKS-CONTRACT.md): the banner
+  // under the room bar resolves the page metadata ONCE per room/auth and hands
+  // it up (isSketchbook keeps chat and the animation mode off). Null =
+  // ordinary room (or unresolved/failed lookup). App remounts per room (Router
+  // keys on the room code), and the banner re-reports on auth changes, so this
+  // can never go stale.
   const [sketchbookPageMeta, setSketchbookPageMeta] = useState(null);
   const handleSketchbookPageChange = useCallback((meta) => {
     setSketchbookPageMeta((prev) => {
@@ -3638,36 +3632,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     }
     toastTimerRef.current = window.setTimeout(() => setToast(null), ms);
   }, []);
-
-  // Watcher's escape hatch on an unsaved (kid_safe) sketchbook page: start
-  // THIS device's own unsaved book for the page's pinned day and jump straight
-  // into it. Same guest flow the Inktober CTAs use; no account anywhere.
-  const guestStartBusyRef = useRef(false);
-  const handleStartOwnGuestPage = useCallback(async (day) => {
-    if (guestStartBusyRef.current) return;
-    guestStartBusyRef.current = true;
-    try {
-      const session = await getSession();
-      const device = getDeviceKey();
-      if (!session && !device) {
-        showToast("This browser blocks local storage, so we can't keep your sketchbook. The shared Ink & Pencil room still works.");
-        return;
-      }
-      const r = await openSketchbookPrompt({ session, device, day });
-      if (!r.ok || !r.json?.room) {
-        showToast(r.error === "need_day" || r.error === "bad_day"
-          ? "That prompt day isn't open right now. Try today's prompt or the shared Ink & Pencil room."
-          : "Couldn't start your sketchbook just now. Try again in a moment.");
-        return;
-      }
-      if (!session) saveGuestSketchbook({ bookId: r.json.bookId, token: r.json.token });
-      window.location.href = `/join/${r.json.room}`;
-    } catch {
-      showToast("Couldn't start your sketchbook just now. Try again in a moment.");
-    } finally {
-      guestStartBusyRef.current = false;
-    }
-  }, [showToast]);
 
   // The toolbar Clear. The shared mural is never wiped on the spot any more:
   // this ASKS the server, which counts down (10s alone, 30s with company) or
@@ -8823,7 +8787,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
   // prepared file is parked in `preparedShare` and the replay player shows a
   // separate "tap to share" button (a fresh gesture) to complete it.
   const shareTimelapse = useCallback(
-    async ({ themed = false } = {}) => {
+    async () => {
       if (isExportingTimelapse) return;
       if (!(await gateExport())) return;
       const recorder = replayRecorderRef.current;
@@ -8839,17 +8803,11 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
       setIsExportingTimelapse(true);
       setStatus("Preparing your video…");
       try {
-        // The Inktober border only ever lands on the export pixels, the
-        // stored art and the room's mural are untouched.
-        const useTheme = themed && seasonalEvent;
         const asset = await buildReplayShareAsset({
           snapshots: snaps,
           width: SNAPSHOT_WIDTH,
           height: SNAPSHOT_HEIGHT,
           signal: controller.signal,
-          themed: useTheme,
-          prompt: useTheme ? roomPrompt : null,
-          eventLabel: useTheme ? "Inktober 2026" : null,
         });
         if (!asset) {
           setStatus("Draw a bit first, no timelapse yet!");
@@ -8857,11 +8815,10 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         }
         const fileName = asset.kind === "mp4" ? "drawesome-timelapse.mp4" : "drawesome-drawing.png";
         const file = new File([asset.blob], fileName, { type: asset.mime });
-        const promptBit = seasonalEvent && roomPrompt ? ` (Inktober prompt: “${roomPrompt}”)` : "";
         const shareData = {
           files: [file],
           title: "Watch my drawing come together! 🎨",
-          text: `I made this on Drawesome${promptBit}, watch it draw itself!`,
+          text: "I made this on Drawesome, watch it draw itself!",
           url: initialLocal ? `${window.location.origin}/draw` : `${window.location.origin}/join/${roomId}`,
         };
         const outcome = await shareFile(file, shareData);
@@ -8886,7 +8843,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         setIsExportingTimelapse(false);
       }
     },
-    [gateExport, isExportingTimelapse, roomId, roomPrompt, seasonalEvent, initialLocal],
+    [gateExport, isExportingTimelapse, roomId, initialLocal],
   );
 
   // Complete a prepared share from a FRESH tap (the replay player's ready
@@ -10315,16 +10272,12 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           setMpSketchbookUnsaved(!!data.sketchbookUnsaved);
           roomFingerPaintRef.current = !!data.fingerPaint;
           setRoomFingerPaint(!!data.fingerPaint);
-          // Ink-only (Ink & Pencil / INKTOBER): the handshake tells us the
-          // room is ink/pencil/eraser-only and carries the seasonal event
-          // state. Snap the local tool/brush inside the room's rules so a
-          // restored draft or a pre-join marker can't paint divergent art
-          // (the server refuses non-ink ops, they'd be local-only).
+          // Ink-only (the retired Ink & Pencil mural): the handshake tells us
+          // the room is ink/pencil/eraser-only. Snap the local tool/brush inside
+          // the room's rules so a restored draft or a pre-join marker can't
+          // paint divergent art (the server refuses non-ink ops, they'd be local-only).
           const roomIsInkOnly = !!data.inkOnly;
           applyInkOnlyTools(roomIsInkOnly);
-          if (data.event !== undefined) {
-            setSeasonalEvent(data.event || null);
-          }
           // Draw & Guess room? Reset any stale round from a previous room; the
           // live game_state (if a round is running) arrives right after.
           roomGameRef.current = !!data.game;
@@ -10368,36 +10321,20 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           break;
         }
         case "seasonal_prompt": {
-          // Inktober prompt rotation pushed to already-connected artists: the
-          // shared room's prompt (and its event state) updates live. Calendar
-          // rooms send calendarEvent (never `event`) when the day's event changes.
+          // A room's prompt pushed to already-connected members: calendar rooms
+          // send calendarEvent when the day's event changes.
           setRoomPrompt(data.prompt || null);
           if (data.calendarEvent !== undefined) setRoomCalendarEvent(data.calendarEvent || null);
-          if (data.event !== undefined) {
-            setSeasonalEvent(data.event || null);
-            // Inktober-opted-in artist studios enforce ink/pencil only while
-            // the event is ACTIVE, the phase rides this push (warm-up <->
-            // October rollover), so the rail + guard follow it live.
-            if (roomAudienceRef.current === "artist_public") {
-              applyInkOnlyTools(Boolean(data.event && data.event.phase === "active"));
-            }
-          }
           break;
         }
         case "room_profile": {
           // An explicit publish converted this room to an artist studio
           // mid-session (friends -> artist_public). Paint access already
-          // flipped per-member via role_changed; adopt the audience, the
-          // public profile (mp hook holds it for display) and the Inktober
-          // rules the profile's server-derived event carries.
+          // flipped per-member via role_changed; adopt the audience (the mp
+          // hook holds the public profile for display).
           if (data.audience) {
             roomAudienceRef.current = data.audience;
             setRoomAudience(data.audience);
-          }
-          if (data.audience === "artist_public") {
-            const profileEvent = data.roomProfile?.event || null;
-            applyInkOnlyTools(Boolean(profileEvent && profileEvent.phase === "active"));
-            setSeasonalEvent(profileEvent);
           }
           break;
         }
@@ -11825,8 +11762,8 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
     [artistApiFetch],
   );
   const artistPublish = useCallback(
-    ({ roomCode, token, description, tags, inktober }) =>
-      artistApiFetch(`/api/rooms/${encodeURIComponent(roomCode)}/publish`, { token, method: "POST", body: { description, tags, inktober } }),
+    ({ roomCode, token, description, tags }) =>
+      artistApiFetch(`/api/rooms/${encodeURIComponent(roomCode)}/publish`, { token, method: "POST", body: { description, tags } }),
     [artistApiFetch],
   );
   const artistUnpublish = useCallback(
@@ -14188,7 +14125,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
 
         {initialLocal ? <EventDrawingBanner event={drawingEvent || initialCalendarEvent} prompt={initialPrompt} onShare={openWallPost} /> : null}
 
-        {/* Inktober sketchbook page rooms: the pinned prompt banner lives
+        {/* October sketchbook page rooms: the page banner lives
             IN-FLOW between the room bar and the canvas stage, so it is
             visible on desktop AND mobile without ever overlaying (blocking)
             the canvas. Renders nothing for ordinary rooms. An UNSAVED guest
@@ -14202,33 +14139,16 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
             onPageChange={handleSketchbookPageChange}
             onSaved={handleGuestSketchbookSaved}
           />
-        ) : roomId === "INKTOBER" ? (
-          <section className="skb-banner-wrap" aria-label="Start an Inktober sketchbook">
-            <div className="skb-banner">
-              <strong>Make this prompt your own.</strong>
-              <button type="button" className="skb-banner-primary" onClick={() => handleStartOwnGuestPage(null)}>
-                Draw this prompt in your own sketchbook →
-              </button>
-              <span>No account needed. Your pages save to this device, and a free account can keep them forever.</span>
-            </div>
-          </section>
         ) : null}
 
         {/* An UNSAVED sketchbook page room is kid_safe with device-only
             drawing: a watcher's pointer ops are dropped server-side and the
-            paintGate blocks local strokes, so say so honestly and offer the
-            one-tap start-your-own door instead of a silently dead canvas. */}
+            paintGate blocks local strokes, so say so honestly instead of a
+            silently dead canvas. */}
         {mpSketchbookUnsaved && !mp.canPaint ? (
           <section className="skb-banner-wrap" aria-label="Watch-only sketchbook page">
             <div className="skb-banner skb-watch-note">
               <span>👀 Only the artist on this page can draw here. You can watch, chat and react.</span>
-              <button
-                type="button"
-                className="skb-banner-primary"
-                onClick={() => handleStartOwnGuestPage(sketchbookPageMeta?.day ?? null)}
-              >
-                Start your own page for this prompt →
-              </button>
             </div>
           </section>
         ) : null}
@@ -15320,7 +15240,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         {roomAudience === "kid_safe" || inkOnly ? null : (
           /* Public (kid_safe) rooms are brush-only, with a single forced chip the
              whole section is pointless, so it's hidden there entirely. Ink-only
-             (INKTOBER) rooms are brush-only by room rule, same treatment. */
+             rooms are brush-only by room rule, same treatment. */
           <section className="tool-section">
             <h2>Tool</h2>
             <div className="brush-grid">
@@ -15568,7 +15488,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
         <section className="tool-section rail-top rail-top-1" ref={brushSectionRef}>
           <h2>Brushes</h2>
           {inkOnly ? (
-            <p className="tool-hint ink-only-note">✒️ Ink &amp; Pencil room, ink, pencil and the eraser only. Everything else stays on the shelf for Inktober.</p>
+            <p className="tool-hint ink-only-note">✒️ Ink &amp; Pencil room: ink, pencil and the eraser only.</p>
           ) : null}
           <div className="brush-grid">
             {visibleBrushList(roomFingerPaint, roomBrushMode).filter((brush) => !inkOnly || INK_ONLY_BRUSHES.has(brush.id)).map((brush) => {
@@ -16306,9 +16226,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           postcardOpen={showPostcard && postcardAvailable}
           onClose={() => setShowShareInvite(false)}
           showToast={showToast}
-          inktoberPage={sketchbookPageMeta?.year
-            ? { year: sketchbookPageMeta.year, day: sketchbookPageMeta.day, prompt: sketchbookPageMeta.prompt }
-            : null}
           onSharePicture={isCloudConfigured ? () => { setShowShareInvite(false); openShareArt(); } : null}
           onPlanEvent={canPlanHere ? () => { setShowShareInvite(false); setShowPlanSheet(true); } : null}
         />
@@ -16331,7 +16248,7 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           draft={wallPostDraft}
           defaultArtist={nameDraft || mp.self?.name || ""}
           room={initialLocal ? null : roomId}
-          eventId={drawingEvent?.id || mp.roomProfile?.event?.id || seasonalEvent?.id || (seasonalEvent?.room === "INKTOBER" ? "inktober-2026" : "")}
+          eventId={drawingEvent?.id || mp.roomProfile?.event?.id || ""}
           calendarEvent={initialLocal ? initialCalendarEvent : roomCalendarEvent}
           remixSource={drawingEvent?.sensitive ? null : remixSource}
           onClose={() => setWallPostDraft(null)}
@@ -16383,7 +16300,6 @@ export default function StudioApp({ initialJoinCode = "", initialPrompt = "", in
           snapshots={replaySnapshots}
           isExporting={isExportingTimelapse}
           inkOnly={inkOnly}
-          seasonalPrompt={seasonalEvent ? roomPrompt : null}
           shareReadyKind={preparedShare?.kind || null}
           onSharePrepared={sharePreparedTimelapse}
           onClose={() => {

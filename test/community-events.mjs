@@ -16,9 +16,13 @@ test('public studio profile exposes association, never owner identity or publica
   assert.equal(Object.hasOwn(profile, 'listed'), false);
 });
 
-test('legacy Inktober profiles retain derived seasonal state', () => {
+test('a studio that opted into the retired October event carries no event, and not its tag', () => {
+  // The October event ended (2026-11-29): a stored opt-in and the event's id or tag add nothing.
   const state = { id: 'inktober-2026', day: 5, prompt: 'Test prompt' };
-  assert.deepEqual(roomProfileFor({ audience: 'artist_public', inktober: true }, state).event, state);
+  const profile = roomProfileFor({ audience: 'artist_public', inktober: true, gallery: { event: 'inktober-2026', tags: ['inktober', 'ink'] } }, state);
+  assert.equal(profile.event, null);
+  assert.deepEqual(profile.tags, ['ink']);
+  assert.equal(normalizeGallery({ event: 'inktober-2026' }).event, null);
 });
 
 test('studio profile carries owner handles only when given some (Connect)', () => {

@@ -28,7 +28,6 @@ export default function ReplayPlayer({
   onSharePrepared,
   isExporting,
   inkOnly = false,
-  seasonalPrompt = null,
   shareReadyKind = null,
 }) {
   const canvasRef = useRef(null);
@@ -37,8 +36,6 @@ export default function ReplayPlayer({
   const [index, setIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedIndex, setSpeedIndex] = useState(1);
-  // Optional Inktober border on the export pixels only (never the stored art).
-  const [themedExport, setThemedExport] = useState(true);
 
   // Decode every snapshot Blob into an Image once. Object URLs are revoked on
   // unmount / when the snapshot set changes.
@@ -213,19 +210,6 @@ export default function ReplayPlayer({
             </div>
 
             <div className="replay-actions">
-              {seasonalPrompt ? (
-                <p className="tool-hint replay-seasonal">
-                  🖋️ Inktober prompt: “{seasonalPrompt}”
-                  <label className="color-picker replay-theme-toggle">
-                    <input
-                      type="checkbox"
-                      checked={themedExport}
-                      onChange={(event) => setThemedExport(event.target.checked)}
-                    />
-                    <span>Inktober border on the export</span>
-                  </label>
-                </p>
-              ) : null}
               {onShareTimelapse ? (
                 shareReadyKind && onSharePrepared ? (
                   <button
@@ -240,7 +224,7 @@ export default function ReplayPlayer({
                   <button
                     type="button"
                     className="replay-share primary-action"
-                    onClick={() => onShareTimelapse({ themed: seasonalPrompt ? themedExport : false })}
+                    onClick={() => onShareTimelapse()}
                     disabled={isExporting}
                     title="Share as a video (MP4), or the finished drawing where video isn't supported. Never a flat GIF."
                   >

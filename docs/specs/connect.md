@@ -1913,7 +1913,8 @@ JWT (`scripts/artist-studio-verify.mjs:49-87`), a scratch runtime (copy `server.
 symlink `server`, `src`, `node_modules`), a Vite build with `VITE_PB_URL` pointing at the mock written to
 the scratch runtime's `dist/`, the server started with the env list above plus both flags `true`, and
 `pocketbase_auth` seeded with `addInitScript`. Two browser contexts (Alice, Bob) that are already friends.
-Stub `navigator.share` and `navigator.canShare` the way `scripts/inktober-share-verify.mjs` does.
+Stub `navigator.share` and `navigator.canShare` the way `scripts/seasonal-replay-verify.mjs` does (the
+share-card script first named here was retired with the October event on 2026-11-29).
 
 At **375 x 812** (touch) and at **1280 x 800**, unless a line says otherwise:
 

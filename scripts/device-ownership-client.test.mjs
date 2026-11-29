@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { fetchSketchbookByRoom, startGuestSketchbook, openSketchbookPrompt } from '../src/utils/sketchbookApi.js';
+import { fetchSketchbookByRoom, claimSketchbook } from '../src/utils/sketchbookApi.js';
 
 const require = createRequire(import.meta.url);
 const { parse } = require('espree');
@@ -35,11 +35,11 @@ test('sketchbook device proof is a header, never part of the URL; bearer survive
     assert.equal(calls[0][1].headers['X-Drawesome-Device-Key'], 'legacy/key?secret');
     assert.equal(calls[1][1].headers.Authorization, 'Bearer account-token');
     assert.equal(calls[1][1].headers['X-Drawesome-Device-Key'], 'existing-key');
-    await startGuestSketchbook({ device: 'legacy/key?secret', day: 3 });
-    assert.deepEqual(JSON.parse(calls[2][1].body), { device: 'legacy/key?secret', day: 3 });
-    assert.equal(calls[2][0], '/api/sketchbooks/guest');
-    await openSketchbookPrompt({ device: 'anonymous', day: 4 });
-    assert.equal(JSON.parse(calls[3][1].body).device, 'anonymous');
+    // Saving a guest book: the save token rides the body, the account the bearer, never the URL.
+    await claimSketchbook('sbkc_secret-token', { access_token: 'account-token' });
+    assert.equal(calls[2][0], '/api/sketchbooks/claim');
+    assert.deepEqual(JSON.parse(calls[2][1].body), { token: 'sbkc_secret-token' });
+    assert.equal(calls[2][1].headers.Authorization, 'Bearer account-token');
   } finally { globalThis.fetch = original; }
 });
 

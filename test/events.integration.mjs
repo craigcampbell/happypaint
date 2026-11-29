@@ -15,7 +15,6 @@ import { startServer, scratchDataDir, ADMIN_KEY, joinRoom, writeRoomFiles, readR
 import { SimClient } from './harness/client.mjs';
 import { parseIcs } from './harness/icsReader.mjs';
 import { dailyChallenge } from '../server/dailyChallenges.js';
-import { inktoberState } from '../server/inktober.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BUILT = existsSync(join(ROOT, 'dist', 'index.html'));
@@ -142,7 +141,7 @@ test('17. admin: 401 without the key; a saved series shows publicly; a stale rev
   assert.equal((await fetch(`${s.base}/api/admin/event-calendar/settings`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: 0, settings: { faith: false } }) })).status, 401);
   const doc = await (await admin('/api/admin/event-calendar')).json();
   assert.equal(doc.revision, 0);
-  assert.equal(doc.series.length, 49); // 48 seeds + the advent calendar (docs/specs/advent.md D17)
+  assert.equal(doc.series.length, 48); // 47 seeds + the advent calendar (docs/specs/advent.md D17); the October ink draft left on 2026-11-29
   let res = await admin('/api/admin/event-calendar/series/valentines-day', 'PUT', { revision: 0, series: { prompt: 'Draw a card for a friend far away.' } });
   assert.equal(res.status, 200);
   assert.equal((await res.json()).revision, 1);
@@ -223,7 +222,7 @@ test('6. members and spectators get calendarEvent, and the push follows the cloc
   s.setClock('2027-02-15T13:00:00Z');
   const pushed = await person.waitFor((m) => m.type === 'seasonal_prompt', { timeoutMs: 65_000, label: 'seasonal_prompt after Valentine\'s Day' });
   assert.equal(pushed.calendarEvent, null);
-  assert.equal(Object.hasOwn(pushed, 'event'), false, 'no `event` key, so the client\'s Inktober state is untouched');
+  assert.equal(Object.hasOwn(pushed, 'event'), false, 'no `event` key (the October event state left the protocol on 2026-11-29)');
   assert.ok(pushed.prompt && !pushed.prompt.includes('Valentine'));
   const seen = await viewer.waitFor((m) => m.type === 'seasonal_prompt', { timeoutMs: 5000, label: 'the spectator\'s seasonal_prompt' });
   assert.equal(seen.prompt, pushed.prompt);
@@ -304,16 +303,17 @@ test('8. SPOOKY shows Halloween on 2027-10-31 and its usual rotation on 2027-11-
   assert.equal((await lobbyRoom(s, 'SPOOKY')).prompt, rotation('SPOOKY'));
 });
 
-test('9. DAILY, INKTOBER, MAIN and GUESS keep their own prompts while the calendar is busy', async (t) => {
+test('9. DAILY, MAIN and GUESS keep their own prompts while the calendar is busy', async (t) => {
   const s = await calendarServer(t, '2027-02-14T20:00:00Z');
   const challenge = dailyChallenge();
   const expected = {
     DAILY: `${challenge.emoji} ${challenge.prompt}`,
-    INKTOBER: `🖋️ ${inktoberState().prompt}`,
     MAIN: rotation('MAIN'),
     GUESS: rotation('GUESS'),
   };
   const rooms = await lobby(s);
+  // The October ink room closed with its event (2026-11-29): no longer in the lobby.
+  assert.equal(rooms.some((r) => r.code === 'INKTOBER'), false);
   for (const [code, prompt] of Object.entries(expected)) {
     assert.equal(rooms.find((r) => r.code === code).prompt, prompt, `${code} lobby`);
     const person = await member(t, s, code);
@@ -364,7 +364,7 @@ test('10. a post shared to Valentine\'s Day is stamped and listed in its gallery
   assert.equal(dailyAfter.entries, dailyBefore.entries);
 });
 
-test('11. refused and ordinary posts: closed window, two associations, Inktober, no implicit stamp, stricter titles', async (t) => {
+test('11. refused and ordinary posts: closed window, two associations, the closed ink room, no implicit stamp, stricter titles', async (t) => {
   const s = await calendarServer(t, '2027-03-01T12:00:00Z');
   let res = await postToWall(s, { calendarEvent: 'valentines-day' });
   assert.equal(res.status, 400);
@@ -380,9 +380,15 @@ test('11. refused and ordinary posts: closed window, two associations, Inktober,
   assert.deepEqual(await res.json(), { error: 'bad_event' });
   res = await postToWall(s, { event: null, calendarEvent: 'valentines-day' });
   assert.equal(res.status, 200, 'today\'s client always sends event: null');
-  res = await postToWall(s, { room: 'INKTOBER', calendarEvent: 'valentines-day' });
-  assert.equal(res.status, 400);
-  assert.deepEqual(await res.json(), { error: 'bad_event' });
+  // The closed October ink room no longer stamps its event (retired 2026-11-29): quoting
+  // it makes an ordinary post, so a calendar share from it is accepted with no event, and
+  // the event's tag stays reserved (never stored on a new post).
+  res = await postToWall(s, { room: 'INKTOBER', calendarEvent: 'valentines-day', tags: ['inktober', 'cards'] });
+  assert.equal(res.status, 200);
+  const fromInk = await res.json();
+  assert.equal(wallMeta(s, fromInk.id).event, null);
+  assert.equal(wallMeta(s, fromInk.id).calendarEvent, 'valentines-day');
+  assert.deepEqual(wallMeta(s, fromInk.id).tags, ['cards']);
   // From Event Jam without calendarEvent: an ordinary post (no implicit stamp).
   res = await postToWall(s, { room: 'EVENTS' });
   assert.equal(res.status, 200);
@@ -464,9 +470,10 @@ test('13. unpublishing a series: its posts lose the label and its page is gone',
 
 // ---- SEO (spec step 6) ---------------------------------------------------------------
 
-// HEAD's sitemap on an empty data folder (recorded from d2bcbcd before this step).
+// HEAD's sitemap on an empty data folder (recorded from d2bcbcd before this step), less
+// /inktober, which left with the October event on 2026-11-29.
 const HEAD_SITEMAP = [
-  '/', '/studio', '/rooms', '/wall', '/inktober', '/planet', '/paintjar', '/gallery', '/about', '/faq', '/safety', '/parents',
+  '/', '/studio', '/rooms', '/wall', '/planet', '/paintjar', '/gallery', '/about', '/faq', '/safety', '/parents',
   '/privacy', '/contact', '/signup', '/friends', '/jam-pass', '/studios', '/events', '/draw', '/events/draw-for-rhoam', '/events/little-joys',
 ].map((p) => `https://drawesome.art${p}`);
 const titleOf = (html) => (/<title[^>]*>([^<]*)<\/title>/.exec(html) || [])[1];
@@ -491,10 +498,16 @@ test('14. /events/<id> is a crawlable landing; an unknown event is a 404 with no
   assert.match(landing, /href="\/join\/EVENTS"/);
   assert.match(landing, /Hearts &amp; &lt;b&gt;stars&lt;\/b&gt;/);
   assert.doesNotMatch(landing, /Not for this event/);
-  for (const path of ['/events/not-a-real-event', '/events/superhero-week', '/events/inktober']) {
+  for (const path of ['/events/not-a-real-event', '/events/superhero-week']) {
     const missing = await s.get(path);
     assert.equal(missing.status, 404, path);
     assert.equal(missing.headers.get('x-robots-tag'), 'noindex, nofollow', path);
+  }
+  // The retired October event's ids move to the events page for good.
+  for (const path of ['/events/inktober', '/events/inktober-2026']) {
+    const moved = await fetch(`${s.base}${path}`, { redirect: 'manual' });
+    assert.equal(moved.status, 301, path);
+    assert.equal(new URL(moved.headers.get('location'), s.base).pathname, '/events', path);
   }
   // Community invitations keep their own landing.
   assert.equal((await s.get('/events/little-joys')).status, 200);
@@ -515,9 +528,9 @@ test('15. the sitemap keeps every HEAD URL and adds the published series, no dra
   for (const draft of ['superhero-week', 'spider-hero-week', 'ogre-week', 'snow-queen-week', 'inktober']) {
     assert.equal(locs.includes(`https://drawesome.art/events/${draft}`), false, draft);
   }
-  assert.equal(locs.filter((url) => url === 'https://drawesome.art/inktober').length, 1);
+  assert.equal(locs.some((url) => /inktober/i.test(url)), false, 'the retired October event page is gone from the sitemap');
   assert.equal(locs.some((url) => url.includes('/plan/')), false);
-  assert.equal(added.length, 43, 'the 43 published seed series (one is the /inktober link-out draft)');
+  assert.equal(added.length, 43, 'the 43 published seed series');
   // Faith festivals switched off leave the sitemap too.
   const doc = await (await adminCall(s, '/api/admin/event-calendar')).json();
   await adminCall(s, '/api/admin/event-calendar/settings', 'PUT', { revision: doc.revision, settings: { faith: false } });

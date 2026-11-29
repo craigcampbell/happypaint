@@ -1,5 +1,7 @@
-// SketchbookRoomBanner, the in-studio banner for Inktober sketchbook page
-// rooms (docs/SKETCHBOOKS-CONTRACT.md).
+// SketchbookRoomBanner, the in-studio banner for October sketchbook page
+// rooms (docs/SKETCHBOOKS-CONTRACT.md). New pages closed on 2026-11-29, so the
+// banner manages what a book already has: flipping, visibility, invitations,
+// artists and the guest save.
 //
 // Mount it ONCE per studio room (the parent mounts it in App with the current
 // room code; it renders NOTHING for ordinary rooms, a 404 from the by-room
@@ -16,14 +18,14 @@
 //   onPageChange, optional callback (meta | null). Fired ONCE per successful
 //                  room/auth resolution with the pinned page metadata
 //                  ({ year, day, prompt }) and with null whenever the room is
-//                  not a page or the lookup fails, so the parent (the invite
-//                  sheet's inktoberPage pin) never keeps a stale page.
+//                  not a page or the lookup fails, so the parent never keeps
+//                  a stale page.
 //   onSaved, optional callback (bookId | null) fired ONCE after the
 //                  device's unsaved guest book is auto-claimed under a session
 //                  (the parent decides whether a reload is needed).
 //
 // What it shows:
-//   - the page's PINNED prompt chip (#inktober <year> · Day N: "prompt"),
+//   - the page's PINNED prompt chip (October <year> · Day N: "prompt"),
 //     server-stamped and immutable (never the rotating daily prompt; the year
 //     comes from the page's stamped date/event metadata, never today's date)
 //   - page position + previous/next page flipping (navigates between the
@@ -32,30 +34,29 @@
 //   - a Private/Public visibility badge (private books only ever reach this
 //     banner for the owner + invited artists; strangers get the same 404 as
 //     an ordinary room, so the banner itself never leaks the book's existence)
-//   - OWNER ONLY: add-page (server-validated prompt days), the visibility
+//   - OWNER ONLY: the visibility
 //     toggle (PUBLIC needs an explicit confirm; private is immediate),
 //     invitation management (mint shown once / revoke links, remove artists), all
 //     against the 6-artist cap the server enforces; the artist count is
 //     re-fetched after every mutation so it never goes stale
-//   - viewers (not owner/artist): a prominent start-your-own-sketchbook CTA
-//     with the publicly-viewable / invite-only explainer
+//   - viewers (not owner/artist): the publicly-viewable / invite-only explainer
 //   - a failed by-room lookup shows an honest in-banner error with Retry -
 //     the banner never silently disappears on a network error
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  fetchSketchbookByRoom, fetchSketchbook, addSketchbookPage,
+  fetchSketchbookByRoom, fetchSketchbook,
   mintSketchbookInvite, revokeSketchbookInvite, revokeSketchbookArtist,
-  setSketchbookVisibility, startGuestSketchbook, claimSketchbook,
+  setSketchbookVisibility, claimSketchbook,
 } from "../utils/sketchbookApi";
 import { isCloudConfigured } from "../utils/auth";
 import {
-  getDeviceKey, readGuestSketchbook, saveGuestSketchbook, clearGuestSketchbook,
+  getDeviceKey, readGuestSketchbook, clearGuestSketchbook,
 } from "../utils/guestSketchbook";
 import "../sketchbook.css";
 
 // The pinned year comes from the page's server-stamped date ("2026-10-01")
-// first, then the book's event id ("inktober-2026"), never from today's
+// first, then the book's event id (which carries the year), never from today's
 // clock, so an old page keeps its year after the event ends.
 function pinnedYear(info) {
   const fromDate = /^(\d{4})-\d{2}-\d{2}$/.exec(info?.date || "");
@@ -64,9 +65,8 @@ function pinnedYear(info) {
   return fromEvent ? Number(fromEvent[1]) : null;
 }
 
-// The metadata the parent pins the invite sheet to. Null when the year can't
-// be proven from the page metadata, the sheet then falls back to the live
-// event, exactly like an unpinned room.
+// The page's pinned metadata. Null when the year can't be proven from the
+// page metadata.
 function pageMeta(info) {
   const year = pinnedYear(info);
   const day = Number(info?.day);
@@ -91,9 +91,7 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
   const [info, setInfo] = useState(null); // by-room payload
   const [state, setState] = useState("loading"); // loading | ready | none | error
   const [book, setBook] = useState(null); // owner view (invites/artists), owner only
-  const [panel, setPanel] = useState(""); // "" | "pages" | "invite"
-  const [prompts, setPrompts] = useState([]); // official list for the add-page picker
-  const [liveDay, setLiveDay] = useState(null); // today's event day (active phase only)
+  const [panel, setPanel] = useState(""); // "" | "invite"
   const [newInvite, setNewInvite] = useState(null); // { token, url } shown ONCE
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -105,7 +103,7 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
   const onSavedRef = useRef(onSaved);
   // THIS browser's device key, the same one the WS auth frame sends as
   // userKey. It is what the by-room call needs to learn unsaved/isGuestOwner/
-  // canDraw for the device's own guest book, and what the guest flow mints with.
+  // canDraw for the device's own guest book.
   const deviceKey = useMemo(() => getDeviceKey(), []);
   // Auto-claim guard: one attempt per (session, book), so a StrictMode
   // double-run or a re-resolve can never double-claim. The key is only
@@ -191,15 +189,13 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
   }, [session, state, info?.unsaved, info?.isGuestOwner, info?.bookId]);
 
   // The owner's admin view (invites + artist ids) loads only for the owner.
-  // The device that started an UNSAVED book gets the public view (its page
-  // list), which is all the day picker needs to show which days exist.
   const refreshBook = useCallback(async (bookId) => {
     const r = await fetchSketchbook(bookId, session);
-    if (r.ok && (r.json?.book?.owner || r.json?.book?.unsaved)) setBook(r.json.book);
+    if (r.ok && r.json?.book?.owner) setBook(r.json.book);
   }, [session]);
 
   useEffect(() => {
-    if (state === "ready" && (info?.isOwner || (info?.unsaved && info?.isGuestOwner))) refreshBook(info.bookId);
+    if (state === "ready" && info?.isOwner) refreshBook(info.bookId);
     else setBook(null);
   }, [state, info, refreshBook]);
 
@@ -215,28 +211,11 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
     }
   }, [code, session, deviceKey, reportPage]);
 
-  // The official prompt list for the day picker, server truth, loaded
-  // lazily when the panel opens (owner OR the device that owns an unsaved
-  // book: both can add pages for days they missed).
-  useEffect(() => {
-    if (panel !== "pages" || prompts.length) return undefined;
-    let active = true;
-    fetch("/api/inktober", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!active || !d) return;
-        if (Array.isArray(d.prompts)) setPrompts(d.prompts);
-        setLiveDay(d.phase === "active" && Number.isInteger(d.day) ? d.day : null);
-      })
-      .catch(() => { /* picker stays on the "today" default */ });
-    return () => { active = false; };
-  }, [panel, prompts.length]);
-
   // A lookup ERROR is not a missing sketchbook: keep an honest strip up with
   // a Retry instead of vanishing (ordinary rooms: 404, still render nothing).
   if (state === "error") {
     return (
-      <div className="skb-banner-wrap" role="region" aria-label="Inktober sketchbook">
+      <div className="skb-banner-wrap" role="region" aria-label="October sketchbook">
         <div className="skb-banner skb-banner-error" role="alert">
           <span>Sketchbook details didn’t load, check your connection.</span>
           <button type="button" onClick={() => setReloadTick((t) => t + 1)}>Retry</button>
@@ -247,20 +226,8 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
   if (state !== "ready" || !info) return null;
 
   const year = pinnedYear(info);
-  const promptTag = `#inktober${year ? ` ${year}` : ""}`;
+  const promptTag = `October${year ? ` ${year}` : ""}`;
   const go = (path) => onNavigate(path);
-  const usedDays = new Set((book?.pages || []).map((p) => p.day));
-  // Which existing page a day maps to (so the picker can jump to a drawn day
-  // without re-adding it). Days without a page are added/minted on pick.
-  const roomForDay = (day) => (book?.pages || []).find((p) => p.day === Number(day))?.room || null;
-  // The catch-up picker: TODAY first (the common case), then every other
-  // official day. A missed day is one tap away; drawn days just open.
-  const todayDay = Number(liveDay);
-  const pickableDays = [...prompts].sort((a, b) => {
-    if (a.day === todayDay) return -1;
-    if (b.day === todayDay) return 1;
-    return a.day - b.day;
-  });
 
   // Unsaved (guest) book states. The SAVE strip is guest-owner + signed-out +
   // accounts-configured only; it disappears the moment the book is saved.
@@ -268,35 +235,6 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
   const guestOwner = unsaved && info.isGuestOwner === true;
   const showSaveStrip = guestOwner && !session && isCloudConfigured;
   const savedNotice = claiming && session && guestOwner ? "Saving your sketchbook to your account…" : "";
-
-  // Open (or create) the page for a prompt day. An existing page just opens,
-  // no server round-trip; a missing day is minted: the account owner through
-  // the book's add-page endpoint, the device that owns an UNSAVED book through
-  // the guest endpoint (which resumes the same book and appends the page).
-  const addPage = async (day) => {
-    if (busy) return;
-    const existingRoom = day != null ? roomForDay(day) : null;
-    if (existingRoom) {
-      if (existingRoom !== code) go(`/join/${existingRoom}`);
-      setPanel("");
-      return;
-    }
-    setBusy(true);
-    const r = guestOwner
-      ? await startGuestSketchbook({ device: deviceKey, day })
-      : await addSketchbookPage(info.bookId, day, session);
-    setBusy(false);
-    if (!r.ok) {
-      say(r.json?.message || (r.error === "book_full" ? "This sketchbook already has all 31 pages." : "Couldn't add that page, try again."));
-      return;
-    }
-    const room = guestOwner ? r.json?.room : r.json?.page?.room;
-    const pageDay = r.json?.page?.day;
-    if (guestOwner && r.json?.token) saveGuestSketchbook({ bookId: r.json.bookId, token: r.json.token });
-    await Promise.all([refreshBook(info.bookId), refreshInfo()]);
-    say(r.json?.resumed && !guestOwner ? `Day ${pageDay} already has a page.` : `Page for Day ${pageDay} added!`);
-    if (room && room !== code) go(`/join/${room}`);
-  };
 
   const mintInvite = async () => {
     if (busy) return;
@@ -325,7 +263,7 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
   };
 
   // Owner visibility toggle. Going PUBLIC needs an explicit confirm (the
-  // book becomes watchable by anyone with the link and gallery-eligible);
+  // book becomes watchable by anyone with the link);
   // the downgrade to private is immediate, the server sweeps strangers out
   // of every page room at once.
   const toggleVisibility = async () => {
@@ -334,8 +272,7 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
     if (goingPublic) {
       const ok = window.confirm(
         "Make this sketchbook PUBLIC?\n\n"
-        + "Anyone with the link will be able to watch every page, and pages with real artwork will "
-        + "appear in the public Inktober gallery automatically.\n\n"
+        + "Anyone with the link will be able to watch every page.\n\n"
         + "Drawing stays limited to you and your invited artists. You can switch back to private anytime.",
       );
       if (!ok) return;
@@ -355,7 +292,7 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
   };
 
   return (
-    <div className="skb-banner-wrap" role="region" aria-label="Inktober sketchbook">
+    <div className="skb-banner-wrap" role="region" aria-label="October sketchbook">
       {showSaveStrip ? (
         <div className="skb-save-strip" role="region" aria-label="Save your sketchbook">
           <div className="skb-save-copy">
@@ -422,112 +359,35 @@ export default function SketchbookRoomBanner({ roomCode, session = null, onNavig
           <span className="skb-banner-artists">{info.artistCount} of {info.maxArtists} artists</span>
         ) : null}
 
-        {info.isOwner || guestOwner ? (
+        {info.isOwner ? (
           <>
+            <button type="button" onClick={() => setPanel(panel === "invite" ? "" : "invite")}>
+              Invitations
+            </button>
             <button
               type="button"
-              onClick={() => setPanel(panel === "pages" ? "" : "pages")}
-              aria-expanded={panel === "pages"}
-              title="Open another prompt day: catch up on a day you missed, or revisit one you drew"
+              disabled={busy}
+              onClick={toggleVisibility}
+              title={info.public === true
+                ? "Switch back to private, only you and invited artists can open the book (takes effect immediately)"
+                : "Make the book watchable by anyone with the link (asks for confirmation)"}
             >
-              📅 Other days
+              {info.public === true ? "Make private" : "Make public…"}
             </button>
-            {info.isOwner ? (
-              <>
-                <button type="button" onClick={() => setPanel(panel === "invite" ? "" : "invite")}>
-                  Invitations
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={toggleVisibility}
-                  title={info.public === true
-                    ? "Switch back to private, only you and invited artists can open the book (takes effect immediately)"
-                    : "Make the book watchable by anyone with the link (asks for confirmation)"}
-                >
-                  {info.public === true ? "Make private" : "Make public…"}
-                </button>
-              </>
-            ) : null}
           </>
-        ) : unsaved ? (
-          // Someone else's unsaved page: only THEIR device draws here. The
-          // studio's watch-only note (App.jsx) carries the one-tap
-          // start-your-own door, so the banner only states the fact once.
+        ) : guestOwner ? null : unsaved ? (
+          // Someone else's unsaved page: only THEIR device draws here.
           <span className="skb-own-note">
             Only the artist on this page can draw here.
           </span>
-        ) : !guestOwner ? (
-          <span className="skb-own-cta">
-            <button type="button" className="skb-banner-primary skb-own-btn" onClick={() => go("/sketchbook")}>
-              Draw this prompt in your own sketchbook →
-            </button>
-            <span className="skb-own-note">
-              Choose private or public when you start it, either way, drawing is invite-only (you + up to 5 invited artists).
-            </span>
+        ) : (
+          <span className="skb-own-note">
+            {info.isArtist
+              ? "You’re an invited artist: you can draw on every page of this book."
+              : "Anyone with the link can watch; drawing is for the owner and invited artists."}
           </span>
-        ) : null}
+        )}
       </div>
-
-      {(info.isOwner || guestOwner) && panel === "pages" ? (
-        <div className="skb-panel" aria-label="Open another prompt day">
-          <h3>Prompt days</h3>
-          <p className="skb-panel-note">
-            One page per official prompt day. Missed a day? Pick it here to catch up: the day &amp; prompt
-            are stamped by the server and never change. Days you already drew just open.
-          </p>
-          <div className="skb-panel-row">
-            {liveDay != null ? (
-              <button
-                type="button"
-                className="skb-banner-primary"
-                disabled={busy || liveDay === info.day}
-                onClick={() => addPage(liveDay)}
-              >
-                {liveDay === info.day ? "You're on today's page" : `Open today's page (Day ${liveDay})`}
-              </button>
-            ) : null}
-            {pickableDays.length > 0 ? (
-              <>
-                <label htmlFor="skb-day-pick">{liveDay != null ? "or pick a day:" : "Pick a day:"}</label>
-                <select
-                  id="skb-day-pick"
-                  defaultValue=""
-                  disabled={busy}
-                  onChange={(e) => { if (e.target.value) addPage(Number(e.target.value)); }}
-                >
-                  <option value="" disabled>Choose…</option>
-                  {pickableDays.map((p) => (
-                    <option key={p.day} value={p.day} disabled={p.day === info.day}>
-                      {p.day === todayDay ? "Today · " : ""}Day {p.day}, {p.prompt}{usedDays.has(p.day) ? " ✓" : ""}
-                    </option>
-                  ))}
-                </select>
-              </>
-            ) : null}
-          </div>
-          {prompts.length > 0 ? (
-            <div className="skb-days skb-days-pick" role="list" aria-label="All prompt days">
-              {prompts.map((p) => (
-                <button
-                  type="button"
-                  key={p.day}
-                  role="listitem"
-                  disabled={busy || p.day === info.day}
-                  aria-current={p.day === info.day ? "true" : undefined}
-                  className={usedDays.has(p.day) ? "skb-day-has-page" : ""}
-                  title={`Day ${p.day}, ${p.prompt}${usedDays.has(p.day) ? " (page exists)" : ""}${p.day === todayDay ? " (today)" : ""}`}
-                  onClick={() => addPage(p.day)}
-                >
-                  {usedDays.has(p.day) ? <span className="skb-day-dot" aria-label="has a page">●</span> : null} {p.day}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="skb-panel-note">Loading the prompt list…</p>
-          )}
-        </div>
-      ) : null}
 
       {info.isOwner && panel === "invite" ? (
         <div className="skb-panel" aria-label="Manage invitations">

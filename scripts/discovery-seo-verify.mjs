@@ -12,7 +12,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const data = await mkdtemp(join(tmpdir(), 'drawesome-seo-'));
 const port = 9181;
 const origin = `http://127.0.0.1:${port}`;
-const oldPaths = ['/', '/studio', '/rooms', '/wall', '/inktober', '/planet', '/paintjar', '/gallery', '/about', '/faq', '/safety', '/parents', '/privacy', '/signup'];
+// (/inktober left the sitemap with the October event on 2026-11-29: it answers 301 to /gallery, checked below.)
+const oldPaths = ['/', '/studio', '/rooms', '/wall', '/planet', '/paintjar', '/gallery', '/about', '/faq', '/safety', '/parents', '/privacy', '/signup'];
 let output = '';
 const child = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: data, PB_URL: '', PUBLIC_ORIGIN: 'https://drawesome.art', TRUSTED_PROXY_HOSTS: '', ENABLE_CLIENT_SNAPSHOTS: '', ENABLE_TRUSTED_CHECKPOINTS: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
 child.stdout.on('data', (chunk) => { output += chunk; });
@@ -34,6 +35,9 @@ try {
   for (const path of oldPaths) check(urls.includes(`https://drawesome.art${path}`), `preserved sitemap ${path}`);
   for (const path of DISCOVERY_PATHS) check(urls.includes(`https://drawesome.art${path}`), `discoverable ${path}`);
   check(!urls.includes('https://drawesome.art/family') && !urls.includes('https://drawesome.art/coloring-book'), 'legacy billing URL and private book stay out of sitemap');
+  check(!urls.some((url) => /inktober/i.test(url)), 'the retired October event page is out of the sitemap');
+  const retired = await fetch(origin + '/inktober', { redirect: 'manual' });
+  check(retired.status === 301 && retired.headers.get('location') === '/gallery', 'the retired October event page moves to /gallery for good');
   const oldPass = await fetch(origin + '/family?checkout=success&session_id=cs_example', { redirect: 'manual' });
   check(oldPass.status === 308 && oldPass.headers.get('location') === '/jam-pass?checkout=success&session_id=cs_example', 'legacy checkout returns preserve the full query');
   const book = await fetch(origin + '/coloring-book');

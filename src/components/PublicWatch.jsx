@@ -227,7 +227,7 @@ export default function PublicWatch({ roomCode = "", onNavigate }) {
 
         {bookLink ? (
           <p style={{ margin: "0 0 14px", color: "#6b4a1f", fontWeight: 600 }}>
-            <span aria-hidden="true">📖</span> This is page {bookLink.pageIndex + 1} of an Inktober sketchbook
+            <span aria-hidden="true">📖</span> This is page {bookLink.pageIndex + 1} of an October sketchbook
             (Day {bookLink.day}: “{bookLink.prompt}”).{" "}
             <a href={`/sketchbook/${bookLink.bookId}`} onClick={(e) => follow(e, `/sketchbook/${bookLink.bookId}`, onNavigate)}>
               Flip through the whole book →

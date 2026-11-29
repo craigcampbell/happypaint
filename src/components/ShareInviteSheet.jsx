@@ -4,20 +4,8 @@
 // share URL and they ignore text, so we hand them a pre-rendered invite CARD
 // (art + room code + link) and put the caption on the clipboard: on phones via
 // the OS share sheet (pick the app → Story/Post), on desktop by saving the PNG
-// and opening the site to upload it.
-//
-// During October the card defaults to the seasonal Inktober theme (original
-// rough ink strokes, cream paper, hand-lettered Caveat, see inviteCard.js)
-// with a user toggle back to the year-round Classic look. The seasonal
-// default follows the server-stamped phase: ONLY "active" (Oct 1–31) means
-// Inktober, the upcoming warm-up and the ended wind-down both default to
-// Classic, matching the October-only local-calendar fallback.
-//
-// Sketchbook pages can pin the sheet to a fixed Inktober day via the optional
-// inktoberPage prop ({ year, day, prompt }): the pinned state replaces the
-// live /api/inktober fetch, so an old page keeps its prompt, its DAY chip and
-// the Inktober default even after October. Invalid metadata is ignored and
-// the live event wins, exactly like an unpinned sheet.
+// and opening the site to upload it. (The October event's seasonal card theme
+// and its style toggle were removed on 2026-11-29: one card for every room.)
 //
 // Gesture discipline: navigator.share is called FIRST in every share handler
 // (no awaited clipboard work before it, or mobile Safari drops the user
@@ -27,9 +15,9 @@
 // be picked as the target; sms:/mailto: stay link-only on purpose (those URL
 // schemes cannot attach images), with honest attach-it-yourself guidance.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { inviteCaption, pinnedInktoberState, renderInviteCard, xIntentUrl } from "../utils/inviteCard";
-import "../share-invite-ink.css";
+import { useEffect, useRef, useState } from "react";
+import { inviteCaption, renderInviteCard, xIntentUrl } from "../utils/inviteCard";
+import "../share-invite-actions.css";
 
 function canvasToBlob(canvas) {
   return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), "image/png"));
@@ -60,11 +48,9 @@ async function copyText(text) {
 // for the painting itself, without any room code or link.
 // onPlanEvent (optional): opens the planned-event sheet (PlanEventSheet); passed only
 // to this room's signed-in host while planning is on (the handshake's canPlan).
-export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard, postcardOpen, onClose, showToast, inktoberPage, onSharePicture, onPlanEvent }) {
+export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard, postcardOpen, onClose, showToast, onSharePicture, onPlanEvent }) {
   const joinUrl = `${window.location.origin}/join/${encodeURIComponent(roomId)}`;
   const title = roomTitle || `Drawesome room ${roomId}`;
-  const [fetched, setFetched] = useState(null); // /api/inktober payload
-  const [themeChoice, setThemeChoice] = useState(null); // user's manual override
   const [card, setCard] = useState(null); // { blob, file, url }
   const [cardFailed, setCardFailed] = useState(false);
   const cardRef = useRef(null);
@@ -80,48 +66,15 @@ export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard
     }
   })();
 
-  // A pinned sketchbook page overrides the live event entirely, serialize
-  // first so an inline object literal from the parent stays referentially
-  // stable across renders (no card re-render churn).
-  const pinnedJson = inktoberPage ? JSON.stringify(inktoberPage) : null;
-  const pinned = useMemo(
-    () => pinnedInktoberState(pinnedJson ? JSON.parse(pinnedJson) : null),
-    [pinnedJson],
-  );
-  const inktober = pinned ?? fetched;
+  const caption = inviteCaption({ roomId, joinUrl });
 
-  // Seasonal default: the server-stamped event state wins (UTC rollover, no
-  // client clock math); until it arrives, an optimistic guess from the local
-  // calendar keeps the first render sensible. Only the ACTIVE season defaults
-  // to Inktober, upcoming/ended default to Classic, and the toggle always
-  // allows either style. A pinned page skips the fetch: it IS the event.
-  useEffect(() => {
-    if (pinned) return undefined;
-    let active = true;
-    fetch("/api/inktober", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (active && d && ["active", "upcoming", "ended"].includes(d.phase)) setFetched(d);
-      })
-      .catch(() => { /* seasonal default falls back to the local calendar */ });
-    return () => {
-      active = false;
-    };
-  }, [pinned]);
-
-  const seasonalTheme = inktober
-    ? (inktober.phase === "active" ? "inktober" : "classic")
-    : (new Date().getUTCMonth() === 9 ? "inktober" : "classic");
-  const theme = themeChoice ?? seasonalTheme;
-  const caption = inviteCaption({ roomId, joinUrl, theme });
-
-  // Render the card once per sheet-open/theme; every button reads from it so
+  // Render the card once per sheet-open; every button reads from it so
   // the click handlers stay synchronous (popup blockers + share gestures).
   useEffect(() => {
     let cancelled = false;
     // Invalidate the previous card IMMEDIATELY: clear the ref and revoke its
     // object URL before the async render starts, so no handler can share or
-    // save a stale (wrong room/theme) image during loading or after failure.
+    // save a stale (wrong room) image during loading or after failure.
     // The prior run's in-flight continuation is cancelled by the cleanup
     // below (it revokes its own URL and never touches the ref).
     if (cardRef.current?.url) URL.revokeObjectURL(cardRef.current.url);
@@ -131,11 +84,10 @@ export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard
     (async () => {
       try {
         const art = await getArt();
-        const canvas = await renderInviteCard({ art, roomId, joinUrl, title: roomTitle, theme, inktober });
+        const canvas = await renderInviteCard({ art, roomId, joinUrl, title: roomTitle });
         const blob = await canvasToBlob(canvas);
         if (!blob) throw new Error("encode");
-        const prefix = theme === "inktober" ? "drawesome-inktober" : "drawesome-invite";
-        const file = new File([blob], `${prefix}-${roomId}.png`, { type: "image/png" });
+        const file = new File([blob], `drawesome-invite-${roomId}.png`, { type: "image/png" });
         const url = URL.createObjectURL(blob);
         if (cancelled) {
           URL.revokeObjectURL(url);
@@ -150,7 +102,7 @@ export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard
     return () => {
       cancelled = true;
     };
-  }, [getArt, joinUrl, roomId, roomTitle, theme, inktober]);
+  }, [getArt, joinUrl, roomId, roomTitle]);
 
   // Revoke the object URL only when the sheet unmounts.
   useEffect(() => () => {
@@ -190,7 +142,7 @@ export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard
   };
 
   const shareX = () => {
-    const popup = window.open(xIntentUrl({ roomId, joinUrl, theme }), "_blank", "noopener,noreferrer");
+    const popup = window.open(xIntentUrl({ roomId, joinUrl }), "_blank", "noopener,noreferrer");
     if (!popup) {
       copyText(caption);
       showToast("Popup blocked, caption copied, paste it into your post!");
@@ -279,11 +231,10 @@ export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard
         role="dialog"
         aria-modal="true"
         aria-labelledby="share-invite-title"
-        data-card-theme={theme}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-title-row">
-          <h2 id="share-invite-title">Invite friends {theme === "inktober" ? "🖋" : "🎨"}</h2>
+          <h2 id="share-invite-title">Invite friends 🎨</h2>
           <button type="button" className="share-invite-close" onClick={onClose} aria-label="Close">
             ✕
           </button>
@@ -298,15 +249,6 @@ export default function ShareInviteSheet({ roomId, roomTitle, getArt, onPostcard
           ) : (
             <div className="share-invite-preview-empty">{cardFailed ? "No preview" : "Making your invite card…"}</div>
           )}
-        </div>
-
-        <div className="share-card-theme" role="group" aria-label="Invite card style">
-          <button type="button" aria-pressed={theme === "inktober"} onClick={() => setThemeChoice("inktober")}>
-            🖋 Inktober
-          </button>
-          <button type="button" aria-pressed={theme === "classic"} onClick={() => setThemeChoice("classic")}>
-            🎨 Classic
-          </button>
         </div>
 
         <div className="share-invite-code">

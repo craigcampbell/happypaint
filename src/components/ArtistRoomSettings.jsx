@@ -19,11 +19,10 @@
 //     listed: boolean,, owner-listed in the public gallery
 //     description: string,
 //     tags: string[],
-//     inktober: boolean,               : Inktober 2026 opt-in for this room
 //     publishedAt: string | null,      : ISO timestamp or null
 //     moderationHidden: boolean,, hidden by moderators; owner cannot override
 //   }
-//   publish: async ({ roomCode, token, description, tags, inktober }) =>
+//   publish: async ({ roomCode, token, description, tags }) =>
 //     publish-info object (same shape as loadPublishInfo's result)
 //   unpublish: async ({ roomCode, token }) =>
 //     publish-info object (same shape)
@@ -77,7 +76,6 @@ export default function ArtistRoomSettings({
 
   const [description, setDescription] = useState("");
   const [tagsInput, setTagsInput] = useState("");
-  const [inktober, setInktober] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -88,7 +86,6 @@ export default function ArtistRoomSettings({
     setInfo(next);
     setDescription(next?.description || "");
     setTagsInput(Array.isArray(next?.tags) ? next.tags.join(", ") : "");
-    setInktober(Boolean(next?.inktober));
   }, []);
 
   const load = useCallback(async () => {
@@ -125,7 +122,6 @@ export default function ArtistRoomSettings({
           token,
           description: description.trim().slice(0, LIMITS.description),
           tags: parseTags(tagsInput),
-          inktober: Boolean(inktober),
         });
       } else {
         next = await unpublish({ roomCode, token });
@@ -159,8 +155,7 @@ export default function ArtistRoomSettings({
   const dirty =
     info &&
     (description.trim() !== (info.description || "") ||
-      parseTags(tagsInput).join(",") !== (info.tags || []).join(",") ||
-      Boolean(inktober) !== Boolean(info.inktober));
+      parseTags(tagsInput).join(",") !== (info.tags || []).join(","));
 
   return (
     <section className="artist-settings" aria-labelledby="ars-title" aria-busy={status === "loading"}>
@@ -228,20 +223,6 @@ export default function ArtistRoomSettings({
               placeholder="landscape, pixel-art, cats"
               onChange={(e) => setTagsInput(e.target.value)}
             />
-            <label className="ag-inktober-opt">
-              <input
-                type="checkbox"
-                checked={inktober}
-                disabled={hidden}
-                onChange={(e) => setInktober(e.target.checked)}
-              />
-              <span>
-                Join Inktober 2026, ink &amp; pencil tools only in this studio
-                during October. Prompts come from the server; the mural is
-                never auto-wiped.
-              </span>
-            </label>
-
             {actionError ? (
               <p className="ag-form-error" role="alert">{actionError}</p>
             ) : null}

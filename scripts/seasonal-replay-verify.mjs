@@ -8,8 +8,9 @@
 //     frame, see scratch replay-instagram-repro).
 //   - The shared artifact is decoded for real (mp4 -> <video> seek to the
 //     final frames, png -> Image) and must contain the artwork (non-white).
-//   - Optional Inktober border lands on EXPORT pixels only (source snapshots
-//     byte-identical; the live canvas is untouched).
+//   - The export is paper + the snapshot (source snapshots byte-identical; the
+//     live canvas is untouched). The October event's optional border was
+//     removed on 2026-11-29.
 //   - AbortSignal cancels (pre-aborted + mid-encode); shareFile() maps
 //     canShare=false -> "unsupported", NotAllowedError -> "needs-gesture"
 //     (parked prepared share + a fresh "tap to share"), AbortError -> "aborted".
@@ -444,26 +445,22 @@ const run = async () => {
       const snapshots = await window.__makeSeries();
       const before = [];
       for (const s of snapshots) before.push(window.__bytesToB64(await s.blob.arrayBuffer()));
-      const themed = await mod.buildFinishedPng({ snapshots, width: 480, height: 360, themed: true, prompt: "Map", eventLabel: "Inktober 2026 · Day 5" });
-      const plain = await mod.buildFinishedPng({ snapshots, width: 480, height: 360 });
+      // A caller still passing the old border options gets the plain export.
+      const plain = await mod.buildFinishedPng({ snapshots, width: 480, height: 360, themed: true, prompt: "Map", eventLabel: "An event" });
       const after = [];
       for (const s of snapshots) after.push(window.__bytesToB64(await s.blob.arrayBuffer()));
-      const themedBytes = new Uint8Array(await themed.arrayBuffer());
       const plainBytes = new Uint8Array(await plain.arrayBuffer());
-      const themedStats = await window.__pngStats(themedBytes);
       const plainStats = await window.__pngStats(plainBytes);
       return {
         sourcesUnchanged: JSON.stringify(before) === JSON.stringify(after),
-        themedCorner: themedStats.corner,
         plainCorner: plainStats.corner,
-        themedMime: themed.type,
+        plainMime: plain.type,
       };
     });
     const lum = (c) => c && 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-    check("themed export draws an Inktober border on the export pixels", lum(b2.themedCorner) < 120, `corner=${b2.themedCorner}`);
-    check("plain export has no border (paper corner)", lum(b2.plainCorner) > 200, `corner=${b2.plainCorner}`);
-    check("themed export leaves source snapshots byte-identical (never baked into stored art)", b2.sourcesUnchanged);
-    check("finished PNG helper returns image/png", b2.themedMime === "image/png", b2.themedMime);
+    check("the export has no border (paper corner)", lum(b2.plainCorner) > 200, `corner=${b2.plainCorner}`);
+    check("the export leaves source snapshots byte-identical (never baked into stored art)", b2.sourcesUnchanged);
+    check("finished PNG helper returns image/png", b2.plainMime === "image/png", b2.plainMime);
 
     const b3a = await page.evaluate(async () => {
       const mod = await import("/src/utils/replayShare.js");

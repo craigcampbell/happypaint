@@ -160,12 +160,11 @@ try {
   await page.getByRole('button', {name:'Unpublish my drawing'}).click();
   await page.getByRole('status').filter({hasText:'no longer public'}).waitFor();
   check('real UI retraction removes public frame', (await fetch(`${API}/api/wall/${receipt.id}/frame/0`)).status === 404);
+  // The October ink event's page (which also showed sharing receipts) was retired on
+  // 2026-11-29: its address moves to the gallery.
   await page.goto(`${BASE}/inktober?post=${receipt.id}`);
-  await page.getByRole('heading', {name:'Your sharing receipt'}).waitFor();
-  check('seasonal event also supports the sharing receipt', true);
-  await page.getByRole('link', {name:'Draw my own, privately'}).click();
-  await page.waitForSelector('.event-drawing-banner');
-  check('Inktober offers private participation without guest room creation', page.url().includes('/draw?event=inktober-2026'));
+  await page.waitForURL((u) => u.pathname === '/gallery', { timeout: 15000 }).catch(() => {});
+  check('the retired October event page moves to the gallery', new URL(page.url()).pathname === '/gallery', page.url());
   // An unknown event id may name a calendar event that is not (or no longer) published:
   // the page says so and offers a blank canvas (CalendarPromptStudio, events spec 5.5).
   await page.goto(`${BASE}/draw?event=not-a-real-event`);

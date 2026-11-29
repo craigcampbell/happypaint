@@ -1,8 +1,9 @@
-// Inktober artist sketchbooks, pure helpers for multi-page event books.
-// Contract: docs/SKETCHBOOKS-CONTRACT.md.
+// October sketchbooks, pure helpers for multi-page event books.
+// Contract: docs/SKETCHBOOKS-CONTRACT.md. Closed to new books and pages since
+// 2026-11-29 (server.js SKETCHBOOKS_OPEN); existing books keep working.
 //
 // A sketchbook (BOOK) groups up to 31 daily-prompt pages for one event
-// ('inktober-2026'). Every page is a DISTINCT, ordinary artist_public room
+// (SKETCHBOOK_EVENT, the October 2026 event id). Every page is a DISTINCT, ordinary artist_public room
 // (room.sketchbook points back at the book) so the frozen brush/frame replay
 // stack is reused untouched. The book owns the cross-page rules:
 //   - one book per owner account + event (create resumes idempotently)
@@ -26,7 +27,16 @@
 
 import { createHash, randomBytes } from 'crypto';
 
+// The stored event id of every October 2026 book (kept as is: it is a data key).
 export const SKETCHBOOK_EVENT = 'inktober-2026';
+// What an untitled book (and its pages) is called wherever it is shown.
+export const SKETCHBOOK_DEFAULT_TITLE = 'October sketchbook';
+
+// Pages minted before 2026-11-29 stored the event's name in their default room
+// title. They read as SKETCHBOOK_DEFAULT_TITLE now; a title an owner typed is untouched.
+export function legacyPageTitle(title) {
+  return typeof title === 'string' ? title.replace(/^Inktober sketchbook(, Day \d{1,2})$/, `${SKETCHBOOK_DEFAULT_TITLE}$1`) : title;
+}
 export const SKETCHBOOK_MAX_PAGES = 31;
 export const SKETCHBOOK_MAX_ARTISTS = 6; // owner + 5 invitees, distinct accounts
 export const SKETCHBOOK_MAX_ACTIVE_INVITES = 20;
@@ -172,8 +182,8 @@ export function normalizeBook(raw) {
     ownerProfileId,
     title: typeof raw.title === 'string' && raw.title ? raw.title.slice(0, SKETCHBOOK_TITLE_MAX) : null,
     // Public visibility is an explicit, persisted opt-in, never defaulted on.
-    // An UNSAVED guest book is public by definition (that is how it is found on
-    // the Inktober page) and carries no invites: there is no account to invite.
+    // An UNSAVED guest book is public by definition (that is how it was found
+    // during the event) and carries no invites: there is no account to invite.
     public: guest ? true : raw.public === true,
     moderationHidden: raw.moderationHidden === true,
     // The guest binding (null once the book has been saved by an account).
@@ -207,7 +217,7 @@ export function guestBookMatchesClaim(book, claimHash) {
 
 // ---- day / prompt validation ---------------------------------------------------
 
-// `prompts` is the SERVER's verified official list (inktoberState().prompts) -
+// `prompts` is the SERVER's verified prompt list (server/inktober.js) -
 // never a client payload. Returns the canonical {day, prompt, date} or null.
 export function promptForDay(prompts, day) {
   const d = Number(day);
@@ -289,7 +299,7 @@ export function bookPublicView(book, pageInfo = {}, { owner = false } = {}) {
 
 // Gallery eligibility: explicit public opt-in, not moderation-hidden, and at
 // least one visible page with REAL drawing (ops > 0), an empty book is not
-// "new Inktober artwork" and never auto-lists.
+// new artwork and never auto-lists.
 export function bookGalleryEligible(book, pageInfo = {}) {
   if (!book || book.public !== true || book.moderationHidden === true) return false;
   return book.pages.some((page) => {
@@ -308,7 +318,7 @@ export function bookGalleryCard(book, pageInfo = {}) {
   return {
     id: book.id,
     event: book.event,
-    title: book.title || 'Inktober sketchbook',
+    title: book.title || SKETCHBOOK_DEFAULT_TITLE,
     // UNSAVED books are labelled in the gallery ("not saved yet") so the strip
     // also sells the free account: every one of them can be saved by signing up.
     unsaved: isGuestBook(book),

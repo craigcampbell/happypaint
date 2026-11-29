@@ -10,7 +10,8 @@ test('new discovery pages have unique canonical metadata without changing legacy
   assert.equal(getDiscoverySeo('/events/no-such-event'), null);
   assert.equal(getDiscoverySeo('/gallery?event=little-joys').path, '/gallery');
   assert.equal(getDiscoverySeo('/draw?event=little-joys').path, '/draw');
-  assert.equal(getDiscoverySeo('/inktober').path, '/inktober');
+  // The October ink event's landing retired on 2026-11-29: no metadata (the server moves the address to /gallery).
+  assert.equal(getDiscoverySeo('/inktober'), null);
 });
 
 test('landing HTML has real crawlable links and escapes artwork text', () => {

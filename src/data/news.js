@@ -146,10 +146,10 @@ export const NEWS_ENTRIES = [
     source: "docs/DEPLOYMENT_2026-10-04_LOADTIME.md",
   },
   {
-    id: "inktober",
+    id: "painted-planet-globe",
     date: "2026-10-01",
-    title: "Inktober sketchbooks and a spinning Painted Planet",
-    body: "Draw the daily Inktober prompt in your own sketchbook, and color the world's flags on a globe you can spin.",
+    title: "A spinning Painted Planet",
+    body: "Color the world's flags on a globe you can spin.",
     link: { href: "/planet", label: "Spin the planet" },
     source: "docs/DEPLOYMENT_2026-10-01_INK_GLOBE.md",
   },

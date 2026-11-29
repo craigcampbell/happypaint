@@ -20,8 +20,8 @@
 //   admin unpublish/restore the owner cannot override
 //   no ownership takeover (stranger join, guest host, orphaned rooms)
 //   idle-sweep protection for artist work; private rooms + anon path unchanged
-//   Inktober opt-in: ink-only enforcement in active October, server-derived
-//     prompt/day, seasonal_prompt rollover into the artist room, wall stamps
+//   the retired October opt-in (2026-11-29): an old `inktober: true` request
+//     flag is ignored, no ink-only rule, no event state, no wall stamp
 //   account deletion: unpublish owned + ACL scrub including OFFLINE room files
 //   SEO /gallery head + sitemap
 import { spawn } from "child_process";
@@ -412,7 +412,7 @@ const run = async () => {
   check("owner settings GET: publish-info + opaque painter ids",
     ownerInfo.status === 200 && ownerInfo.json?.listed === false && Array.isArray(ownerInfo.json?.tags)
     && typeof ownerInfo.json?.description === "string" && ownerInfo.json?.moderationHidden === false
-    && ownerInfo.json?.publishedAt === null && ownerInfo.json?.inktober === false
+    && ownerInfo.json?.publishedAt === null && !Object.hasOwn(ownerInfo.json || {}, "inktober")
     && (ownerInfo.json?.painters || []).includes("stranger_thr3"),
     JSON.stringify(ownerInfo.json));
 
@@ -562,65 +562,37 @@ const run = async () => {
     !lastOf(frGuest, "connected") || lastOf(frGuest, "connected")?.audience === "artist_public");
 
   // ==========================================================================
-  // 9. Inktober opt-in artist studio
+  // 9. The retired October opt-in (the event ended; taken down 2026-11-29)
   // ==========================================================================
-  setClock("2026-10-05T09:00:00.000Z");
+  setClock("2026-10-05T09:00:00.000Z"); // even an October clock brings nothing back
   await sleep(400);
   const ink = await api("/api/rooms", { method: "POST", token: "painter_token", body: { audience: "artist_public", title: "Ink Corner", inktober: true } });
-  check("creation with inktober opt-in succeeds", ink.status === 200 && !!ink.json?.code, JSON.stringify(ink));
+  check("creation with the old inktober flag still succeeds (the flag is ignored)", ink.status === 200 && !!ink.json?.code, JSON.stringify(ink));
   const INK = ink.json.code;
   const inkOwner = await connect(INK, { token: "painter_token" });
   const inkConn = lastOf(inkOwner, "connected");
-  check("active October: inkOnly handshake + server-derived event/day/prompt in roomProfile",
-    !!inkConn && inkConn.inkOnly === true && inkConn.roomProfile?.event?.phase === "active"
-    && inkConn.roomProfile?.event?.day === 5 && inkConn.roomProfile?.event?.prompt === "Smack",
-    inkConn && `inkOnly=${inkConn.inkOnly} ev=${JSON.stringify(inkConn.roomProfile?.event).slice(0, 140)}`);
+  check("no ink-only rule and no event state in the studio",
+    !!inkConn && inkConn.inkOnly === false && inkConn.roomProfile?.event == null && !Object.hasOwn(inkConn, "event"),
+    inkConn && `inkOnly=${inkConn.inkOnly} ev=${JSON.stringify(inkConn.roomProfile?.event)}`);
   const inkMarker = sendDraw(inkOwner, { brush: "marker", color: "#f00", size: 5 });
   const inkWatcher = await connect(INK);
-  check("active October: marker ops denied in the opted-in studio", !(await gotStroke(inkWatcher, inkMarker)));
-  const inkInk = sendDraw(inkOwner, { brush: "ink", color: "#111", size: 5 });
-  check("active October: ink ops relay", !!(await gotStroke(inkWatcher, inkInk)));
-
-  setClock("2026-10-06T00:30:00.000Z");
-  const roll = await waitFor(inkOwner, (m) => m.type === "seasonal_prompt" && m.event?.day === 6, 3000);
-  check("rollover pushes the new server-derived prompt into the artist studio",
-    !!roll && roll.prompt === "Ogre" && roll.event?.phase === "active", roll && `${roll.prompt} day=${roll.event?.day}`);
-
-  // Wall stamps from an opted-in artist room: server-assigned, client can't forge.
-  // Attribution requires the poster to BE the studio's verified owner (or an
-  // approved painter), painter_token owns this studio, so the stamp applies.
+  check("marker ops relay in the studio", !!(await gotStroke(inkWatcher, inkMarker)));
   const wallRes = await api("/api/wall", {
     method: "POST",
     token: "painter_token",
-    body: { frames: [PNG], durationMs: 400, artist: "Testy", userKey: "dk_artistwall1", room: INK, eventDay: 99, eventPrompt: "Forged", challenge: "2020-01-01" },
+    body: { frames: [PNG], durationMs: 400, artist: "Testy", userKey: "dk_artistwall1", room: INK, eventDay: 99, eventPrompt: "Forged", challenge: "2020-01-01", tags: ["inktober", "ink"] },
   });
-  check("wall post from an opted-in artist studio accepted", wallRes.status === 200 && wallRes.json?.ok === true, JSON.stringify(wallRes));
+  check("wall post from the studio accepted", wallRes.status === 200 && wallRes.json?.ok === true, JSON.stringify(wallRes));
   const wallById = await api(`/api/wall/${wallRes.json.id}`);
-  check("event stamp is SERVER-derived (day 6/Ogre/date), client fields ignored",
-    wallById.json?.post?.event === "inktober-2026" && wallById.json?.post?.eventDay === 6
-    && wallById.json?.post?.eventPrompt === "Ogre" && wallById.json?.post?.challenge === "2026-10-06",
-    wallById.json?.post && `event=${wallById.json.post.event} day=${wallById.json.post.eventDay} prompt=${wallById.json.post.eventPrompt} chal=${wallById.json.post.challenge}`);
-  const evFeed = await api("/api/wall?event=inktober-2026&sort=new");
-  check("the artist-studio wall post lands in the event feed",
-    (evFeed.json?.posts || []).some((p) => p.id === wallRes.json.id));
-
-  // Publish with inktober flag -> gallery event tag + event filter hit.
+  check("no event stamp, client fields ignored, the retired tag stays reserved",
+    wallById.json?.post?.event === null && wallById.json?.post?.eventDay === null && wallById.json?.post?.eventPrompt === null
+    && wallById.json?.post?.challenge === null && JSON.stringify(wallById.json?.post?.tags) === JSON.stringify(["ink"]),
+    JSON.stringify(wallById.json?.post));
   const inkPub = await api(`/api/rooms/${INK}/publish`, { method: "POST", token: "painter_token", body: { description: "daily ink", tags: ["ink"], inktober: true } });
-  check("publish carries the inktober opt-in", inkPub.status === 200 && inkPub.json?.inktober === true);
+  check("publish ignores the old inktober flag", inkPub.status === 200 && inkPub.json?.event === null && !Object.hasOwn(inkPub.json || {}, "inktober"), JSON.stringify(inkPub.json));
   const evGal = await api("/api/rooms/gallery?event=inktober-2026");
-  const inkCard = (evGal.json?.rooms || []).find((r) => r.code === INK);
-  check("gallery event filter finds the opted-in studio", !!inkCard && inkCard.event === "inktober-2026");
-
-  // Before October the studio shows the warm-up but does NOT restrict tools.
+  check("the retired event id filters to nothing", (evGal.json?.rooms || []).length === 0);
   setClock("2026-09-20T09:00:00.000Z");
-  await sleep(400);
-  const warmJoin = await connect(INK, { token: "painter_token" });
-  const warmConn = lastOf(warmJoin, "connected");
-  check("warm-up phase: event state present, ink restriction NOT yet enforced",
-    !!warmConn && warmConn.roomProfile?.event?.phase === "upcoming" && warmConn.inkOnly === false,
-    warmConn && `inkOnly=${warmConn.inkOnly} phase=${warmConn.roomProfile?.event?.phase}`);
-  const warmMarker = sendDraw(warmJoin, { brush: "marker", color: "#f00", size: 5 });
-  check("warm-up phase: marker ops relay (restriction starts in October)", !!(await gotStroke(inkWatcher, warmMarker)));
 
   // ==========================================================================
   // 10. SEO
