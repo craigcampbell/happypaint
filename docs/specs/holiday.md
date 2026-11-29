@@ -772,7 +772,12 @@ Built on `wip/holiday` as specified, with these departures (each measured, not g
     CPU at 2.625 DPR (compositor commits of the poster's canvases and the advent snow). The check compares medians of
     three runs against `7c6f5d8` with the season on: no long task at all while the bots paint the Jam Pass block, and
     at most two more (none longer than the baseline's longest + 30 ms) while the page starts and round 0 plays.
-    Animation-frame callbacks are measured as specified (median well under 1 ms).
+    Animation-frame callbacks are measured as specified (median well under 1 ms). **Open**: in the last full run
+    (machine shared with other agents' browser checks, load average about 6) the block window had a median of 1 long
+    task against 1 for `7c6f5d8`, and the start window 3 against 3 but its longest task was 94 ms against 55 ms. A
+    trace puts the extra one in a timer task: most likely the round-0 replay when the chunk lands after the poster
+    started (one more round planning, as a resize does). Dropping the replay (lights from the next headline round
+    when the chunk is late, the spec's own cut 3) would remove it; left for the reviewer to decide.
 12. **Card flakes and the card run**: one small canvas per card flake (not a whole-card canvas), and the plan is
     made in a task of its own after measuring; a trace of the card run at 4x throttle showed the whole-card canvas,
     repainted every frame, in most of its long commits.
