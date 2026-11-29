@@ -363,8 +363,12 @@ these cases [read].)
 - Only while `seasonActive(localParts(), readSeasonOverride())` (`src/data/season.js` via `useSeasonActive`
   [read]): the same switch as the snow, the banner and the nav link, including the admin override (`off` → no scene,
   hero exactly as today; `on` in January → scene).
-- Decided **once when `Calendar` mounts** (a `useState` initializer), so the box never appears or disappears under a
-  visitor (a tab left open across January 1 keeps it until the next navigation; zero layout shift).
+- Decided **once when `Calendar` mounts** (a `useState` initializer), so the box never appears under a visitor.
+  *(Release 3 integration, amended: the season now ends with December 30 (`season.js`, `docs/specs/advent.md` 6.1.1),
+  and at local midnight on December 31 the falling snow and its pause button leave a page that is already open. The box
+  leaves at that moment too, in the same render that turns the calendar into the archive (both read the page's
+  `parts` clock), so a scene with no pause button is never left playing. It still never appears mid-visit. Verify:
+  SN13, "open across midnight Dec 31".)*
 - Print: `.advent-snowfield { display: none }` inside `@media print`.
 
 ### 5.6 Loading (first paint of /advent unchanged)

@@ -737,6 +737,26 @@ try {
     const j = await jan.page.evaluate(() => ({ box: !!document.querySelector('.advent-snowfield'), hills: !!document.querySelector('.advent-hills') }));
     check('SN13: Jan 2 2027 (auto): no box, the hills, no chunk', !j.box && j.hills && !jan.requests.some((r) => isChunk(r.url)), JSON.stringify(j));
     await jan.ctx.close();
+    // The season ends with December 30 (season.js): a fresh load on Dec 31 has no box, and a
+    // calendar left open across local midnight loses the box with the snow and its button.
+    const dec31 = await context({ time: '2026-12-31T15:00:00Z' });
+    await dec31.page.goto(`${BASE}/advent`, { waitUntil: 'load' });
+    await delay(3000);
+    const d31 = await dec31.page.evaluate(() => ({ box: !!document.querySelector('.advent-snowfield'), hills: !!document.querySelector('.advent-hills') }));
+    check('SN13: Dec 31 (auto): no box, the hills, no chunk', !d31.box && d31.hills && !dec31.requests.some((r) => isChunk(r.url)), JSON.stringify(d31));
+    await dec31.ctx.close();
+    const cross = await context({ time: '2026-12-31T04:59:45Z', fake: true }); // Dec 30 23:59:45 New York
+    await cross.page.goto(`${BASE}/advent`, { waitUntil: 'load' });
+    const was = await waitState(cross.page, ['running'], true);
+    const scene = () => cross.page.evaluate(() => ({ box: !!document.querySelector('.advent-snowfield'), hills: !!document.querySelector('.advent-hills'),
+      hero: document.querySelector('.advent-hero')?.className, button: !!document.querySelector('.season-snow-toggle'), h1: document.querySelector('.advent-hero h1')?.textContent }));
+    const pre = await scene();
+    let post = pre;
+    for (let k = 0; k < 16 && post.box; k += 1) { await cross.page.clock.runFor(5000); await delay(50); post = await scene(); }
+    check('SN13: open across midnight Dec 31 (New York): the scene runs before, then the box goes, the hills come back, no snow button',
+      was?.state === 'running' && pre.box && !post.box && post.hills && post.hero === 'advent-hero' && !post.button, JSON.stringify({ was, pre, post }));
+    check('SN19: no page errors (across midnight Dec 31)', cross.errors.length === 0, cross.errors.join(' | '));
+    await cross.ctx.close();
     await setOverride('on');
     const on = await context({ time: '2027-01-05T15:00:00Z' });
     await on.page.goto(`${BASE}/advent`, { waitUntil: 'load' });

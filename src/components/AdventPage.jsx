@@ -181,8 +181,12 @@ function Calendar({ onNavigate, doc, status, retry, load, parts, invalidDay }) {
   const [message, setMessage] = useState("");
   const [unwrapping, setUnwrapping] = useState(0);
   const [shaking, setShaking] = useState(0);
-  // Decided once, so the scene never appears or disappears under a visitor (spec 5.5).
-  const [snowfield] = useState(() => seasonActive(localParts(), readSeasonOverride()));
+  // Decided when the calendar mounts, so the scene never appears under a visitor (spec 5.5).
+  // It leaves with the season: at local midnight on December 31 the page's own clock (parts)
+  // turns it into the archive, and the falling snow and its pause button go at that moment too.
+  const [seasonOverride] = useState(readSeasonOverride);
+  const [snowfieldAtMount] = useState(() => seasonActive(parts, seasonOverride));
+  const snowfield = snowfieldAtMount && seasonActive(parts, seasonOverride);
   const loaded = status === "ready" && !!doc;
   const byDay = useMemo(() => new Map((doc?.days || []).map((d) => [d.day, d])), [doc]);
   const states = DAYS.map((day) => doorState(day, { parts, serverDay: byDay.get(day), opened, archive, loaded }));
