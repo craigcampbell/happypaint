@@ -110,7 +110,13 @@ export function readCheckReply(json) {
   if (start < 0 || end < start) return unavailable();
   let parsed;
   try { parsed = JSON.parse(content.slice(start, end + 1)); } catch { return unavailable(); }
-  if (parsed?.v === 'allow' && (parsed.c === undefined || CHECK_CATEGORIES.includes(parsed.c))) return { verdict: 'allow', category: 'none' };
+  if (parsed?.v === 'allow') {
+    if (parsed.c === 'none') return { verdict: 'allow', category: 'none' };
+    // "allow" with a block category is a reviewer that is unsure: never an allow. The page
+    // stays private and is retried; `contradictory` lets the service log it for prompt tuning.
+    if (CHECK_CATEGORIES.includes(parsed.c)) return { ...unavailable(), contradictory: parsed.c };
+    return unavailable(); // no category, or one outside the schema
+  }
   if (parsed?.v === 'block') return blocked(parsed.c);
   return unavailable();
 }

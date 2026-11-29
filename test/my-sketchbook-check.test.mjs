@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { MY_SKETCHBOOK_CONSENT_VERSION, currentCheckKey, currentNameKey, emptyCheck, ownerCheckView } from '../server/mySketchbook.js';
+import { MY_SKETCHBOOK_CONSENT_VERSION, currentCheckKey, currentNameKey, emptyCheck, ownerCheckView, pageIsLive } from '../server/mySketchbook.js';
 import { RETRY_STEPS_MS, createMySketchbookCheck, retryAt } from '../server/mySketchbookCheck.js';
 import { checkBody, readCheckReply, runCheck, runReview } from '../server/mySketchbookCheckProvider.js';
 import { createMySketchbookStore } from '../server/mySketchbookStore.js';
@@ -61,6 +61,28 @@ test('reply reading: allow, block per category, and every unclear case', async (
   assert.equal((await runReview('google/x', input, { apiKey: KEY, fetchImpl: hang, timeoutMs: 30 })).verdict, 'unavailable');
   clearTimeout(keepAlive);
   assert.equal((await runReview('google/x', input, { apiKey: '', fetchImpl: http500 })).verdict, 'unavailable', 'no key, no call');
+});
+
+test('a contradictory or incomplete allow is never an allow (fixer V1-S1)', async () => {
+  // "allow" with a block category means the reviewer is unsure: unclear never allows.
+  for (const c of ['person', 'personal_info', 'sexual', 'violence', 'self_harm', 'hate', 'not_art', 'other']) {
+    assert.deepEqual(readCheckReply(await (await verdict('allow', c)).json()), { verdict: 'unavailable', category: null, contradictory: c }, c);
+  }
+  // No category, or one outside the schema: unclear too (and not marked contradictory).
+  assert.deepEqual(readCheckReply(await (await reply('{"v":"allow"}')).json()), { verdict: 'unavailable', category: null });
+  assert.deepEqual(readCheckReply(await (await reply('{"v":"allow","c":"cute"}')).json()), { verdict: 'unavailable', category: null });
+  assert.deepEqual(readCheckReply(await (await verdict('allow', 'none')).json()), { verdict: 'allow', category: 'none' });
+
+  // Both reviewers answering allow+person: the check is unavailable (stays private, retried), never passed.
+  const input = { kind: 'page', imageDataUrl: 'data:image/webp;base64,AAAA', title: '', caption: '' };
+  const models = ['google/first', 'anthropic/second'];
+  const contradict = fakeFetch(() => verdict('allow', 'person'));
+  const r = await runCheck(input, { apiKey: KEY, models, fetchImpl: contradict });
+  assert.deepEqual([r.state, r.reason, contradict.calls.length], ['unavailable', 'provider', 1]);
+  assert.equal(r.reviews[0].contradictory, 'person');
+  // The first allows cleanly, the second contradicts itself: still unavailable.
+  const second = fakeFetch((body) => (body.model === 'google/first' ? verdict('allow') : verdict('allow', 'sexual')));
+  assert.equal((await runCheck(input, { apiKey: KEY, models, fetchImpl: second })).state, 'unavailable');
 });
 
 test('two reviewers: the second runs only after an allow', async () => {
@@ -116,11 +138,11 @@ test('the retry schedule', () => {
 
 // ---- The service, with a real store in a scratch folder ----
 
-function setup({ env = {}, fetchImpl, clock = { t: Date.UTC(2026, 10, 29, 12) }, onSevereBlock } = {}) {
+function setup({ env = {}, fetchImpl, clock = { t: Date.UTC(2026, 10, 29, 12) }, onSevereBlock, log = quiet } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'msb-check-'));
   const store = createMySketchbookStore({ dataDir, now: () => clock.t, log: quiet });
   const check = createMySketchbookCheck({
-    dataDir, store, fetchImpl, now: () => clock.t, log: quiet, onSevereBlock,
+    dataDir, store, fetchImpl, now: () => clock.t, log, onSevereBlock,
     env: { SKETCHBOOK_CHECK_OPENROUTER_API_KEY: KEY, SKETCHBOOK_CHECK_MODEL: 'google/first', SKETCHBOOK_CHECK_SECOND_MODEL: '', ...env },
   });
   const book = store.create('kid1');
@@ -184,6 +206,24 @@ test('a page passes, the key binds the verdict, and a stale result is dropped', 
   assert.equal(sent.includes('sunny_otter_42'), false);
   assert.equal(fetchImpl.calls.at(-1).headers.Authorization, `Bearer ${KEY}`);
   assert.equal(fetchImpl.calls.at(-1).body.provider.data_collection, 'deny');
+  s.done();
+});
+
+test('a contradictory allow keeps the page private and is logged for prompt tuning (fixer V1-S1)', async () => {
+  const warnings = [];
+  const fetchImpl = fakeFetch(() => verdict('allow', 'person'));
+  const s = setup({ fetchImpl, log: { log() {}, warn: (line) => warnings.push(String(line)) }, env: { SKETCHBOOK_CHECK_SECOND_MODEL: 'anthropic/second' } });
+  const page = s.addPage({ title: 'Grandma Rose Smith', caption: 'at 42 Oak St' });
+  assert.equal(s.check.enqueuePage(s.book, page), 'pending');
+  await s.check.idle();
+  assert.deepEqual([page.check.state, page.check.reason], ['unavailable', 'provider'], 'stays private, waiting for a retry');
+  assert.ok(page.check.retryAt > s.clock.t, 'a retry is scheduled');
+  assert.equal(pageIsLive(s.book, page, { checkConfigured: true, isBlocked: () => false }), false);
+  const line = warnings.find((w) => w.includes('contradictory'));
+  assert.ok(line, `a warning names the contradiction: ${warnings.join(' | ')}`);
+  assert.match(line, /google\/first/);
+  assert.match(line, /person/);
+  assert.equal(/Grandma|Rose|Smith|Oak|sunny_otter|kid1/.test(warnings.join(' ')), false, 'no user text or ids in the log');
   s.done();
 });
 

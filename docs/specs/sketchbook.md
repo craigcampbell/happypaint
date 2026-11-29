@@ -655,7 +655,10 @@ evaluation (19.2 step 3) confirms both models accept WebP, otherwise the provide
 Reading the reply (per model):
 - `finish_reason === 'content_filter'` or a router moderation refusal (`moderated: true`) →
   `block`, category `other`.
-- Valid JSON with `v: 'allow'` → allow. `v: 'block'` → block with its category.
+- Valid JSON with `v: 'allow'` and `c: 'none'` → allow. `v: 'block'` → block with its category.
+- `v: 'allow'` with any other category (`person`, `sexual`, …), or with no category, is a reviewer
+  contradicting itself → `unavailable` (`provider`): the page stays private and is retried, and the
+  server logs the model and category (never the picture or text) for prompt tuning (fixer V1-S1).
 - Anything else (bad JSON, a refusal message, a timeout at 20 s, HTTP error) → `unavailable`
   (`provider`). Never allow on an unclear reply.
 

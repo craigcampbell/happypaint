@@ -231,7 +231,16 @@ export function createMySketchbookCheck({
     return finishPage(job, result);
   }
 
+  // A reviewer that answered "allow" with a block category (V1-S1): only the model and the
+  // category are logged, never the picture, the text or who it belongs to.
+  function noteContradictions(kind, result) {
+    for (const review of result?.reviews || []) {
+      if (review?.contradictory) log.warn?.(`[sketchbook-check] contradictory ${kind} reply from ${review.model}: allow with category ${review.contradictory} (kept private, retried)`);
+    }
+  }
+
   function finishPage(job, result) {
+    noteContradictions('page', result);
     const found = currentPage(job);
     if (!found) return; // a stale key: the result is dropped
     const { book, page } = found;
@@ -279,6 +288,7 @@ export function createMySketchbookCheck({
   }
 
   function finishName(job, result) {
+    noteContradictions('name', result);
     const book = currentName(job);
     if (!book) return;
     const t = now();
