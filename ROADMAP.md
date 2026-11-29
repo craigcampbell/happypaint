@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-28) 📍
-Production runs `main` at `90afec8` (deployed 2026-11-29 08:27 UTC: the new Watercolor and Wet Wash, one smooth stroke with paper grain, a more see-through Wet Wash, and wet washes that stay colored, wetfix B2; the owner waived the 48 h wait with no users yet). Design specs for shipped and upcoming work
+Production runs `main` at `5c5134f` (deployed 2026-11-29 12:42 UTC: the chat filter rounds 9 to 12, look-alike letters in names and addresses, every real web ending such as .art and .live, round marks, ellipses and spelled dots read as a dot; before it, 08:27 UTC: the new Watercolor and Wet Wash with wetfix B2, the owner waived the 48 h wait with no users yet). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -65,10 +65,10 @@ people planning events for their own rooms (`EVENT_PLANNING_ENABLED`; event
 titles refuse body-word bird names without filing a report).
 
 **Being built (one branch each, deployed as each passes its checks):**
-`wip/chat` (the next
-filter round: look-alike letters in names and addresses, every real web ending such
-as .art and .live, and the AI check reading the cleaned text of captions and Draw
-Phone guesses). Designed and reviewed
+the Christmas advent calendar (`wip/advent`, due before December 1 in UTC+14) and
+the personal sketchbook (`wip/sketchbook`). Known chat filter limits (production behaved the same
+before): addresses spelled with an unusual dot such as an emoji or five full stops still pass the
+filters and are left to the AI check. Designed and reviewed
 ([docs/specs/wetfix.md](docs/specs/wetfix.md)): wet Watercolor and Wet Wash stop
 turning gray (16 strokes of 8 colors: median 6.5 % and 1 % gray instead of about 58 %
 and 83 %; the worst of the tested layouts is still 44.7 % gray; ten-stroke wet scrubs no longer go black), keeping lines under them; a new
