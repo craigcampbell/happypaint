@@ -51,7 +51,8 @@ export function useSeasonActive() {
   return useClockValue(computeActive);
 }
 
-// The holiday chunk (docs/specs/holiday.md 2.1): one import() site, fetched only in season.
+// The holiday chunk (docs/specs/holiday.md 2.1), fetched only in season. (JamPoster.jsx
+// imports it itself: see the spec's builder notes, 2.)
 let holidayLoad = null;
 export const loadHoliday = () => holidayLoad
   || (computeActive() ? (holidayLoad = import("../holiday/holiday.js").catch(() => null)) : null);

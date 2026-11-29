@@ -589,7 +589,7 @@ try {
     for (const width of [375, 768, 861, 1024, 1280]) {
       for (const path of ['/', '/jam-pass']) {
         const { ctx, page } = await open(head, { viewport: { width, height: 900 }, path, clock: 'fixed' });
-        await page.waitForSelector('.xmas-postcard', { timeout: 10000 });
+        await page.waitForSelector('.xmas-postcard', { state: 'attached', timeout: 10000 });
         await page.evaluate(() => (document.querySelector('.plans-sheet') || document.querySelector('.family-example')).scrollIntoView({ block: 'center' }));
         await page.waitForSelector('.xmas-postcard[data-xmas="done"]', { timeout: 20000 });
         await delay(300);
@@ -626,7 +626,7 @@ try {
             return [cx + a * x + c * y, cy + b * x + d * y];
           });
           // Where the whale's hat is: the centre of its white trim (left of the pompom), on the overlay's canvas.
-          const canvas = over.querySelector('canvas');
+          const canvas = over.querySelector('canvas:not(.xmas-glows)');
           const k = canvas.width / 1080;
           const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
           let sx = 0; let sy = 0; let n = 0;
@@ -655,7 +655,7 @@ try {
         const { ctx, page, seen } = await open(head, { viewport, path, buyable: true });
         await settle(page);
         const target = path === '/' ? '.plans-sheet' : '.family-example';
-        await page.waitForSelector('.xmas-postcard', { timeout: 10000 });
+        await page.waitForSelector('.xmas-postcard', { state: 'attached', timeout: 10000 });
         if (path === '/') {
           // A fifth of the block in view: nothing yet.
           await page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); scrollTo(0, scrollY + r.top - innerHeight + Math.min(r.height, innerHeight) * 0.2); }, target);
@@ -960,28 +960,35 @@ try {
       if (hit({ x: r.tag.x + 2, y: r.tag.y + 2, w: r.tag.w - 4, h: r.tag.h - 4 }, r.img)) clashes.push('xmas-tag x the postcard');
       check(`H15 ${width}px: the ribbon, bow and tag cover no text, price, label or button, and the tag stays off the postcard`, !clashes.length, clashes.join('; '));
       check(`H15 ${width}px: no horizontal scroll`, r.scroll <= 0, String(r.scroll));
-      // The card's flakes: never on text (read from the flake canvas).
+      // The card's flakes: never on text (read from each flake's canvas).
       const flakeHits = await page.evaluate(() => {
         const card = document.querySelector('.plan-pass');
-        const canvas = card.querySelector('.xmas-card-flakes');
-        const k = canvas.width / card.clientWidth;
-        const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
         const origin = card.getBoundingClientRect();
+        const rects = [];
         const w = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
-        let hits = 0;
-        let painted = 0;
-        for (let i = 3; i < d.length; i += 4) if (d[i] > 64) painted += 1;
         for (let n = w.nextNode(); n; n = w.nextNode()) {
           if (!n.textContent.trim() || n.parentElement.closest('.xmas-pass')) continue;
           range.selectNodeContents(n);
-          for (const b of range.getClientRects()) {
-            for (let y = Math.max(0, Math.floor((b.top - origin.top) * k)); y < Math.min(canvas.height, (b.bottom - origin.top) * k); y += 1) {
-              for (let x = Math.max(0, Math.floor((b.left - origin.left) * k)); x < Math.min(canvas.width, (b.right - origin.left) * k); x += 1) if (d[(y * canvas.width + x) * 4 + 3] > 64) hits += 1;
+          for (const b of range.getClientRects()) rects.push(b);
+        }
+        let hits = 0;
+        let painted = 0;
+        for (const canvas of card.querySelectorAll('.xmas-card-flakes canvas')) {
+          const box = canvas.getBoundingClientRect();
+          const k = canvas.width / box.width;
+          const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+          for (let y = 0; y < canvas.height; y += 1) {
+            for (let x = 0; x < canvas.width; x += 1) {
+              if (d[(y * canvas.width + x) * 4 + 3] <= 64) continue;
+              painted += 1;
+              const px = box.left + x / k;
+              const py = box.top + y / k;
+              if (rects.some(b => px >= b.left && px <= b.right && py >= b.top && py <= b.bottom)) hits += 1;
             }
           }
         }
-        return { hits, painted };
+        return { hits, painted, origin: origin.top };
       });
       check(`H15 ${width}px: snowflakes on the card (${flakeHits.painted} px) and none on its text`, flakeHits.hits === 0 && flakeHits.painted > 0, JSON.stringify(flakeHits));
       await shot(page, `card-${width}`);

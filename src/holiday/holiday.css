@@ -25,7 +25,8 @@ canvas.xmas-glows { position: absolute; inset: 0 0 auto; width: 100%; opacity: 0
   inset: 0; pointer-events: none;
   --rw: 12px; --rx: 9px; --ry: 9px; --knot: 32px; --bow: 64px; --string: 55px; --string-turn: -14.8deg; --tag-turn: -4deg;
 }
-.xmas-card-flakes { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.xmas-card-flakes { position: absolute; inset: 0; z-index: -1; }
+.xmas-card-flakes canvas { position: absolute; }
 .xmas-ribbon {
   position: absolute;
   --stripe: #181916 0 1.5px, #c93a22 1.5px calc(50% - 1.5px), #e7472d calc(50% - 1.5px) calc(50% + 1.5px), #c93a22 calc(50% + 1.5px) calc(100% - 1.5px), #181916 calc(100% - 1.5px);

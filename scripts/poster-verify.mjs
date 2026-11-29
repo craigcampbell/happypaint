@@ -128,9 +128,11 @@ async function stopServers() {
 // listens (mutation and performance observers, font events), so it adds no
 // work of its own to the frames it measures.
 function probe() {
+  // The poster's own name tags (in season the Jam Pass block's bots wear the same tag further down the page).
+  const POSTER_TAG = '.jam-poster-stage .jam-tag';
   const log = { events: [], longtasks: [], fontAt: 0, placedAt: 0, movedAt: 0, corner: 0 };
   window.__poster = log;
-  const tagsPlaced = () => { const tags = [...document.querySelectorAll('.jam-tag')]; return tags.length > 0 && tags.every(tag => tag.style.transform); };
+  const tagsPlaced = () => { const tags = [...document.querySelectorAll(POSTER_TAG)]; return tags.length > 0 && tags.every(tag => tag.style.transform); };
   let placed = '';
   new MutationObserver((records) => {
     const t = performance.now();
@@ -141,18 +143,18 @@ function probe() {
         // A tag that appears must be hidden until it has been put somewhere.
         for (const added of record.addedNodes) {
           if (added.nodeType !== 1) continue;
-          const tags = added.matches('.jam-tag') ? [added] : [...added.querySelectorAll('.jam-tag')];
+          const tags = added.matches(POSTER_TAG) ? [added] : [...added.querySelectorAll(POSTER_TAG)];
           for (const tag of tags) if (!tag.style.transform && tag.closest('.jam-poster-stage')?.dataset.waiting !== 'true') log.corner += 1;
         }
       } else if (node.classList.contains('jam-poster-stage')) {
         const value = node.getAttribute(record.attributeName);
         log.events.push({ t, name: record.attributeName, value });
         if (record.attributeName === 'data-waiting' && value === null) {
-          if (!tagsPlaced() && document.querySelector('.jam-tag')) log.corner += 1;
-          if (!log.placedAt && tagsPlaced()) { log.placedAt = t; placed = [...document.querySelectorAll('.jam-tag')].map(tag => tag.style.transform).join('|'); }
+          if (!tagsPlaced() && document.querySelector(POSTER_TAG)) log.corner += 1;
+          if (!log.placedAt && tagsPlaced()) { log.placedAt = t; placed = [...document.querySelectorAll(POSTER_TAG)].map(tag => tag.style.transform).join('|'); }
         }
-      } else if (node.classList.contains('jam-tag') && log.placedAt && !log.movedAt) {
-        if ([...document.querySelectorAll('.jam-tag')].map(tag => tag.style.transform).join('|') !== placed) log.movedAt = t;
+      } else if (node.matches(POSTER_TAG) && log.placedAt && !log.movedAt) {
+        if ([...document.querySelectorAll(POSTER_TAG)].map(tag => tag.style.transform).join('|') !== placed) log.movedAt = t;
       }
     }
   }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-waiting', 'data-fading', 'data-round', 'data-phase', 'data-error', 'data-pictures', 'data-parked', 'style'] });
@@ -330,7 +332,7 @@ const measure = page => page.evaluate(() => {
     h1: document.querySelectorAll('h1').length,
     images: document.querySelectorAll('.jam-masthead img').length,
     overflow: document.documentElement.scrollWidth - window.innerWidth,
-    tags: [...document.querySelectorAll('.jam-tag')].map(tag => tag.textContent),
+    tags: [...document.querySelectorAll('.jam-poster-stage .jam-tag')].map(tag => tag.textContent),
     pause: document.querySelectorAll('.jam-pause').length,
     still: document.querySelector('.jam-poster')?.dataset.still || '',
   };
@@ -340,7 +342,7 @@ const measure = page => page.evaluate(() => {
 // arrow; the tag's own box starts at the arrow's tip (`left`), and a label
 // that has room begins 13 px to the right of it.
 // `above`: how far the tag's corner (the marker) is above the stage's bottom edge.
-const tagSample = page => page.evaluate(() => [...document.querySelectorAll('.jam-tag')].map((tag) => {
+const tagSample = page => page.evaluate(() => [...document.querySelectorAll('.jam-poster-stage .jam-tag')].map((tag) => {
   const r = node => node.getBoundingClientRect();
   const rect = (node) => { const { left, right, top, bottom } = r(node); return { left, right, top, bottom }; };
   return { text: tag.textContent, ...rect(tag), label: rect(tag.querySelector('b')), pointer: rect(tag.querySelector('svg')), opacity: Number(getComputedStyle(tag).opacity), idle: tag.hasAttribute('data-idle'), above: tag.parentNode.getBoundingClientRect().bottom - r(tag).top };
@@ -418,7 +420,7 @@ async function pictureBox(page, id) {
     ctx.font = '400 100px Anton';
     const stage = document.querySelector('.jam-poster-stage');
     // The component's own rule (JamPoster.jsx, oneRow and PARK_STRIP): four tags that do not fit side by side wait in two rows.
-    const tags = [0, 1, 2, 3].map(i => document.querySelectorAll('.jam-tag')[i]?.offsetWidth || 110);
+    const tags = [0, 1, 2, 3].map(i => document.querySelectorAll('.jam-poster-stage .jam-tag')[i]?.offsetWidth || 110);
     return {
       cap: ctx.measureText('H').actualBoundingBoxAscent, widths: texts.map(text => ctx.measureText(text).width), width: stage.clientWidth, height: stage.clientHeight,
       park: tags.reduce((sum, w) => sum + w, 40) <= stage.clientWidth ? 0 : 36,
@@ -893,7 +895,7 @@ async function curatorPreview(base, viewport) {
   const seen = await page.evaluate(() => ({
     posters: document.querySelectorAll('.curator-preview .jam-poster').length,
     still: document.querySelectorAll('.curator-preview .jam-poster[data-still="true"]').length,
-    tags: document.querySelectorAll('.jam-tag').length,
+    tags: document.querySelectorAll('.jam-poster-stage .jam-tag').length,
     tools: document.querySelectorAll('.jam-poster-tools').length,
     errors: document.querySelectorAll('.jam-poster-stage[data-error]').length,
     caption: document.querySelector('.curator-preview .jam-poster-caption').innerText,
@@ -1073,14 +1075,16 @@ async function safetyNet(base, viewport) {
 // Item 17, first half: the operator switch reaches the served HTML. Returns
 // the servers for the second half (what the poster then plays).
 async function killSwitch(main) {
-  const html = async server => (await fetch(server.base + '/', { headers: { Accept: 'text/html' } })).text();
+  // (The season override this script sets on every server is written on <html> too; it is not what is checked here.)
+  const shell = text => text.replace(' data-season-override="off"', '');
+  const html = async server => shell(await (await fetch(server.base + '/', { headers: { Accept: 'text/html' } })).text());
   const on = await html(main);
   assert.ok(/<html lang="en">/.test(on) && !on.includes('data-poster-pictures'), 'POSTER_PICTURES empty: no attribute on <html>');
   const off = await startServer('off', { POSTER_PICTURES: 'off' });
   assert.ok((await html(off)).includes('<html data-poster-pictures="off" lang="en">'), 'POSTER_PICTURES=off: the attribute is on <html>');
   // Every server-rendered page carries it, not only the homepage.
   for (const path of ['/gallery', '/draw', '/no-such-page']) {
-    const page = await (await fetch(off.base + path, { headers: { Accept: 'text/html' } })).text();
+    const page = shell(await (await fetch(off.base + path, { headers: { Accept: 'text/html' } })).text());
     assert.ok(page.includes('<html data-poster-pictures="off" lang="en">'), `POSTER_PICTURES=off: ${path} carries the attribute`);
   }
   const some = await startServer('some', { POSTER_PICTURES: 'Snail, whale' });

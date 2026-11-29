@@ -61,11 +61,11 @@ export function PassWrap() {
     const sheet = card?.parentElement;
     const img = sheet?.querySelector(':scope > img');
     if (!img) return undefined;
-    return mountCard({ sheet, img, card, flakeCanvas: flakes.current, watch: sheet });
+    return mountCard({ sheet, img, card, flakeBox: flakes.current, watch: sheet });
   }, []);
   return <div className="xmas-pass" ref={ref} style={{ position: 'absolute' }}>
     <p className="xmas-tag"><b>{TAG[0]}</b> <span>{TAG[1]}</span></p>
-    <canvas className="xmas-card-flakes" ref={flakes} aria-hidden="true" />
+    <div className="xmas-card-flakes" ref={flakes} aria-hidden="true" />
     <Ribbon />
     <span className="xmas-string" aria-hidden="true" />
     <Bow />

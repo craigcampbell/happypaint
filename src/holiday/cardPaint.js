@@ -70,13 +70,15 @@ const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 //   img        the postcard image
 //   card       the Jam Pass card and its flake canvas (homepage only), else null
 //   watch      what has to be in view to start
-export function mountCard({ sheet, img, card = null, flakeCanvas = null, watch }) {
+export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
   const calm = calmData();
   const over = el('div', 'xmas-postcard', sheet);
   over.dataset.xmas = 'waiting';
   const canvas = el('canvas', '', over);
   const ctx = canvas.getContext('2d');
-  const fctx = flakeCanvas?.getContext('2d');
+  // The card's snowflakes: one small canvas each (a whole-card canvas repainted every frame made
+  // each compositor commit dear on a slow phone). Surface 'c<i>' is flake i, in card coordinates.
+  let flakes = [];
   const crowd = el('div', 'xmas-bots', sheet);
   const tags = BOTS.map((bot) => {
     const tag = el('span', 'jam-tag', crowd);
@@ -108,7 +110,7 @@ export function mountCard({ sheet, img, card = null, flakeCanvas = null, watch }
   let near = false;
   let tick = 0;
   let disposed = false;
-  const surface = s => (s === 'c' ? fctx : ctx);
+  const surface = s => (s === 'p' ? ctx : flakes[Number(s.slice(1))]?.ctx);
 
   // Lays the overlay over the image and sizes both canvases (one layout read).
   const measure = () => {
@@ -122,18 +124,13 @@ export function mountCard({ sheet, img, card = null, flakeCanvas = null, watch }
     canvas.width = Math.round(box.width * scale);
     canvas.height = Math.round(box.height * scale);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    let cardBox = null;
-    if (card && fctx) {
-      cardBox = { x: card.offsetLeft, y: card.offsetTop, w: card.clientWidth, h: card.clientHeight };
-      flakeCanvas.width = Math.round(cardBox.w * scale);
-      flakeCanvas.height = Math.round(cardBox.h * scale);
-      fctx.setTransform(scale, 0, 0, scale, 0, 0);
-    }
-    for (const c of [ctx, fctx]) if (c) { c.lineCap = 'round'; c.lineJoin = 'round'; }
-    geo = { box, matrix, cardBox, k: box.width / POSTCARD.w, w: sheet.clientWidth, h: sheet.clientHeight, taken: card ? takenRects() : [] };
+    const cardBox = card && flakeBox ? { x: card.offsetLeft, y: card.offsetTop, w: card.clientWidth, h: card.clientHeight } : null;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    geo = { box, matrix, cardBox, scale, k: box.width / POSTCARD.w, w: sheet.clientWidth, h: sheet.clientHeight, taken: card ? takenRects() : [] };
   };
   // Where a point of a surface is in the sheet (the bots' coordinates).
-  const toSheet = (s, point) => (s === 'c' ? [geo.cardBox.x + point[0], geo.cardBox.y + point[1]] : mapThrough(geo.box, geo.matrix, point));
+  const toSheet = (s, point) => (s === 'p' ? mapThrough(geo.box, geo.matrix, point) : [geo.cardBox.x + point[0], geo.cardBox.y + point[1]]);
 
   // Everything on the card a flake must keep clear of, card-relative, grown by 10 px.
   function takenRects() {
@@ -158,7 +155,24 @@ export function mountCard({ sheet, img, card = null, flakeCanvas = null, watch }
     return rects;
   }
 
-  // ---- what is painted, in surface coordinates ('p' the postcard overlay, 'c' the card) ----
+  // A canvas just big enough for one flake at (x, y), drawn on in card coordinates.
+  const flakeSurface = (x, y, size) => {
+    const pad = 4;
+    const side = size + 2 * pad;
+    const el2 = el('canvas', '', flakeBox);
+    const { scale } = geo;
+    el2.width = Math.ceil(side * scale);
+    el2.height = Math.ceil(side * scale);
+    Object.assign(el2.style, { left: `${x - side / 2}px`, top: `${y - side / 2}px`, width: `${side}px`, height: `${side}px` });
+    const c = el2.getContext('2d');
+    c.setTransform(scale, 0, 0, scale, -(x - side / 2) * scale, -(y - side / 2) * scale);
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    flakes.push({ el: el2, ctx: c });
+    return `c${flakes.length - 1}`;
+  };
+
+  // ---- what is painted, in surface coordinates ('p' the postcard overlay, 'c<i>' a card flake) ----
   const plan = () => {
     const { k, box, cardBox } = geo;
     const rand = seeded(20261225);
@@ -181,7 +195,7 @@ export function mountCard({ sheet, img, card = null, flakeCanvas = null, watch }
     };
     if (cardBox) {
       const wide = window.innerWidth > 600;
-      for (const spot of placeFlakes(geo.taken, cardBox.w, cardBox.h, { min: wide ? 22 : 16, max: wide ? 40 : 28, edge: 12, rand })) flake('c', spot.x, spot.y, spot.size, '#4fd4e6');
+      for (const spot of placeFlakes(geo.taken, cardBox.w, cardBox.h, { min: wide ? 22 : 16, max: wide ? 40 : 28, edge: 12, rand })) flake(flakeSurface(spot.x, spot.y, spot.size), spot.x, spot.y, spot.size, '#4fd4e6');
     }
     for (const [x, y, size] of POSTCARD_FLAKES) flake('p', x * k, y * k, Math.max(12, size * k), '#3d8bf2');
     return { phases, fillers, glows };
@@ -255,7 +269,8 @@ export function mountCard({ sheet, img, card = null, flakeCanvas = null, watch }
   };
   const clear = () => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    fctx?.clearRect(0, 0, flakeCanvas.width, flakeCanvas.height);
+    for (const flake of flakes) flake.el.remove();
+    flakes = [];
   };
   const setGlows = glows => paintGlows(over, canvas, glows, geo.box.width, Math.min(geo.box.height, Math.ceil(Math.max(0, ...glows.map(g => g.at[1] + g.size / 2)))));
   const placeTags = () => {
@@ -331,6 +346,9 @@ export function mountCard({ sheet, img, card = null, flakeCanvas = null, watch }
     if (disposed) return;
     if (calm.reduced() || calm.saveData || !snowOn()) { finish(); return; }
     measure();
+    // (Planning in a task of its own: on a slow phone measuring and planning together made one long task.)
+    await new Promise(done => window.setTimeout(done, 0));
+    if (disposed || state !== 'starting') return;
     clear();
     const painted = plan();
     setGlows(painted.glows);

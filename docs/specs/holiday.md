@@ -773,5 +773,8 @@ Built on `wip/holiday` as specified, with these departures (each measured, not g
     three runs against `7c6f5d8` with the season on: no long task at all while the bots paint the Jam Pass block, and
     at most two more (none longer than the baseline's longest + 30 ms) while the page starts and round 0 plays.
     Animation-frame callbacks are measured as specified (median well under 1 ms).
-12. **Verify clocks**: wall-clock times are converted to instants in each case's time zone (a plain `new Date(...)` is
+12. **Card flakes and the card run**: one small canvas per card flake (not a whole-card canvas), and the plan is
+    made in a task of its own after measuring; a trace of the card run at 4x throttle showed the whole-card canvas,
+    repainted every frame, in most of its long commits.
+13. **Verify clocks**: wall-clock times are converted to instants in each case's time zone (a plain `new Date(...)` is
     read in the test machine's zone, which put "2026-11-27 23:59 Tokyo" in season).
