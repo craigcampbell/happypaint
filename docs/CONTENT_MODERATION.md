@@ -534,6 +534,22 @@ even with `CHAT_CHECK_ENABLED=false`. In room chat it:
   word or at the end of the line; "sam at me \u25CF com add me" is refused, not counted),
   and a round mark before an internationalised ending reads as the ideographic full stop
   ("email sam @\u041C\u0438\u0448\u0430 \u00B7 \u0440\u0444" with a \u041C\u0438\u0448\u0430 here is refused and counted) (focus round 11).
+  After an email's name part and "at" (not an object pronoun such as "me" or "you"), an
+  address reading survives, so "com" is never "come" there and an article, a
+  determiner or "my" before a spelled dot is a label: "sam at my-dot-net email me",
+  "sam at your-dot-com email me", "sam at my period com email me", "sam at home
+  \u{1F534} com" and "sam at lilyart \u{1F534} com email me" are refused and counted, "lily at
+  lunch \u{1F535} com on" is refused, not counted, and "see you at lunch \u{1F535} com on",
+  "meet me at the \u{1F534} com" and "my team is at red \u{1F534} com on" are delivered. The
+  midline and other ellipses read as "...", the heavy circles (\u2B55) as round marks,
+  diamonds as emoji dots, and after "me" or "my" stars and hearts too ("sam at me \u22EF
+  com", "sam at me \u2B55 com email me", "sam at me \u2B50 com email me"); "c o m", "c0m"
+  and "kom" after such a dot read as "com" ("sam at lilyart \u2022 c o m", "sam at me \u2022
+  c0m"); \u043E\u043D\u043B\u0430\u0439\u043D and \u0441\u0430\u0439\u0442 after a round mark are endings ("email sam @\u041C\u0438\u0448\u0430 \u00B7
+  \u043E\u043D\u043B\u0430\u0439\u043D" with a \u041C\u0438\u0448\u0430 here); and after a name part "at me.de", "at me\u00B7de"
+  and a place word's ending that ends the line ("sam at me.art") are addresses ("sam at
+  me.de hi" is refused, not counted; "throw the ball at me.it hurt" is delivered)
+  (focus round 12).
   Friend messages share these rules;
 - masks mild words in public rooms always, and in private rooms whenever the AI
   check is not running (in `checked`, private rooms get the unmasked text, as
@@ -703,14 +719,24 @@ that no table knows inside a word of its own script, "see oh em" for "com", a ci
 A (cleaned into a plain "A") for an at sign, turned letters or symbols with
 everyday uses (box-drawing bars, check marks, "$", "\u20AC") used as letters, an app name
 followed by a plain word with no request ("discord samdraws"), an emoji dot with
-a space beside it before "com" when more words follow, after any name but "me" or "my"
-("lilyart \u{1F534} com for art", "sam at lilyart \u{1F534} com email me"; with a round full-stop
-look-alike the line is refused without counting since focus round 11), "dot" between spaced
+a space beside it before "com" when more words follow and no name part comes before
+"at" ("lilyart \u{1F534} com for art"; "sam at lilyart \u{1F534} com email me" is refused since focus
+round 12, and with a round full-stop look-alike the line is refused without counting
+since focus round 11), an emoji dot with a space beside it before an everyday-word
+ending with no address word in the line ("sam at lilyart \u{1F534} art"; "sam at lilyart \u{1F534}
+art email me" is refused), an ellipsis or a full stop with a space after it before one
+("sam at lilyart... art"), a determiner and a spelled dot before one with no address
+word ("sam at my dot art"), "me" and a full stop before one when more words follow
+("sam at me.art hi"), \u24DE and \u00BA for a dot after a name that is no mail provider
+(NFKC makes them the letter o, so the line reads "sam at me o com"; "sam at gmail\u00BA
+com" is refused), "dot" between spaced
 symbols ("- - dot - -") or in a chain of glued ones ("lilyart -dot-co-dot-uk"), a bare glued
 "dot" before an everyday-word ending ("lilyart-dot-club"),
 dot words the filters do not know ("doot", "dotte", "dot komm", "nokta", "\u0442\u043E\u0447\u043A\u0430",
-"\u70B9"), hearts and stars used as dots, and a spaced emoji dot before an ending other
-than com, net, org, edu, gov, info or biz ("sam at lilyart \u{1F534} club"), and, with a
+"\u70B9"), hearts and stars used as dots after any name but "me" or "my", and a spaced
+emoji dot before an everyday-word ending with no address word ("sam at lilyart \u{1F534} club")
+or, with no name part before "at", before an ending other than com, net, org, edu, gov,
+info or biz, and, with a
 Chinese, Japanese or Korean friend here, "sam... @\u5C0F\u660E\u3002\u4E2D\u56FD", "i am @\u5C0F\u660E\u3002\u4E2D\u56FD" and "go to
 @\u5C0F\u660E\u3002\u4E2D\u56FD" ("go to @\u5C0F\u660E\u3002\u6211\u7231\u4F60" is a mention and ".\u6211\u7231\u4F60" is an ending too);
 they refuse "good game.gg" as a link, a Russian "\u0440\u044B\u0431\u0443.\u0441\u043E\u043C" (it folds to ".com"),
