@@ -353,7 +353,7 @@ const meNot = (e, rest) => e.toLowerCase() === 'me' && ME_NOT_ENDING.test(rest);
 // "look at this \u{1F534} com", "look at me \u{1F7E5} com", "he is at school dott com" (focus round 9, FV8V-3). "sam at lilyart
 // \u{1F534} com" is an address, as before. Focus round 10 (FV9V-1): an ellipsis or a run of full stops ("look at this... com
 // on", "im at home . . . com play": endingsOf's `dots`) and a round full-stop look-alike with a space beside it ("look at this
-// \u26AA com on": ROUND_MARK) are such dots too. "me.com" is a mail provider's, so after an email's name part "me" and a "com"
+// \u26AA com on": ROUND_CLASS) are such dots too. "me.com" is a mail provider's, so after an email's name part "me" and a "com"
 // that ends the line are an address ("sam at me... com"); "look at me ... com" is not.
 function sentenceAfterAt(local, firstLabel, e, rest, more = '', spelled = false) {
   if (meNot(e, rest)) return true;
@@ -680,16 +680,38 @@ const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?
 // full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "\u3002",
 // "\u06D4", "\u1362" and the like), with a space on either side: "look at this \u26AA com on", "look at the moon \u26AA com see",
 // "look at that \u2022 com on". The skeleton reads it as a full stop, so the readings with their spaces out read "this.com" and
-// "moon.com" there and refused those lines. contactDetail keeps such a mark out of the skeleton and folded readings (as
-// ROUND_KEPT, a private-use character: cleanMessage removes those from every text the gate reads, so nobody can type one) and
-// reads it as a dot the way a spelled or emoji dot is read: by the rules that need "at", an @ or a site word around a domain,
-// with "com" also read as "come" ("sam at lilyart \u26AA com", "go to lilyart \u2022 club" and "sam @ lilyart \u25CF art" are
-// addresses; "look at this \u26AB com" is not), and after a bare name only before a strong ending that ends there, as an emoji
-// dot (OTHER_DOT_SPACED; the label is no article, place word, sentence word or greeting: "lilyart \u26AA com" is a site, "look
-// at the moon \u26AA com see" is not). Each pattern reads a mark only at itself or at a label's start: linear time.
-const ROUND_MARK = `(?![\\p{Terminal_Punctuation}])[${DOT_CLASS}]`;
-const LOOSE_ROUND = new RegExp(`(?<=\\s)${ROUND_MARK}|${ROUND_MARK}(?=\\s)`, 'gu');
-const ROUND_KEPT = '\uE001';
+// "moon.com" there and refused those lines. contactDetail keeps such a mark out of the skeleton and folded readings it takes
+// the spaces out of (as ROUND_KEPT, a control character: cleanMessage turns those into spaces in every text the gate reads, so
+// nobody can type one, and a one-byte character keeps those readings on the engine's fast one-byte strings) and reads it as a
+// dot the way a spelled or emoji dot is read: by the rules that need "at", an @ or a site word around a domain, with "com" also
+// read as "come" ("sam at lilyart \u26AA com", "go to lilyart \u2022 club" and "sam @ lilyart \u25CF art" are addresses; "look at
+// this \u26AB com" is not), and after a bare name only before a strong ending that ends there, as an emoji dot
+// (OTHER_DOT_SPACED; the label is no article, place word, sentence word or greeting: "lilyart \u26AA com" is a site, "look at
+// the moon \u26AA com see" is not). Each pattern reads a mark only at itself or at a label's start: linear time.
+// ROUND_CLASS holds those marks as one character class with no look-around, read once from DOT_CLASS's escapes and ranges (each
+// code point kept only when DOT_CLASS matches it and it is no Terminal_Punctuation; about 2 ms at load), so a line with none of
+// them, nearly every line, costs one quick scan (ROUND_ANY).
+const DOT_ONE = new RegExp(`^[${DOT_CLASS}]$`, 'u');
+function roundClass() {
+  const marks = [];
+  let from = null;
+  let dash = false;
+  for (const [, wide, narrow, isDash] of DOT_CLASS.matchAll(/\\u\{([0-9A-Fa-f]+)\}|\\u([0-9A-Fa-f]{4})|(-)/g)) {
+    if (isDash) { dash = true; continue; }
+    const to = parseInt(wide || narrow, 16);
+    for (let code = dash ? from + 1 : to; code <= to; code += 1) {
+      const ch = String.fromCodePoint(code);
+      if (DOT_ONE.test(ch) && !/\p{Terminal_Punctuation}/u.test(ch)) marks.push(`\\u{${code.toString(16)}}`);
+    }
+    from = to;
+    dash = false;
+  }
+  return marks.join('');
+}
+const ROUND_CLASS = roundClass();
+const ROUND_ANY = new RegExp(`[${ROUND_CLASS}]`, 'u');
+const LOOSE_ROUND = new RegExp(`(?<=\\s)[${ROUND_CLASS}]|[${ROUND_CLASS}](?=\\s)`, 'gu');
+const ROUND_KEPT = '\u0001';
 const ROUND_GLUED = new RegExp(` ?${ROUND_KEPT} ?`, 'gu');
 const ROUND_BARE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_-])([\\p{L}\\p{N}\\p{M}-]+) ?${ROUND_KEPT} ?(?:com|net|org|edu|gov|info|biz|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})${ENDS_THERE}`, 'giu');
 const roundBare = (text) => anyMatch(ROUND_BARE, text, (m) => !NOT_A_BARE_LABEL.has(m[1].toLowerCase()));
@@ -1491,18 +1513,22 @@ const digitReadings = (variants) => (variants.some((v) => digitBudget(v) >= 7)
 // that prints like an address is judged as one (chat focus round 5, FV4-1).
 export function contactDetail(text, deep = deepReadings(text), { atHandles = true } = {}) {
   const bare = text.replace(KEYCAP, '');
-  // A round full-stop look-alike with a space beside it is no full stop in these readings (ROUND_MARK above).
-  const loose = bare.replace(LOOSE_ROUND, ROUND_KEPT);
-  const skeleton = skeletonOf(loose);
-  const folded = foldedOf(loose);
+  const skeleton = skeletonOf(bare);
+  const folded = foldedOf(bare);
+  // A round full-stop look-alike with a space beside it is no full stop in the readings with their spaces out and in the
+  // dotted ones (ROUND_CLASS above). The glued shapes below (HARD) cannot read a mark with a space beside it, so they read the
+  // plain skeleton and folded readings, as before.
+  const loose = ROUND_ANY.test(bare) ? bare.replace(LOOSE_ROUND, ROUND_KEPT) : bare;
+  const looseSkeleton = loose === bare ? skeleton : skeletonOf(loose);
+  const looseFolded = loose === bare ? folded : foldedOf(loose);
   const variants = [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])];
   for (const [name, test] of HARD) {
     const pattern = name === 'at' && !atHandles ? AT_GLUED : test;
     if ((name === 'digits' ? digitReadings(variants) : variants).some((v) => pattern.test(v))) return name;
   }
-  const spaced = [...new Set([despace(bare), despace(skeleton), despace(folded)])];
+  const spaced = [...new Set([despace(bare), despace(looseSkeleton), despace(looseFolded)])];
   if (spaced.some((shape) => spacedEmail.test(shape))) return 'at';
-  const before = [...new Set([despaceBefore(bare), despaceBefore(folded)])];
+  const before = [...new Set([despaceBefore(bare), despaceBefore(looseFolded)])];
   if (before.some((shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
   // A site word before a name and a full stop with a space before it ("visit lilyart . store": focus round 7, found by the
   // round-7 property), read as the dotted form with its sentence readings ("go to school . it was fun").
@@ -1510,21 +1536,21 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
   // on the reading with that dot as "." (focus round 7, FV6-2).
-  const dotted = [...new Set([...[bare, folded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...[bare, folded].map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.'))])]
-    .filter((v) => !variants.includes(v));
+  const dotted = [...new Set([...[bare, looseFolded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...[bare, looseFolded].map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.'))])]
+    .filter((v) => !variants.includes(v) && v !== looseFolded);
   if (dotted.length) {
     if (dotted.some((v) => AT_GLUED.test(v))) return 'at';
     if (dotted.some((v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
     if (dotted.some((v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
     if (dotted.some((v) => spacedEmail.test(despace(v)))) return 'at';
   }
-  // Those round marks as dots (ROUND_MARK above), on the folded reading.
+  // Those round marks as dots (ROUND_CLASS above), on the folded reading.
   if (loose !== bare) {
-    const round = folded.replace(ROUND_GLUED, '.');
+    const round = looseFolded.replace(ROUND_GLUED, '.');
     if (SPELLED_AT_SPELLED_RULE.test(round) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(round))) return 'spelled';
     if (SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round))) return 'domain';
     if (spacedEmail.test(despace(round))) return 'at';
-    if (roundBare(folded)) return 'domain';
+    if (roundBare(looseFolded)) return 'domain';
   }
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
   const providers = providerReadings(bare, folded);

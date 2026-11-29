@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { domainToUnicode } from 'node:url';
-import { foldedOf, mixesScripts } from '../server/lookalikes.js';
+import { DOT_CLASS, foldedOf, mixesScripts } from '../server/lookalikes.js';
 import * as messageGate from '../server/messageGate.js';
 import { addressShapedName, cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX, providerShapedName } from '../server/messageGate.js';
 import { IANA_TLDS, IANA_TLDS_VERSION } from '../server/tlds.js';
@@ -951,5 +951,25 @@ test('chat focus round 10 (FV9V-2): "dot" wrapped in up to three symbols, and gl
   for (const text of ['the-dot-com bubble', 'my dad worked at the-dot-com', 'look at this ~~~dot~~~ so cute', 'im at home ***dot*** bored', 'put a ~dot~ at the top',
     'i love my polka-dot dress', 'lets do dot-to-dot puzzles', 'my dad worked at a dot-com']) {
     assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 10 (FV9V-1): every full-stop look-alike that is no Terminal_Punctuation, with a space beside it, reads as a dot only around "at", an @ or a site word', () => {
+  const dotLike = new RegExp(`^[${DOT_CLASS}]$`, 'u');
+  const marks = [];
+  for (let code = 0; code <= 0x2FFFF; code += 1) {
+    const ch = String.fromCodePoint(code);
+    if (dotLike.test(ch) && !/\p{Terminal_Punctuation}/u.test(ch)) marks.push(ch);
+  }
+  assert.ok(marks.length > 250, `${marks.length} marks`);
+  for (const mark of marks) {
+    for (const [left, right] of [[' ', ' '], ['', ' '], [' ', '']]) {
+      const dot = `${left}${mark}${right}`;
+      const hex = mark.codePointAt(0).toString(16);
+      for (const text of [`look at this${dot}com on`, `look at the moon${dot}com see`]) assert.equal(gate(text).ok, true, `${text} (U+${hex})`);
+      for (const text of [`sam at lilyart${dot}com`, `write to sam at lilyart${dot}club`, `lilyart${dot}com`]) {
+        assert.equal(gate(text).error, 'contact_details', `${text} (U+${hex})`);
+      }
+    }
   }
 });
