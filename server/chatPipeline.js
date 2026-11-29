@@ -25,7 +25,8 @@
 import { createHash } from 'node:crypto';
 import { CHAT_IN_FLIGHT, CHAT_IN_FLIGHT_ROUND, CHAT_MAX } from '../src/data/chatCheck.js';
 import { CHAT_GATE_REFUSALS } from './chatCoolOffs.js';
-import { AT_GLUE, addressShapedName, cleanMessage } from './messageGate.js';
+import { DOT_CLASS } from './lookalikes.js';
+import { AT_GLUE, addressShapedName, cleanMessage, contactDetail, looselyShapedName, providerShapedName } from './messageGate.js';
 
 // The pre-gate limiter (5.2 step 4): it bounds the gate's work before anything async. Generous on purpose, so the
 // flood guard (8 per 10 s per socket, 20 in a live round) still decides normal pacing, and a school class behind one
@@ -90,6 +91,15 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
     const first = whole.split(/\s+/)[0];
     if (first && first !== whole) names.add(first);
   }
+  // The first word of a name the room has seen (someone who left) only when it is no mention at all, a word an @ turns into
+  // an address or an email provider ("Gmail Pal", "Hotmail Kid"): chatGateInput never reads it, so it only keeps "@Gmail come
+  // look" from counting after that friend left, as it does not count while they are here (focus round 7, FV6-6: a provider
+  // after a bare @ counts when nobody of that name was here).
+  for (const name of seen) {
+    const whole = tidy(name);
+    const first = whole.split(/\s+/)[0];
+    if (first && first !== whole && !mentionable(first)) names.add(first);
+  }
   return [...names];
 }
 
@@ -99,29 +109,102 @@ export function chatMentionNames({ present = [], seen = [] } = {}) {
 // before "@bob"). Every other @word still reaches the gate as typed, and is refused as a contact detail.
 // Only an @ that starts a word is dropped (the left edge of AT_WORD in server/chatGateWorker.js), and only before a name
 // that ends there: never the @ inside an email ("sam@hotmail.co.uk" while a "Hotmail Kid" is here) and never before a
-// name that runs on into a domain ("@proton.me"), so an address always reaches the gate with its @ (focus round 2, N1).
+// name that runs on into a domain ("@proton.me", "@lilyart\u16EBcom": a full-stop look-alike counts as a dot), so an
+// address always reaches the gate with its @ (focus round 2, N1).
 // The pipeline passes the CLEAN line (cleanMessage), the text the room will receive, so an invisible character or a
 // letter symbol that cleaning removes or folds cannot make a glued @ look like a word start (focus round 3, F2-1). What
 // glues an @ to its left is the gate's AT_GLUE (server/messageGate.js: a letter, digit, mark, format character, "_",
-// ".", "%", "+" or "-", or a letter or digit and one or two other symbols an email's name part holds: "lily~@mac"). A
-// name that an @ turns into an address (addressShapedName: a dotted word with a real ending, "proton.me",
-// "hotmail.co.uk") is never a mention, so "kid @proton.me" and "lily @nova.ninja" always reach the gate with their @.
-// Other dotted names are mentions like any other ("@A.J", "@Mr.Bean", "@Dr.Who": focus round 4, R3-1). The gate then also
-// reads the delivered text itself with every rule but the @handle one (gateChatLine in server/chatGateWorker.js).
+// ".", "%", "+" or "-", or a letter or digit and one or two other symbols an email's name part holds: "lily~@mac").
+// A name only excuses the bare @handle rule (focus round 5, orchestrator decision): a name that an @ turns into an
+// address or an email provider, read on the gate's folded reading (server/lookalikes.js), is never a mention, so "kid
+// @proton.me", "lily @nova.ninja", "@lily.art", "@Gmail Pal", "@Gma\u0456l" and "@H0tmail" always reach the gate with
+// their @ (addressShapedName, providerShapedName). Nor is a name with a letter the fold does not know that, read as any
+// letter or a dot, could be a provider or an address ("Gmai\u1C5B Pal": looselyShapedName in server/messageGate.js), so a
+// look-alike letter the fold does not know cannot excuse an address either (focus round 6, FV5-2; focus round 7, FV6-3,
+// which also gave back "xX\u0394rkXx", "\u039Blex" and "Neo\u0416": FV6-5). Other names, dotted or not, are mentions ("@A.J",
+// "@Mr.Bean", "@Dr.Who": focus round 4, R3-1). The gate then also reads the delivered text itself with every rule but the @handle one (gateChatLine in
+// server/chatGateWorker.js).
+// A name runs on into a domain when a ".", "%", "+", "-" or an Arabic-Indic zero and a letter follow it ("@proton.me").
+// After any other full-stop look-alike it runs on only when the name, the dot and what follows make an address
+// ("@lilyart\u16EBcom"): Chinese and Japanese put no space after their full stop, so "@\u5C0F\u660E\u3002\u4F60\u597D" and "@Sakura\u30FBhi" are
+// mentions (focus round 6, FV5-8).
 const MENTION_BEFORE = `(?<!${AT_GLUE})`;
-const MENTION_AFTER = '(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[.%+\\-][\\p{L}\\p{N}\\p{M}\\p{Cf}])';
+const MENTION_AFTER = `(?![\\p{L}\\p{N}\\p{M}\\p{Cf}_]|[%+\\-.\\u0660\\u06F0][\\p{L}\\p{N}\\p{M}\\p{Cf}])`;
+const OTHER_DOT_AFTER = new RegExp(`^[${DOT_CLASS}][\\p{L}\\p{N}\\p{M}\\p{Cf}]`, 'u');
+const runsOn = (name, rest) => OTHER_DOT_AFTER.test(rest)
+  && addressShapedName(`${name}${/^\S*/u.exec(rest)[0].replace(/[^\p{L}\p{N}\p{M}]+$/u, '')}`);
+const mentionable = (name) => !addressShapedName(name) && !providerShapedName(name) && !looselyShapedName(name);
+// The room's names an @ in `line` may name, lower-cased (the match is case-insensitive), longest first. `keep` judges each
+// display name as it is written, every spelling that lower-cases alike, since lower-casing can change how a letter reads
+// (a Greek capital upsilon prints as Y, its small letter as u: "\u1F5Fa\u0267oo" could be yahoo, "\u1F57a\u0267oo" could not; focus
+// round 7, found by the round-6 tester's soak).
+const namesIn = (line, names, keep = () => true) => {
+  const lower = line.toLowerCase();
+  const spellings = new Map();
+  for (const name of names || []) {
+    const tidy = String(name ?? '').trim();
+    if (!tidy) continue;
+    const key = tidy.toLowerCase();
+    if (!spellings.has(key)) spellings.set(key, []);
+    spellings.get(key).push(tidy);
+  }
+  return [...spellings.entries()].filter(([key, all]) => lower.includes(`@${key}`) && all.every((name) => keep(name)))
+    .map(([key]) => key)
+    .sort((a, b) => b.length - a.length);
+};
+// Each @name of `name` in `line` that is a mention, replaced by `by(match)`.
+const replaceMentions = (line, name, by) => line.replace(new RegExp(`${MENTION_BEFORE}@(${escapeRe(name)})${MENTION_AFTER}`, 'giu'),
+  (match, kept, offset, whole) => (runsOn(kept, whole.slice(offset + match.length)) ? match : by(kept)));
 export function chatGateInput(text, names) {
   const line = String(text ?? '');
   if (!line.includes('@')) return line;
-  const lower = line.toLowerCase();
-  const wanted = [...new Set((names || []).map((name) => String(name ?? '').trim().toLowerCase()).filter(Boolean))]
-    .filter((name) => lower.includes(`@${name}`) && !addressShapedName(name))
-    .sort((a, b) => b.length - a.length);
   let out = line;
-  for (const name of wanted) {
-    out = out.replace(new RegExp(`${MENTION_BEFORE}@(${escapeRe(name)})${MENTION_AFTER}`, 'giu'), (_, kept) => kept);
-  }
+  for (const name of namesIn(line, names, mentionable)) out = replaceMentions(out, name, (kept) => kept);
   return out;
+}
+// What the gate counts a contact refusal on (focus round 5, orchestrator decision): the line without each @name of
+// someone the room has seen, mentionable or not (the same whole-token match as chatGateInput, the @ and the name both
+// taken out). A line refused only because a friend's name is domain- or provider-shaped ("write to sam @lily.art" with a
+// "lily.art" here, "@Gmail come look" with a "Gmail Pal") is still refused, but when this rest of the line is no contact
+// talk it counts toward neither the cool-off nor the signals report (gateChatLine's `forCount`), so a child is never
+// paused for mentioning a friend with an odd name. "@Gmail Pal email me" and "write to sam @gmail dot com" still count.
+// A friend's name typed without an @ is read the same way when the gate reads that name on its own as a contact detail
+// ("lilyartdotcom", "Sam at Gmail") or an @ would turn it into an address ("lily.art"): each whole-word occurrence becomes the
+// plain word "Pal" here, so "lilyartdotcom look" with a "lilyartdotcom" in the room is refused but not counted (focus round 9,
+// FV8V-3). A name that is no contact detail on its own stays as typed: "sam at gee mail" with a "Gee Mail" here, and "sam at
+// lilyart dot com" with a "Sam" here, still count.
+export function chatNamesRemoved(text, names) {
+  let out = String(text ?? '');
+  if (out.includes('@')) for (const name of namesIn(out, names)) out = replaceMentions(out, name, () => ' ');
+  for (const name of bareContactNamesIn(out, names)) out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_@])${escapeRe(name)}(?![\\p{L}\\p{N}\\p{M}_])`, 'giu'), 'Pal');
+  return out;
+}
+// Whether the gate reads a display name, on its own, as a contact detail or as an address after an @ (kept for the last 1,000
+// names: a room's names come back on every line).
+const contactNames = new Map();
+function contactShapedName(name) {
+  let shaped = contactNames.get(name);
+  if (shaped === undefined) {
+    const clean = cleanMessage(name);
+    shaped = Boolean(clean) && (contactDetail(clean) !== null || addressShapedName(clean));
+    if (contactNames.size >= 1000) contactNames.delete(contactNames.keys().next().value);
+    contactNames.set(name, shaped);
+  }
+  return shaped;
+}
+// The room's names that `line` holds as typed (case-insensitive) and that are contact-shaped in every spelling, lower-cased,
+// longest first.
+function bareContactNamesIn(line, names) {
+  const lower = line.toLowerCase();
+  const spellings = new Map();
+  for (const name of names || []) {
+    const tidy = String(name ?? '').trim();
+    if (!tidy || !lower.includes(tidy.toLowerCase())) continue;
+    const key = tidy.toLowerCase();
+    if (!spellings.has(key)) spellings.set(key, []);
+    spellings.get(key).push(tidy);
+  }
+  return [...spellings.entries()].filter(([, all]) => all.every(contactShapedName)).map(([key]) => key).sort((a, b) => b.length - a.length);
 }
 
 // A private room's code in public chat (5.9): every 6- or 8-symbol token from the room-code alphabet
@@ -295,7 +378,8 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
     if (hasText) {
       // 7. Mentions are read on the text the room will receive, and the gate judges that same text (F2-1).
       const said = cleanMessage(message);
-      const out = await gate.run({ text: said, forGate: chatGateInput(said, hooks.roomNames(room)), keys: msg.keys });
+      const names = hooks.roomNames(room);
+      const out = await gate.run({ text: said, forGate: chatGateInput(said, names), forCount: chatNamesRemoved(said, names), keys: msg.keys });
       if (!out || out.resting) return { refused: 'resting', why: out?.why || 'gate_failed' };
       const verdict = out.verdict;
       clean = out.clean || '';
@@ -383,10 +467,12 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
 // What a refusal counts toward the cool-off (D18): a gate refusal for language or contact details, or the model's
 // category; null for everything else (a sender's own limits, a resting gate). A bare @word that names nobody here
 // (the gate's `at` rule with nothing else contact-like in the line: `atOnly`, server/chatGateWorker.js) is still
-// refused with the contact copy, but counts toward neither the cool-off nor the signals report (focus round 1, owner).
+// refused with the contact copy, but counts toward neither the cool-off nor the signals report (focus round 1, owner). Nor
+// does a truly ambiguous one (`ambiguous`, server/messageGate.js contactRefusal: an address or "come" after an ellipsis or a
+// round mark, "look at this... com on"): refused, never counted (focus round 11, orchestrator decision).
 // Draw Phone guesses and storybook captions (server.js typedTextRefused) count the same way.
 export function chatRefusalCategory(outcome) {
-  if (outcome?.by === 'gate') return CHAT_GATE_REFUSALS.includes(outcome.refused) && !outcome.gate?.atOnly ? outcome.refused : null;
+  if (outcome?.by === 'gate') return CHAT_GATE_REFUSALS.includes(outcome.refused) && !outcome.gate?.atOnly && !outcome.gate?.ambiguous ? outcome.refused : null;
   return outcome?.by === 'check' ? outcome.refused || null : null;
 }
 

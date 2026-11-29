@@ -20,7 +20,9 @@
 export const CONTACT_RE = new RegExp(
   [
     '\\b(discord|snap ?chat|snap|kik|insta(gram)?|tiktok|whats ?app|telegram|signal|venmo|cash ?app|roblox|fortnite)\\b',
-    '[a-z0-9._-]+@[a-z0-9-]+\\.[a-z]{2,}', // an email
+    // an email; read from the first character of a name, so a long run of name characters is not re-read from each of
+    // them (linear time: chat focus round 7, FV6-1)
+    '(?<![a-z0-9._-])[a-z0-9._-]+@[a-z0-9-]+\\.[a-z]{2,}',
     '(?:\\+?\\d[\\d\\s().-]{7,}\\d)', // a phone number
   ].join('|'),
   'i',

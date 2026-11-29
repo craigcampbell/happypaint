@@ -11,11 +11,17 @@
 // When `forGate` is not the delivered text, the delivered text is gated too, with every rule but the @handle one
 // (deliveredVerdict below): the gate always judges exactly the text the other children receive (focus round 3, F2-1).
 //
+// `forCount` (optional) is the line without the @names of people the room has seen (chatNamesRemoved in
+// server/chatPipeline.js). A contact refusal whose rest of the line, read without those names, is no contact talk is marked
+// `atOnly`: a name only excuses the bare @handle rule, so the line is still refused, but a child is never paused or
+// reported for mentioning a friend whose name is domain- or provider-shaped (focus round 5, orchestrator decision).
+//
 // As a worker (spawned by server/chatGate.js with workerData.chatGateWorker === true) it answers
-//   { id, text, forGate? }  with  { id, verdict, masked, clean }
+//   { id, text, forGate?, forCount? }  with  { id, verdict, masked, clean }
 // after first posting { ready: true }. A gate error answers verdict { ok: false, error: 'gate_failed' }.
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { AT_GLUE, AT_SYMBOL, addressShapedName, cleanMessage, gateMessage } from './messageGate.js';
+import { foldedOf } from './lookalikes.js';
+import { AT_GLUE, AT_SYMBOL, addressShapedName, cleanMessage, contactDetail, gateMessage } from './messageGate.js';
 import { scan } from './moderation/textFilter.js';
 
 // The room-chat mask: a copy of maskMessage in server.js, which a worker cannot import (test/chat-gate.test.mjs
@@ -54,18 +60,23 @@ const TAG_IS_AT = /\b(?:my|ur|your)\s+tag\s*(?:(?:is|=|:)\s*)?@/iu;
 // name, the line asks nobody to add, follow or message anyone and names no app, and the line read without those @
 // signs is no contact detail and raises no alert and no flag (neither contact nor concern: "how old are you" stays a
 // signal). Such a line is still refused (the room does not know the name); the pipeline counts it toward neither the
-// cool-off nor the signals report. Anything else stays counted, as before.
+// cool-off nor the signals report. Anything else stays counted, as before. Nor is it a bare @word when the line with its
+// @ signs, read by every rule but the bare @handle one, is a contact detail: an email provider after the @ ("write to sam
+// @hotmail", "sam @aoI com", as "@gmail" always counted) or an address spelled with the @ ("lily @samdraws dot club":
+// focus round 7, FV6-2 and FV6-6).
 function atRuleOnly(gated, verdict) {
   if (verdict.ok || verdict.error !== 'contact_details' || verdict.rule !== 'at' || verdict.alert) return false;
   const line = cleanMessage(gated);
   const names = [...line.matchAll(AT_NAME)].map((m) => m[1]);
   if (!names.length || names.some((name) => HANDLE_SHAPED.test(name))) return false;
+  if (contactDetail(line, undefined, { atHandles: false })) return false;
   return quietWithoutAts(line.replace(AT_WORD, ''), line);
 }
 // The rest of a line, its @ signs before words dropped, is no contact talk: no glued @ left (an email shape), none of the
-// handle-talk words, no tag that names an @word in `line`, and the gate delivers it with no alert and no flag.
+// handle-talk words (also in the folded reading: "gma\u0456l" is "gmail"), no tag that names an @word in `line`, and the
+// gate delivers it with no alert and no flag.
 function quietWithoutAts(words, line) {
-  if (AT_LEFT.test(words) || FIND_ME_WORDS.test(words) || TAG_IS_AT.test(line)) return false;
+  if (AT_LEFT.test(words) || FIND_ME_WORDS.test(words) || FIND_ME_WORDS.test(foldedOf(words)) || TAG_IS_AT.test(line)) return false;
   if (!words.trim()) return true;
   let again;
   try { again = gateMessage(words, { maskMessage }); } catch { return false; }
@@ -101,40 +112,57 @@ function withoutMentions(clean, ats) {
 // each mention dropped (only the @handle rule needs that copy), and `seen`, its answer for the delivered text itself
 // with every rule but the @handle one (`atHandles: false`: an @ glued to its left, an email, a link, a phone number, a
 // provider after an @, contact words, severe and mild words). A refusal of the delivered text wins over a delivery and
-// over a bare @word refusal. A contact refusal that only the delivered text's @ signs cause ("@Gmail come look" while a
-// "Gmail Pal" is here: an email provider after an @) is still refused, but it is marked `atOnly`, so it counts toward
-// neither the cool-off nor the signals report, when the rest of the line is no contact talk: the @mention of someone the
-// room knows is no reason to pause a child (focus round 4, R3-1; the tester's "at minimum" rule). "@Gmail Pal email me"
-// still counts. Delivered: the delivered text masked, with the signals of both readings.
-function deliveredVerdict(named, seen, clean, gated) {
-  if (!seen.ok && (named.ok || named.atOnly)) {
+// over a bare @word refusal. A contact refusal that only the delivered text's @ signs cause is still refused, but it is
+// marked `atOnly`, so it counts toward neither the cool-off nor the signals report, when the rest of the line is no
+// contact talk: `rest` (the line without the @names of people here, from the pipeline's forCount) when the pipeline sent
+// it, else the line without the mentions this reading dropped (focus round 4, R3-1; focus round 5). "@Gmail Pal email me"
+// still counts. A truly ambiguous refusal of `named` (gateMessage's `ambiguous`: counted by nobody, focus round 11) gives way
+// to a refusal of the delivered text, as a bare @word refusal does. Delivered: the delivered text masked, with the signals
+// of both readings.
+function deliveredVerdict(named, seen, clean, gated, rest) {
+  if (!seen.ok && (named.ok || named.atOnly || named.ambiguous)) {
     if (seen.error !== 'contact_details' || seen.alert) return seen;
-    const ats = droppedAts(clean, gated);
-    const rest = ats ? withoutMentions(clean, ats) : null;
-    const quiet = rest !== null ? quietWithoutAts(rest.replace(AT_WORD, ''), clean) : atRuleOnly(clean, { ...seen, rule: 'at' });
+    let quiet;
+    if (rest !== null) quiet = quietWithoutAts(rest.replace(AT_WORD, ''), clean);
+    else {
+      const ats = droppedAts(clean, gated);
+      const without = ats ? withoutMentions(clean, ats) : null;
+      quiet = without !== null ? quietWithoutAts(without.replace(AT_WORD, ''), clean) : atRuleOnly(clean, { ...seen, rule: 'at' });
+    }
     return quiet ? { ...seen, atOnly: true } : seen;
   }
-  if (!named.ok) return named;
+  if (!named.ok) return excused(named, clean, rest);
   const concern = [...named.concern];
   for (const item of seen.concern) if (!concern.some((c) => c.label === item.label && c.text === item.text)) concern.push(item);
   return { ...seen, flags: [...new Set([...named.flags, ...seen.flags])], alert: named.alert || seen.alert, strong: named.strong || seen.strong, concern };
+}
+// A contact refusal (no alert) of a line that names someone here with an @ is `atOnly` when the rest of the line without
+// those names is no contact talk: "write to sam @lily.art" with a "lily.art" here, "lily @gmail" with a "gmail" here.
+function excused(verdict, clean, rest) {
+  if (verdict.ok || verdict.error !== 'contact_details' || verdict.alert || verdict.atOnly) return verdict;
+  if (rest === null || rest === clean) return verdict;
+  return quietWithoutAts(rest.replace(AT_WORD, ''), clean) ? { ...verdict, atOnly: true } : verdict;
 }
 
 // One chat line through the gate. `verdict` is gateMessage's answer for `forGate` and, when that is not the delivered
 // text, for the delivered text too (deliveredVerdict). `masked` is the text to deliver with mild words masked (null when
 // the gate refused the line); `clean` is cleanMessage(text), which the pipeline delivers instead in a private room while
-// the AI check runs.
-export function gateChatLine({ text, forGate } = {}) {
+// the AI check runs. `forCount` only decides whether a contact refusal counts (excused above).
+export function gateChatLine({ text, forGate, forCount } = {}) {
   const line = typeof text === 'string' ? text : '';
   const gated = typeof forGate === 'string' ? forGate : line;
   let verdict;
   try { verdict = gateMessage(gated, { maskMessage }); } catch { return { verdict: GATE_FAILED, masked: null, clean: '' }; }
   if (atRuleOnly(gated, verdict)) verdict = { ...verdict, atOnly: true };
   const clean = cleanMessage(line);
+  let rest = null;
+  try { rest = typeof forCount === 'string' ? cleanMessage(forCount) : null; } catch { rest = null; }
   if (gated !== line && cleanMessage(gated) !== clean) {
     let seen;
     try { seen = gateMessage(clean, { maskMessage, atHandles: false }); } catch { return { verdict: GATE_FAILED, masked: null, clean: '' }; }
-    verdict = deliveredVerdict(verdict, seen, clean, cleanMessage(gated));
+    try { verdict = deliveredVerdict(verdict, seen, clean, cleanMessage(gated), rest); } catch { return { verdict: GATE_FAILED, masked: null, clean: '' }; }
+  } else {
+    try { verdict = excused(verdict, clean, rest); } catch { return { verdict: GATE_FAILED, masked: null, clean: '' }; }
   }
   return { verdict, masked: verdict.ok ? verdict.text : null, clean };
 }
@@ -157,7 +185,11 @@ export function serve(port, handle = gateChatLine) {
     if (!msg || !Number.isSafeInteger(msg.id)) return;
     let out;
     try {
-      out = handle({ text: typeof msg.text === 'string' ? msg.text : '', forGate: typeof msg.forGate === 'string' ? msg.forGate : undefined });
+      out = handle({
+        text: typeof msg.text === 'string' ? msg.text : '',
+        forGate: typeof msg.forGate === 'string' ? msg.forGate : undefined,
+        forCount: typeof msg.forCount === 'string' ? msg.forCount : undefined,
+      });
     } catch {
       out = { verdict: GATE_FAILED, masked: null, clean: '' };
     }

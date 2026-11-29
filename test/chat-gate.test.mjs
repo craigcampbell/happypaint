@@ -185,15 +185,18 @@ test('with mentions, the gate also judges the delivered text itself, with every 
     assert.equal(out.masked, null, text);
   }
   // A refusal that only the delivered text's @ signs cause is still refused, and is not counted (atOnly) when the rest of
-  // the line, without the mentions, is no contact talk (focus round 4, R3-1): "@Hotmail come look" (the provider after
-  // an @) and "sam @hotmail" are as with nobody of that name here; "my mail is lily @hotmail" asks to be mailed; an @
-  // dropped before an address-shaped word ("kid @proton.me": chatGateInput never does that) counts as without it.
+  // the line, without the mentions, is no contact talk (focus round 4, R3-1): "@Hotmail come look" and "sam @hotmail" as
+  // a mention of someone here. With nobody of that name here an email provider after an @ counts, as "@gmail" always did
+  // (focus round 7, FV6-6). "my mail is lily @hotmail" asks to be mailed; an @ dropped before an address-shaped word ("kid
+  // @proton.me": chatGateInput never does that) counts as without it.
   const alone = (text) => gateChatLine({ text }).verdict.atOnly;
-  for (const [text, forGate] of [['@Hotmail come look', 'Hotmail come look'], ['sam @hotmail', 'sam hotmail'],
-    ['my mail is lily @hotmail', 'my mail is lily hotmail'], ['kid @proton.me', 'kid proton.me']]) {
+  for (const [text, forGate] of [['@Hotmail come look', 'Hotmail come look'], ['sam @hotmail', 'sam hotmail']]) {
+    assert.equal(gateChatLine({ text, forGate }).verdict.atOnly, true, text);
+    assert.equal(alone(text), undefined, text);
+  }
+  for (const [text, forGate] of [['my mail is lily @hotmail', 'my mail is lily hotmail'], ['kid @proton.me', 'kid proton.me']]) {
     assert.equal(gateChatLine({ text, forGate }).verdict.atOnly, alone(text), text);
   }
-  assert.equal(alone('@Hotmail come look'), true);
   assert.equal(alone('my mail is lily @hotmail'), undefined);
   // R3-1: a friend here named "Gmail Pal" can be @mentioned without pausing the sender. "gmail" is a handle-talk word,
   // so with nobody of that name here the line counts; as a mention it is refused (an email provider after an @, which

@@ -562,6 +562,60 @@ test('12b. friends named "A.J", "Mr.Bean" or "Gmail Pal" never pause the sender;
   }
 });
 
+test('12c. look-alike letters, full-stop look-alikes and any real ending: no address reaches the room, and a friend\'s odd name never pauses (focus round 5, FV4-1 to FV4-3)', async () => {
+  const server = await boot(GATE_ON);
+  const say = async (client, text) => {
+    const id = cid();
+    client.send({ type: 'chat', message: text, clientId: id });
+    return settledFor(client, id);
+  };
+  // Look-alike characters are built from code points, so no tool on the way decodes them.
+  const cyrA = String.fromCodePoint(0x430);
+  const runicDot = String.fromCodePoint(0x16EB);
+  const arabicZero = String.fromCodePoint(0x660);
+  const gmailName = `Gm${cyrA}il Pal`;
+  for (const room of ['MAIN', freshCode('LK')]) {
+    const host = await join(server, room, { caps: NEW, userKey: `lookhost${room}` });
+    const friends = [];
+    for (const name of [gmailName, 'lily.art', 'Lilyart Kid', `lilyart${arabicZero}com`]) {
+      const friend = await join(server, room, { caps: NEW, userKey: `lookfriend${friends.length}${room}` });
+      friend.send({ type: 'rename', name });
+      await friend.waitFor((m) => m.type === 'userList' && m.users?.some((u) => u.id === friend.connected.userId && u.name === name), { label: `renamed ${name}` });
+      friends.push(friend);
+    }
+    const sender = await join(server, room, { caps: NEW, userKey: `looksender${room}` });
+    await sleep(200);
+    // An address that only a friend's look-alike or dotted name could have excused: refused, each from a fresh guest so a
+    // pause never hides the verdict (they count: the rest of the line is an address too).
+    const addresses = [`write to sam @gm${cyrA}il dot com`, `write to sam @lilyart${runicDot}com`, `visit lilyart${runicDot}com`,
+      `write to sam @lilyart${arabicZero}com`, 'write to sam @ lilyart.art', 'my site is lilyart.art', 'write to sam at lilyart.club',
+      'go to lilyart.live', 'my art is on lilyart.carrd.co', 'write to sam a t lilyart d o t com', 'sam (a) gmail', 'call me 555 l23 4567'];
+    for (const text of addresses) {
+      const guest = await join(server, room, { caps: NEW, userKey: `look${cid()}` });
+      assert.equal((await say(guest, text)).reason, 'contact_details', `${JSON.stringify(text)} (${room})`);
+      await guest.close();
+    }
+    // Refused only because a friend's name is provider- or domain-shaped: refused, but four of them pause nobody, file no
+    // report and alert no host (the orchestrator's decision).
+    await sleep(300);
+    const reportsBefore = (await reportsOf(server)).filter((r) => r.room === room).length;
+    const alertsBefore = host.all('mod_alert').length;
+    for (const text of [`lily.parker!@gm${cyrA}il`, `@Gm${cyrA}il Pal look at this`, 'write to sam @lily.art', 'hi @lily.art']) {
+      assert.equal((await say(sender, text)).reason, 'contact_details', `${JSON.stringify(text)} (${room})`);
+    }
+    const ok = await say(sender, '@Lilyart come look');
+    assert.equal(ok.outcome, 'sent', `not paused, and an ordinary first name is still a mention (${room})`);
+    assert.equal((await host.waitFor((m) => m.type === 'chat' && m.msgId === ok.msgId)).message, '@Lilyart come look', room);
+    await sleep(300);
+    assert.equal((await reportsOf(server)).filter((r) => r.room === room).length, reportsBefore, `no report (${room})`);
+    assert.equal(host.all('mod_alert').length, alertsBefore, `no host alert (${room})`);
+    // Nothing the observer reads carries an address: no provider, no "lilyart" with an ending, no phone number.
+    const seen = chats(host).map((m) => m.message).join('\n');
+    assert.equal(/gm.il|lilyart(?!\s+come)|555|carrd/i.test(seen), false, `${JSON.stringify(seen)} (${room})`);
+    for (const client of [host, sender, ...friends]) await client.close();
+  }
+});
+
 test('10. Draw Phone guesses: as today with every flag off; with the gate on, contact details are refused and codes masked', async () => {
   const page = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XnR+AAAAAElFTkSuQmCC';
   // Three players draw round 0, send the round-1 guesses (the first player's two in turn), and read the round-2 prompts.
@@ -574,9 +628,14 @@ test('10. Draw Phone guesses: as today with every flag off; with the gate on, co
     await Promise.all(players.map((c) => taskOf(c, 'guessing', 1)));
     const rejections = [];
     for (let i = 0; i < 3; i += 1) {
-      for (const text of [].concat(guesses[i])) {
+      const list = [].concat(guesses[i]);
+      for (const [k, text] of list.entries()) {
         const before = players[i].all('phone_rejected').length;
         players[i].send({ type: 'phone_submit', round: 1, text });
+        // A player sends a next guess only after this one is answered (refused), as the studio does (a guess stays
+        // "submitted" until phone_rejected): on a fresh server the first guess may wait for the gate worker to start,
+        // and a guess sent while the player's last one is still being checked is not taken (focus round 7).
+        for (let t = 0; k < list.length - 1 && t < 150 && players[i].all('phone_rejected').length === before; t += 1) await sleep(100);
         await sleep(800);
         const got = players[i].all('phone_rejected').slice(before);
         for (const m of got) rejections.push([text, m.reason]);

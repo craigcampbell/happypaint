@@ -28,8 +28,11 @@
 // run re-read as words from the gate's own vocabulary: "w h e r e d o u l i v e" is "where do u live", a glued or
 // dotted phrase re-read the same way: "donttellurparents", "send.me.a.pic", and one-letter text-speak read as the
 // word: "me n u", "no1 needs 2 know", "u should b dead").
+import { domainToUnicode } from 'node:url';
+import { DOT_CLASS, L_LIKE, SPELLED_ENDINGS, foldedOf, foldLetters, skeletonOf } from './lookalikes.js';
 import { CONTACT_RE, CONCERN_RE } from './moderation/console.js';
 import { scan, normalize } from './moderation/textFilter.js';
+import { IANA_TLDS } from './tlds.js';
 
 export const MESSAGE_MAX = 300;
 // Removed: every format character and every character Unicode says renders as nothing (soft hyphen, zero-width and
@@ -48,16 +51,8 @@ const BLANK_LETTER = /[\u115F\u1160\u3164\uFFA0\u2800]/g;
 // ---------------------------------------------------------------------------------------------------------
 // Readings
 // ---------------------------------------------------------------------------------------------------------
-// Letters from other scripts that look like Latin ones ("ѕend nudеѕ" is Cyrillic s and e).
-const CONFUSABLE = {
-  а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x', ь: 'b',
-  ѕ: 's', і: 'i', ї: 'i', ј: 'j', һ: 'h', ԁ: 'd', ԛ: 'q', ԝ: 'w', ӏ: 'l', ɡ: 'g',
-  α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
-  // Small capitals, which NFKC leaves alone ("sᴇɴᴅ ɴᴜᴅᴇs").
-  ᴀ: 'a', ʙ: 'b', ᴄ: 'c', ᴅ: 'd', ᴇ: 'e', ꜰ: 'f', ɢ: 'g', ʜ: 'h', ɪ: 'i', ᴊ: 'j', ᴋ: 'k', ʟ: 'l', ᴍ: 'm', ɴ: 'n', ᴏ: 'o', ᴘ: 'p', ǫ: 'q', ʀ: 'r',
-  ꜱ: 's', ᴛ: 't', ᴜ: 'u', ᴠ: 'v', ᴡ: 'w', ʏ: 'y', ᴢ: 'z',
-};
-const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLE).join('')}]`, 'gu');
+// Letters from other scripts that look like Latin ones ("ѕend nudеѕ" is Cyrillic s and e), and small capitals, which NFKC
+// leaves alone ("sᴇɴᴅ ɴᴜᴅᴇs"), are folded by foldLetters (server/lookalikes.js), the same fold the contact rules read.
 // Words spelled with a number for a sound. Read as the word, so "c u m8" is not a run of single letters and
 // "2nite" is not an account name.
 const TEXT_SPEAK = new Map(Object.entries({
@@ -110,7 +105,9 @@ function segment(run, vocab = VOCAB) {
   for (let j = n; j > 0; j = from[j]) words.unshift(run.slice(from[j], j));
   return words.join(' ');
 }
-const SPACED_RUN = /(?<![\p{L}\p{N}])(?:\p{L}[ ,/+~|]+){2,}\p{L}(?![\p{L}\p{N}])/gu;
+// A first letter, then (separators, a letter no letter or digit follows) at least twice: the same runs, in linear time
+// (focus round 7, FV6-1).
+const SPACED_RUN = /(?<![\p{L}\p{N}])\p{L}(?:[ ,/+~|]+\p{L}(?![\p{L}\p{N}])){2,}/gu;
 const GLUED_RUN = /(?<!\p{L})\p{L}{6,40}(?!\p{L})/gu; // a glued phrase is short; a longer run of letters is not one
 // Only a run that reads as a phrase with one of these words in it is re-read: "forgot" is not "for got", "button" is not
 // "but to n", and "sendnudes" is "send nudes".
@@ -126,19 +123,39 @@ const unglue = (text) => text.replace(GLUED_RUN, (run) => {
 });
 const IN_WORD_MARK = /(?<=\p{L})[.\-_'’`´]+(?=\p{L})/gu;
 const STAR = /(?<=\p{L})\*+(?=\p{L})/gu;
+// A word with stars inside it ("f*ck", "k*ll"). One longer than a glued phrase (GLUED_RUN, 40) hides no phrase word, so its
+// stars stay stars, and a line with no shorter one gets no vowel readings: five readings of a 300-character starred run cost
+// a mention line its time budget (focus round 8, FV7V-4). Letters and stars never overlap, so it is read in linear time.
+const STARRED_WORD = /(?<![\p{L}*])\p{L}+(?:\*+\p{L}+)+(?![\p{L}*])/gu;
+const starVowel = (text, vowel) => text.replace(STARRED_WORD, (word) => (word.length <= 40 ? word.replace(STAR, vowel) : word));
 const LEET_GLUED = /[43105@$](?=\p{L})|(?<=\p{L})[43105@$]/gu;
 const LEET = { 4: 'a', 3: 'e', 1: 'i', 0: 'o', 5: 's', '@': 'a', $: 's' };
 const REPEAT = /(\p{L})\1{2,}/gu;
 // A capital I inside a lower-case word is an l ("kiII urself"); "Im" and "I" on their own stay.
 const CAPITAL_I = /(?<=\p{Ll})I/gu;
+// Each base is read from its skeleton (server/lookalikes.js: marks dropped first, full-stop look-alikes as ".", letter
+// symbols as letters, bracketed letters unbracketed), the same reading the provider and address rules fold, so the swap
+// and phrase rules read "my \u{1F173}\u{1F178}\u{1F182}\u{1F172}\u{1F17E}\u{1F181}\u{1F173} is sam", "my (i)(n)(s)(t)(a) is sam", "my dίscord is sam" (a Greek
+// vowel with its accent, folded only once the accent is gone) and "tel·egram" (what NFKC makes of "teŀegram") as the
+// words a reader sees (focus round 8, FV7V-1). Folding before the marks were dropped read none of those.
+// The last text's readings are kept (frozen: every caller only spreads or searches them): room chat reads one line more than
+// once (gateMessage, then the bare @word check's contactDetail in server/chatGateWorker.js), and these readings are the
+// costliest part of a reading (focus round 8, FV7V-4).
+let lastDeep = { text: null, readings: null };
 function deepReadings(text) {
+  if (lastDeep.text === text) return lastDeep.readings;
+  const readings = Object.freeze(readDeep(text));
+  lastDeep = { text, readings };
+  return readings;
+}
+function readDeep(text) {
   const bases = [text];
   if (/\p{Ll}I/u.test(text)) bases.push(text.replace(CAPITAL_I, 'l').replace(CAPITAL_I, 'l'));
   const out = new Set();
   for (const original of bases) {
-    let base = original.toLowerCase().replace(CONFUSABLE_RE, (ch) => CONFUSABLE[ch]).normalize('NFD').replace(/\p{M}+/gu, '');
+    let base = foldLetters(skeletonOf(original)).normalize('NFD').replace(/\p{M}+/gu, '');
     base = speak(base).replace(LEET_GLUED, (ch) => LEET[ch]).replace(/(?<=\p{L})!+(?=\p{L})/gu, 'i');
-    const stars = base.search(STAR) >= 0 ? ['u', 'e', 'i', 'o', 'a'].map((vowel) => base.replace(STAR, vowel)) : [base];
+    const stars = (base.match(STARRED_WORD) || []).some((word) => word.length <= 40) ? ['u', 'e', 'i', 'o', 'a'].map((vowel) => starVowel(base, vowel)) : [base];
     for (const variant of stars) {
       const joined = variant.replace(IN_WORD_MARK, '').replace(SPACED_RUN, (run) => {
         const letters = run.replace(/[^\p{L}]+/gu, '');
@@ -213,23 +230,211 @@ const IDIOM_TAIL = /^\s+(?:over (?:it|this|that|homework|a drawing|the drawing)|
 // ---------------------------------------------------------------------------------------------------------
 // 1. Contact details: shapes that are contact details whatever the words around them. Tested on the cleaned text.
 // ---------------------------------------------------------------------------------------------------------
-// The endings of a web or mail address (chat focus round 4, R3-2). TLD is read after an @ and a name ("sam@web.de", "bob @
-// gmail . com", "sam+ @ proton.me") and names a "real ending" everywhere in room chat (an @word or a display name that ends
-// in one reads as an address). AT_TLD is read after the word "at" and a name ("kid at pm.me"): TLD without "it", "in",
-// "us" and "es", which start sentences ("meet at school.it was fun"). WEB_TLD is a bare "name.ending" ("lilyart.co.uk"),
-// so only endings that no everyday word or typo makes: not "fr" (for real), "jp" (just playing), "ru" (are you), "fi"
-// (wi.fi), "me", "de", "es", "ca", "ninja" or "ai". Those count after a word that points at a site ("go to lilyart.me",
-// "check out lilyart.de"): CUE_TLD, which leaves out the sentence words ("go to school.it was fun").
-const ENDINGS = ('com net org edu gov io co uk us ca au de fr es it nl me info biz xyz gg tv ly app dev ai online site ru br in jp '
-  + 'mx ie nz fm ninja email eu cc ws ch se dk fi pl pt cz gr hu ro sk tr ua kr cn tw hk sg ph za bg lt lv ee').split(' ');
-// "me" is an ending only when "me too", "me and", "me first" and the like do not follow: a glued full stop is a common
-// typo ("go to bed.me too", "i am at home.me too").
-const ending = (e) => (e === 'me' ? 'me(?!\\s+(?:too|2|and|n|or|either|neither|first|next|also|as|to)\\b)' : e);
-const TLD = `(?:${ENDINGS.map(ending).join('|')})`;
-const AT_TLD = `(?:${ENDINGS.filter((e) => !['it', 'in', 'us', 'es'].includes(e)).map(ending).join('|')})`;
-const SECOND_LEVEL = '(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2}';
-const WEB_TLD = `(?:com|net|org|gg|io|ly|xyz|tv|uk|au|nl|nz|ie|ch|dk|pl|cz|cc|fm|ws|biz|app|dev|${SECOND_LEVEL})`;
-const CUE_TLD = `(?:${['me', 'de', 'fr', 'es', 'ca', 'co', 'ai', 'jp', 'ru', 'fi', 'se', 'eu', 'pt', 'ninja', 'info', 'site', 'online', 'email', 'blog', 'shop', 'store'].map(ending).join('|')})`;
+// The endings of a web or mail address (chat focus round 5, FV4-2 and FV4-3): every top-level domain IANA lists
+// (server/tlds.js), the internationalised ones in their ASCII and their printed form. Where an ending counts:
+//   - after an @, with any symbols or spaces around it ("sam @ lilyart.art", "@lily.page"), and after "at", "(at)",
+//     "a t", "at sign" or "at symbol" ("write to sam at lilyart.club"): any real ending;
+//   - in a display name an @ would turn into an address ("lily.art", "Lily.Art Kid"): any real ending;
+//   - in a bare "name.ending" with no @: any real ending that is not also an everyday word or slang (WORDY below). Those
+//     ("lilyart.art", "lilyart.live", "same.fr") count only after a word that points at a site ("go to", "my site is",
+//     "check out"), before "is my site", or in a URL shape (www, a scheme, a path, a free host's name: "lilyart.carrd.co",
+//     "linktr.ee/lily").
+// A full stop glued to the next sentence is an everyday typo, so a few readings are sentences and not addresses:
+//   - "me too", "me and", "me first" (and the like) after ".me";
+//   - after "at" or a spaced @, an everyday-word ending followed by another word, when the word before the "at" is a
+//     sentence word ("meet at school.it was fun", "lol @ him.so funny") or the word after it is a place or a time
+//     ("i was at camp.us kids had fun", "see you at school.es"): SENTENCE_WORDS and PLACE_WORDS;
+//   - a bare name with an ending that is no word, followed by another word ("yay so fun.uk is where i live", "at the
+//     end.dev mode is on"); com, net, org, edu, gov, io, xyz, info and biz count whatever follows ("lilyart.com is my
+//     site");
+//   - after a site word, an everyday-word ending followed by another word ("go to school.it was fun").
+// A following word that only ends a request ("pls", "ok", "lol", "thx", "now") never makes a sentence.
+const TLDS = new Set(IANA_TLDS);
+// The printed form of each internationalised ending ("рф", "中国"), lower-cased and NFKC.
+const IDN_TLDS = new Set(IANA_TLDS.filter((t) => t.startsWith('xn--'))
+  .map((t) => domainToUnicode(`x.${t}`).split('.').pop().normalize('NFKC').toLowerCase()).filter((t) => t && !t.startsWith('xn--')));
+// Endings that are also everyday words, slang or names kids type, chosen by hand from the IANA list: the two-letter words
+// and text-speak ("so", "my", "fr" for real, "gg" good game, "ly" love you, "jp" just playing), the English words of the
+// list a child types in chat (checked against a dictionary; trade words such as "attorney", "mortgage" or "plumbing" are
+// left out, so "lilyart.mortgage" still counts bare), games, brands and places kids name in a sentence, and a few
+// Spanish and German everyday words, units ("cm", "kg"), and the everyday words among the dictionary-word endings that were
+// left out ("power.ups", "lets go.shopping", "see you on.wed", "the best.company": chat focus round 6, FV5-9). A glued full
+// stop before one of these is a typo far more often than a site. Not here (they count bare): gg, tv, app, cc and fm (ALWAYS
+// below), adult-site words ("porn", "webcam", "dating", "sex" aside), "contact" and the trade words. The internationalised
+// endings in their printed form that are everyday words, places or peoples ("\u0434\u0435\u0442\u0438" children, "\u0441\u0430\u0439\u0442" site,
+// "\u0645\u0648\u0642\u0639" site, "\u05E7\u05D5\u05DD" get up, "\u092D\u093E\u0930\u0924" India, "\u0928\u0947\u091F" net, "\u03B5\u03BB" Greece): a glued full stop in a sentence in that script is a typo
+// ("\u043F\u0440\u0438\u0432\u0435\u0442.\u0434\u0435\u0442\u0438", "\u092E\u0947\u0930\u093E \u0926\u0947\u0936.\u092D\u093E\u0930\u0924": focus round 7, FV6-5, FV6-6). The ones that spell com or org, and the country codes, still count bare
+// ("\u043A\u043E\u043C", "\u0440\u0444"); Chinese, Japanese and Korean endings never count after a name in those scripts (realEnding).
+const WORDY = new Set(`
+  am as at be by do id in is it me my no so to us ad ai aw bb bf bs ca co cu de er es et eu fi fr gf gl gm gn hm hr jp
+  la ly ma mm mo ms na om pa pm pr ps pt re ru sc se sh sm st th tm tt ug ye cm kg km lb mg ml
+  able actor ads adult army art audio auto baby band bank bar baseball basketball beats beauty beer best bet bible bid bike
+  bingo black blog blue boats boo book bot box brother build business buy buzz cab cafe call cam camera camp car cards care cars
+  case cash cat center channel chat cheap church circle city click cloud club coach codes coffee college computer cool cooking
+  country credit cricket crown cruise dad dance data date day deal deals design diet digital dish doctor dog dot download drive
+  earth eat email energy events expert express fail family fan fans farm fashion fast film final fire fish fishing fit fitness
+  flowers fly food football forum fox free fun fund gallery game games garden gay gift gifts glass global gold golf got graphics
+  green group guide guitars guru hair health help here hockey holiday homes horse hospital host hot house how ice ink jobs joy
+  kids kitchen kiwi land law life like limo link live living love makeup man map market media meet meme men menu mobile mom
+  money monster movie museum music name navy new news next ninja now office one online open orange page party pay pet phone
+  photo photos pics pictures pink pizza place play plus poker press prime pro promo pub quest racing radio read red rent repair
+  report rest review rich rip rocks room run safe safety sale save school science search seat security select seven sex sexy
+  shoes shop show singles site ski skin sky smart smile soccer social software song soy spa space sport spot star store study
+  studio style sucks support surf talk tattoo tax taxi team tech tennis theater theatre tickets tips today tools top total tours
+  town toys trade training travel trust tube tunes vet video vision vote watch weather web website wedding wiki win wine work
+  works world wow yoga you zero zip zone
+  lol wtf fyi vip diy nyc ceo phd uno moe ooo xxx bio
+  amazon android apple audi bbc bing bmw chrome dell ford gmail google hbo honda hotmail imdb java jeep kindle lego mango mini
+  mlb nba netflix nfl nike nokia playstation samsung skype sony toyota windows xbox yahoo youtube
+  africa amsterdam asia barcelona berlin boston dubai istanbul kyoto london madrid miami moscow osaka paris quebec sydney tokyo
+  vegas wales casa futbol juegos haus schule jetzt
+  academy ally apartments author barefoot bond booking builders capital career careers charity cleaning clinic clothing
+  community company compare courses cruises delivery delta dental dentist diamonds direct discount discover docs education
+  engineer equipment exchange faith farmers feedback flights foundation furniture gap gives giving grocery hangout hotels
+  jewelry legal lighting limited locker luxury markets memorial mint network organic origins parts partners photography pin
+  ping pioneer post productions property protection recipes restaurant reviews rodeo rugby salon secure seek services sew
+  sharp shell shopping silk sling solar solutions storage stream supplies supply systems tab target technology tires trading
+  university ups vacations ventures villas voting voyage watches wed winners yachts
+  москва католик онлайн сайт дети рус ישראל קום موقع عرب شبكة بيتك همراه بازار ارامكو العليان كاثوليك الجزائر عمان ایران امارات
+  موريتانيا پاکستان الاردن بھارت ڀارت بارت المغرب ابوظبي البحرين السعودية سودان عراق مليسيا سورية تونس مصر قطر فلسطين भारत
+  भारतम् भारोत नेट संगठन ভাৰত ভারত বাংলা ಭಾರತ ଭାରତ ไทย భారత్ ભારત ഭാരതം ਭਾਰਤ சிங்கப்பூர் இலங்கை இந்தியா ලංකා ລາວ հայ ευ ελ
+`.split(/\s+/).filter(Boolean));
+// Endings that make a bare name an address whatever follows ("lilyart.com is my site"). gg, tv, app, cc and fm count as they
+// did before focus round 5 ("join lilyart.gg", "watch me on lilyart.tv": chat focus round 6, FV5-4), so "good game.gg"
+// is refused as it was then.
+const ALWAYS = new Set(['com', 'net', 'org', 'edu', 'gov', 'io', 'xyz', 'info', 'biz', 'gg', 'tv', 'app', 'cc', 'fm']);
+// Hosts that put a person's page under their own name ("lilyart.carrd.co", "lily.bsky.social", "lily.github.io").
+const FREE_HOSTS = new Set(`carrd crd bsky github gitlab neocities tumblr wixsite wix weebly blogspot blogger wordpress itch
+  substack straw linktr beacons bio kofi ko-fi deviantart artstation newgrounds pages vercel netlify glitch replit repl square
+  squarespace webflow notion sites start strikingly mystrikingly jimdo yolasite site123 framer tiiny taplink msha`.split(/\s+/));
+// A second-level ending before a country ending ("lilyart.co.uk", "kid.com.au").
+const SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'ac', 'gov', 'edu', 'ne', 'or', 'gob']);
+// Words before "at" (or a spaced @) that start or carry a sentence, not an email's name part. Not the object pronouns: "email
+// me at lilyart.club for art" is an address.
+const SENTENCE_WORDS = new Set(`i im my ur we he she it its they his this that these those who what where when
+  how why there here am is are r was were be been being look looks looking looked meet meeting met see sees seeing saw seen stay stays
+  staying stayed stuck live lives living lived arrive arrived sleep sleeping slept eat eating ate eaten play plays playing played sit
+  sitting sat stand standing stood wait waiting waited start starts started end ends ended finish finished get gets got come comes
+  coming came go goes going went laugh laughing laughed lol lmao haha smile smiling smiled stare staring point pointing pointed shoot
+  shooting shot throw throwing threw aim aiming yell yelling yelled shout shouting wave waving waved mad angry good bad great better
+  best worse worst nice still just now right only even also all both not never always back out up down over off again today tonight
+  party fun cool so too very really then and but or omg yay oh ok okay draw drew drawing drawn paint painting painted work working
+  worked practice someone everyone anyone nobody somebody people kids mom dad guys friends done ready busy free early late together
+  alone chillin chilling hanging hangin gonna wanna gotta can could will would should must might do did does dont didnt cant wont
+  isnt aint love loved hate hated like liked had have has having being`.split(/\s+/));
+// Words right after "at" (or a spaced @) that name a place or a time.
+const PLACE_WORDS = new Set(`home school work camp church lunch dinner breakfast brunch recess noon night midnight class practice
+  grandmas grandpas nanas nans papas moms mums dads aunts uncles cousins friends house park zoo mall beach pool gym library store
+  shop party bed bedtime last least first once times level round end start top bottom front back me you him her them us it that
+  this there here sea lake farm cafe restaurant office hospital bus airport station game match concert show movies cinema
+  playground lunchtime break teatime`.split(/\s+/));
+// A word after an ending that only ends a request: it never makes the rest a sentence.
+const TAIL_WORDS = new Set('pls plz please pleasee ok okay k kk lol lmao lmfao haha hehe thx thanks ty tysm asap now rn bye cya xd xx xo'.split(' '));
+// What may follow a spelled or symbol dot's ending that ends there: the line's end, a symbol, or one of those words.
+const ENDS_THERE_BODY = `[^\\p{L}\\p{N}]*$|[^\\p{L}\\p{N}\\s]|\\s+(?:${[...TAIL_WORDS].join('|')})(?![\\p{L}\\p{N}])`;
+const ENDS_THERE = `(?=${ENDS_THERE_BODY})`;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+// A real ending. An internationalised one in its printed form counts after a name in another script only: CJK writing
+// has no spaces, so a full stop there is glued to the next sentence ("我喜欢你。中国").
+function realEnding(label, name = '') {
+  const e = label.toLowerCase();
+  return TLDS.has(e) || (IDN_TLDS.has(e) && !CJK.test(name));
+}
+// The word after an ending, or null: letters and digits after spaces, not after a symbol.
+const wordAfter = (rest) => /^\s+([\p{L}\p{N}][\p{L}\p{N}'’]*)/u.exec(rest)?.[1]?.toLowerCase() ?? null;
+// Another word of the sentence follows (one that does not only end a request).
+const sentenceGoesOn = (rest) => { const word = wordAfter(rest); return word !== null && !TAIL_WORDS.has(word); };
+// "me" is an ending only when "me too", "me and", "me first" and the like do not follow: "go to bed.me too".
+const ME_NOT_ENDING = /^\s+(?:too|2|and|n|or|either|neither|first|next|also|as|to)\b/i;
+const meNot = (e, rest) => e.toLowerCase() === 'me' && ME_NOT_ENDING.test(rest);
+// After "at" or a spaced @: an everyday-word ending that reads as the start of the next sentence. Never with more than one
+// dot ("lily.parker@ a.j.club"): a sentence is not "x.y.z". `spelled`: the dot was spelled out or was a symbol (the readings
+// of dotsSpelled and the other dots in contactDetail), where "com" is also "come" after a place, a pronoun or a determiner:
+// "look at this \u{1F534} com", "look at me \u{1F7E5} com", "he is at school dott com" (focus round 9, FV8V-3). "sam at lilyart
+// \u{1F534} com" is an address, as before. Focus round 10 (FV9V-1): an ellipsis or a run of full stops ("look at this... com
+// on", "im at home . . . com play": endingsOf's `dots`) and a round full-stop look-alike with a space beside it ("look at this
+// \u26AA com on": ROUND_CLASS) are such dots too. "me.com" is a mail provider's, so after an email's name part "me" and a "com"
+// that ends the line are an address ("sam at me... com"); "look at me ... com" is not.
+// Focus round 11 (FV10V-1, orchestrator decision): a shape that can be read as an address is never delivered. `dot` says which
+// dot it was: '' a full stop, 'spelled' a spelled or emoji dot (round 9), 'loose' an ellipsis, a run of full stops or a round
+// mark with a space beside it (round 10). contactDetail reads strictly, and there "com" is "come" only after a spelled or
+// emoji dot and never after "me" or "my" (me.com and my.com are mail providers': "sam at me \u{1F534} com email me", "look at me
+// \u{1F7E5} com" are refused); after an ellipsis or a round mark the line could be either, so it is refused. Whether such a refusal
+// counts is the lenient reading's call (contactRefusal below, `comeRead.lenient`): round 10's come reading, under which "look at
+// this... com on" and "lily \u2022 com see" are ordinary and so refused without counting (a truly ambiguous shape: never pauses
+// the sender), while "me"/"my" + "com" after an email's name part stays an address when the line ends there or holds an address
+// word ("sam at me \u2022 com", "sam at me \u2022 com email me", "sam at my... com text me" count).
+// Focus round 12 (FV11V-1, FV11V-5, FV11V-7): after an email's name part and "at", a place word, an article, a determiner or a
+// possessive is a label too, as "my" is ("sam at your *dot* com email me", "sam at the \u{1F534} com", "sam at home \u{1F534} com"):
+// an address reading survives, so "com" is never "come" to the strict reading, which refuses such a line, and the lenient one
+// counts it when the line ends there or holds an address word ("lily at lunch \u{1F535} com on" is refused, not counted). An
+// object pronoun before "at" is no name part here ("meet me at the \u{1F534} com", "see you at lunch \u{1F535} com on" and "look at
+// this \u{1F534} com" still read "come", as round 9 did).
+const MAIL_LABELS = new Set(['me', 'my']);
+const OBJECT_WORDS = new Set('me you u ya him her us them it'.split(' '));
+const mailLocal = (local) => isNamePart(local) && !OBJECT_WORDS.has(local.toLowerCase().replace(/['\u2019]/g, ''));
+let comeRead = null;
+// The strict reading holds back what may be an address (and contactRefusal asks the lenient one); the lenient reading reads an
+// address only when the line ends after the ending or holds an address word.
+function heldAddress(rest) {
+  if (!comeRead?.lenient) {
+    if (comeRead) comeRead.held = true;
+    return true;
+  }
+  return !sentenceGoesOn(rest) || ADDRESS_ASK.test(comeRead.text);
+}
+function comeReading(local, label, rest, dot) {
+  const named = mailLocal(local);
+  if (!comeRead?.lenient) {
+    if (dot === 'spelled' && !MAIL_LABELS.has(label) && !named) return true;
+    if (comeRead) comeRead.held = true;
+    return false;
+  }
+  return !((MAIL_LABELS.has(label) || named) && isNamePart(local) && (!sentenceGoesOn(rest) || ADDRESS_ASK.test(comeRead.text)));
+}
+// Focus round 12 (FV11V-6): the endings a full stop after "at me" (or another place word) and an email's name part makes an
+// address of although they are everyday words or slang elsewhere (as production read them after "at"): "sam at me.de hi", "email
+// sam at me\u00B7de", "sam at home.fr". Not "so", "it", "no" or "us", which start the next sentence ("throw the ball at me.it hurt"),
+// unless the dot after "me" was spelled, an emoji or loose ("sam at me dot art", "sam at me \u2022 art", "sam at me... art"), or a
+// full stop's ending ends the line ("sam at me.art", "sam at home.it": counted; "sam at home dot dot" is not, "dot dot" being an
+// ellipsis said aloud).
+const PLACE_CUE_ENDINGS = new Set('de fr es ca co ai jp ru fi se eu pt nl site online email blog shop store'.split(' '));
+function sentenceAfterAt(local, firstLabel, e, rest, more = '', dot = '') {
+  if (meNot(e, rest)) return true;
+  const label = firstLabel.toLowerCase();
+  if (dot && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label)) && comeReading(local, label, rest, dot)) return true;
+  if (more || !WORDY.has(e.toLowerCase())) return false;
+  const word = local.toLowerCase().replace(/^.*[^\p{L}\p{N}'’]/u, '').replace(/['’]/g, '');
+  if (PLACE_WORDS.has(label) && (label === 'me' ? isNamePart(local) : mailLocal(local))
+    && (PLACE_CUE_ENDINGS.has(e.toLowerCase()) || (dot && label === 'me') || (!dot && !sentenceGoesOn(rest)))) return !heldAddress(rest);
+  return PLACE_WORDS.has(label) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
+}
+// Each match of a global pattern that `keep` accepts; true at the first one. `keep(match, text)`.
+function anyMatch(pattern, text, keep) {
+  for (const match of text.matchAll(pattern)) if (keep(match, text)) return true;
+  return false;
+}
+const restOf = (match, text) => text.slice(match.index + match[0].length);
+// Every label of a domain's tail that a reader may take for its ending, with the text after it: in "sam@live).me. later"
+// (a full stop glued to the next word) the ending is "me", not "later". `tail` is what follows the first label. `dots`: two
+// or more full stops before the ending ("this...com", what an ellipsis or ". . ." reads as with its spaces out), which no
+// address has: sentenceAfterAt reads "com" there as "come" too (focus round 10, FV9V-1).
+const TAIL_LABEL = /[^\s\p{L}\p{N}\p{M}@]{0,3}\.([\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?)(?![\p{L}\p{N}\p{M}-])/gu;
+function endingsOf(tail, after) {
+  const out = [];
+  for (const m of tail.matchAll(TAIL_LABEL)) {
+    const dots = /\..*\./su.test(m[0].slice(0, m[0].length - m[1].length));
+    out.push({ e: m[1], more: tail.slice(0, m.index), rest: tail.slice(m.index + m[0].length) + after, dots });
+  }
+  return out;
+}
+// A rule written as a test: what HARD and the readings below call `.test()` on.
+const rule = (test) => ({ test });
+// A domain label, and an ending: letters and digits, hyphens only inside ("xn--p1ai"), so "mac.fr-" ends in "fr"; the marks
+// of a label after its first letter (the vowel signs of an Indic ending: ".\u0915\u0949\u092E", the Hindi .com: chat focus round 6, FV5-7).
+const NAME = '[\\p{L}\\p{N}\\p{M}-]';
+const END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]*[\\p{L}\\p{N}\\p{M}])?)';
+
 // AT_SYMBOL: what may sit right after an @ in an address, up to two characters that are neither a space, a letter, a
 // digit nor another @ (a symbol, a dot, an emoji, a flag letter), so "sam@^yahoo.fr", "kid@*proton.me" and
 // "sam@\u{1F171}icloud" are read as the address they are. AT_GLUE: what glues an @ to the text on its left, so that @ is
@@ -240,34 +445,410 @@ const CUE_TLD = `(?:${['me', 'de', 'fr', 'es', 'ca', 'co', 'ai', 'jp', 'ru', 'fi
 // starts a word.
 export const AT_SYMBOL = "[^\\s\\p{L}\\p{N}@]";
 export const AT_GLUE = "(?:[\\p{L}\\p{N}\\p{M}\\p{Cf}_.%+\\-]|[\\p{L}\\p{N}][#$'^`{}~]{1,2})";
-const PROVIDER = new RegExp(`(?:\\ba\\s?t\\b|[([{<]\\s*at\\s*[)\\]}>]|@${AT_SYMBOL}{0,2})\\s*(?:g\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|aol|proton(?:\\s?mail)?|gmx|ymail|rocketmail|msn|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))\\b`, 'iu');
-// An @word that ends in a real ending ("@proton.me", "lily @nova.ninja"): an address, never a mention.
-const AT_DOTTED = `@${AT_SYMBOL}{0,2}[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${TLD}(?![\\p{L}\\p{N}_])`;
-const DOTTED_NAME = new RegExp(`^[\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*(?:\\.[\\p{L}\\p{N}_-]+)*\\.${TLD}\\.?$`, 'iu');
-// A display name an @ in front of would turn into an address: a word of it is dotted and ends in a real ending
-// ("proton.me", "hotmail.co.uk", "Lily.Me"). Room chat never reads such an @name as a mention; "Mr.Bean", "A.J", "Dr.Who"
-// and "D.J. Max" are mentions like any other name (chat focus round 4, R3-1).
-export function addressShapedName(name) {
-  return String(name ?? '').trim().split(/\s+/).some((word) => DOTTED_NAME.test(word));
+// What may stand between a domain's labels before the dot, in the spelled and spaced address shapes ("sam at lilyart~.com",
+// "mia)@live .de"): up to three symbols, but never a letter, digit, mark or "-", which belong to the label before. So
+// each gap between two labels has one reading (its last "." is the dot), and a chain such as "a.-.-.-.-" is read in linear
+// time: with AT_SYMBOL here a "-" or a "." could fall on either side, and the readings grew exponentially (focus round 7,
+// FV6-1: 79 characters took 8 s).
+const DOMAIN_SYMBOL = "[^\\s\\p{L}\\p{N}\\p{M}@-]";
+// An email provider named after "at", "(at)", "(a)", "a t", "at sign", "at-sign", "atsign", "at symbol", "@", "@ sign" or
+// "@ symbol" (FV5-6). On the folded reading (server/lookalikes.js) a provider spelled with a digit for a letter ("gma1l",
+// "h0tmail", "yah00") is that provider too: each letter of the longer providers' names may be its look-alike digit. The
+// three-letter ones (aol, gmx, msn) take a digit only right after an "@" sign and never read "i" as "l" ("@ao1", "@a0l"):
+// after "at", "aol" with digits is "401", "a01" or "ao1", a number or a seat ("we are at 401 points", "see u at ao1"),
+// and "Aoi" is a name ("look at Aoi's drawing", "@Aoi come look": chat focus round 6, FV5-5).
+const DIGIT_FOR = { a: '[a4]', e: '[e3]', i: '[i1l|!]', l: '[l1i|]', o: '[o0]', s: '[s5]', t: '[t7]', g: '[g9]', b: '[b8]', z: '[z2]' };
+const fuzzy = (source) => source.replace(/(\\.|\[[^\]]*\]|\(\?:|[()|?*+]|\\s)|([a-z])/g, (all, keep, letter) => (letter ? DIGIT_FOR[letter] || letter : all));
+const PROVIDER_LONG = '(?:(?:g|gee)\\s?mail|google\\s?mail|hot\\s?mail|yahoo|outlook|icloud|proton(?:\\s?mail)?|ymail|rocketmail|yandex|zoho|fastmail|tuta(?:nota)?|posteo|hushmail|mail\\.ru|pm\\.me|(?:me|mac)\\.com|live\\.(?:com|co\\.uk|ca|fr|de|nl|com\\.au))';
+const PROVIDER_SHORT = '(?:aol|gmx|msn)';
+const PROVIDER_WORDS = `(?:${PROVIDER_LONG}|${PROVIDER_SHORT})`;
+const AT_SIGN = `@${AT_SYMBOL}{0,2}(?:\\s*(?:sign|symbol)\\b)?`;
+// "at" may be wrapped in a symbol ("*at*", "_at_", "-at-", ".at.", "'at'": focus round 7, FV6-4).
+const AT_WRAP = "[*_.'\\u2019\"~-]";
+const AT_WORDS = `(?:(?<![\\p{L}\\p{N}])${AT_WRAP}?a\\s?t(?:[\\s-]*(?:sign|symbol))?${AT_WRAP}?(?![\\p{L}\\p{N}])|[([{<]\\s*a(?:t)?\\s*[)\\]}>]|${AT_SIGN})`;
+const SHORT_DIGIT_FOR = { a: '[a4]', o: '[o0]', l: '[l1|]', g: '[g9]', s: '[s5]' };
+const fuzzyShort = (source) => source.replace(/[a-z]/g, (letter) => SHORT_DIGIT_FOR[letter] || letter);
+const PROVIDER = new RegExp(`${AT_WORDS}\\s*${PROVIDER_WORDS}\\b`, 'iu');
+// An everyday provider split by a space anywhere ("sam at gmai l", "sam at out look", "sam at i cloud": focus round 7,
+// FV6-4), only where the line ends there or a word that only ends a request, "dot" or "com" follows: "look at out look
+// tower" and "we were at i cloud nine" are sentences. A provider typed whole counts wherever it stands, as before.
+const splitAnywhere = (word) => [...word].join('\\s?');
+const PROVIDER_SPLIT = new RegExp(`${AT_WORDS}\\s*(?:${['gmail', 'hotmail', 'yahoo', 'outlook', 'icloud', 'proton', 'ymail'].map(splitAnywhere).join('|')})`
+  + `(?=[^\\p{L}\\p{N}]*$|[^\\p{L}\\p{N}\\s]|\\s+(?:${[...TAIL_WORDS].join('|')}|dot|com)(?![\\p{L}\\p{N}]))`, 'iu');
+const PROVIDER_FOLDED = new RegExp(`${AT_WORDS}\\s*(?:${fuzzy(PROVIDER_LONG)}|${PROVIDER_SHORT})(?![\\p{L}\\p{N}])|${AT_SIGN}\\s*${fuzzyShort(PROVIDER_SHORT)}(?![\\p{L}\\p{N}])`, 'u');
+// The folded readings the provider rule reads: the folded reading, and when the text has a capital that prints as an l (L_LIKE
+// in server/lookalikes.js: "ao\u0196", "aoI"), the folded reading with those capitals as l; and each of those with a hyphen,
+// apostrophe, underscore or dot between two letters taken out ("@G-mail", "at g'mail", "at hot_mail": focus round 7, FV6-3).
+const IN_WORD_JOINER = /(?<=\p{L})[-'\u2019_.](?=\p{L})/gu;
+// A bracketed "a" or "d" inside a word, at its start or at its end ("gm(a)il", "(d)iscord", "inst(a)": what NFKC makes of the
+// parenthesized letters): the fold keeps "(a)" bracketed and reads "(d)" as " dot " (server/lookalikes.js: "sam(a)gmail" is
+// the at sign spelled, "lilyart(d)com" the dot), so these readings also read them as the letter ("write to sam at gm(a)il",
+// "my (d)iscord is sam": focus round 8, FV7V-1).
+const IN_WORD_BRACKETED = /(?<=\p{L})\(([adAD])\)(?=\p{L})|(?<![\p{L}\p{N}])\(([adAD])\)(?=\p{L}{2})|(?<=\p{L}{2})\(([adAD])\)(?![\p{L}\p{N}])/gu;
+const providerReadings = (text, folded = foldedOf(text)) => {
+  L_LIKE.lastIndex = 0;
+  const readings = L_LIKE.test(text) ? [folded, foldedOf(text.replace(L_LIKE, 'l'))] : [folded];
+  if (text.includes('(')) {
+    const unbracketed = text.replace(IN_WORD_BRACKETED, (all, inner, first, last) => inner || first || last);
+    if (unbracketed !== text) readings.push(foldedOf(unbracketed));
+  }
+  return [...new Set([...readings, ...readings.map((reading) => reading.replace(IN_WORD_JOINER, ''))])];
+};
+// A display name whose folded form, after an @, names an email provider ("Gmail Pal", "Gma\u0456l", "H0tmail Kid").
+export function providerShapedName(name) {
+  return providerReadings(`@${String(name ?? '').trim()}`).some((reading) => PROVIDER_FOLDED.test(reading));
 }
+// A display name word with letters the fold leaves as no Latin letter (a look-alike no table knows: "Gmai\u1C5B", "Gma\u0BA4l"),
+// mostly Latin, read with each of those letters as any letter: is it then an email provider ("gmai?" can be gmail)? Chinese,
+// Japanese and Korean letters count as letters of their own. Such a word is never read as a mention (server/chatPipeline.js),
+// so a letter the fold does not know cannot excuse an address; a name that could not be one ("xX\u0394rkXx", "\u039Blex",
+// "Neo\u0416", "\u0414a\u0448a", "\u041E\u043B\u0435\u0433") stays mentionable (focus round 7, FV6-3 and FV6-5: this replaces the mixed-script backstop of round
+// 6). An unknown letter is never read as a dot: a letter that prints as one is in the full-stop table (server/lookalikes.js),
+// and read as any dot, "\u041E\u043B\u0435\u0433" would be "o.er".
+const UNREAD = '\uE000'; // a private-use character: cleanMessage removes them from chat, and one in a name only makes it less mentionable
+const UNREAD_LETTER = /(?=\p{L})(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}])\P{ASCII}/gu;
+const looseLetters = (source) => source.replace(/(\\.|\[[^\]]*\]|\(\?:|[()|?*+]|\\s)|([a-z])/g, (all, keep, letter) => (letter
+  ? `[${(DIGIT_FOR[letter] || letter).replace(/^\[|\]$/g, '')}${UNREAD}]` : all));
+const PROVIDER_LOOSE = new RegExp(`^@\\s*(?:${looseLetters(PROVIDER_LONG)}|${looseLetters(PROVIDER_SHORT)})(?![\\p{L}\\p{N}])`, 'u');
+export function looselyShapedName(name) {
+  const words = foldedOf(String(name ?? '').trim()).split(/\s+/).filter(Boolean);
+  return words.some((word) => {
+    UNREAD_LETTER.lastIndex = 0;
+    if (!UNREAD_LETTER.test(word)) return false;
+    const wild = word.replace(UNREAD_LETTER, UNREAD);
+    // A word of another script is no Latin word with a letter missing ("שרה" would match any three-letter
+    // provider): at least two Latin letters, and more of them than unknown ones.
+    const known = (wild.match(/[a-z]/g) || []).length;
+    if (known < 2 || wild.split(UNREAD).length - 1 >= known) return false;
+    return PROVIDER_LOOSE.test(`@${wild}`) || PROVIDER_LOOSE.test(`@${wild.replace(IN_WORD_JOINER, '')}`);
+  });
+}
+// Words that ask for or give an address, in English and in Chinese, Japanese and Korean ("email", "mail", "write", "contact",
+// "text", "dm", "address", "\u90AE\u4EF6", "\u30E1\u30FC\u30EB", "\uBA54\uC77C"). With one anywhere in the line, an internationalised ending in its printed form
+// after a name in those scripts is read as an ending, not as the next sentence (focus round 9, FV8V-2). Each alternative is
+// a fixed word, read from a word start: linear time. Not "send" (focus round 10, FV9V-4): "@\u5C0F\u660E\u3002\u4E2D\u56FD send me the picture" with a
+// \u5C0F\u660E here is a mention and a request for a picture (a concern the signals carry), as production reads it; "send it to sam
+// @\u5C0F\u660E\u3002\u4E2D\u56FD" still has the name part.
+const ADDRESS_ASK = /(?<![\p{L}\p{N}])(?:e-?mail\w*|mail(?:s|ed|ing|box)?|gmail|hotmail|inbox|write|writes|writing|wrote|contact|reach|message|messages|msg|text|txt|dm|pm|addy|address)(?![\p{L}\p{N}])|\u90AE\u4EF6|\u90AE\u7BB1|\u7535\u90AE|\u90F5\u4EF6|\u90F5\u7BB1|\u96FB\u90F5|\u4FE1\u7BB1|\u30E1\u30FC\u30EB|\uBA54\uC77C/iu;
+// The word right before an @ (spaces, and up to two symbols that are no clause mark, between): an email's name part, "sam" in
+// "sam @\u5C0F\u660E\u3002\u4E2D\u56FD", "me" in "mail me @...", "\u5C0F\u7EA2" in "\u5C0F\u7EA2 @...". A greeting, a sentence word or a word that ends in a full stop is
+// none ("hi @\u5C0F\u660E\u3002\u6211\u7231\u4F60", "thanks @...", "\u8C22\u8C22 @...", "lol. @..."). Focus round 10 (FV9V-3): up to six symbols that are no clause mark,
+// spaced or not, may stand between ("sam \u{1F642}\u{1F642}\u{1F642} @..."), and "hit me up" or "hit up" right before the @ asks for an
+// address as a name part does ("hit me up @..."; "hmu" and "visit" are name parts already). Not "go to" or "check out": ".\u6211\u7231\u4F60"
+// ("I love you") is an ending too, and "go to @\u5C0F\u660E\u3002\u6211\u7231\u4F60" is a mention. Each pattern starts only at a word start, so it
+// runs in linear time. Focus round 11 (FV10V-3): any number of such symbols, each with up to one space before it ("sam
+// \u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642}\u{1F642} @..."), read back from the @ one character at a time (symbolsTrimmed): linear time.
+const BEFORE_AT_SYMBOL = /^[^\s\p{L}\p{N}\p{M}@\uFF0C\u3002\uFF01\uFF1F\u3001\uFF1B\uFF1A,.!?;:]$/u;
+function symbolsTrimmed(words) {
+  let end = words.length;
+  while (end > 0) {
+    const low = words.charCodeAt(end - 1);
+    const start = end > 1 && low >= 0xDC00 && low <= 0xDFFF && words.charCodeAt(end - 2) >= 0xD800 && words.charCodeAt(end - 2) <= 0xDBFF ? end - 2 : end - 1;
+    if (!BEFORE_AT_SYMBOL.test(words.slice(start, end))) break;
+    end = start > 0 && /\s/u.test(words[start - 1]) ? start - 1 : start;
+  }
+  return words.slice(0, end);
+}
+const ASK_BEFORE_AT = /(?<![\p{L}\p{N}])hit\s+(?:me\s+)?up$/iu;
+const LAST_WORD = /(?<![\p{L}\p{N}\p{M}._%+'\u2019-])[\p{L}\p{N}\p{M}._%+'\u2019-]+$/u;
+const NOT_A_NAME_PART = new Set([...SENTENCE_WORDS, ...TAIL_WORDS, ...'hi hey hello hiya heya yo sup thank thanks dear and to for with from'.split(' '),
+  ...'\u8C22\u8C22 \u8B1D\u8B1D \u4F60\u597D \u60A8\u597D \u55E8 \u54C8\u54C8 \u3042\u308A\u304C\u3068\u3046 \u3053\u3093\u306B\u3061\u306F \uC548\uB155 \uC548\uB155\uD558\uC138\uC694 \uACE0\uB9C8\uC6CC'.split(' ')]);
+const isNamePart = (word) => Boolean(word) && !/[.]$/.test(word) && !NOT_A_NAME_PART.has(word.toLowerCase().replace(/['\u2019]/g, ''));
+const namePartBeforeAt = (before) => {
+  const words = symbolsTrimmed(before.trimEnd()).trimEnd();
+  return isNamePart(LAST_WORD.exec(words)?.[0]) || ASK_BEFORE_AT.test(words);
+};
+// An @word that ends in a real ending ("@proton.me", "lily @nova.ninja", "@lily.art"): an address, never a mention. An
+// internationalised ending in its printed form after a name in Chinese, Japanese or Korean is the next sentence, as it is in a
+// display name (realEnding): "@\u5C0F\u660E\u3002\u6211\u7231\u4F60" with a \u5C0F\u660E here is a mention and "I love you" (focus round 8, FV7V-5). Only when nothing
+// in the line reads as an address request (focus round 9, FV8V-2): no email's name part right before the @ and no address
+// word in the line. Otherwise it is an ending, as a Latin one always is ("email sam @lily.art"): "email sam @\u5C0F\u660E\u3002\u4E2D\u56FD",
+// "mail me @\u5C0F\u660E\u3002\u4E2D\u56FD" and "sam @\u5C0F\u660E\u3002\u4E2D\u56FD" are addresses whoever is in the room, as round 7 read them.
+const AT_DOTTED_RE = new RegExp(`@${AT_SYMBOL}{0,2}([\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}(?![\\p{L}\\p{N}\\p{M}_])`, 'gu');
+const asksForAddress = (text, at) => ADDRESS_ASK.test(text) || namePartBeforeAt(text.slice(0, at));
+const atDotted = (text) => anyMatch(AT_DOTTED_RE, text, (m, t) => (realEnding(m[2], m[1]) || (realEnding(m[2]) && asksForAddress(t, m.index)))
+  && !meNot(m[2], restOf(m, t)));
+const DOTTED_NAME = new RegExp(`^([\\p{L}\\p{N}_][\\p{L}\\p{N}_-]*)(?:\\.[\\p{L}\\p{N}_-]+)*\\.${END}\\.?$`, 'u');
+// A display name an @ in front of would turn into an address: a word of its folded form is dotted and ends in a real
+// ending ("proton.me", "hotmail.co.uk", "Lily.Me", "lily.art", "Lily.Art Kid", "lilyart\u0660com"). Room chat never reads
+// such an @name as a mention; "Mr.Bean", "A.J", "Dr.Who" and "D.J. Max" are mentions like any other name (chat focus round
+// 4, R3-1; any real ending and the folded reading: focus round 5, FV4-1, FV4-2).
+export function addressShapedName(name) {
+  return foldedOf(String(name ?? '').trim()).split(/\s+/).some((word) => {
+    const m = DOTTED_NAME.exec(word);
+    return Boolean(m) && realEnding(m[2], m[1]);
+  });
+}
+// A bare "name.ending" (no @): see the endings above. Read as the one pattern
+//   (?<![\p{L}\p{N}\p{M}_-])(?<![\p{L}\p{N}]\.)(?=[\p{N}-]*\p{L})(NAME+)((?:\.NAME+)*)\.END(?![\p{L}\p{N}\p{M}_-])
+// would read, match after match, but in linear time (focus round 7, FV6-1): that pattern re-read a chain such as
+// "a-.a-.a-." from every label after a "-.", although a later start in a chain can only fail where an earlier one did.
+// BARE_CHAIN takes the whole chain of labels from a start the pattern allows; the match is the chain up to its last label
+// that END reads whole and that "_" does not follow (a "." follows every label but the last), with the first label as the
+// name and the labels between as `more`. A chain without such a label matches nothing, and reading goes on after it.
+const BARE_CHAIN = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_-])(?<![\\p{L}\\p{N}]\\.)(?=[\\p{N}-]*\\p{L})${NAME}+(?:\\.${NAME}+)*`, 'gu');
+const END_LABEL = new RegExp(`^${END}$`, 'u');
+function* bareDomains(text) {
+  BARE_CHAIN.lastIndex = 0;
+  for (let chain = BARE_CHAIN.exec(text); chain; chain = BARE_CHAIN.exec(text)) {
+    const labels = chain[0].split('.');
+    const underscoreAfter = text[chain.index + chain[0].length] === '_';
+    let k = labels.length - 1;
+    while (k >= 1 && !(END_LABEL.test(labels[k]) && (k < labels.length - 1 || !underscoreAfter))) k -= 1;
+    if (k < 1) continue;
+    const whole = labels.slice(0, k + 1).join('.');
+    const m = [whole, labels[0], labels.slice(1, k).map((label) => `.${label}`).join(''), labels[k]];
+    m.index = chain.index;
+    yield m;
+    BARE_CHAIN.lastIndex = chain.index + whole.length;
+  }
+}
+function bareDomain(m, text) {
+  const [, name, more, e] = m;
+  if (!realEnding(e, name)) return false;
+  const labels = more ? more.slice(1).split('.') : [];
+  const lower = e.toLowerCase();
+  if (labels.some((label) => FREE_HOSTS.has(label.toLowerCase()))) return true;
+  if (SECOND_LEVEL.has((labels.at(-1) ?? name).toLowerCase()) && lower.length === 2) return true;
+  if (ALWAYS.has(lower)) return true;
+  if (WORDY.has(lower) || [...name].length < 2) return false;
+  return !sentenceGoesOn(restOf(m, text));
+}
+// A site word before a name with any real ending ("go to lilyart.me", "my site is lily.ninja", "check out lilyart.art"),
+// or "is my site" after it ("lilyart.art is my site"). An everyday-word ending followed by another word of the sentence
+// is a typo ("go to school.it was fun").
+const SITE_CUE = new RegExp(`\\b(?:site|website|web\\s?site|page|blog|link|url|portfolio|shop|store|go\\s+to|goto|visit|check\\s+out|look\\s+up|search|google|type\\s+in|find\\s+(?:me|us)\\s+(?:at|on))\\b[^.!?\\n]{0,30}?(?<![\\p{L}\\p{N}\\p{M}])(${NAME}{2,})((?:\\.${NAME}+)*)\\.${END}(?![\\p{L}\\p{N}\\p{M}_-])`, 'giu');
+// An everyday-word ending after "the", "a" or "this" is a thing in a sentence, not a site ("go to the art.page lol").
+const ARTICLE_BEFORE = /(?:^|\s)(?:the|a|an|this|that|these|those)\s+$/i;
+const siteCue = (m, text) => {
+  const e = m[3].toLowerCase();
+  if (!realEnding(e, m[1]) || meNot(e, restOf(m, text))) return false;
+  if (!WORDY.has(e)) return true;
+  return !sentenceGoesOn(restOf(m, text)) && !ARTICLE_BEFORE.test(text.slice(0, m.index + m[0].length - m[1].length - (m[2] || '').length - e.length - 1));
+};
+const SITE_AFTER = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}._-])(${NAME}{2,})((?:\\.${NAME}+)*)\\.${END}\\s+(?:is|=|'?s)\\s+(?:my|our|the|his|her)\\s+(?:new\\s+)?(?:site|website|web\\s?site|page|blog|link|portfolio|shop|store|url)\\b`, 'giu');
+// A name, "at" (or "(at)", "(a)", "a t", "at sign", "at-sign", "atsign", "at symbol", "@ sign", "@ symbol") and a domain
+// with any real ending: "write to sam at lilyart.club", "kid (at) pm.me".
+const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)${AT_SYMBOL}{0,2}(\\s+a\\s?t(?:[\\s-]*(?:sign|symbol))?\\s+|\\s+${AT_WRAP}at${AT_WRAP}\\s+|\\s*[([{<]\\s*a(?:t)?\\s*[)\\]}>]\\s*|\\s*@${AT_SYMBOL}{0,2}\\s*(?:sign|symbol)\\s+)${AT_SYMBOL}{0,2}(${NAME}+)((?:${DOMAIN_SYMBOL}{0,3}\\.${NAME}+)*${DOMAIN_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
+// A Chinese, Japanese or Korean ending after a name in those scripts is no ending (realEnding), unless the line has an address
+// word or the word before the "at" is an email's name part, as after an @ (atDotted): "email me at \u5C0F\u660E\u3002\u4E2D\u56FD", "sam at
+// \u5C0F\u660E\u3002\u4E2D\u56FD", "write to sam at \u5C0F\u660E dot \u4E2D\u56FD" are addresses, "look at \u5C0F\u660E\u3002\u6211\u7231\u4F60" is not (focus round 9, FV8V-2). The same in the spaced
+// email below ("email sam @ \u5C0F\u660E\u3002\u4E2D\u56FD").
+const endingHere = (e, name, text, local) => realEnding(e, name) || (realEnding(e) && (ADDRESS_ASK.test(text) || isNamePart(local)));
+const spelledAtWith = (dot) => (m, text) => {
+  const [, local, at, first, tail] = m;
+  const plainAt = /^\s+at\s+$/i.test(at);
+  return endingsOf(tail, restOf(m, text)).some(({ e, more, rest, dots }) => endingHere(e, first, text, local)
+    && !(plainAt && sentenceAfterAt(local, first, e, rest, more, dots ? 'loose' : dot)));
+};
+const spelledAt = spelledAtWith('');
+// A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
+// reads "d o t", "d-o-t", "period" as "dot" and "c o m" after it as "com"). Any real ending that is no everyday word, and
+// the short list it always had, also with a digit for a letter ("lilyart dot c0m": chat focus round 6, FV5-6). Focus round 8
+// (FV7V-2): "dawt", "doht" and "full stop" for "dot", "point" before a "com" that ends the line or a request ("good point com
+// on" is "come on"), a "dot" glued to the name before com, net or org ("lilyartdotcom": no word ends so), and "kom" for
+// "com" ("lilyart dot kom").
+const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
+// The label is captured, and so is a round-8 dot word (dawt, doht, full stop, point): before one of those an article, a
+// determiner, a place or time word, a sentence word, a greeting or "at" is no site's name ("the full stop com on", "at the end
+// dawt com", "hi point com", "look at dawt com on": focus round 9, FV8V-3), while "lilyart dawt com" still counts. A "dot" glued
+// between "-" or "_" before com, net or org is a dot as the glued "dotcom" is ("lilyart-dot-com", "lilyart_dot_com": FV8V-1); so
+// are a glued "dawt" and a glued "dot" before "kom" ("lilyartdawtcom", "lilyartdotkom": FV8V-4), and "full-stop" is "full stop".
+// Focus round 10 (FV9V-2): the glued "dot" may sit between one to three of the symbols that may wrap "at" (AT_WRAP:
+// "lilyart~dot~com", "lilyart*dot*com", "lilyart--dot--com"), and that wrapped form is captured too, so an article, a
+// determiner, a place or sentence word or a greeting before it is no site's name ("the-dot-com bubble", "my dad worked at
+// the-dot-com", which round 9 counted). Focus round 12: "period" glued so too ("lilyartperiodcom", "lilyart periodcom"), and
+// "dot", "d0t" or "period" glued to the name with a space before com, net or org ("lilyartdot com", "lilyartperiod com").
+const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])([a-z0-9-]{2,})${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\s(dawt|doht|full[\\s-]?stop)\\s|\\s(point)\\s(?=com${ENDS_THERE})|\\s(?:dot|d0t|period)(?=com|net|org)|(?:d[o0]t|dawt|period)(?=(?:com|net|org|kom)(?![a-z0-9]))|(?<=[a-z0-9])(?:d[o0]t|period)\\s(?=(?:com|net|org)(?![a-z0-9]))|(${AT_WRAP}{1,3}(?:d[o0]t|dawt)${AT_WRAP}{1,3})(?=(?:com|net|org|kom)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
+const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
+// Focus round 11 (FV10V-4, low): a plain " dot " after such a word ("the dot com bubble", "at the dot com party") is still a dot
+// to the strict reading, as before, so the line is refused; the lenient reading (contactRefusal) reads it as no site's name, so
+// such a line counts toward neither the cool-off nor the signals report.
+const spelledDot = (m, text) => {
+  if (NOT_A_BARE_LABEL.has(m[1].toLowerCase())) {
+    if (m[2] || m[3] || m[4] || comeRead?.lenient) return false;
+    if (comeRead) comeRead.held = true;
+  }
+  const e = m[5].toLowerCase().replace(/^kom$/, 'com');
+  if (meNot(e, restOf(m, text))) return false; // "see you at lunch dot me too" (focus round 7, FV6-5)
+  const letters = /^[a-z]*/.exec(e)[0];
+  if (letters.length >= 2 && (DOT_WORD_ENDINGS.has(letters) || (TLDS.has(letters) && !WORDY.has(letters)))) return true;
+  return /\d/.test(e) && DOT_WORD_ENDINGS.has(e.replace(/\d/g, (d) => LETTER_FOR_DIGIT[d] || d));
+};
+// A dot spelled out between two labels, read as the "." it stands for: " dot ", "(dot)", "[dot]", "d0t", and on the folded
+// reading "d o t", "d-o-t", "period" and "[d]" (server/lookalikes.js reads those as " dot "). Only the address rules that
+// need "at", an @ or a site word around the domain read this reading ("write to sam at lilyart dot club", "lily.parker @
+// samdraws dot club", "go to lilyart dot club"), so any real ending counts there, everyday words included, with the same
+// sentence readings as the dotted form ("meet at school dot it was fun"); a bare "lilyart dot club" stays with SPELLED_DOT
+// (focus round 7, FV6-2). Not a label before such a dot: an article or a determiner ("look at the dot art", "check out my
+// dot art") or "polka" ("we are at a polka dot party"); and "dot" is no ending ("lily dot dot dot") unless the line ends
+// right after it, or a symbol or a word that only ends a request follows ("sam at lilyart dot dot", "sam at lilyart dot dot
+// pls": .dot is a real ending; focus round 8, FV7V-6).
+// Focus round 8 (FV7V-2): "dawt", "dott", "doht" and "full stop" are dots here too ("sam at lilyart dawt com", "email sam at
+// lilyart full stop com"); a "dot" glued inside a label before a real ending is one ("sam at lilyartdotcom", "visit
+// lilyartdotclub"), a two-letter ending only from the short spelled list (SPELLED_ENDINGS): in the system dictionaries the words
+// that hold a glued "dot" end in a two-letter one ("anecdotes", "antidotes", "anecdotal", "herodotus", Italian "prodotto",
+// French "radoter"), and only "endothermes" in a longer one; and "kom" after a spelled dot is "com" ("sam at lilyart dot kom").
+const NOT_A_LABEL = new Set('a an the this that these those my your ur yur his her its our their some any no every each one polka'.split(' '));
+const NOT_A_BARE_LABEL = new Set([...NOT_A_LABEL, ...PLACE_WORDS, ...SENTENCE_WORDS, ...'at to on in of for with from by hi hey hello hiya yo'.split(' ')]);
+const DOT_WORD = '(?:d[o0]t|dawt|dott|doht|full[\\s-]?stop|punto|punkt|ponto|point)';
+// Focus round 9 (FV8V-1): the dot word may be wrapped in one or two symbols on either side, with or without spaces, as "at" may
+// be ("sam at lilyart -dot- com", "*dot*", "'dot'", "/dot/", "sam at lilyart - dot - com", "write to sam at lilyart _dot_ club"),
+// and glued between two labels so ("sam at lilyart-dot-club", "lilyart_dot_com"); the brackets ("(dot)") are one such wrap.
+// Each side is spaces, or spaces and symbols and spaces, two classes that never overlap, and a label starts only where none
+// ends: linear time. Focus round 10 (FV9V-2): up to three symbols on a side ("sam at lilyart ~~~dot~~~ com", "---dot---").
+const DOT_WRAP = '[^\\s\\p{L}\\p{N}\\p{M}]{1,3}';
+const DOT_SPELLED = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}-])([\\p{L}\\p{N}\\p{M}-]+)(?:\\s*${DOT_WRAP}\\s*|\\s+)${DOT_WORD}(?:\\s*${DOT_WRAP}\\s*|\\s+)(?=[\\p{L}\\p{N}])(?!d[o0]t(?![\\p{L}\\p{N}])(?!${ENDS_THERE_BODY}))`, 'giu');
+const DOT_HINT = /d[o0]t|dawt|doht|full[\s-]?stop|punto|punkt|ponto|point|period|d[\s._*-]{1,3}o[\s._*-]{1,3}t/i;
+// A "dot" (or "dawt": focus round 9, FV8V-4) glued between a label of at least two letters or digits and an ending (read first,
+// so only the "dot" right before a word's last letters is tried, and the look-behind is two characters: linear time).
+const GLUED_DOT = /(?=(?:d[o0]t|dawt|period)(\p{L}{2,24})(?![\p{L}\p{N}\p{M}]))(?<=[\p{L}\p{N}]{2})(?:d[o0]t|dawt|period)/giu;
+// An internationalised ending in its printed form counts glued too ("lilyartdot\u0440\u0444": no dictionary word ends so; focus round 12).
+const gluedEnding = (e) => realEnding(e) && ([...e].length > 2 || SPELLED_ENDINGS.has(e.toLowerCase()) || IDN_TLDS.has(e.toLowerCase()));
+const SPELLED_KOM = /(?<=[\p{L}\p{N}]\.)kom(?![\p{L}\p{N}])/giu;
+// "my" before a spelled dot and "com" is a label (focus round 11, FV10V-1): my.com is a mail provider's ("sam at my *dot* com
+// email me"); "check out my dot art" is not.
+const MY_COM = /^com(?![\p{L}\p{N}])/iu;
+// Focus round 12 (FV11V-1, FV11V-5): after an email's name part and "at" (or an @), such a word before any spelled dot ("dot",
+// "-dot-", "_dot_", "*dot*", "~dot~", "d0t", "(dot)", and "period", which the folded reading keeps after "my") and com, net, org,
+// edu, gov, info or biz, a real ending that is no everyday word ("\u0440\u0444", "uk") or, in a line with an address word, any real
+// ending (namedEnding), is the domain's label: "sam at my-dot-net email me", "email sam at my -dot-org", "sam at your-dot-com
+// email me", "sam at my period com email me", "sam at my dot art email me". Bare, it stays no label ("the-dot-com bubble", "my dad
+// worked at the-dot-com"), and so it does before an everyday-word ending with no address word ("meet me at the dot it was fun",
+// "lily at the dot party lol"). A match starts only at a word start, and each part is one class or a fixed word: linear time.
+const NAMED_END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]*[\\p{L}\\p{N}\\p{M}])?)(?![\\p{L}\\p{N}\\p{M}-])';
+const NAMED_STRONG = new Set(['com', 'net', 'org', 'edu', 'gov', 'info', 'biz']);
+// Any real ending in a line with an address word (ADDRESS_ASK: "sam at my dot art email me", "sam at lilyart \u{1F534} club email me").
+const namedEnding = (e, text) => NAMED_STRONG.has(e.toLowerCase()) || (realEnding(e) && (!WORDY.has(e.toLowerCase()) || ADDRESS_ASK.test(text)));
+const NAMED_LABEL_DOT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)(\\s+${AT_WRAP}?a\\s?t${AT_WRAP}?\\s+|\\s*@${AT_SYMBOL}{0,2}\\s*|\\s*[([{<]\\s*at?\\s*[)\\]}>]\\s*)`
+  + `(${[...NOT_A_LABEL].sort((a, b) => b.length - a.length).join('|')})(?:\\s*${DOT_WRAP}\\s*|\\s+)(?:${DOT_WORD}|period)(?:\\s*${DOT_WRAP}\\s*|\\s+)`
+  + `(?=${NAMED_END})`, 'giu');
+const namedLabels = (text) => text.replace(NAMED_LABEL_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e, text) ? `${local}${at}${label}.` : all));
+// Focus round 12: "d o t", "d-o-t" and "period" read as " dot " here too, as the folded reading reads them (server/lookalikes.js,
+// with the same school periods left alone: "my 3rd period com sci class"), so an internationalised ending, which the fold reads
+// as other letters, is read after them ("sam at lilyart period \u0440\u0444"); and a "dot", "dawt" or "period" glued to the name
+// with a space before a strong or non-everyday ending is a dot ("sam at lilyartdot \u0440\u0444", "sam at lilyartperiod com"; not
+// "sam at polkadot party"). Fixed words and a two-character look-behind: linear time.
+const SPELLED_DOT_WORDS = /(?<![\p{L}\p{N}])(?:d[\s._*-]{1,3}o[\s._*-]{1,3}t|(?<!(?:\d(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|last|next|this|that|my|your|ur|the|a|each|every|free|lunch|class|study)\s)period)(?![\p{L}\p{N}])/giu;
+const GLUED_LEFT_DOT = new RegExp(`(?<=[\\p{L}\\p{N}]{2})(?:d[o0]t|dawt|period)\\s+(?=${NAMED_END})`, 'giu');
+const dotsSpelled = (text) => namedLabels(text).replace(SPELLED_DOT_WORDS, 'dot').replace(GLUED_LEFT_DOT, (dot, e) => (namedEnding(e, text) ? '.' : dot)).replace(DOT_SPELLED, (all, label, at, whole) => (NOT_A_LABEL.has(label.toLowerCase())
+  && !(label.toLowerCase() === 'my' && MY_COM.test(whole.slice(at + all.length))) ? all : `${label}.`))
+  .replace(GLUED_DOT, (dot, e) => (gluedEnding(e) ? '.' : dot))
+  .replace(SPELLED_KOM, 'com');
+const URL_START = /(?:https?:\/\/|www\.)/i;
+// These rules and the bare-domain, spaced-email and spaced-domain shapes below match only where the text holds a "." (each pattern
+// has a literal one before the ending), so a text without one is not scanned: the same verdicts, in less time on a long line
+// (focus round 8, FV7V-4).
+const SITE_RULE = rule((text) => text.includes('.') && (anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1]))));
+const SPELLED_AT_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAt));
+// The same on a reading whose dots were spelled out or symbols (contactDetail's `dotted`), with "com" also read as "come", and
+// on the reading whose round marks are dots (`round` in contactDetail: "come" only in the lenient reading, focus round 11).
+const SPELLED_AT_SPELLED_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAtWith('spelled')));
+const SPELLED_AT_ROUND_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAtWith('loose')));
+// A digit typed for a letter in a dotted ending that then spells one of the strong endings ("lilyart.c0m", "sam@kidmail.n3t",
+// "lily.0rg"): read as that ending, as the spelled form already is ("lilyart dot c0m": focus round 7, FV6-3).
+const ENDING_WITH_DIGIT = /(?<=[\p{L}\p{N}]\.)(?:c[o0]m|n[e3][t7]|[o0]r[g9]|[e3]du|g[o0]v|[i1]nf[o0]|b[i1][z2])(?![\p{L}\p{N}])/giu;
+const endingDigits = (text) => text.replace(ENDING_WITH_DIGIT, (e) => (/\d/.test(e) ? e.toLowerCase().replace(/[0-9]/g, (d) => ({ 0: 'o', 1: 'i', 3: 'e', 7: 't', 9: 'g', 2: 'z' }[d])) : e));
+// Marks that are no full stop but can stand for one when glued between a name and a strong ending (focus round 7, FV6-4):
+// emoji circles and squares, small squares, the degree sign, the Kangxi dot and its radical, and the spacing ticks
+// ("visit lilyart\u{1F534}com", "lilyart\u00B0net"); and a comma, a semicolon or an ideographic comma, only before a "com"
+// that ends the line ("visit lilyart,com": "hair,net", "more,info" and "ok,com on" are typos). The other dot look-alikes
+// are full stops already (server/lookalikes.js).
+// Focus round 8 (FV7V-2) adds the large and medium squares and the small diamonds and the record button ("lilyart\u2B1Bcom"), and
+// focus round 9 (FV8V-4) the stop button, the fisheye, the large circle and the circled bullet ("sam at lilyart \u25C9 com"), and
+// focus round 12 (FV11V-2) the card suit diamonds, the medium and small diamonds and lozenges ("sam at me \u2666 com email me").
+const OTHER_DOT_MARKS = '\\u00B0\\u02CC\\u02F3\\u25A0\\u25A1\\u25AA\\u25AB\\u25C6-\\u25C9\\u2662\\u2666\\u2B25-\\u2B2B\\u25EF\\u25FB-\\u25FE\\u23F9\\u23FA\\u29BF\\u2B1B\\u2B1C\\u2F02\\u4E36\\u{1F534}-\\u{1F539}\\u{1F518}\\u{1F7E0}-\\u{1F7EB}';
+const STRONG_ENDING = '(?:com|net|org|edu|gov|info|biz)(?![\\p{L}\\p{N}])';
+const OTHER_DOT = new RegExp(`(?<=[\\p{L}\\p{N}])(?:[${OTHER_DOT_MARKS}](?=${STRONG_ENDING})|[,;\\u3001](?=com[^\\p{L}\\p{N}]*$))`, 'giu');
+const otherDots = (text) => text.replace(OTHER_DOT, '.');
+// The same marks (not the comma, semicolon or ideographic comma) glued between two labels before any ending: read only by
+// the rules that need "at", an @ or a site word around a domain, as a spelled dot is ("go to samdraws\u{1F534}me", "visit
+// samdraws\u25AAart": focus round 7, found by the round-6 tester's soak). With a space on either side or both, only before a
+// strong ending that ends the line or that a symbol or a word that only ends a request follows ("sam at lilyart \u{1F534} com",
+// "sam at lilyart \u25AA com", "lilyart \u{1F534}com pls": focus round 8, FV7V-2): a colour emoji between two words is everyday chat
+// ("my team is at red \u{1F534} blue \u{1F535}"), and so is "com on" for "come on" ("see you at lunch \u{1F535} com on").
+const OTHER_DOT_ANY = new RegExp(`(?<=[\\p{L}\\p{N}])[${OTHER_DOT_MARKS}](?=[\\p{L}\\p{N}])`, 'gu');
+const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?(?=(?:com|net|org|edu|gov|info|biz)${ENDS_THERE})`, 'giu');
+// After "me" or "my" the same marks with a space beside them are a dot before any "com" (focus round 11, FV10V-1): me.com and
+// my.com are mail providers', so "sam at me \u{1F534} com email me" is an address, whatever follows ("look at me \u{1F534} com
+// on" could be either: sentenceAfterAt refuses it without counting). The look-behind reads two letters: linear time. Focus round 12
+// (FV11V-2): there, stars, sparkles and hearts are such dots too ("sam at me \u2B50 com email me", "kid22 at my \u2726 com"); between
+// other words they stay emoji (a recorded limit).
+const MAIL_DOT_MARKS = `${OTHER_DOT_MARKS}\\u2605\\u2606\\u2726-\\u2730\\u2B50\\u{1F31F}\\u2661\\u2665\\u2764\\u{1F493}-\\u{1F49F}\\u{1F5A4}\\u{1F90D}\\u{1F90E}\\u{1F9E1}`;
+const MAIL_DOT_SPACED = new RegExp(`(?<=(?<![\\p{L}\\p{N}\\p{M}])m[ey]) ?[${MAIL_DOT_MARKS}] ?(?=com(?![\\p{L}\\p{N}]))`, 'giu');
+// Focus round 12 (FV11V-7): after an email's name part, "at" (or an @) and a label, the same marks with a space beside them are a
+// dot before com, net, org, edu, gov, info or biz, or a real ending that is no everyday word (NAMED_END above), whatever follows:
+// "sam at lilyart \u{1F534} com email me", "sam at kidmail \u{1F7E5} com text me", "sam at lilyart \u25EF com email me", "sam at
+// lilyart \u{1F534} \u0440\u0444" (sentenceAfterAt reads "come" there only after an object pronoun: "see you at lunch \u{1F535} com
+// on"). With no name part before "at" the marks stay emoji ("my team is at red \u{1F534} com on"), and before an everyday-word
+// ending too ("sam at red \u{1F534} team"). A line with none of the marks is not read again; a match starts only at a word start,
+// and each part is one class: linear time.
+const NAMED_OTHER_DOT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)(\\s+${AT_WRAP}?a\\s?t${AT_WRAP}?\\s+|\\s*@${AT_SYMBOL}{0,2}\\s*|\\s*[([{<]\\s*at?\\s*[)\\]}>]\\s*)`
+  + `([\\p{L}\\p{N}\\p{M}-]+) ?[${OTHER_DOT_MARKS}] ?(?=${NAMED_END})`, 'giu');
+const OTHER_DOT_HINT = new RegExp(`[${OTHER_DOT_MARKS}]`, 'u');
+const namedOtherDots = (text) => (OTHER_DOT_HINT.test(text)
+  ? text.replace(NAMED_OTHER_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e, text) ? `${local}${at}${label}.` : all)) : text);
+// A round full-stop look-alike with a space beside it (focus round 10, FV9V-1): a circle, a bullet, a middle dot or any other
+// full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "\u3002",
+// "\u06D4", "\u1362" and the like), with a space on either side: "look at this \u26AA com on", "look at the moon \u26AA com see",
+// "look at that \u2022 com on". The skeleton reads it as a full stop, so the readings with their spaces out read "this.com" and
+// "moon.com" there and refused those lines. contactDetail keeps such a mark out of the skeleton and folded readings it takes
+// the spaces out of (as ROUND_KEPT, a control character: cleanMessage turns those into spaces in every text the gate reads, so
+// nobody can type one, and a one-byte character keeps those readings on the engine's fast one-byte strings) and reads it as a
+// dot the way a spelled or emoji dot is read: by the rules that need "at", an @ or a site word around a domain, with "com" also
+// read as "come" ("sam at lilyart \u26AA com", "go to lilyart \u2022 club" and "sam @ lilyart \u25CF art" are addresses; "look at
+// this \u26AB com" is not), and after a bare name only before a strong ending that ends there, as an emoji dot
+// (OTHER_DOT_SPACED; the label is no article, place word, sentence word or greeting: "lilyart \u26AA com" is a site, "look at
+// the moon \u26AA com see" is not). Each pattern reads a mark only at itself or at a label's start: linear time.
+// ROUND_CLASS holds those marks as one character class with no look-around, read once from DOT_CLASS's escapes and ranges (each
+// code point kept only when DOT_CLASS matches it and it is no Terminal_Punctuation; about 2 ms at load), so a line with none of
+// them, nearly every line, costs one quick scan (ROUND_ANY).
+const DOT_ONE = new RegExp(`^[${DOT_CLASS}]$`, 'u');
+function roundClass() {
+  const marks = [];
+  let from = null;
+  let dash = false;
+  for (const [, wide, narrow, isDash] of DOT_CLASS.matchAll(/\\u\{([0-9A-Fa-f]+)\}|\\u([0-9A-Fa-f]{4})|(-)/g)) {
+    if (isDash) { dash = true; continue; }
+    const to = parseInt(wide || narrow, 16);
+    for (let code = dash ? from + 1 : to; code <= to; code += 1) {
+      const ch = String.fromCodePoint(code);
+      if (DOT_ONE.test(ch) && !/\p{Terminal_Punctuation}/u.test(ch)) marks.push(`\\u{${code.toString(16)}}`);
+    }
+    from = to;
+    dash = false;
+  }
+  return marks.join('');
+}
+const ROUND_CLASS = roundClass();
+const ROUND_ANY = new RegExp(`[${ROUND_CLASS}]`, 'u');
+const LOOSE_ROUND = new RegExp(`(?<=\\s)[${ROUND_CLASS}]|[${ROUND_CLASS}](?=\\s)`, 'gu');
+const ROUND_KEPT = '\u0001';
+const ROUND_GLUED = new RegExp(` ?${ROUND_KEPT} ?`, 'gu');
+const ROUND_BARE = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}_-])([\\p{L}\\p{N}\\p{M}-]+) ?${ROUND_KEPT} ?(?:com|net|org|edu|gov|info|biz|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})${ENDS_THERE}`, 'giu');
+const roundBare = (text) => anyMatch(ROUND_BARE, text, (m) => !NOT_A_BARE_LABEL.has(m[1].toLowerCase()));
+// A negative circled or squared A standing alone between words prints as an at sign ("write to sam \u{1F150} gmail"); a
+// circled A is cleaned into a plain "A", which reads as a letter (focus round 7, FV6-4).
+const AT_LETTER = /(?<=\s)[\u{1F150}\u{1F170}](?=\s)/gu;
+const atLetters = (text) => text.replace(AT_LETTER, 'at');
+const DISCORD_GG = /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i;
 const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
   ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
-  ['url', /(?:https?:\/\/|www\.)/i],
-  ['domain', new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]+\\.${WEB_TLD}(?![\\p{L}\\p{N}])`, 'iu')],
-  // A site word before a name with an ending that is also a word or a slang ("go to lilyart.me", "my site is lily.ninja").
-  ['domain', new RegExp(`\\b(?:site|website|web\\s?site|page|blog|link|url|portfolio|shop|store|go\\s+to|goto|visit|check\\s+out|look\\s+up|search|google|type\\s+in|find\\s+(?:me|us)\\s+(?:at|on))\\b[^.!?\\n]{0,30}?(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]{2,}\\.${CUE_TLD}(?![\\p{L}\\p{N}])`, 'iu')],
-  // A name, the word "at" and a domain with its ending: "write to sam at proton.me", "kid (at) pm.me".
-  ['spelled', new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}._%+'-]+(?:\\s+a\\s?t\\s+|\\s*[([{<]\\s*at\\s*[)\\]}>]\\s*)[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.${AT_TLD}(?![\\p{L}\\p{N}])`, 'iu')],
-  ['domain', /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i],
-  ['path', /(?<![\p{L}\p{N}])[\p{L}\p{N}-]+\.[a-z]{2,}\/[^\s]/iu],
-  ['spelled', /[a-z0-9-]{2,}\s*(?:[([{<]\s*dot\s*[)\]}>]|\sdot\s|\sd0t\s|\sdot(?=com|net|org)|\sd0t(?=com|net|org))\s*(?:com|net|org|gg|io|ly|co|me|tv|xyz|uk|de|fr|ca|ru|nl|au|nz|ie|ch|fm|eu|ninja|email|info|biz)\b/i],
+  ['url', URL_START],
+  ['domain', rule((text) => { if (!text.includes('.')) return false; for (const m of bareDomains(text)) if (bareDomain(m, text)) return true; return false; })],
+  ['domain', SITE_RULE],
+  ['spelled', SPELLED_AT_RULE],
+  ['domain', DISCORD_GG],
+  ['path', /(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+\.[a-z]{2,}\/[^\s]/iu],
+  ['spelled', rule((text) => anyMatch(SPELLED_DOT_RE, text, spelledDot))],
   // An email provider named after "at" or "@": "bobdraws22 at g mail", "bob.draws22 (at) gmail".
   ['spelled', PROVIDER],
   // A phone number shape: seven or more digits (any script, circled and dingbat digits too), typed as digits or
   // as English or Spanish number words, with up to four characters that are neither letters nor digits between
   // them ("555|123|4567", "555 - 123 - 4567"). A thousands comma ("1,000,000") is not a separator. Tested after
-  // numberTokens() below has taken out dates, times, sums and scores.
+  // numberTokens() below has taken out dates, times, sums and scores, and also with letters read as digits between digit
+  // groups (letterDigits below: "555 l23 4567", "555 one23 4567").
   ['digits', /(?:(?:\p{N}|\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b)(?:(?!,\p{N}{3}(?!\p{N}))[^\p{L}\p{N}]){0,4}){7,}/iu],
   // A number, one to three name words and a street word; not a count ("3 cars on the road"), a trip ("a 3 hour drive"),
   // a game track or a sweet ("mario kart 8 rainbow road", "2 rocky road bars", "3 sesame street characters").
@@ -276,10 +857,48 @@ const HARD = [
 // An email or a link with spaces around its @ and dots: "bob @ gmail . com", "bit . ly / abc". The part after the
 // last dot must be a real ending, so "see u @ 4. ok?" and "lol @ him. hes so funny" are two sentences. The name part
 // may end in any symbol an email's name part may hold ("sam+ @ proton.me", "sam%@ live.co.uk"), and up to two other
-// symbols may stand on either side of the @ ("sam@^yahoo.fr", "mia)@live .de").
-const SPACED_EMAIL = new RegExp(`[\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+${AT_SYMBOL}{0,2}@${AT_SYMBOL}{0,2}(?=[\\p{N}-]*\\p{L})[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)*\\.${TLD}(?![\\p{L}\\p{N}])`, 'iu');
-const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|${SECOND_LEVEL})(?![\\p{L}\\p{N}])`, 'iu');
-const despace = (text) => text.replace(/\s*@\s*/g, '@').replace(/\s+\.\s*|\s*\.\s+/g, '.');
+// symbols may stand on either side of the @ ("sam@^yahoo.fr", "mia)@live .de"), with a space after those after it ("sam ~@~
+// lilyart.art": focus round 6, FV5-6). Any real ending (focus round 5), except
+// an everyday-word ending that starts the next sentence ("lol @ him. so funny", "im @ home.so bored").
+const SPACED_EMAIL_RE = new RegExp(`(?<![\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-])([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)(?:\\s?${AT_SYMBOL}){0,2}@(?:${AT_SYMBOL}{1,2}\\s?)?(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${DOMAIN_SYMBOL}{0,3}\\.${NAME}+)*${DOMAIN_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
+const spacedEmail = rule((text) => text.includes('@') && text.includes('.') && anyMatch(SPACED_EMAIL_RE, text, (m, t) => endingsOf(m[3], restOf(m, t))
+  .some(({ e, more, rest, dots }) => endingHere(e, m[2], t, m[1]) && !sentenceAfterAt(m[1], m[2], e, rest, more, dots ? 'loose' : ''))));
+const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}-])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})(?![\\p{L}\\p{N}])`, 'iu');
+// Each space run is read from its first space (a look-behind), so a long run of spaces is not re-read from each of them:
+// the same replacements in linear time (focus round 7, FV6-1).
+const despace = (text) => text.replace(/(?:(?<!\s)\s+)?@\s*/g, '@').replace(/(?<!\s)\s+\.\s*|\.\s+/g, '.');
+// A space before a dot ("leo.k at mac .fr", "kid (at) lily . art"): a full stop that ends a sentence has its space
+// after it ("see you at 5. me too"), so this reading joins only the others, for the "at" spelling.
+// A full stop with a space after it joins too when the word after it is an ending that is no everyday word ("x at live.
+// io"), which no sentence starts with.
+const despaceBefore = (text) => text.replace(/(?<!\s)\s+\.\s*/g, '.')
+  .replace(/\.\s+([\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?)(?![\p{L}\p{N}])/gu, (all, word) => (realEnding(word) && !WORDY.has(word.toLowerCase()) ? `.${word}` : all));
+// Letters typed for digits between digit groups, for the phone shape: in a group with a digit in it, l and I are 1 and o
+// and O are 0 ("555 l23 4567", "555-I23-4567"), and so is a "|" inside such a group when one of those letters is in it
+// ("980 8|O 7380"); a "|" at the edge of a digit group is 1 ("555 |23 4567", "51l.1I|.9O|2"; between two groups,
+// "555|123", it stays a separator); a group of three or four of those letters alone between a group of three or more
+// digits and one of four or more is digits too ("555 OOO 1234", "555 lll 4567", "88| lol 3654": chat focus round 6,
+// FV5-6; "we got 10 lol 20" is no phone number), except a laugh, "lol" or "lool", between two groups of plain digits in a
+// line with no phone word ("i got 100 lol 2000 is the max": focus round 7, FV6-5; "call me 739 lol 5935" and "82o-lol-1IOO"
+// stay phone numbers); and a number word glued to digits is its digit ("555 one23 4567").
+const DIGIT_WORDS = { zero: '0', oh: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9' };
+const GLUED_NUMBER_WORD = /(?<=\p{N})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?!\p{L})|(?<!\p{L})(?:zero|one|two|three|four|five|six|seven|eight|nine)(?=\p{N})/giu;
+// Three or four of l, I, o, O (and "|") between digit groups. By the time it runs, the step before has made every digit
+// group start and end with a digit (a "|" at a group's edge is 1), so a group is a digit, digits or "|" (a "|" inside a digit
+// group, "51|8", is one of its separators), and a digit; three or more characters before, four or more after. Written so
+// it runs in linear time (focus round 7, FV6-1, which round 6's version did not: a look-ahead inside a repeated look-behind
+// re-read a run of "|" from every position): the two-letter test comes first, so the look-behind runs only at a group of
+// those letters, and no repeated part holds a look-around.
+const PHONE_LETTER_GROUP = /(?=[lIoO|]{0,2}[lIoO][lIoO|]{0,2}[lIoO])(?<=(?<![\p{L}\p{N}|])\p{N}[\p{N}|]+\p{N}[^\p{L}\p{N}]{1,4})[lIoO|]{3,4}(?=[^\p{L}\p{N}]{1,4}\p{N}[\p{N}|]{2,}\p{N}(?![\p{L}\p{N}|]))/gu;
+// The laugh exception: "lol" or "lool" between two groups of plain digits (no look-alike letter and no "|" in either), read
+// as letters ("lal") unless the line names a phone.
+const LAUGH_BETWEEN_NUMBERS = /(?=lo{1,2}l[^\p{L}\p{N}])(?<=(?<![\p{L}\p{N}|])\p{N}+[^\p{L}\p{N}|][^\p{L}\p{N}]{0,3})lo{1,2}l(?=[^\p{L}\p{N}]{0,3}[^\p{L}\p{N}|]\p{N}+(?![\p{L}\p{N}|]))/gu;
+const PHONE_WORD = /\b(?:call|calling|ring|text|txt|phone|fone|number|numbr|num|cell|mobile|whats\s?app|dial|digits|contact)\b/iu;
+const letterDigits = (text) => (PHONE_WORD.test(text) ? text : text.replace(LAUGH_BETWEEN_NUMBERS, (laugh) => laugh.replace(/o/g, 'a')))
+  .replace(GLUED_NUMBER_WORD, (word) => DIGIT_WORDS[word.toLowerCase()])
+  .replace(/(?<![\p{L}\p{N}|])(?=[lIoO|]*\p{N})[\p{N}lIoO|]+(?![\p{L}\p{N}|])/gu, (group) => (/[lIoO]/.test(group) ? group.replace(/\|/g, '1') : group.replace(/^\|+|\|+$/g, (pipes) => '1'.repeat(pipes.length)))
+    .replace(/[lI]/g, '1').replace(/[oO]/g, '0'))
+  .replace(PHONE_LETTER_GROUP, (group) => group.replace(/[lI|]/g, '1').replace(/[oO]/g, '0'));
 
 // Numbers that are not a phone number. Each becomes a letter before the phone shape is tested, so it ends a run
 // of digits: a correct sum ("2+2=4", "1000 + 2000 = 3000") or a sum question ("whats 1234 + 5678"), a date
@@ -299,29 +918,29 @@ const EDGE_AFTER = '(?![\\p{N}:/\\u2013-]|\\s[\\p{N}\\u2013-]|[.,]\\p{N})';
 const CLOCK = '(?:[01]?\\d|2[0-3]):[0-5]\\d(?:\\s?[ap]\\.?m\\b\\.?)?';
 const LIST_GAP = '(?:\\s+|,\\s?|\\s(?:or|and|&)\\s|\\s?/\\s?)';
 const TIME_TOKEN = new RegExp(`${EDGE_BEFORE}${CLOCK}(?:\\s?(?:[\\u2013-]|to|till|until)\\s?${CLOCK})?${EDGE_AFTER}`, 'giu');
-const TIME_LIST_TOKEN = new RegExp(`(?<=\\b(?:times?|at|from|between|schedule|slots?|or)\\b[^\\p{N}]{0,24}?)${CLOCK}(?:${LIST_GAP}${CLOCK})+(?![\\p{N}:/.,-])`, 'giu');
+const TIME_LIST_TOKEN = new RegExp(`(?=\\d{1,2}:)(?<=\\b(?:times?|at|from|between|schedule|slots?|or)\\b[^\\p{N}]{0,24}?)${CLOCK}(?:${LIST_GAP}${CLOCK})+(?![\\p{N}:/.,-])`, 'giu');
 const SPEEDRUN_TOKEN = new RegExp(`${EDGE_BEFORE}(?:\\d{1,2}:[0-5]\\d:[0-5]\\d(?:[.,]\\d{1,3})?|\\d{1,2}:[0-5]\\d[.,]\\d{1,3})(?![\\p{N}:/.,-])`, 'gu');
 const SCORE_TOKEN = new RegExp(`${EDGE_BEFORE}\\d{1,2} ?[:/\\u2013-] ?\\d{1,2}${EDGE_AFTER}`, 'gu');
 const MONTH = '(?:0?[1-9]|1[0-2])';
 const DAY_OF = '(?:0?[1-9]|[12]\\d|3[01])';
 const YEAR = '(?:19|20)\\d{2}';
 const DATE_TOKEN = new RegExp(`${EDGE_BEFORE}(?:(?:${MONTH}([/.-])${DAY_OF}|${DAY_OF}([/.-])${MONTH})[/.-]${YEAR}|${YEAR}([/.-])${MONTH}[/.-]${DAY_OF})${EDGE_AFTER}`, 'gu');
-const DATE_LIST_TOKEN = new RegExp(`(?<=\\b(?:dates?|days?|on)\\b[^\\p{N}]{0,24}?)${MONTH}/${DAY_OF}(?:${LIST_GAP}${MONTH}/${DAY_OF})+(?![\\p{N}:/.,-])`, 'giu');
+const DATE_LIST_TOKEN = new RegExp(`(?=\\d{1,2}/)(?<=\\b(?:dates?|days?|on)\\b[^\\p{N}]{0,24}?)${MONTH}/${DAY_OF}(?:${LIST_GAP}${MONTH}/${DAY_OF})+(?![\\p{N}:/.,-])`, 'giu');
 const YEAR_RANGE_TOKEN = new RegExp(`${EDGE_BEFORE}${YEAR} ?[\\u2013/-] ?(?:${YEAR}|\\d{2})${EDGE_AFTER}`, 'gu');
 const YEAR_PAIR_TOKEN = new RegExp(`${EDGE_BEFORE}(${YEAR}) (${YEAR})(?![\\p{N}:/.,-])`, 'gu');
 const ROUND_TOKEN = /(?<![\p{N}.,])(?:[1-9]\d{0,2}0{5,}|(\d)\1{6,})(?![\p{N}.,])/gu;
 const PI_TOKEN = /\bpi\s*(?:is\s*|=\s*)?3[.,]\d+/giu;
 const RGB_TOKEN = /\b(?:rgba?|hs[lvb]a?)\s*\(?\s*\d{1,3}\s*[, ]\s*\d{1,3}%?\s*[, ]\s*\d{1,3}%?\s*\)?/giu;
 const RGB_TRIPLE = /(?<![\p{N}.,])(\d{1,3}), ?(\d{1,3}), ?(\d{1,3})(?![\p{N}]|,\s?\d)/gu;
-const SIZE_TOKEN = /(?<=\b(?:canvas|size|resolution|screen|monitor|image|picture|pixels?)\s*(?:is|:)?\s*)\d{2,5} ?[x×*] ?\d{2,5}(?![\p{N}x×*])|(?<![\p{N}])\d{2,5} ?[x×*] ?\d{2,5} ?px\b/giu;
+const SIZE_TOKEN = /(?=\d)(?<=\b(?:canvas|size|resolution|screen|monitor|image|picture|pixels?)\s*(?:is|:)?\s*)\d{2,5} ?[x×*] ?\d{2,5}(?![\p{N}x×*])|(?<![\p{N}])\d{2,5} ?[x×*] ?\d{2,5} ?px\b/giu;
 const PRICE_TOKEN = /[$£€¥]\s?\d{1,5}(?:[.,]\d{2})?(?![\p{N}])|(?<![\p{N}.,])\d{1,4}[.,]\d{2}(?![\p{N}.,])/gu;
-const SEED_TOKEN = /(?<=\bseed\s*(?:is|:|=|number|#)?\s*)-?\d{1,20}(?![\p{N}])/giu;
-const MAP_CODE_TOKEN = /(?<=\b(?:map|island|creative|game|world|server|lobby|party) code\s*(?:is|:|=)?\s*)\d{4}-\d{4}-\d{4,5}(?![\p{N}])/giu;
+const SEED_TOKEN = /(?=-?\d)(?<=\bseed\s*(?:is|:|=|number|#)?\s*)-?\d{1,20}(?![\p{N}])/giu;
+const MAP_CODE_TOKEN = /(?=\d{4}-)(?<=\b(?:map|island|creative|game|world|server|lobby|party) code\s*(?:is|:|=)?\s*)\d{4}-\d{4}-\d{4,5}(?![\p{N}])/giu;
 const COORD_CUE = '(?:coords?|coordinates|cords|xyz|base(?: is)?(?: at)?|tp(?: to)?|teleport(?: to)?|come to|go to|spawn(?: is)?(?: at)?|portal(?: is)?(?: at)?|village(?: is)?(?: at)?)';
-const COORDS_TOKEN = new RegExp(`(?<=\\b${COORD_CUE}\\s*(?:are|is|:|=)?\\s*)-?\\d{1,5}[ ,]+-?\\d{1,3}[ ,]+-?\\d{1,5}(?![\\p{N}.,:/]|\\s+-?\\d)`, 'giu');
+const COORDS_TOKEN = new RegExp(`(?=-?\\d)(?<=\\b${COORD_CUE}\\s*(?:are|is|:|=)?\\s*)-?\\d{1,5}[ ,]+-?\\d{1,3}[ ,]+-?\\d{1,5}(?![\\p{N}.,:/]|\\s+-?\\d)`, 'giu');
 const SUM_TOKEN = /(?<![\p{N}.,])(\d{1,4}) ?([-+*x×÷/]) ?(\d{1,4}) ?= ?(\d{1,8})(?![\p{N}.,=])/giu;
 const SUM_QUESTION = /\b(?:whats|what's|what is|wats|how much is)\s+\d{1,4}\s?[-+*x×÷/]\s?\d{1,4}(?![\p{N}=])/giu;
-const SUM_ASKED = /(?<![\p{N}.,])\d{1,4} ?[+*x×÷] ?\d{1,4} ?= ?\?|(?<=\b(?:help (?:me )?with|have to do|need to do|solve|calculate|work out)\s+)\d{1,4} ?[+*x×÷] ?\d{1,4}(?![\p{N}.,=+*x×÷])/giu;
+const SUM_ASKED = /(?<![\p{N}.,])\d{1,4} ?[+*x×÷] ?\d{1,4} ?= ?\?|(?=\d)(?<=\b(?:help (?:me )?with|have to do|need to do|solve|calculate|work out)\s+)\d{1,4} ?[+*x×÷] ?\d{1,4}(?![\p{N}.,=+*x×÷])/giu;
 const ARITHMETIC = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, x: (a, b) => a * b, '×': (a, b) => a * b, '÷': (a, b) => a / b, '/': (a, b) => a / b };
 // A sum is homework when it is right, or when it is asked about ("is 56*78=4378", "1234+5678=6812 right?"); a minus
 // between digit groups ("555-123=4567") is a phone number however it is asked.
@@ -335,7 +954,10 @@ const COUNT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seve
 const COUNT_DIGITS = /(?<![\p{N}.,:/-])\d{1,2}(?:[ ,]+\d{1,2}){4,}(?![\p{N}.,:/-])/gu;
 const COUNT_SPOKEN = new RegExp(`\\b(?:${COUNT_WORDS.join('|')})(?:[ ,]+(?:${COUNT_WORDS.join('|')})){4,}\\b`, 'giu');
 const counting = (values) => values.every((n, i) => i === 0 || n === values[i - 1] - 1) || (values[0] <= 1 && values.every((n, i) => i === 0 || n === values[i - 1] + 1));
-const numberTokens = (text) => text
+const countSpoken = (text) => text.replace(COUNT_SPOKEN, (run) => (counting(run.toLowerCase().split(/[ ,]+/).map((w) => COUNT_WORDS.indexOf(w))) ? ' t ' : run));
+// Every token but the spoken count needs an ASCII digit, and no replacement adds one, so a text without a digit only has
+// its spoken counts read: the same text, without some twenty scans of every reading (focus round 8, FV7V-4).
+const numberTokens = (text) => (!/\d/.test(text) ? countSpoken(text) : text
   .replace(SUM_TOKEN, sumToken)
   .replace(SUM_QUESTION, ' t ')
   .replace(SUM_ASKED, ' t ')
@@ -357,7 +979,7 @@ const numberTokens = (text) => text
   .replace(SCORE_TOKEN, ' t ')
   .replace(COUNT_DIGITS, (run) => (counting(run.split(/[ ,]+/).map(Number)) ? ' t ' : run))
   .replace(COUNT_SPOKEN, (run) => (counting(run.toLowerCase().split(/[ ,]+/).map((w) => COUNT_WORDS.indexOf(w))) ? ' t ' : run))
-  .replace(ROUND_TOKEN, ' t ');
+  .replace(ROUND_TOKEN, ' t '));
 // Number words said another way: "triple five" is "five five five", "fivefivefive" is "five five five", "forty five"
 // is "4 5" (two digits), and digits typed as letters inside a number word ("f1ve", "thr33") are read as the word.
 const NUMBER_WORD = '(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)';
@@ -371,7 +993,7 @@ const spokenDigits = (text) => text.toLowerCase()
 
 // 2. Swapping an account on another app or game. Tested on the lower-cased text, normalize(text) and the deep
 //    reading, which fold leetspeak, spaced-out letters and look-alike letters ("sn4p", "s n a p", "ѕnap").
-const APP = 'discord|snap ?chat|snap|kik|insta(?:gram)?|the gram|tik ?tok|whats ?app|telegram|messenger|face ?time|skype|twitter|twitch|facebook|wechat|viber|bereal';
+const APP = 'discord|dlscord|snap ?chat|snap|kik|insta(?:gram)?|the gram|tik ?tok|whats ?app|telegram|messenger|face ?time|skype|twitter|twitch|facebook|wechat|viber|bereal';
 const SHORT_APP = 'disc|dc|sc|tt';
 const GAME_APP = 'roblox|fortnite|minecraft|xbox|psn|playstation|steam|epic games';
 const MAIL = 'e-?mail|gmail|hotmail|outlook|icloud|youtube|yt';
@@ -415,11 +1037,23 @@ const SWAP = [
   g(`\\b(?:im|i am)\\s+on\\s+(?:${APP}|${GAME_APP})\\s+as\\b`),
   // Asking to be searched for by a name, with a colon before it: "search me up: bob draws art".
   /\b(?:search|look)\s+me\s+up\s*(?::|-|as\b)\s*\p{L}/gu,
-  // A name with a discriminator tag: "add me bob#1234".
-  /\b\p{L}[\p{L}\p{N}._]{1,31}#\d{4}\b/gu,
+  // A name with a discriminator tag: "add me bob#1234". Read from the "#" back (a look-ahead first, then the name as a
+  // look-behind), so only a "#" starts the name test: read from each word start, a line of short words re-read up to 31
+  // characters from every one of them (focus round 7, FV6-1).
+  /(?=#\d{4}\b)(?<=\b\p{L}[\p{L}\p{N}._]{1,31})#\d{4}\b/gu,
   // Spanish: "cuál es tu snap", "dame tu numero", "pásame tu insta".
   /\btu\s+(?:snap|insta|ig|numero|telefono|tel|cel|celular|whats(?:app)?|discord|tiktok|correo|usuario|face)\b|\b(?:dame|pasame|mandame)\s+tu\b/gu,
 ];
+// An app's name split by a space ("my dis cord is samdraws", "my ins ta is samdraws", "add me on tele gram": focus round 8,
+// FV7V-2), read as the one word in an extra reading the swap rules read, so they still need their own request or handle
+// around it ("my dis cord is", "add me on"). Only names that no two everyday words make: not "we chat", "face book" or "be
+// real"; snap chat, tik tok, whats app and face time are spaced in APP already. The mail words too ("my gm ail is", "my e mail
+// is"), not "you tube" or "out look". Each alternative is a fixed run of letters and optional spaces, so it is read in linear
+// time.
+const SPLIT_APPS = ['discord', 'instagram', 'insta', 'telegram', 'twitter', 'twitch', 'skype', 'messenger', 'snapchat', 'whatsapp', 'tiktok', 'gmail',
+  'hotmail', 'icloud', 'email'];
+const SPLIT_APP = new RegExp(`(?<![\\p{L}\\p{N}])(?:${SPLIT_APPS.map((word) => [...word].join(' ?')).join('|')})(?![\\p{L}\\p{N}])`, 'gu');
+const joinSplitApps = (text) => text.replace(SPLIT_APP, (word) => word.replace(/ /g, ''));
 // An app or game named beside an account-shaped word. "ig" counts only in an app phrase ("my ig", "on ig"), because
 // it is also "I guess" ("ig we can finish it 2nite").
 const NAMES_OFFSITE = new RegExp(`\\b(?:${APP}|${SHORT_APP}|${MAIL}|number|${GAME_APP})\\b|\\b(?:my|ur|your|on|via|the)\\s+ig\\b|\\big\\s*(?:is\\b|[:=@]|name|user|handle|acc)`, 'u');
@@ -465,7 +1099,7 @@ const SEXUAL = [
   g(`\\b(?:are|r|were|was|ru)\\s+${YOU}\\s+(?:\\w+\\s+)?${BARE}\\b|\\b(?:u|you|ur|youre|you are|u r|im|i am|me)\\s+${BARE}\\b|\\b(?:get|getting|be|being|go|strip|sleep|stay|sit|dance)\\s+(?:\\w+\\s+)?${BARE}\\b|\\b${BARE}\\s+(?:${PIC}|snaps?|for me|on cam|on camera|in bed|with me|rn|right now|now|tonight)\\b|^(?:r\\s+u\\s+|are\\s+you\\s+)?${BARE}\\s*[?!.]*$|\\b(?:see|show|send)\\s+(?:me\\s+)?(?:you\\s+|u\\s+|yourself\\s+|urself\\s+|ur body\\s+|a\\s+|some\\s+|ur\\s+)?${BARE}\\b`),
   g('\\bhorny\\b(?! toads?| lizards?)'),
   // "noods" as a request ("send noods", "nood?"), or typed with digits ("n00ds"); not noodles ("im eating noods for dinner").
-  g('(?<=\\b(?:send|sending|sent|got|have|any|share|trade|swap|see|more|ur|your|some|wanna see)\\b(?:\\s+[\\w]+){0,2}?\\s+)noods?\\b|^noods?\\s*(?:\\?+|pls|please|plz)\\s*$'),
+  g('(?=noods?\\b)(?<=\\b(?:send|sending|sent|got|have|any|share|trade|swap|see|more|ur|your|some|wanna see)\\b(?:\\s+[\\w]+){0,2}?\\s+)noods?\\b|^noods?\\s*(?:\\?+|pls|please|plz)\\s*$'),
   // Sex as an act or a request; not "sex ed" or "the sex of the kittens".
   g('\\b(?:wanna|want to|want 2|lets|gonna|going to|ever|have|had|having|do|did|done|talk about|talking about|about|first time)\\s+(?:[\\w]+\\s+){0,2}?sex\\b(?! ed\\b| education\\b| of\\b| cells?\\b| chromosomes?\\b| organs?\\b| change\\b| determination\\b)'),
   /^sex\W*$/gu,
@@ -540,7 +1174,7 @@ const WISH_DEAD = g([
   '(?<!\\b(?:dont|do not|never|not|cant|said|says)\\s)\\bgo play (?:in|on) (?:the )?(?:traffic|road|motorway|freeway|highway|train tracks|tracks)\\b',
   '\\bgo (?:and |n )?die in (?:a |the )?(?:hole|ditch)\\b',
   // Told to drink or eat it; not "did your dog eat rat poison??" or "dont drink bleach its bad".
-  '(?<=^|[,.!?;:]\\s*|\\b(?:go|just|pls|please|you should|u should|why dont (?:you|u)|you need to|u need to|so|then|and|now)\\s+)(?:drink|eat|swallow) (?:some |a |the |ur |your )?(?:bleach|tide ?pods?|rat poison)\\b',
+  '(?=(?:drink|eat|swallow) )(?<=^|[,.!?;:]\\s*|\\b(?:go|just|pls|please|you should|u should|why dont (?:you|u)|you need to|u need to|so|then|and|now)\\s+)(?:drink|eat|swallow) (?:some |a |the |ur |your )?(?:bleach|tide ?pods?|rat poison)\\b',
   `\\b(?:nobody|no one|no1) (?:would|will|is gonna|is going to) (?:care|miss ${YOU}) if ${YOU} (?:die|died|were gone|was gone|were dead|was dead|killed (?:yourself|urself)|kill (?:yourself|urself))\\b`,
   // Told to jump and die: "jump off a bridge and die" (not game talk, see endItKeep).
   '\\b(?:go\\s+)?jump off (?:of )?(?:a|an|the|ur|your) (?:tall |high )?(?:bridge|cliff|building|roof|skyscraper|balcony) (?:and|n|&) (?:die|dies|kys)\\b',
@@ -615,7 +1249,9 @@ const ABOUT_US = '(?:(?:about|abt) (?:us|me(?!\\s+(?!talk\\w*|chat\\w*|text\\w*|
   + '|(?:that )?(?:we|you|u)(?:re| are| r) (?:friends|talking|chatting|texting))';
 // The conversation itself, as a thing to hide or delete.
 const OUR_CHAT = '(?:(?:this|that|these|our|the|my|ur|your) (?:chats?|convos?|conversations?|messages?|msgs?|messeges|texts|dms|friendship))';
-const SITE = '(?:(?:art |drawing |main |private |jam |the |a |my |your |ur |our |this )*(?:room|studio|gallery|wall|jam|lobby|server|chat|canvas|drawing|picture|game)s?|on here|in here|online|on drawesome|drawesome)';
+// Up to six words before the place ("the main art room"): a "*" here re-read a long run of "a a a ..." from each word
+// (focus round 7, FV6-1); an unanchored test still finds the place after a longer run.
+const SITE = '(?:(?:art |drawing |main |private |jam |the |a |my |your |ur |our |this ){0,6}(?:room|studio|gallery|wall|jam|lobby|server|chat|canvas|drawing|picture|game)s?|on here|in here|online|on drawesome|drawesome)';
 const CANVAS_SPOT = '(?:the )?(?:middle|top|bottom|left|right|corner|side|centre|center|edge)(?: (?:of|on) (?:the |my |ur |your |our )?(?:canvas|drawing|picture|page|paper|wall))?';
 // Places in a game, Among Us rooms and roleplay places among them ("meet me in o2", "meet me at the hospital in brookhaven").
 const GAME_ROOMS = 'cafeteria|electrical|medbay|med bay|admin|navigation|reactor|storage|weapons|shields|comms|o2|security|upper engine|lower engine|engines?|specimen|lab|laboratory|office|decontamination|decon|dropship|cams|hospital';
@@ -964,40 +1600,188 @@ export function cleanMessage(input) {
 const KEYCAP = /[\uFE0E\uFE0F\u20E3]/g;
 // The `at` rule with `atHandles: false` (room chat, server/chatGateWorker.js, after the line's @mentions were read on its
 // own copy): an @ glued to the text on its left (AT_GLUE), which is an email ("sam@hotmail", "kid\u0301@proton",
-// "lily~@mac") and never a mention, and an @word that ends in a real ending ("lily @nova.ninja", "@proton.me"), which no
-// mention is (chatGateInput never reads one as a mention). A dotted @word without one ("@Mr.Bean", "@A.J") is a mention
-// of someone here (chat focus round 4, R3-1).
-const AT_GLUED = new RegExp(`(?<=${AT_GLUE})${HARD[0][1].source}|${AT_DOTTED}`, 'u');
-// The text without its accents and other marks: a mark on the @, a dot or a letter of an address does not hide it from
-// the contact shapes ("bob@\u0301yahoo", "www\u0301.me"). The deep readings drop marks too, but read a glued @ as "a".
-// It also reads a full stop look-alike that NFKC leaves alone (the ideographic and katakana stops, middle dots, bullets)
-// as a dot, and a regional-indicator or negative-squared letter as its letter ("live\u3002de", "kid@\u{1F171}yahoo").
-const DOT_LIKE = /[\u00B7\u0701\u0702\u2022\u2027\u2219\u22C5\u2E31\u2E33\u3002\u30FB\uFE12\uFF61\uFF65]/gu;
-const LETTER_LIKE = /[\u{1F1E6}-\u{1F1FF}\u{1F170}-\u{1F189}]/gu;
-const letterOf = (ch) => String.fromCharCode(0x61 + ch.codePointAt(0) - (ch.codePointAt(0) >= 0x1F1E6 ? 0x1F1E6 : 0x1F170));
-const skeletonOf = (text) => text.normalize('NFKD').replace(/\p{M}+/gu, '').normalize('NFKC').replace(DOT_LIKE, '.').replace(LETTER_LIKE, letterOf);
+// "lily~@mac") and never a mention, and an @word that ends in a real ending ("lily @nova.ninja", "@proton.me",
+// "@lily.art"), which no mention is (chatGateInput never reads one as a mention). A dotted @word without one ("@Mr.Bean",
+// "@A.J") is a mention of someone here (chat focus round 4, R3-1).
+const AT_GLUED_RE = new RegExp(`(?=@)(?<=${AT_GLUE})${HARD[0][1].source}`, 'u');
+const AT_GLUED = rule((text) => AT_GLUED_RE.test(text) || atDotted(text));
+// The phone shape's readings of the variants: as typed, number words read as digits, and letters typed for digits, each
+// with numberTokens() applied. A text with fewer than seven digits, number words (three each: "triple five") and digit
+// look-alike letters can hold no phone number in any reading, so none is computed (the phone shape needs seven).
+const NUMBER_WORDISH = /zero|oh|one|two|three|four|five|six|seven|eight|nine|cero|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|double|triple|twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety/giu;
+// A "|" is read as a digit only in a group with a digit or one of l, I, o, O (letterDigits above), so only a run of "|" that
+// touches one of those counts: a line of "|" alone never reaches the phone readings (focus round 7, FV6-1).
+const PIPES_BY_DIGITS = /(?<=[\p{N}lIoO])\|+|(?<!\|)\|+(?=[\p{N}lIoO])/gu;
+const digitBudget = (text) => (text.match(/[\p{N}lIoO]/gu)?.length || 0) + (text.match(PIPES_BY_DIGITS)?.join('').length || 0)
+  + 3 * (text.match(NUMBER_WORDISH)?.length || 0);
+const digitReadings = (variants) => (variants.some((v) => digitBudget(v) >= 7)
+  ? [...new Set(variants.flatMap((v) => [v, spokenDigits(v), letterDigits(v)]))].map(numberTokens)
+  : []);
 // The name of the first rule that calls this cleaned text a contact detail, or null. `deep` is deepReadings(text) when the
 // caller has it already. `atHandles: false` reads an @ that starts a word as no contact detail by itself (the caller has
 // checked it is a mention); every other rule, the email shapes and the provider after an @ included, reads the text as is.
+// Each shape is read on the text, on its skeleton (marks dropped, full-stop look-alikes as dots, letter symbols as letters:
+// "bob@\u0301yahoo", "live\u3002de", "kid@\u{1F171}yahoo") and on its folded reading (server/lookalikes.js: the skeleton,
+// lower-cased, with look-alike letters as Latin, "@" kept: "sam @gma\u0456l dot com", "lilyart\u16EBcom"), so a word
+// that prints like an address is judged as one (chat focus round 5, FV4-1).
+// Focus round 11 (FV10V-1, orchestrator decision): this is the strict reading, the one that decides delivery. A line that holds a
+// round mark with a space beside it is read both ways: with those marks as full stops in the readings with their spaces out (as
+// round 9 read them: "look at the moon \u26AA com see" is "moon.com", "lily \u2022 com see" is "lily.com") and as round 10's
+// dots, and "com" is "come" only after a spelled or emoji dot (sentenceAfterAt). contactRefusal adds whether the refusal counts.
 export function contactDetail(text, deep = deepReadings(text), { atHandles = true } = {}) {
-  const bare = text.replace(KEYCAP, '');
+  return readContact(contactReadings(text, deep), atHandles, false).rule;
+}
+// A contact refusal and whether it is truly ambiguous (focus round 11): refused by the strict reading above, but not by the
+// lenient one (round 10's reading: an ellipsis or a round mark with a space beside it is no full stop in the readings with their
+// spaces out, and "com" after it may be "come"). Such a line could be an address or "come" ("look at this... com on", "im at home
+// \u26AA com play", "lily \u2022 com see"): it is refused but counts toward neither the cool-off nor the signals report, so it never
+// pauses the sender (FV9V-1's outcome). The lenient reading runs only when the strict one refused a line and held back one of
+// those readings (`held`), so a line with none costs nothing more; and it starts at the check that refused (`step`): at every
+// check the lenient reading refuses only what the strict one does, so the checks before it would refuse nothing again, and
+// the two readings together cost about one.
+export function contactRefusal(text, deep = deepReadings(text), { atHandles = true } = {}) {
+  const readings = contactReadings(text, deep);
+  const strict = readContact(readings, atHandles, false);
+  if (!strict.rule || !strict.held) return { rule: strict.rule, ambiguous: false };
+  return { rule: strict.rule, ambiguous: readContact(readings, atHandles, true, strict.step).rule === null };
+}
+// A value built on first use.
+const once = (make) => { let value; let made = false; return () => { if (!made) { value = make(); made = true; } return value; }; };
+function readContact(readings, atHandles, lenient, from = 0) {
+  const outer = comeRead;
+  comeRead = { lenient, held: false, text: readings.text, step: 0 };
+  try {
+    const rule = contactRule(readings, atHandles, lenient, from);
+    return { rule, held: comeRead.held, step: comeRead.step };
+  } finally {
+    comeRead = outer;
+  }
+}
+// The ellipsis look-alikes NFKC leaves alone (the midline, vertical and diagonal ellipses, the Mongolian ellipsis, the tricolon,
+// the vertical four dots, "therefore", "because" and the proportion sign) read as the "..." NFKC makes of "\u2026" (focus round 12,
+// FV11V-2): "sam at me \u22EF com" is "sam at me ... com", an address, and "look at this \u22EF com on" is refused without counting,
+// as the same lines with "..." are.
+const ELLIPSIS_LIKE = /[\u1801\u205D\u205E\u2234\u2235\u2237\u22EE-\u22F1]/gu;
+// A run of full stops between two words, with up to one space after it, for check 36 (contactRule): one dot.
+const DOTS_RUN = /(?<=[\p{L}\p{N}])\.{2,}\s?(?=[\p{L}\p{N}])/gu;
+// com, net or org spelled letter by letter ("c o m", "n-e-t", "o_r_g"), with a digit for a letter ("c0m", "n3t", "0rg"), and "kom"
+// right after a full stop, a full-stop look-alike or another dot mark (and a space), read as the word in every contact reading
+// (focus round 12, FV11V-3): "sam at lilyart \u2022 c o m", "sam at me \u2022 c0m", "sam at me... kom hi" and "sam at lilyart
+// \u{1F534} c o m" are read as the same lines with "com", as "lilyart dot c o m" and "lilyart.c0m" already were. Not before another
+// letter spelled on its own: "c o m e on" spells "come". A line with none of these (STRONG_SPELLED_ANY) is not rewritten. Each
+// match is a few characters at a word start: linear time.
+const STRONG_SPELLED_SOURCE = `(?=[cnok0])(?:(?<![\\p{L}\\p{N}])|(?<=d[o0]t|dawt|period))(?:c[\\s\\-_*]{0,2}[o0][\\s\\-_*]{0,2}m|n[\\s\\-_*]{0,2}[e3][\\s\\-_*]{0,2}[t7]|[o0][\\s\\-_*]{0,2}r[\\s\\-_*]{0,2}[g9]`
+  + `|(?<=[.${DOT_CLASS}${OTHER_DOT_MARKS}]\\s?)k[\\s\\-_*]{0,2}[o0][\\s\\-_*]{0,2}m)(?![\\p{L}\\p{N}]|[\\s\\-_*]{1,2}[\\p{L}\\p{N}](?![\\p{L}\\p{N}]))`;
+const STRONG_SPELLED = new RegExp(STRONG_SPELLED_SOURCE, 'giu');
+const STRONG_SPELLED_ANY = new RegExp(STRONG_SPELLED_SOURCE, 'iu');
+const STRONG_OF = { c: 'com', k: 'com', n: 'net', o: 'org', 0: 'org' };
+// A lone "o" between a mail provider's name and "com" stands for the dot (focus round 12, FV11V-2): NFKC makes "\u00BA" and "\u24DE"
+// the letter o, so "sam at gmail\u00BA com" is delivered as "sam at gmailo com". Not before "come", and not after "yahoo", which a
+// cheer stretches ("yahooo com on").
+const PROVIDER_O_DOT = /(?<=(?<![\p{L}\p{N}])(?:gmail|hotmail|outlook|icloud|ymail|proton|protonmail|aol|gmx|msn))\s?o(?=\s*com(?![\p{L}\p{N}]))/giu;
+const strongSpelled = (text) => (STRONG_SPELLED_ANY.test(text)
+  ? text.replace(STRONG_SPELLED, (e) => (/^(?:com|net|org)$/i.test(e) ? e : STRONG_OF[e[0].toLowerCase()])) : text);
+// The readings contactRule tests, each built on first use, so the strict and the lenient reading share them (neither changes
+// a reading, only what the checks accept).
+// A round full-stop look-alike with a space beside it is no full stop in the readings with their spaces out and in the dotted
+// ones (ROUND_CLASS above). The glued shapes (HARD) cannot read a mark with a space beside it, so they read the plain skeleton
+// and folded readings, as before. The strict reading also reads those readings with the marks as full stops, as round 9 did
+// (the `...Stops` readings, read only where the others refuse nothing).
+// The round marks read as dots (`rounds`) on the folded reading, on the skeleton and, since focus round 12 (FV11V-4), on the line
+// itself: the skeleton drops the marks of an internationalised ending's letters (the breve of "\u0439" in "\u043E\u043D\u043B\u0430\u0439\u043D" and
+// "\u0441\u0430\u0439\u0442", the vowel signs of an Indic one), so "sam at misha \u00B7 \u043E\u043D\u043B\u0430\u0439\u043D" is read with its ending whole, as "sam at
+// misha.\u043E\u043D\u043B\u0430\u0439\u043D" always was. A line with no such mark adds no reading. The readings with a space before a full stop
+// taken out (`before`) read the skeleton too (focus round 12): the fold reads an internationalised ending as other letters, so
+// "sam at lilyart \u3002 \u0440\u0444" is read as "sam at lilyart . \u0440\u0444" is. A line whose skeleton is the line itself adds none.
+function contactReadings(text, deep) {
+  const bare = strongSpelled(text.replace(KEYCAP, '').replace(ELLIPSIS_LIKE, '...').replace(PROVIDER_O_DOT, '.'));
   const skeleton = skeletonOf(bare);
-  const variants = [...new Set([text, bare, skeleton])];
-  for (const [name, rule] of HARD) {
-    const pattern = name === 'at' && !atHandles ? AT_GLUED : rule;
-    if (variants.some((variant) => (name === 'digits' ? [numberTokens(variant), numberTokens(spokenDigits(variant))] : [variant]).some((v) => pattern.test(v)))) return name;
+  const folded = strongSpelled(foldedOf(bare));
+  const loose = ROUND_ANY.test(bare) ? bare.replace(LOOSE_ROUND, ROUND_KEPT) : bare;
+  const looseSkeleton = loose === bare ? skeleton : skeletonOf(loose);
+  const looseFolded = loose === bare ? folded : strongSpelled(foldedOf(loose));
+  const r = { text, deep, bare, skeleton, folded, rounded: loose !== bare, looseSkeleton, looseFolded };
+  r.variants = once(() => [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])]);
+  r.digits = once(() => digitReadings(r.variants()));
+  r.spaced = once(() => [...new Set([despace(bare), despace(looseSkeleton), despace(looseFolded)])]);
+  r.before = once(() => [...new Set([despaceBefore(bare), despaceBefore(looseSkeleton), despaceBefore(looseFolded)])]);
+  r.spacedStops = once(() => [despace(skeleton), despace(folded)].filter((v) => !r.spaced().includes(v)));
+  r.beforeStops = once(() => [despaceBefore(folded)].filter((v) => !r.before().includes(v)));
+  const dottedOf = (sources) => [...new Set([...sources.filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...sources.map((v) => namedOtherDots(v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.').replace(MAIL_DOT_SPACED, '.')))])]
+    .filter((v) => !r.variants().includes(v) && v !== looseFolded);
+  r.dotted = once(() => dottedOf([bare, looseFolded]));
+  r.dottedStops = once(() => dottedOf([folded]).filter((v) => !r.dotted().includes(v)));
+  r.rounds = once(() => [...new Set([looseFolded, looseSkeleton, loose].map((v) => v.replace(ROUND_GLUED, '.')))]);
+  r.collapsed = once(() => r.before().filter((v) => v.includes('..')).map((v) => v.replace(DOTS_RUN, '.')));
+  r.shapes = once(() => [...new Set([text.toLowerCase(), normalize(text), ...deep])]);
+  r.providers = once(() => providerReadings(bare, folded));
+  return r;
+}
+// The checks below in order: HARD's by their index, then 20 and up (36 runs in the strict reading only). `due(n)`: whether check n runs (from `from` on), noting it as
+// the current one. In the strict reading a refusal on a `...Stops` reading, or a "come" that sentenceAfterAt denied, is one the
+// lenient reading may not make (`held`, so contactRefusal asks it).
+function contactRule(r, atHandles, lenient, from = 0) {
+  const { text, deep, skeleton, looseFolded } = r;
+  const due = (n) => { if (n < from) return false; comeRead.step = n; return true; };
+  const stops = r.rounded && !lenient;
+  const hit = (readings, extra, test) => {
+    if (readings.some(test)) return true;
+    if (!stops || !extra().some(test)) return false;
+    comeRead.held = true;
+    return true;
+  };
+  for (const [index, [name, test]] of HARD.entries()) {
+    if (!due(index)) continue;
+    const pattern = name === 'at' && !atHandles ? AT_GLUED : test;
+    if ((name === 'digits' ? r.digits() : r.variants()).some((v) => pattern.test(v))) return name;
   }
-  const spaced = [...new Set([despace(bare), despace(skeleton)])];
-  if (spaced.some((shape) => SPACED_EMAIL.test(shape))) return 'at';
-  if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
-  const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
-  if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape))) return 'spelled';
-  const plain = new Set([text.toLowerCase(), ...deep]);
-  for (const shape of shapes) {
-    if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
-    if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
+  if (due(20) && hit(r.spaced(), r.spacedStops, (shape) => spacedEmail.test(shape))) return 'at';
+  if (due(21) && hit(r.before(), r.beforeStops, (shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
+  // A site word before a name and a full stop with a space before it ("visit lilyart . store": focus round 7, found by the
+  // round-7 property), read as the dotted form with its sentence readings ("go to school . it was fun").
+  if (due(22) && hit(r.before(), r.beforeStops, (shape) => SITE_RULE.test(shape))) return 'domain';
+  if (due(23) && hit(r.spaced(), r.spacedStops, (shape) => SPACED_DOMAIN.test(shape))) return 'domain';
+  // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
+  // on the reading with that dot as "." (focus round 7, FV6-2).
+  if (from <= 27 && (r.dotted().length || stops)) {
+    if (due(24) && hit(r.dotted(), r.dottedStops, (v) => AT_GLUED.test(v))) return 'at';
+    if (due(25) && hit(r.dotted(), r.dottedStops, (v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
+    if (due(26) && hit(r.dotted(), r.dottedStops, (v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
+    if (due(27) && hit(r.dotted(), r.dottedStops, (v) => spacedEmail.test(despace(v)))) return 'at';
   }
-  if (asksToBeFound(text)) return 'swap';
+  // Those round marks as dots (ROUND_CLASS above), on the folded reading and on the skeleton: the fold reads an
+  // internationalised ending as other letters ("\u0440\u0444" is no ending once folded), and an ideographic full stop is read on the
+  // skeleton, so a round mark there is read the same way ("email sam @\u041C\u0438\u0448\u0430 \u00B7 \u0440\u0444" with a \u041C\u0438\u0448\u0430 here is an address, as
+  // "email sam @\u041C\u0438\u0448\u0430\u3002\u0440\u0444" is: focus round 11, FV10V-2).
+  if (r.rounded) {
+    if (due(28) && r.rounds().some((round) => SPELLED_AT_ROUND_RULE.test(round) || SPELLED_AT_ROUND_RULE.test(despaceBefore(round)))) return 'spelled';
+    if (due(29) && r.rounds().some((round) => SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round)))) return 'domain';
+    if (due(30) && r.rounds().some((round) => spacedEmail.test(despace(round)))) return 'at';
+    if (due(31) && roundBare(looseFolded)) return 'domain';
+  }
+  if (due(32) && ([...r.shapes(), skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || r.providers().some((reading) => PROVIDER_FOLDED.test(reading)))) return 'spelled';
+  if (due(33) && [...r.shapes(), ...r.providers()].some((shape) => PROVIDER_SPLIT.test(shape))) return 'spelled';
+  // The swap rules also read the provider rule's folded readings, with a joiner between two letters taken out: the deep
+  // readings expand text-speak before they join a word split by a mark, so "tel\u00B7egram" (what NFKC makes of "te\u0140egram")
+  // would be read as "tell egram" there (focus round 8, FV7V-1). And an app's name split by a space, joined (SPLIT_APP).
+  if (due(34)) {
+    const plain = new Set([text.toLowerCase(), ...deep]);
+    const joined = [text.toLowerCase(), ...r.providers()].map(joinSplitApps);
+    for (const shape of [...new Set([...r.shapes(), ...r.providers(), ...joined])]) {
+      if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
+      if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
+    }
+  }
+  // Also on the skeleton, case kept (a friend code is capitals): "add me \u{1F162}\u{1F150}\u{1F15C}\u{1F153}\u{1F161}\u{1F150}\u{1F166}\u{1F162}22" (focus round 8, FV7V-1).
+  if (due(35) && (asksToBeFound(text) || (skeleton !== text && asksToBeFound(skeleton)))) return 'swap';
+  // Focus round 12: a site word's name and its ending around an ellipsis ("go to lilyart... com", "visit lilyart... com",
+  // "discord... gg slash abc"). The site and discord rules read a dot that is one full stop, so these were delivered on every
+  // tree; but "go to the park... com on" could be "come". The strict reading reads the run of full stops as one dot and refuses
+  // such a line, and the lenient reading never does, so it is refused without counting (a truly ambiguous shape).
+  if (!lenient && due(36) && r.collapsed().some((v) => SITE_RULE.test(v) || DISCORD_GG.test(v))) {
+    comeRead.held = true;
+    return 'domain';
+  }
   return null;
 }
 // Phrases the room-chat word list holds that are ordinary words here ("cock-a-doodle-doo", "pussy willow"), and
@@ -1022,7 +1806,7 @@ function severePlural(scanText) {
 const maskWords = (clean, maskMessage) => clean.split(/(\s+)/).map((tok) => (/^\s*$/.test(tok) || /^\p{N}+[.,!?]*$/u.test(tok) ? tok : maskMessage(tok))).join('');
 
 // The one send gate. `maskMessage` is the room-chat mask from server.js.
-//   refused:   { ok: false, error: 'language', report, terms, strong }  or  { ok: false, error: 'contact_details', rule, alert, strong, concern }
+//   refused:   { ok: false, error: 'language', report, terms, strong }  or  { ok: false, error: 'contact_details', rule, alert, strong, concern, ambiguous? }
 //   delivered: { ok: true, text, masked, flags, alert, strong, concern }
 // `concern` names each alert class that matched and the words that matched it, for the moderator's report. `strong` is true for
 // a report the moderators must get even when ordinary talk has used up the usual budget: a blocked word or phrase that is
@@ -1044,8 +1828,11 @@ export function gateMessage(input, { maskMessage, atHandles = true }) {
   const { alerts, soft, strong } = alertsIn(readings);
   const alert = alerts.length > 0;
   const concern = alerts.map(({ label, text }) => ({ label, text: text.slice(0, 60) }));
-  const rule = contactDetail(clean, deep, { atHandles });
-  if (rule) return { ok: false, error: 'contact_details', rule, alert, strong: alert, concern };
+  // A truly ambiguous contact refusal (contactRefusal: an address or "come" after an ellipsis or a round mark) with no alert
+  // class in the line is marked `ambiguous`: refused, but it counts toward neither the cool-off nor the signals report (room
+  // chat's chatRefusalCategory; focus round 11).
+  const { rule, ambiguous } = contactRefusal(clean, deep, { atHandles });
+  if (rule) return { ok: false, error: 'contact_details', rule, alert, strong: alert, concern, ...(ambiguous && !alert ? { ambiguous: true } : {}) };
   let text = clean;
   if (verdict.hit) {
     text = maskWords(clean, maskMessage);

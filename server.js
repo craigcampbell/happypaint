@@ -9132,7 +9132,9 @@ async function checkTypedText(msg) {
       const masked = typeof out.masked === 'string' ? out.masked : clean;
       shown = publicRoom ? roomChatHooks.maskPublic(masked, room) : masked;
       if (state.mode === 'checked') {
-        const result = await chatCheck.check(room, user, text, { publicRoom, liveRound: false });
+        // The model reads the gate's clean text, the text other members receive, as room chat's does (chat focus round 5,
+        // FV4-4): an invisible character the gate cleans away never hides a phrase from it.
+        const result = await chatCheck.check(room, user, clean || text, { publicRoom, liveRound: false });
         if (result?.verdict === 'refuse') {
           refused = { refused: result.category || 'other', by: 'check', check: result, gate: gateVerdict, clean: line + (clean || text) };
           shown = null;
@@ -9342,7 +9344,7 @@ function roomChatRefused(msg, outcome) {
   const error = outcome.refused;
   appendChatAudit(roomId, {
     ...base, message: error === 'contact_details' ? null : msg.message, blocked: 'gate',
-    refused: { by: 'gate', error, ...(v.rule ? { rule: v.rule } : {}), ...(v.atOnly ? { atOnly: true } : {}) }, ...(Array.isArray(v.terms) ? { terms: v.terms.slice(0, 6) } : {}),
+    refused: { by: 'gate', error, ...(v.rule ? { rule: v.rule } : {}), ...(v.atOnly ? { atOnly: true } : {}), ...(v.ambiguous ? { ambiguous: true } : {}) }, ...(Array.isArray(v.terms) ? { terms: v.terms.slice(0, 6) } : {}),
   });
   const text = outcome.clean || msg.message;
   if (error === 'language') {
@@ -9363,8 +9365,9 @@ function roomChatRefused(msg, outcome) {
       noteUrgentChatReport(roomChat.reports.report(ctx, 'alert', gateConcern(v, ', refused: contact details'), true, [roomChatRefusedLine(ctx, text)], true), true);
       chatHostAlert(room, user, `Chat message stopped (${chatHostLabel('contact_details')})`);
     }
-    // A bare @word that names nobody here (atOnly) is refused, but it is no signal (focus round 1, owner).
-    if (!v.atOnly) roomChatSignal(ctx, `rejected ${v.rule || 'contact details'}`, '[contact details removed]');
+    // A bare @word that names nobody here (atOnly) is refused, but it is no signal (focus round 1, owner); nor is a truly
+    // ambiguous line, an address or "come" after an ellipsis or a round mark (ambiguous: focus round 11).
+    if (!v.atOnly && !v.ambiguous) roomChatSignal(ctx, `rejected ${v.rule || 'contact details'}`, '[contact details removed]');
   }
   if (isSelfHarmConcern(v)) sendPersonalChatLine(currentChatSender(room, roomId, user) || user, CHAT_SUPPORT_NOTE, { link: CHAT_SUPPORT_LINK });
   try { roomChat.reports.retry(`chat:${roomId}`); } catch { /* the retry timer tries again */ }

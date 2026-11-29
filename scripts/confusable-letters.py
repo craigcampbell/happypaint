@@ -1,0 +1,91 @@
+# The look-alike letters for server/confusables.js (chat focus round 6, FV5-2; focus round 7, FV6-3): every character
+# that prints as one Latin letter by the Unicode data on this machine. The confusables data is read from the ICU library
+# installed here (libicui18n, uspoof_getSkeleton) and the character names from Python's unicodedata, so nothing is
+# downloaded. Prints the module.
+#   python3.12 -I scripts/confusable-letters.py > server/confusables.js
+#   python3.12 -I scripts/confusable-letters.py names     (one character a line, with its rule, name and letter)
+# Rules:
+#   - the skeleton of each Latin letter a-z and A-Z is its target (upper case read as its lower-case letter; the first
+#     letter that claims a skeleton keeps it: "l" before "I", so a skeleton "l" is l);
+#   - skeleton: a character whose confusable skeleton (UTS #39, confusables.txt) equals one of those targets;
+#   - overlay (focus round 7): a character whose skeleton is a target followed only by combining marks, a stroke, bar,
+#     tilde or hook drawn over or under the letter ("\u1D6F" is m with a middle tilde, "\u023C" c with a stroke, "\u03B8"
+#     o with a bar, "\u20A5" the mill sign, an m with a stroke) and that canonical decomposition leaves whole (a letter with
+#     an accent decomposes, and the gate already drops the accent);
+#   - name (focus round 7): a Latin letter whose Unicode name is one base letter, as a small capital, dotless, script or
+#     blackletter form, with a decoration ("LATIN SMALL LETTER L WITH HIGH STROKE", "LATIN SMALL LETTER M WITH PALATAL
+#     HOOK", "LATIN SMALL LETTER G WITH OBLIQUE STROKE") that canonical decomposition leaves whole (a letter with an
+#     accent decomposes, and the gate already drops the accent);
+#   - in every rule a character is kept only when it is not ASCII, NFKC leaves it alone (cleaning already folds the
+#     others), and it is not a mark (marks are dropped), a digit (numbers stay numbers: the phone rule reads digits of
+#     every script), a control, a format character or a space;
+#   - digits are no target: a letter that prints like a digit ("З", "б") stays a letter.
+# server/lookalikes.js reads its own hand-made map first (Cyrillic, Greek, Armenian, Cherokee, Lisu, Coptic, small
+# capitals, hooked Latin, and the fancy-text letters confusables.txt lacks), so this table only adds characters.
+import ctypes, re, sys, unicodedata as u
+
+ICU = '/usr/lib/x86_64-linux-gnu/libicui18n.so.74'
+lib = ctypes.CDLL(ICU)
+uopen = getattr(lib, 'uspoof_open_74'); uopen.restype = ctypes.c_void_p; uopen.argtypes = [ctypes.POINTER(ctypes.c_int)]
+skel = getattr(lib, 'uspoof_getSkeleton_74'); skel.restype = ctypes.c_int32
+skel.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint16), ctypes.c_int32,
+                 ctypes.POINTER(ctypes.c_uint16), ctypes.c_int32, ctypes.POINTER(ctypes.c_int)]
+err = ctypes.c_int(0)
+checker = uopen(ctypes.byref(err))
+if err.value > 0: sys.exit(f'uspoof_open failed: {err.value}')
+out = (ctypes.c_uint16 * 64)()
+
+def skeleton(text):
+    data = text.encode('utf-16-le')
+    n = len(data) // 2
+    buf = (ctypes.c_uint16 * n).from_buffer_copy(data)
+    err.value = 0
+    m = skel(checker, 0, buf, n, out, 64, ctypes.byref(err))
+    if err.value > 0: return None
+    return bytes(out)[: m * 2].decode('utf-16-le', 'surrogatepass')
+
+target = {}
+for ch in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ':
+    target.setdefault(skeleton(ch), ch.lower())
+
+NAME_RULE = re.compile(r'^LATIN (?:SMALL |CAPITAL )?LETTER (?:SMALL CAPITAL |DOTLESS |SCRIPT |BLACKLETTER )?([A-Z])(?: WITH .+)?$')
+def bare(text):  # the text without its combining marks
+    return ''.join(c for c in u.normalize('NFD', text) if u.category(c)[0] != 'M')
+
+letters = {}
+rule_of = {}
+for cp in range(0x80, 0x110000):
+    if 0xD800 <= cp <= 0xDFFF: continue
+    ch = chr(cp)
+    cat = u.category(ch)
+    if cat[0] in 'MNCZ': continue
+    if u.normalize('NFKC', ch) != ch: continue
+    s = skeleton(ch)
+    latin = None
+    if s is not None and s != ch and s in target: latin, rule = target[s], 'skeleton'
+    elif s is not None and s != ch and bare(s) != s and bare(s) in target and u.normalize('NFD', ch) == ch:
+        latin, rule = target[bare(s)], 'overlay'
+    else:
+        m = NAME_RULE.match(u.name(ch, ''))
+        if m and cat[0] == 'L' and u.normalize('NFD', ch) == ch: latin, rule = m.group(1).lower(), 'name'
+    if latin is None: continue
+    letters.setdefault(latin, []).append(cp)
+    rule_of[cp] = rule
+
+if sys.argv[1:] == ['names']:
+    for latin in sorted(letters):
+        for cp in letters[latin]: print(f'{latin} U+{cp:04X} {rule_of[cp]} {u.category(chr(cp))} {u.name(chr(cp), "?")}')
+    sys.exit()
+
+def esc(cp): return f'\\u{{{cp:X}}}' if cp > 0xFFFF else f'\\u{cp:04X}'
+total = sum(len(v) for v in letters.values())
+counts = {r: sum(1 for x in rule_of.values() if x == r) for r in ('skeleton', 'overlay', 'name')}
+print('// Generated by scripts/confusable-letters.py from the Unicode confusables data in ICU 74 (UTS #39, confusables.txt) and')
+print(f'// the Unicode {u.unidata_version} character names. Do not edit by hand. Each Latin letter lists the characters that print as it')
+print(f'// ({total} characters: {counts["skeleton"]} whose confusable skeleton is that letter\'s skeleton, {counts["overlay"]} whose skeleton is the letter')
+print(f'// with an overlay mark, {counts["name"]} Latin letters named as that letter with a decoration): see the generator for the rules.')
+print('// server/lookalikes.js folds them into the reading the contact rules judge; nothing here bans a script.')
+print('export const CONFUSABLE_LETTERS = Object.freeze({')
+for latin in sorted(letters):
+    print(f"  {latin}: '{''.join(esc(c) for c in letters[latin])}',")
+print('});')

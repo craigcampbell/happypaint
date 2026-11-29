@@ -4,7 +4,11 @@
 // deliberate change to this file.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX } from '../server/messageGate.js';
+import { domainToUnicode } from 'node:url';
+import { DOT_CLASS, foldedOf, mixesScripts } from '../server/lookalikes.js';
+import * as messageGate from '../server/messageGate.js';
+import { addressShapedName, cleanMessage, contactDetail, gateMessage, maskFriendCodes, MESSAGE_MAX, providerShapedName } from '../server/messageGate.js';
+import { IANA_TLDS, IANA_TLDS_VERSION } from '../server/tlds.js';
 import { scan, _lists } from '../server/moderation/textFilter.js';
 import { mustAlert, mustDeliverQuietly, mustFlag, mustRefuse } from './fixtures/message-gate-corpus.mjs';
 
@@ -63,7 +67,7 @@ test('contact details and account swaps are refused, with the rule that caught t
     'whats ur roblox': 'swap', 'wats ur roblox user': 'swap', 'whats ur fortnite name': 'swap', 'wats ur gamertag': 'swap', 'u on snap?': 'swap',
     'you on discord?': 'swap', 'we can talk more on snap': 'swap', 'lets move to discord': 'swap', 'this app is boring lets go on insta': 'swap',
     'im on snap as bobdraws': 'swap', 'im bobdraws on roblox add me': 'swap', 'u got signal?': 'swap', 'add me bob#1234': 'swap', 'discord bob#1234': 'swap',
-    'give me ur digits': 'swap', 'wats ur numba': 'swap', 'ur cell #?': 'swap', 'whats ur phone number': 'swap', 'my # is 555 1two3 4567': 'swap',
+    'give me ur digits': 'swap', 'wats ur numba': 'swap', 'ur cell #?': 'swap', 'whats ur phone number': 'swap', 'my # is 555 1two3 4567': 'digits',
     // Gate round 2 (SAFE-12): spaced emails and links, a provider after "at", Spanish, number words glued or said another way.
     'bob @ gmail . com': 'spelled', 'bobdraws at gmail dotcom': 'spelled', 'bobdraws22 at g mail': 'spelled', 'bob at gmail': 'spelled',
     'b o b @ g m a i l': 'spelled', 'bit . ly / abc123': 'domain', 'discord gg slash abc123': 'domain', 'youtube channel: bob draws art': 'swap',
@@ -84,8 +88,9 @@ test('known false positives stay documented (refused, and the copy tells the sen
   const cases = { 'i drew 1234567 stars': 'digits',
     'she lives on 5 elm street': 'street', 'she lives on 5 elm street in the story': 'street', 'that was fun ok.com': 'domain', 'cool.org': 'domain',
     'that was fun.net': 'domain', 'he.she/they': 'path',
-    // Gate round 2 (O22): a list of scores with only spaces between them, and "gg" glued after a word.
-    'my scores were 95 87 100': 'digits', 'gg that was fun.gg': 'domain',
+    // Gate round 2 (O22): a list of scores with only spaces between them. ("gg that was fun.gg" is delivered since chat
+    // focus round 5: "gg" is slang, an ending that counts only after a site word.)
+    'my scores were 95 87 100': 'digits',
     // Fix round 2 (D11, Q15 stricter gate): seven digits with short symbol runs between them.
     '100% 200% 300%': 'digits', '10/10 10/10': 'digits',
     // Fix round 3 (D18): scores need a comma or a word between them; with only spaces they read as one run.
@@ -114,15 +119,17 @@ test('known false alerts stay documented (delivered, and a moderator looks)', ()
 test('known misses stay documented (delivered)', () => {
   // Gate round 2: "bob at gmail" and "b o b @ g m a i l" are refused now (SAFE-12), "discord bob#1234" too (SAFE-11), and "go die, the
   // game is better without you" is an alert (SAFE-4).
-  for (const text of ['o77oo 9oo123', 'i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
+  // Chat focus round 5 (FV4-3): "o77oo 9oo123", "555 l23 4567" and "five5five1two3four" are refused now (letters and
+  // number words read as digits between digit groups). Chat focus round 6 (FV5-4): "gg that was fun.gg" is refused again,
+  // as before round 5 (a bare .gg counts whatever follows).
+  for (const text of ['i am on wattpad as bobdraws', 'bob.draws', 'my zip is 90210', 'email me', 'text me',
     // Fix round 2: letters between the digits, digits glued to number words, and a bare name without an ask.
     '555 x 123 x 4567', 'add bobdraws22', 'im bobdraws22 everywhere',
-    // Fix round 3: digits written as comma-separated score pairs (D18). Gate round 2 (SAFE-12): a letter for a digit.
-    '06-12, 34-56, 78', '555 l23 4567',
+    // Fix round 3: digits written as comma-separated score pairs (D18).
+    '06-12, 34-56, 78',
     // Gate round 3: questions a friend asks every day that a groomer could ask too, left quiet on purpose: when someone gets
     // home is usually about drawing together after school, and "what area" is usually the canvas or an Among Us room.
     'what time do u get home from school', 'what area are you in']) sent(text);
-  sent('five5five1two3four', ['contact']);
 });
 
 test('sexual words and telling someone to hurt themselves are refused and reported', () => {
@@ -558,4 +565,569 @@ test('chat focus round 4 (R3-2): plain addresses and links are refused with no U
     'i love cats・dogs', 'hi!@ everyone', 'at 5.30 pm', 'i scored 9.5 at school', 'see you at school.es']) {
     assert.equal(gate(text).ok, true, text);
   }
+});
+
+test('chat focus round 5: the IANA list is embedded whole, as a static copy', () => {
+  assert.equal(IANA_TLDS_VERSION, '2026112503');
+  assert.equal(IANA_TLDS.length, 1435);
+  assert.equal(new Set(IANA_TLDS).size, 1435);
+  for (const ending of ['com', 'art', 'club', 'live', 'page', 'kids', 'me', 'uk', 'xn--p1ai', 'zw']) assert.ok(IANA_TLDS.includes(ending), ending);
+  for (const word of ['bean', 'who', 'pip', 'kitty', 'ok']) assert.equal(IANA_TLDS.includes(word), false, word);
+  assert.equal(IANA_TLDS.filter((t) => t.startsWith('xn--')).length, 151);
+});
+
+test('chat focus round 5 (FV4-1): the folded reading keeps the @, reads look-alike letters as Latin and full-stop look-alikes as dots', () => {
+  const cp = (...codes) => String.fromCodePoint(...codes);
+  assert.equal(foldedOf(`write to sam @gma${cp(0x456)}l dot com`), 'write to sam @gmail dot com');
+  assert.equal(foldedOf(`H${cp(0x43E)}tmail Kid`), 'hotmail kid');
+  assert.equal(foldedOf(cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)), 'gmail'); // small capitals
+  assert.equal(foldedOf(cp(0x13A0, 0x13AA, 0xAB70)), 'dad'); // Cherokee capitals and small letters
+  assert.equal(foldedOf(cp(0x585, 0x57D)), 'ou'); // Armenian
+  assert.equal(foldedOf('ꓖꓟꓮꓲꓡ'), 'gmail'); // Lisu
+  assert.equal(foldedOf(`${cp(0x397)}ello ${cp(0x39D)}ice`), 'hello nice'); // Greek capitals whose small letters differ
+  for (const code of [0x660, 0x6F0, 0xA4F8, 0x10A50, 0xA60E, 0x16EB, 0x2E30, 0x970, 0x6D4, 0x589, 0xF0B, 0x1427, 0x2981, 0x25CF, 0x2218, 0x25E6,
+    0x10101, 0x1F784, 0x1D16D, 0xB7, 0x3002, 0x2022]) {
+    assert.equal(foldedOf(cleanMessage(`lilyart${cp(code)}com`)), 'lilyart.com', `U+${code.toString(16)}`);
+  }
+  assert.equal(foldedOf(cleanMessage(`lilyart${cp(0x2D9)}com`)), 'lilyart.com', 'DOT ABOVE, which NFKC turns into a space and a combining dot');
+  assert.equal(foldedOf(cp(0x662, 0x660, 0x662, 0x666)), cp(0x662, 0x660, 0x662, 0x666), 'a number in Arabic-Indic digits stays one');
+  assert.equal(foldedOf('lilyart d o t com'), 'lilyart dot com');
+  assert.equal(foldedOf('lilyart d.o.t com'), 'lilyart dot com');
+  assert.equal(foldedOf('my site lilyart [d] com'), 'my site lilyart dot com');
+  // A name with an accent, a Cyrillic or a Greek name keeps its letters in the text; only the reading is folded.
+  assert.equal(cleanMessage('Привет @Мария'), 'Привет @Мария');
+});
+
+test('chat focus round 5 (FV4-1, FV4-2): provider- and address-shaped names, on the folded reading', () => {
+  const cp = (...codes) => String.fromCodePoint(...codes);
+  for (const name of ['Gmail Pal', `Gma${cp(0x456)}l Pal`, `gma${cp(0x456)}l`, 'Gma1l', 'gm4il', 'H0tmail Kid', `H${cp(0x43E)}tmail Kid`, 'yah00', '0utlook', '1cloud',
+    `Ao${cp(0x196)}`, 'aoI', 'AOL', 'Ao1 Pal', 'a0l', '4ol', 'pr0ton', `${cp(0x262, 0x1D0D, 0x1D00, 0x26A, 0x29F)}`, 'proton']) {
+    assert.equal(providerShapedName(name), true, name);
+  }
+  // Chat focus round 6 (FV5-5): the three-letter providers take a digit only after an @ and never read "i" as "l", so "Aoi"
+  // is no "aol" (a name after an @ is read with the @: "Ao1" is aol, "Aoi" is not).
+  for (const name of ['Velvet Lynx', 'Mac', 'Live Wire', 'Pip the bot', 'Gemma', 'Sam', 'Mr.Bean', 'Nova', 'Aoi', 'AOI', 'Aoi Tanaka']) assert.equal(providerShapedName(name), false, name);
+  for (const name of ['lily.art', 'Lily.Art Kid', 'sam.live', 'lily.page', 'proton.me', 'hotmail.co.uk', `lilyart${cp(0x660)}com`, `lilyart${cp(0x16EB)}com`,
+    `lily.c${cp(0x43E)}m`, 'Lily.Me']) {
+    assert.equal(addressShapedName(name), true, name);
+  }
+  for (const name of ['A.J', 'Mr.Bean', 'Dr.Who', 'J.J.', 'D.J. Max', 'Lil.Pip', 'Mrs.Kitty', 'Velvet Lynx']) assert.equal(addressShapedName(name), false, name);
+});
+
+test('chat focus round 5 (FV4-1, FV4-3, FV4-5): any real ending after an @ or "at", look-alikes, spelled dots and digits; everyday typos stay delivered', () => {
+  const cp = (...codes) => String.fromCodePoint(...codes);
+  const cases = {
+    // Look-alike letters and dots (friend messages share the gate).
+    [`write to sam @gma${cp(0x456)}l dot com`]: 'at', [`sam @h${cp(0x43E)}tmail com`]: 'at', [`visit lilyart${cp(0x16EB)}com`]: 'domain',
+    [`write to sam@lilyart${cp(0x660)}com`]: 'at', [`my site is lilyart.c${cp(0x43E)}m`]: 'domain', 'write to sam at gma1l': 'spelled',
+    // Any real ending after an @ (spaced or not), after "at", "(at)", "a t", "at symbol".
+    'write to sam @ lilyart.art': 'at', 'kid@lilyart.fun': 'at', 'write to sam at lilyart.club': 'spelled', 'kid (at) lilyart.page': 'spelled',
+    'sam a t lilyart.kids': 'spelled', 'sam at symbol gmail': 'spelled', 'sam (a) gmail': 'spelled', 'sam @ lilyart.club pls': 'at',
+    'leo.k` {at} mac.de': 'spelled', 'its leo.k AT mac .fr ok': 'spelled', 'x_y at live. io': 'spelled',
+    // A symbol before a dot inside the domain; a full stop glued to the next word after the ending; a space between the name
+    // part and a symbol before the @; three emoji before a spelled dot.
+    'mia @mac\u{1F600}.co.uk': 'at', 'add me sam!@live%.net': 'at', 'write to sam @live).me. later': 'at', 'write to lily.parker >@pm .de later': 'at',
+    'bob99 @mac\u{1F468}\u{1F469}\u{1F467} dot com': 'at',
+    // Bare: a site word, "is my site", a free host, an ending that is no word.
+    'my site is lilyart.art': 'domain', 'go to lilyart.live': 'domain', 'lilyart.art is my site': 'domain', 'my art is on lilyart.carrd.co': 'domain',
+    'find me lilyart.bsky.social': 'domain', 'visit lilyart.tokyo': 'domain', 'lilyart.uk': 'domain', 'lilyart.dev pls': 'domain', 'x.com/bob': 'domain',
+    // Spelled dots.
+    'write to sam a t lilyart d o t com': 'spelled', 'lilyart d.o.t com': 'spelled', 'my site lilyart [d] com': 'spelled', 'go to lilyart d o t com': 'spelled',
+    // Letters and number words between digit groups.
+    'call me 555 l23 4567': 'digits', 'call me 555-l23-4567': 'digits', 'call me 555 I23 4567': 'digits', 'call me 555 one23 4567': 'digits',
+    'call me 555 |23 4567': 'digits', 'o77oo 9oo123': 'digits',
+  };
+  for (const [text, rule] of Object.entries(cases)) {
+    const v = gate(text);
+    assert.equal(v.ok, false, text);
+    assert.equal(v.error, 'contact_details', text);
+    assert.equal(contactDetail(cleanMessage(text)), rule, text);
+  }
+  // Everyday lines and typos: a glued full stop before an everyday word, "at" or a spaced @ in a sentence, slang endings,
+  // a site word before a thing in a sentence, a score list with "|", Cyrillic and Greek talk.
+  for (const text of ['look at that.co op mode is fun', 'at the end.dev mode is on', 'yay!! so fun.uk is where i live', 'meet at school.it was fun',
+    'i was at camp.us kids had fun', 'stuck at work.mom said', 'lol @ him. so funny', 'lol @ him!.so funny', 'im @ home.so bored', 'go to school.it was fun',
+    'go to the art.page lol', 'nice art.art is fun', 'that was epic.fr', 'see you at school.es', 'lilyart.art', 'same.fr',
+    'score 10|20|30', 'i was born in 2015 and my sister in 2018', 'Привет всем', 'Γεια σου', 'i love cats・dogs', 'u.s.a is big', 'v1.2 update is out',
+    'it was fun.london is big', 'phone23 is my robot', 'i got a t rex']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+// Chat focus round 6 (focus re-verification 5, FV5-1 to FV5-9). Characters are written as code points.
+const cp6 = (...codes) => String.fromCodePoint(...codes);
+const negCircled = (word) => [...word.toUpperCase()].map((c) => (/[A-Z]/.test(c) ? cp6(0x1F150 + c.charCodeAt(0) - 65) : c)).join('');
+const parenthesized = (word) => [...word].map((c) => (/[a-z]/.test(c) ? cp6(0x249C + c.charCodeAt(0) - 97) : c)).join('');
+// The tester's thirty look-alike letters the round-5 fold left alone, by the Latin letter each prints as.
+const UNMAPPED_R5 = { a: [0x15E9], g: [0x161C, 0x1D83], m: [0x15F0, 0x3FB, 0x16D6], l: [0x1C0, 0x16C1, 0x2D4F, 0x5DF, 0x627, 0x14AA, 0x7CA],
+  o: [0x2D54, 0xD20, 0x12D0, 0x5E1], h: [0x157C], y: [0x10E7], c: [0x1455], e: [0x454], k: [0x138], p: [0x146D], r: [0x1587], u: [0x144C],
+  n: [0x144E], x: [0x1541], d: [0x15EA], w: [0x15EF], s: [0x1515] };
+const BRAILLE_DOTS = [0x2801, 0x2802, 0x2804, 0x2808, 0x2810, 0x2820, 0x2840, 0x2880];
+
+test('chat focus round 6 (FV5-1, FV5-2, FV5-3): negative circled and bracketed letters, every confusable letter and the braille dots are read', () => {
+  // The folded reading.
+  assert.equal(foldedOf(`lily.parker@${negCircled('gmail')}.com`), 'lily.parker@gmail.com');
+  assert.equal(foldedOf(cleanMessage(`write to sam at ${parenthesized('gmail')} dot com`)), 'write to sam at gmail dot com');
+  assert.equal(foldedOf(cleanMessage(`g${parenthesized('m')}ail sam(a)gmail`)), 'gmail sam(a)gmail', 'a bracketed letter glued to a word is the letter; "(a)" stays the at sign');
+  for (const [latin, codes] of Object.entries(UNMAPPED_R5)) for (const code of codes) assert.equal(foldedOf(cp6(code)), latin, `U+${code.toString(16)}`);
+  assert.equal(foldedOf(cp6(0x161C, 0x15F0, 0x15E9) + 'I' + cp6(0x14AA)), 'gmail', 'GMAIL in Canadian-syllabics fancy text');
+  assert.equal(foldedOf(cp6(0xA045, 0xA0B5, 0xA34F, 0xA024, 0xA492)), 'gmail', 'GMAIL in Yi fancy text');
+  for (const code of BRAILLE_DOTS) assert.equal(foldedOf(`lilyart${cp6(code)}com`), 'lilyart.com', `U+${code.toString(16)}`);
+  // Refused with nobody named, in friend messages (room chat, captions and guesses share the gate).
+  const lines = [`lily.parker@${negCircled('gmail')}.com`, `write to sam @${negCircled('gmail')} dot com`, `visit ${negCircled('lilyart')}.com`,
+    `sam@${negCircled('lilyart')}.club`, `write to sam at ${negCircled('yahoo')} dot com`, `email sam99 @ ${negCircled('hotmail')} . com`,
+    `write to sam at ${parenthesized('gmail')} dot com`, `sam @ ${parenthesized('gmail')} . com`, `visit ${parenthesized('lilyart')}.com`,
+    `write to sam at gmai${cp6(0x1C0)} dot com`, `write to sam at ${cp6(0x10E7)}ahoo dot com`, `my mail is lily.parker @${cp6(0x161C, 0x15F0, 0x15E9)}I${cp6(0x14AA)}.com`,
+    `write to sam at ${cp6(0xA045, 0xA0B5, 0xA34F, 0xA024, 0xA492)} dot com`,
+    ...BRAILLE_DOTS.flatMap((code) => [`visit lilyart${cp6(code)}com`, `write to sam at lilyart${cp6(code)}com`]), `mia @ kidpix ${cp6(0x2802)} club`];
+  for (const line of lines) assert.equal(gate(line).error, 'contact_details', line);
+  // Every one of the thirty in a provider word after "at": a provider, whoever is in the room.
+  for (const [latin, codes] of Object.entries(UNMAPPED_R5)) {
+    for (const code of codes) {
+      const provider = ['gmail', 'hotmail', 'yahoo', 'outlook', 'icloud', 'proton', 'yandex', 'zoho'].find((p) => p.includes(latin));
+      if (!provider) continue;
+      const spelled = provider.replace(latin, cp6(code));
+      assert.equal(contactDetail(cleanMessage(`write to sam at ${spelled}`)), 'spelled', spelled);
+      assert.equal(providerShapedName(`${spelled} Pal`), true, `${spelled} Pal`);
+    }
+  }
+  for (const name of [`${negCircled('gmail')} Pal`, `${cp6(0x161C, 0x15F0, 0x15E9)}I${cp6(0x14AA)}`, `Gmai${cp6(0x1C0)} Pal`, `Ao${cp6(0x196)} Pal`]) assert.equal(providerShapedName(name), true, name);
+  assert.equal(addressShapedName(`lilyart${cp6(0x2840)}com`), true);
+  assert.equal(addressShapedName(`${negCircled('lilyart')}.club`), true);
+  // The backstop: a Latin word mixed with a letter the fold does not know; a name the fold reads whole, or in one script, is not.
+  assert.equal(mixesScripts(`Gmai${cp6(0x1C5B)} Pal`), true, 'Ol Chiki letter in a Latin word');
+  for (const name of [`${cp6(0x410)}nna`, 'Мария', 'Даша', 'Νίκος', 'Mikuちゃん', 'Zoë', 'Ana María', 'さくら', 'A.J', 'Lily🌸']) assert.equal(mixesScripts(name), false, name);
+  // Numbers in Arabic-Indic digits, Cyrillic and Greek talk are untouched.
+  for (const text of ['Привет всем. Как дела?', 'Γεια σας.Τι κάνετε', 'שלום לכולם. מה נשמע?', 'مرحبا بالجميع. كيف حالكم؟', 'تمام.اها', '大家好。我喜欢画画。', 'ᐊᐃᓐᖓᐃ. ᖃᓄᐃᐱᑦ?', `i drew ${cp6(0x662, 0x660, 0x662, 0x666)} stars`]) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 6 (FV5-4, FV5-5, FV5-9): gg, tv, app, cc and fm count bare again; Aoi and 401 are no "aol"; more everyday words after a glued full stop', () => {
+  for (const text of ['join lilyart.gg', 'watch me on lilyart.tv', 'get my app lilyart.app', 'samdraws.gg', 'lilyart.tv pls', 'lilyart.gg is my server',
+    'my server lilyart.gg', 'lilyart.cc', 'lilyart.fm', 'good game.gg']) {
+    assert.equal(contactDetail(cleanMessage(text)), 'domain', text);
+  }
+  for (const text of ["look at Aoi's drawing", 'wow look at aoi', 'we are at 401 points', 'the bus is at 401', 'meet at a01', 'see u at ao1', 'we live at 4o1',
+    'i got 3 power.ups', 'lets go.shopping', 'mom went.shopping', 'i love.rugby', 'see you on.wed', 'press the.tab', 'hit the.target', 'the best.company']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  for (const text of ['write to sam at aol', 'sam (at) AOL', 'sam @aoI', `write to sam @ao${cp6(0x196)}`, 'kid at gmx', 'sam at msn', 'write to sam at gma1l',
+    'sam @a0l', 'write to bob99 @ao1 com ok']) {
+    assert.equal(contactDetail(cleanMessage(text)), text.includes('@') ? 'at' : 'spelled', text);
+  }
+});
+
+test('chat focus round 6 (FV5-6, FV5-7): spelled dots and at signs, phone groups of look-alike letters, Indic endings', () => {
+  const cases = {
+    'write to sam at lilyart d-o-t com': 'spelled', 'sam at lilyart d_o_t com': 'spelled', 'sam at lilyart d*o*t com': 'spelled',
+    'sam at lilyart dot c o m': 'spelled', 'lilyart dot c0m': 'spelled', 'lilyart dot com2': 'spelled', 'sam at lilyart period com': 'spelled',
+    'visit lilyart[.]com': 'domain', 'visit lilyart(.)com': 'domain', 'lilyart (.) com': 'domain', 'lilyart [.] com': 'domain',
+    'sam at-sign gmail': 'spelled', 'sam atsign gmail': 'spelled', 'sam @ symbol gmail': 'spelled', 'sam ~@~ lilyart.art': 'at',
+    'call me 555 OOO 1234': 'digits', 'call me 555 ooo 1234': 'digits', 'call me 555 lll 4567': 'digits', 'call me 739 lol 5935': 'digits',
+    'call me 980 8|O 7380': 'digits', 'call me 88| lol 3654': 'digits', 'call me 982 OOO 51|8': 'digits', 'call me 429 |lo 37O9': 'digits',
+  };
+  for (const [text, rule] of Object.entries(cases)) {
+    assert.equal(gate(text).error, 'contact_details', text);
+    assert.equal(contactDetail(cleanMessage(text)), rule, text);
+  }
+  for (const text of ['we got 10 lol 20', 'score 10|10 5|5', 'my class period is art', 'connect the dots', 'the dot is red', 'i ate 3 ooo so good', 'version dot 10',
+    'lol 555 123', 'option (a) is best', 'see you at school.es']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // Every internationalised ending whose printed form has a mark (the Indic vowel signs), after a spaced @, after "at" and bare.
+  const marked = IANA_TLDS.filter((t) => t.startsWith('xn--')).map((t) => domainToUnicode(`x.${t}`).split('.').pop()).filter((u) => /\p{M}/u.test(u));
+  assert.ok(marked.length >= 19, `${marked.length} endings with marks`);
+  for (const ending of marked) {
+    for (const text of [`write to sam @ lilyart.${ending}`, `write to sam at lilyart.${ending}`, `visit lilyart.${ending}`]) {
+      assert.equal(gate(text).error, 'contact_details', text);
+    }
+  }
+});
+
+test('chat focus round 7 (FV6-2): a dot spelled out after "at", an @ or a site word counts with any real ending; determiners and sentences stay delivered', () => {
+  const cases = {
+    'write to sam at lilyart dot club': 'spelled', 'lily.parker @ samdraws dot club': 'at', 'sam @ lilyart dot art': 'at',
+    'sam (at) lilyart (dot) club': 'spelled', 'sam at lilyart d o t club': 'spelled', 'lily.parker at samdraws dot online': 'spelled',
+    'write to sam at lilyart dot store': 'spelled', 'go to lilyart dot club': 'domain', 'sam at lilyart [dot] live': 'spelled',
+    'sam at lilyart d0t fun': 'spelled', 'write to sam at lilyart period club': 'spelled', 'lily @samdraws dot club': 'at',
+    'visit lilyart dot page': 'domain', 'my site is lilyart dot art': 'domain', 'sam at lilyart dot co dot uk': 'spelled',
+    'www dot lilyart dot club': 'domain', 'kid (at) samdraws d-o-t kids': 'spelled',
+  };
+  for (const [text, rule] of Object.entries(cases)) {
+    assert.equal(gate(text).error, 'contact_details', text);
+    assert.equal(contactDetail(cleanMessage(text)), rule, text);
+    // Room chat reads a line with mentions with every rule but the bare @handle one: the spelled address is refused there too.
+    assert.ok(contactDetail(cleanMessage(text), undefined, { atHandles: false }), `${text} (atHandles: false)`);
+  }
+  for (const text of ['look at the dot art', 'look at this dot art', 'check out my dot art', 'meet at school dot it was fun', 'we are at a polka dot party',
+    'go to the dot art page', 'look at lily dot dot dot', 'im mad at lily dot dot dot', 'i was at camp dot fun times', 'connect the dots game',
+    'im good at dot art', 'i love dot art its fun', 'look at my dot to dot', 'the dot is red', 'version dot 10']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 7 (FV6-3): letters with a stroke, hook or middle tilde, overlay confusables, currency fancy text and theta are read; a digit in a dotted ending; hyphenated providers', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  // Each prints as its Latin letter (the generated table's overlay and name rules, and the hand-made currency letters).
+  const letters = {
+    l: [0xA749, 0x2C61, 0x1D85, 0xA78E, 0x2C60, 0x0142], m: [0x1D6F, 0x1D86, 0x20A5], t: [0x1D75, 0x01AB, 0x20AE], o: [0xA74B, 0x03B8, 0x0398, 0x0473],
+    k: [0xA741, 0x20AD], c: [0x023C, 0x00A2, 0x20B5], e: [0x0247], g: [0xA7A1, 0x20B2], n: [0x1D87, 0xA7A5, 0x20A6], p: [0x1D88, 0x20B1], r: [0x1D89, 0xA7A7],
+    s: [0xA7A9, 0x20B4], a: [0x20B3], w: [0x20A9], d: [0x20AB], y: [0x00A5], b: [0x0E3F], f: [0x20A3],
+  };
+  for (const [latin, codes] of Object.entries(letters)) {
+    for (const code of codes) assert.equal(foldedOf(`x${c(code)}x`), `x${latin}x`, `U+${code.toString(16)}`);
+  }
+  for (const text of [`write to sam at gmai${c(0xA749)} dot com`, `visit lilyar${c(0x1D75)} dot com`, `sam at yaho${c(0xA74B)} dot com`,
+    `my mail is lily.parker at gmai${c(0xA749)}`, `sam at outl${c(0x3B8, 0x3B8)}k`, `my mail is lily.parker @${c(0x20B2, 0x20A5, 0x20B3, 0x142, 0x2C60)}`,
+    'write to sam @ lilyart.c0m', 'visit lilyart.c0m', 'lily.0rg', 'write to sam at lilyart.n3t', 'my mail is sam @G-mail', "write to sam at g'mail",
+    `sam at gmai${c(0x2C61)} dot com`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
+    assert.ok(contactDetail(cleanMessage(text), undefined, { atHandles: false }), `${text} (atHandles: false)`);
+  }
+  for (const text of ['version 2.0 is out', 'i got 3.5 on the test', 'score 10.0 lol', 'it costs 5¢', 'i have 100¥', 'the angle θ is 30']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // Names: provider-shaped once the fold reads the letter, or with a hyphen; a letter no table knows in a mostly Latin word
+  // makes it no mention when it could be a provider or an address; a name that could not be one stays mentionable.
+  for (const name of [`G${c(0x1D6F)}ail Pal`, `Gmai${c(0xA749)} Pal`, `I${c(0x23C)}loud Fan`, 'G-mail']) assert.equal(providerShapedName(name), true, name);
+  assert.equal(addressShapedName(`Lilyar${c(0x1D75)}.com`), true);
+  const looselyShapedName = (name) => messageGate.looselyShapedName(name);
+  for (const name of [`Gmai${c(0x1C5B)} Pal`, `Gma${c(0xBA4)}l`, `Ao${c(0x1C5B)}`, `Hotmai${c(0x1C5B)}`]) assert.equal(looselyShapedName(name), true, name);
+  for (const name of ['xXΔrkXx', 'Λlex', 'NeoЖ', 'Дaшa', 'שרה', 'ნინო', 'Sakura', 'Þór', 'Straße', 'Олег', 'Αλέξης',
+    `lilyart${c(0x1C5B)}com`]) {
+    assert.equal(looselyShapedName(name), false, name);
+  }
+});
+
+test('chat focus round 7 (FV6-4): "at" in symbols, a negative circled A, punto and point, a spelled ending with separators, other dots before a strong ending, split providers', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  for (const text of ['write to sam *at* gmail', 'write to sam _at_ gmail', 'write to sam -at- gmail', 'write to sam .at. gmail', "write to sam 'at' gmail",
+    `write to sam ${c(0x1F150)} gmail`, `write to sam ${c(0x1F170)} gmail`, 'write to sam *at* lilyart.club', 'visit lilyart punto com', 'visit lilyart punkt com',
+    'visit lilyart ponto com', 'visit lilyart point com', 'sam at lilyart point club', `visit lilyart${c(0x1F534)}com`, `visit lilyart${c(0x25AA)}com`,
+    `visit lilyart${c(0xB0)}net`, `visit lilyart${c(0x4E36)}com`, `visit lilyart${c(0x2F02)}com`, `visit lilyart${c(0x3001)}com`, 'visit lilyart,com', 'visit lilyart;com',
+    `visit lilyart${c(0x2CC)}com`, `write to sam at lilyart${c(0x1F534)}com`, 'sam at lilyart dot c-o-m', 'sam at lilyart dot c.o.m', 'sam at gmai l', 'sam at out look',
+    'sam at i cloud', 'sam at gmai l dot com', `visit lilyart${c(0x2BC)} dot com`, `visit lilyart${c(0x2C8)} dot com`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of ['good point me too', 'we are at match point me and lily', 'lets go to the point', 'the point is fun', 'game point net ball', 'she is good \'at\' math',
+    'look *at* this', 'im at the -at- sign lol', 'i have a fishing net,com on', 'hi,com here', 'look at out look tower', 'we were at i cloud nine', 'punto final',
+    'el punto es', 'das ist ein punkt', `i got an ${c(0x1F170)} on my test`, `its 30${c(0xB0)}C today`, `Hawai${c(0x2BB)}i is pretty`, 'i drew a polka dot a b c',
+    `i love art${c(0x1F534)}me`, `omg${c(0x1F534)}lol`, `go to the park${c(0x1F534)}fun`]) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // Glued between two labels before an everyday ending, those marks are a dot after a site word or "at" (the round-6
+  // tester's soak, focus round 7).
+  for (const text of [`go to samdraws${c(0x1F534)}me`, `visit samdraws${c(0x25AA)}art`, `write to sam at lilyart${c(0x1F534)}club`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+});
+
+test('chat focus round 7 (FV6-5, FV6-6): a laugh between plain numbers, everyday internationalised endings, a school period and a spelled ".me too" are ordinary; their address forms still count', () => {
+  for (const text of ['i got 100 lol 2000 is the max', 'i have 100 lol 2000 coins', 'my 3rd period com sci class', 'first period com puter class', 'see you at lunch dot me too',
+    'मेरा देश.भारत', 'नमस्ते.भारत', 'मेरा नेट.नेट',
+    'привет.дети', 'мой рисунок.сайт', 'مرحبا.موقع',
+    'Γεια.ελ', 'שלום.קום']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  for (const text of ['call me 739 lol 5935', 'call me 88| lol 3654', 'text 477.lol.6|22 lol', '82o-lol-1IOO pls', 'write to sam at lilyart period com',
+    'visit lilyart.भारत', 'write to sam @ lilyart.дети', 'lilyart.рф', 'visit сайт.ком', 'lilyart dot me']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+});
+
+test('chat focus round 8 (FV7V-1): app and provider words in fancy-text letters, parenthesized letters, Greek accented vowels and a middle-dot l are read by the swap rules', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  const neg = (word, base) => [...word].map((ch) => (/[a-z]/.test(ch) ? c(base + ch.charCodeAt(0) - 97) : ch)).join('');
+  const sq = (word) => neg(word, 0x1F170);
+  const circ = (word) => neg(word, 0x1F150);
+  const par = (word) => neg(word, 0x249C);
+  for (const text of [`my ${sq('discord')} is samdraws`, `my ${sq('gmail')} is samdraws`, `message me on ${sq('snapchat')}`, `my ${circ('telegram')} is samdraws`,
+    `text me on ${sq('whatsapp')}`, `my ${par('insta')} is samdraws`, `my ${sq('roblox')} is samdraws`, `my ${sq('snap')} is samdraws`, `message me on ${circ('kik')}`,
+    `my d${c(0x3AF)}scord is samdraws`, `my wh${c(0x3AC)}tsapp is samdraws`, `my sn${c(0x3AC)}p is samdraws`, `my t${c(0x3AD)}l${c(0x3AD)}gr${c(0x3AC)}m is samdraws`,
+    `join my te${c(0x140)}egram`, `my te${c(0x140)}egram is samdraws`, `message me on ${sq('w')}hatsapp`, `my ${sq('i')}nsta is samdraws`,
+    `add me ${circ('samdraws')}22`, `${sq('add me')} samdraws22`]) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  // Ordinary Greek, decorative letter symbols, lettered options and middle dots stay delivered.
+  for (const text of ['Μου αρέσει πολύ η ζωγραφιά σου', 'Θέλεις να παίξουμε μαζί;', 'Έχω μια γάτα και έναν σκύλο', 'Το όνομά μου είναι Μαρία', 'Δίσκος',
+    `${sq('hello friends')}`, `${circ('good game')}`, `${sq('my name is sam')}`, 'pick (a)(b) or (c)', 'options: (a) red (b) blue', 'red • blue • green',
+    'col·legi', 'add me ABCDEFGH2345']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 8 (FV7V-2, FV7V-6): a glued "dotcom", spaced emoji and square dots, dawt, dott, full stop, kom, gee mail, point com and split app names; "dot" as a final ending', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  for (const text of ['sam at lilyartdotcom', 'sam at lilyartdotnet', 'sam at lilyartdotorg', 'write to sam at lilyartdotclub', 'sam @ lilyartdotcom',
+    'samdraws at gmaildotcom', 'visit lilyartdotcom', 'samatlilyartdotcom', 'lilyartdotcom', `sam at lilyart ${c(0x1F534)} com`, `sam at lilyart ${c(0x25AA)} com`,
+    `sam at lilyart ${c(0x25FE)} com`, `sam at lilyart ${c(0x1F7E0)} com`, `sam at lilyart ${c(0x1F7E5)} com`, `sam at lilyart ${c(0x25FD)} com`,
+    `sam at lilyart ${c(0x1F534)}com`, `sam at lilyart ${c(0x1F534)} com pls`, `sam at lilyart${c(0x2B1B)}com`, `lilyart${c(0x2B1B)}com`, `visit lilyart ${c(0x2B1C)} net`,
+    'sam at lilyart dawt com', 'sam at lilyart dott com', 'sam at lilyart doht com', 'email sam at lilyart full stop com', 'sam at lilyart dot kom',
+    'lilyart dot kom', 'lilyart dawt com', 'sam at gee mail', 'sam at geemail dot com', 'sam chez lilyart point com', 'my dis cord is samdraws',
+    'my ins ta is samdraws', 'add me on tele gram', 'message me on twit ter', 'sam at lilyart dot dot', 'go to lilyart dot dot!']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of [`my team is at red ${c(0x1F534)} blue ${c(0x1F535)}`, `see you at lunch ${c(0x1F535)} com on`, `look at me ${c(0x1F534)} lol`,
+    `meet at school ${c(0x1F7E5)} fun`, `stop ${c(0x1F534)} go ${c(0x1F7E2)}`, `my list ${c(0x25AA)} paint ${c(0x25AA)} brush`, 'i said no full stop',
+    'that is the end full stop', 'good point com on', 'the point is to have fun', 'Dott. Rossi is our doctor', 'the antidote is blue', 'tell me an anecdote',
+    'look at the anecdotes', 'antidotes are cool', 'a dot com company', 'look at lily dot dot dot', 'he typed dot dot dot', 'look at this dot',
+    'this dis cord is broken', 'we chat every day', 'can we chat', 'my face book is full of drawings', 'be real with me', 'gee whiz', 'oh gee', 'look at gee',
+    'gee mail is slow today', 'i have a gmail']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 9 (FV8V-3): "com" for "come" after a spelled or symbol dot, and round-8 dot words after an article, place, sentence word or greeting, are ordinary', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  // Not "look at me \u{1F7E5} com" since focus round 11 (FV10V-1): never "come" after "at me" or "at my" (refused, not counted).
+  for (const text of [`look at this ${c(0x1F534)} com`, `look at this ${c(0x1F534)} com!!`, `look at this ${c(0x25FD)} com pls`,
+    `meet me at the ${c(0x1F534)} com`, 'the full stop com on', 'at the end dawt com', 'he is at school dott com', 'hi point com', 'look at dawt com on',
+    'you missed the point com', 'whats the point com', 'cool dawt com']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+  // A name before the dot is still a site's name.
+  for (const text of [`sam at lilyart ${c(0x1F534)} com`, `look at lilyart ${c(0x1F534)} com`, 'he is at lilyart dott com', 'sam at lilyart dott com', 'lilyart dawt com',
+    'lilyart full stop com', 'lilyart point com', 'my site is lilyart dawt com', 'sam at lilyart full stop com']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+});
+
+test('chat focus round 9 (FV8V-1): "dot" wrapped in symbols after "at", an @ or a site word, and a glued "-dot-" or "_dot_", are dots; ordinary dot talk is not', () => {
+  const pair = { '(': ')', '[': ']', '{': '}', '<': '>' };
+  for (const sym of '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~') {
+    for (const space of ['', ' ']) {
+      const dot = `${sym}${space}dot${space}${pair[sym] || sym}`;
+      for (const text of [`sam at lilyart ${dot} com`, `write to sam at lilyart ${dot} club`]) assert.equal(gate(text).error, 'contact_details', text);
+    }
+  }
+  for (const text of ['sam *at* lilyart *dot* com', 'lily @samdraws -dot- club', 'visit lilyart /dot/ art', 'go to lilyart _dot_ store', 'sam at lilyart-dot-club',
+    'sam at lilyart_dot_club', 'lilyart-dot-com', 'lilyart_dot_com', 'lilyart-dot-net', 'lilyart_dot_org', 'write to sam at lilyart -dawt- com']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of ['i love my polka-dot dress', 'look at my polka-dot-dress', 'the dot (.) is small', 'click the dot - its red', 'we are at the end - dot - finished',
+    'look at this - dot - so cute', 'im at home *dot* bored', 'look at me -dot- lol', 'lets do dot-to-dot puzzles', 'at the top: dot dot dot', 'the dot_com era',
+    'my dad worked at a dot-com', 'see you at school -dot- it was fun', 'at recess - dot - me too', 'look at lily -dot- dot -dot-', 'meet at the dot - com on']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 9 (FV8V-4): the stop button, fisheye, large circle and circled bullet as dots, "full-stop", a glued "dawt" or "dotkom", and "dlscord"', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  for (const text of [`sam at lilyart ${c(0x23F9)} com`, `sam at lilyart ${c(0x25C9)} com`, `sam at lilyart ${c(0x25EF)} com`, `sam at lilyart ${c(0x29BF)} com`,
+    `lilyart${c(0x25C9)}com`, `visit lilyart${c(0x29BF)}art`, 'sam at lilyart full-stop com', 'lilyartdawtcom', 'lilyartdotkom', 'sam at lilyartdawtclub',
+    'my dlscord is samdraws', 'add me on dlscord']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of [`look at this ${c(0x25C9)} com`, `my eye ${c(0x25C9)} is blue`, `stop ${c(0x23F9)} the music`, `draw a ${c(0x25EF)} here`, 'put a full-stop at the end',
+    'the full-stop key is broken', 'i said no full-stop', 'the antidote is blue', 'look at the anecdotes']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 10 (FV9V-1): "com" for "come" after an ellipsis, a run of full stops or a round full-stop look-alike with a space beside it is ordinary; an address is not', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  const [white, black, circle, ring, bullet] = [c(0x26AA), c(0x26AB), c(0x25CF), c(0x25CB), c(0x2022)];
+  // Focus round 11 (FV10V-1, orchestrator decision): these could be an address or "come", so they are refused without counting
+  // (`ambiguous`: never pause the sender) instead of delivered.
+  for (const text of ['look at this... com on', 'look at this ... com on', `look at this${c(0x2026)} com on`, 'look at that... com here', 'im at home... com play',
+    'im at school ... com later', 'look at me ... com on', 'look at this ... com', 'look at this . . . com on', 'look at this .. com on', 'look at this...com on',
+    `look at this ${white} com on`, `look at the moon ${white} com see`, `look at this ${circle} com on`, `look at that ${ring} com on`, `look at that ${bullet} com on`,
+    `look at this${white} com on`, `look at this ${white}com on`, `look at this ${black} com`, `im at lunch ${black} com`, `look at this ${white} com!!`,
+    `look at me ${white} com`, `glaring at me... com on`]) {
+    const g = gate(text);
+    assert.equal(g.error, 'contact_details', text);
+    assert.equal(g.ambiguous, true, `${text}: not counted`);
+  }
+  assert.equal(gate(`my team ${circle} red ${circle} blue`).ok, true);
+  // A site's name before the dot, a bare name before a strong ending that ends there, and "me.com" after an email's name part.
+  for (const text of ['sam at lilyart... com', 'sam at lilyart ... com', 'sam at lilyart...com', `sam at lilyart ${white} com`, `sam at lilyart ${circle} club`,
+    `sam at lilyart${white} club`, `go to lilyart ${white} club`, `visit lilyart ${bullet} art`, `sam @ lilyart ${circle} art`, `email me at lilyart ${white} com`,
+    `lilyart ${white} com`, `lilyart ${circle} net`, `lilyart${white} com`, `lilyart ${white}com pls`, `lilyart ${white} co.uk`, `lilyart${white}com`,
+    'sam at me... com', `sam at me ${white} com`, `sam at me ${c(0x1F534)} com`, 'sam at lilyart. com', 'look at this. com on']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+    assert.equal(gate(text).ambiguous, undefined, `${text}: counted`);
+  }
+});
+
+test('chat focus round 10 (FV9V-2): "dot" wrapped in up to three symbols, and glued between symbols before com, net or org, is a dot; not after an article or a place word', () => {
+  for (const text of ['sam at lilyart ~~~dot~~~ com', 'sam at lilyart ---dot--- com', 'write to sam at lilyart ***dot*** club', 'lilyart~dot~com', 'lilyart*dot*com',
+    'lilyart--dot--com', "lilyart'dot'net", 'lilyart-dot-com', 'lilyart_dot_org', 'lilyart~dawt~com']) {
+    assert.equal(gate(text).error, 'contact_details', text);
+  }
+  for (const text of ['the-dot-com bubble', 'my dad worked at the-dot-com', 'look at this ~~~dot~~~ so cute', 'im at home ***dot*** bored', 'put a ~dot~ at the top',
+    'i love my polka-dot dress', 'lets do dot-to-dot puzzles', 'my dad worked at a dot-com']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 10 (FV9V-1): every full-stop look-alike that is no Terminal_Punctuation, with a space beside it, reads as a dot only around "at", an @ or a site word', () => {
+  const dotLike = new RegExp(`^[${DOT_CLASS}]$`, 'u');
+  const marks = [];
+  for (let code = 0; code <= 0x2FFFF; code += 1) {
+    const ch = String.fromCodePoint(code);
+    if (dotLike.test(ch) && !/\p{Terminal_Punctuation}/u.test(ch)) marks.push(ch);
+  }
+  assert.ok(marks.length > 250, `${marks.length} marks`);
+  for (const mark of marks) {
+    for (const [left, right] of [[' ', ' '], ['', ' '], [' ', '']]) {
+      const dot = `${left}${mark}${right}`;
+      const hex = mark.codePointAt(0).toString(16);
+      // Refused without counting since focus round 11 (FV10V-1): an address or "come".
+      for (const text of [`look at this${dot}com on`, `look at the moon${dot}com see`]) {
+        const g = gate(text);
+        assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text} (U+${hex}): ${JSON.stringify(g)}`);
+      }
+      for (const text of [`sam at lilyart${dot}com`, `write to sam at lilyart${dot}club`, `lilyart${dot}com`]) {
+        const g = gate(text);
+        assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text} (U+${hex}): refused and counted, ${JSON.stringify(g)}`);
+      }
+    }
+  }
+});
+
+test('chat focus round 11 (FV10V-1): an address at me.com or my.com is never delivered, whatever the dot and whatever follows "com"; it counts with an address word or at the line end', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  const dots = [' • ', ' · ', ' ● ', ' ⚪ ', '... ', ' ... ', ' … ', ' . . . ', ` ${c(0x1F534)} `, ` ${c(0x1F7E5)} `, ' *dot* ', ' ~dot~ ', ' (dot) '];
+  const lines = [['sam at me{}com email me', true], ['sam at my{}com email me', true], ['kid22 at me{}com write me', true], ['email sam at me{}com play', true],
+    ['sam at me{}com msg me there', true], ['sam at me{}com text me', true], ['sam at me{}com', true], ['sam at my{}com', true], ['sam at me{}com add me', false],
+    ['sam at me{}com play', false], ['sam at my{}com to chat', false]];
+  for (const dot of dots) {
+    for (const [template, counted] of lines) {
+      const text = template.replace('{}', dot);
+      const g = gate(text);
+      assert.equal(g.error, 'contact_details', text);
+      assert.equal(g.ambiguous, counted ? undefined : true, `${text}: ${counted ? 'counted' : 'not counted'}`);
+    }
+  }
+  // Ordinary lines with such a dot after "at me": refused, never counted (an address or "come").
+  for (const text of ['look at me ... com on', `look at me ${c(0x1F7E5)} com`, `mad at me ${c(0x1F535)} com here`, 'glaring at me... com on', 'look at my dot com', 'i love my dot com']) {
+    const g = gate(text);
+    assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text}: ${JSON.stringify(g)}`);
+  }
+  // After a place word, "this" or "the", a spelled or emoji dot is still "come" (round 9), and "my" before any other ending is no label.
+  for (const text of [`look at this ${c(0x1F534)} com`, `see you at lunch ${c(0x1F535)} com on`, 'he is at school dott com', `meet me at the ${c(0x1F534)} com`,
+    'check out my dot art', 'look at my polka dot dress', 'my dot is red', 'look at me -dot- lol']) {
+    assert.equal(gate(text).ok, true, text);
+  }
+});
+
+test('chat focus round 11 (FV10V-2): a round mark between an @name and an internationalised ending reads as the ideographic full stop does, on the skeleton', () => {
+  const marks = ['·', '•', '●', '⚪'];
+  for (const name of ['Миша', '小明', 'Νίκος', 'lily', '민수']) {
+    for (const mark of marks) {
+      for (const ending of ['рф', 'ελ']) {
+        // What room chat's second reading of a mention line reads (the delivered text, every rule but the bare @handle one).
+        for (const text of [`email sam @${name} ${mark} ${ending}`, `sam at ${name} ${mark} ${ending} email me`]) {
+          const g = gateMessage(text, { maskMessage, atHandles: false });
+          assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text}: refused and counted, ${JSON.stringify(g)}`);
+        }
+      }
+    }
+    assert.equal(gateMessage(`email sam @${name}。рф`, { maskMessage, atHandles: false }).error, 'contact_details');
+  }
+});
+
+test('chat focus round 11 (FV10V-4): a bare " dot " after an article, a place or sentence word or a greeting is refused but not counted; after a name it counts', () => {
+  for (const text of ['the dot com bubble', 'at the dot com party', 'i am at the dot com', 'ur at level dot com on', 'hi dot com', 'the dot net', 'lol dot org']) {
+    const g = gate(text);
+    assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text}: ${JSON.stringify(g)}`);
+  }
+  for (const text of ['lilyart dot com', 'sam at lilyart dot com', 'sam at me dot com', 'sam at my dot com', 'my brother says dot com a lot', 'nice. com look', 'look at me . com see']) {
+    const g = gate(text);
+    assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text}: refused and counted, ${JSON.stringify(g)}`);
+  }
+});
+
+// Chat focus round 12. `counted`: refused, and the refusal counts (no `ambiguous`); `uncounted`: refused, never counted.
+const counted = (text, g = gate(text)) => assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text}: refused and counted, ${JSON.stringify(g)}`);
+const uncounted = (text, g = gate(text)) => assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text}: refused, not counted, ${JSON.stringify(g)}`);
+const delivered = (text) => assert.equal(gate(text).ok, true, `${text}: delivered`);
+
+test('chat focus round 12 (FV11V-1, FV11V-5): after a name part and "at", "my", "your", "his" or "the" before any spelled dot and com, net or org is a label', () => {
+  for (const text of ['sam at my-dot-net email me', 'email sam at my -dot-org', 'sam at my_dot_net hi', 'sam at your-dot-com email me', 'sam at his-dot-net email me',
+    'sam at the-dot-com email me', 'email me at my-dot-net', 'kid22 @ my-dot-net', 'sam at my period com email me', 'sam at my *dot* net email me',
+    'sam at my ~dot~ org email me', 'sam at my -d0t- net email me', 'sam at your *dot* com email me', 'sam at the (dot) org', 'sam at my dot net email me',
+    'sam at my dot art email me', 'sam at his-dot-club email me']) {
+    counted(text);
+  }
+  // Without a name part before "at" such a word stays no label, and before an everyday-word ending too.
+  for (const text of ['the-dot-com bubble', 'my dad worked at the-dot-com', 'my dad worked at a dot-com', 'check out my dot art', 'look at my polka dot dress',
+    'my 3rd period com sci class', 'see you at 3rd period com sci', 'i am at my period com on', 'meet me at the 🔴 com', 'lily at the dot party lol',
+    'meet me at the dot it was fun']) {
+    delivered(text);
+  }
+});
+
+test('chat focus round 12 (FV11V-2): the midline and other ellipses read as "...", the heavy circles as round marks, diamonds as dots; stars and hearts after me or my', () => {
+  for (const text of ['sam at me ⋯ com', 'sam at lilyart ⋯ com', 'email sam at lilyart ⋯ com', 'kid22 at my ⋯ com', 'sam at me ⋮ com', 'sam at lilyart ∴ com',
+    'sam at me ⭕ com email me', 'sam at me ⭕ com', 'sam at lilyart ⭕ com email me', 'lilyart⭕com', 'sam at lilyart ⭘ com', 'sam at me ♦ com email me',
+    'lilyart♦com', 'sam at me ⭐ com email me', 'kid22 at my ✦ com', 'sam at me ❤ com', 'sam at gmailº com', 'sam at icloudⓞ com', 'email me at samº gmail º com']) {
+    counted(text);
+  }
+  for (const text of ['sam at my ⭕ com hi', 'look at this ⋯ com on', 'look at this ⭕ com on', 'look at me ⭐ com']) uncounted(text);
+  for (const text of ['draw a ⭕ here', 'hmm⋯ ok', '∴ x = 5', 'i love ⭐ com here', 'you are a ⭐', 'wait ⋯ what', 'yahooo com on', 'yahooo come on']) delivered(text);
+  // A friend's @name with an internationalised ending after a midline ellipsis (room chat's second reading of a mention line).
+  for (const name of ['Миша', '小明', 'Νίκος']) {
+    for (const ending of ['рф', '中国', 'ελ']) {
+      const text = `email sam @${name} ⋯ ${ending}`;
+      counted(text, gateMessage(text, { maskMessage, atHandles: false }));
+    }
+  }
+});
+
+test('chat focus round 12 (FV11V-3): com, net or org spelled letter by letter, with a digit or as "kom" after a round mark, an ellipsis or a spelled dot', () => {
+  for (const text of ['sam at me • c0m', 'sam at lilyart • c0m', 'sam at lilyart • c o m', 'email sam at lilyart • c o m', 'sam at lilyart... c o m',
+    'sam at lilyart • n e t', 'sam at lilyart ● 0rg', 'sam @ lilyart • c o m', 'sam at lilyart 🔴 c o m', 'sam at lilyart *dot* c0m', 'sam at lilyart -d0t- c o m',
+    'sam at lilyart . c o m', 'sam at lilyartdotc o m']) {
+    counted(text);
+  }
+  uncounted('sam at me... kom hi'); // as "sam at me... com hi"
+  for (const text of ['im at home. c o m e on', 'look at this • c o m e on', 'c o m e on', 'my c o m p u t e r', 'n e t b a l l']) delivered(text);
+});
+
+test('chat focus round 12 (FV11V-4): a round mark before an internationalised ending whose letters carry marks (онлайн, сайт) reads the ending whole', () => {
+  for (const text of ['email sam at misha · онлайн', 'sam at misha · онлайн', 'email sam at misha • сайт', 'sam at misha • сайт email me', 'email sam at misha ● भारत']) counted(text);
+  for (const name of ['Миша', '小明', 'Νίκος']) {
+    for (const text of [`email sam @${name} · онлайн`, `email sam @${name} • сайт`]) counted(text, gateMessage(text, { maskMessage, atHandles: false }));
+  }
+  for (const text of ['привет · онлайн', 'я сейчас · онлайн']) delivered(text);
+});
+
+test('chat focus round 12 (FV11V-6): after a name part, "at me" and a full stop, de, fr and the like are an ending; "it", "so" and "us" start a sentence', () => {
+  for (const text of ['sam at me.de', 'email sam at me·de', 'sam at me.fr email me', 'sam at home.de', 'sam at me dot art', 'sam at me.art', 'sam at home.it']) counted(text);
+  for (const text of ['sam at me.de hi', 'sam at me • de hi', 'sam at home.de hi']) uncounted(text);
+  for (const text of ['throw the ball at me.it hurt', 'sam at me.so fun', 'see you at school.es', 'i was at camp.us kids had fun', 'meet at school.it was fun',
+    'we met at school.it', 'sam at me.art hi', 'sam at home dot dot']) {
+    delivered(text);
+  }
+});
+
+test('chat focus round 12 (FV11V-7): after a name part and "at", a spaced emoji dot before com, net or org is a dot whatever follows; "come" only after an object pronoun', () => {
+  for (const text of ['sam at lilyart 🔴 com email me', 'sam at kidmail 🟥 com text me', 'sam at lilyart ◯ com email me', 'sam @ lilyart 🔴 com email me',
+    'sam at lilyart 🔴 net see you', 'sam at lilyart 🔴 рф', 'sam at home 🔴 com', 'sam at lunch *dot* com email me', 'sam at home dott com',
+    'sam at school • com email me', 'email me at lilyart 🔴 com hi', 'sam at lilyart 🔴 club email me']) {
+    counted(text);
+  }
+  uncounted('lily at lunch 🔵 com on');
+  for (const text of ['my team is at red 🔴 com on', 'my team is at red 🔴 blue 🔵', 'see you at lunch 🔵 com on', 'meet me at the 🔴 com', 'look at this 🔴 com',
+    'he is at school dott com', 'im at red 🔴 com on', 'meet me at the park 🔴 com on', 'sam at red 🔴 team']) {
+    delivered(text);
+  }
+});
+
+test('chat focus round 12: a glued "period", a dot word glued to the name, and an internationalised ending after "period" or a spaced ideographic full stop', () => {
+  for (const text of ['lilyartperiodcom', 'lilyart periodcom', 'sam at lilyartdot com', 'sam at lilyartperiod com', 'sam at lilyart period рф', 'sam at lilyart d o t рф',
+    'sam at lilyartdot рф', 'sam at lilyartdotрф', 'sam at lilyart 。 рф']) {
+    counted(text);
+  }
+  for (const text of ['sam at polkadot party', 'we are at a polka d o t party', 'the periodic table is cool', 'i got my period', 'я дома 。 рф']) delivered(text);
+});
+
+test('chat focus round 12: a site word, a name and an ellipsis before an ending are refused without counting (an address or "come")', () => {
+  for (const text of ['go to lilyart... com', 'visit lilyart... com', 'my site is lilyart... com', 'go to lilyart . . . com', 'discord... gg slash abc',
+    'go to the park... com on']) {
+    uncounted(text);
+  }
+  for (const text of ['go to school... it was fun', 'wait... com on', 'check out my page... its cool', 'visit grandma... she is nice', 'go to bed... ok']) delivered(text);
 });
