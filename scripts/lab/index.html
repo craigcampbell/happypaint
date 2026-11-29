@@ -1102,6 +1102,10 @@
     //                over; then the median over both); commit-only reported.
     const WETOVER_BRUSHES = ["watercolor", "watercolor-wet"];
     const WETOVER_DAB = Object.freeze({ mixModel: "vivid", wetBlend: "over" });
+    // B2: the wash presets carry wetBlend "over" themselves, so the no-field
+    // baseline clears it explicitly (normalizeInlineDab drops null, as it drops
+    // every value that is not exactly "over").
+    const WETOVER_NOFIELD_DAB = Object.freeze({ mixModel: "vivid", wetBlend: null });
     const WETOVER_GRAY_MAX = 0.05;
     const WETOVER_SCRUB_MIN_L = 0.3;
     const WETOVER_MANY_MEDIAN = 0.1;
@@ -1235,7 +1239,7 @@
         return pass;
       };
       const wanted = WETOVER_BRUSHES.filter((id) => brushes.includes(id));
-      const MODELS = { vivid: VIVID_DAB, over: WETOVER_DAB };
+      const MODELS = { vivid: WETOVER_NOFIELD_DAB, over: WETOVER_DAB };
       const pct = (v) => `${Math.round(v * 1000) / 10}%`;
       const sheetOf = (w, h) => {
         const sheet = makeCanvas(w, h);
@@ -1405,7 +1409,7 @@
             const worstIndex = grays.indexOf(sorted[sorted.length - 1]);
             const worstLayout = WETOVER_RANDOM_LAYOUTS[worstIndex];
             const overWorst = paintMany(worstLayout, { dab: WETOVER_DAB, opacity });
-            const vividWorst = paintMany(worstLayout, { dab: VIVID_DAB, opacity });
+            const vividWorst = paintMany(worstLayout, { dab: WETOVER_NOFIELD_DAB, opacity });
             const vividStats = wetoverStats(vividWorst, region);
             const overStats = wetoverStats(overWorst, region);
             rnd.sctx.drawImage(vividWorst, 0, row * th);
@@ -1429,7 +1433,7 @@
           emit(images, `wetover-many-random-${brushId}.png`, rnd.sheet);
           // dry identity: the field never touches a dry stroke.
           const dryOver = paintMany(WETOVER_LAYOUTS[0], { dab: WETOVER_DAB, wet: false });
-          const dryPlain = paintMany(WETOVER_LAYOUTS[0], { dab: VIVID_DAB, wet: false });
+          const dryPlain = paintMany(WETOVER_LAYOUTS[0], { dab: WETOVER_NOFIELD_DAB, wet: false });
           const dryCmp = comparePixels(dryOver, dryPlain);
           const dryStats = wetoverStats(dryPlain, region);
           report.identity[`${brushId}_dry_many`] = { ...dryCmp, grayDry: dryStats.gray, L: dryStats.L };
