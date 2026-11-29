@@ -364,22 +364,46 @@ const meNot = (e, rest) => e.toLowerCase() === 'me' && ME_NOT_ENDING.test(rest);
 // this... com on" and "lily \u2022 com see" are ordinary and so refused without counting (a truly ambiguous shape: never pauses
 // the sender), while "me"/"my" + "com" after an email's name part stays an address when the line ends there or holds an address
 // word ("sam at me \u2022 com", "sam at me \u2022 com email me", "sam at my... com text me" count).
+// Focus round 12 (FV11V-1, FV11V-5, FV11V-7): after an email's name part and "at", a place word, an article, a determiner or a
+// possessive is a label too, as "my" is ("sam at your *dot* com email me", "sam at the \u{1F534} com", "sam at home \u{1F534} com"):
+// an address reading survives, so "com" is never "come" to the strict reading, which refuses such a line, and the lenient one
+// counts it when the line ends there or holds an address word ("lily at lunch \u{1F535} com on" is refused, not counted). An
+// object pronoun before "at" is no name part here ("meet me at the \u{1F534} com", "see you at lunch \u{1F535} com on" and "look at
+// this \u{1F534} com" still read "come", as round 9 did).
 const MAIL_LABELS = new Set(['me', 'my']);
+const OBJECT_WORDS = new Set('me you u ya him her us them it'.split(' '));
+const mailLocal = (local) => isNamePart(local) && !OBJECT_WORDS.has(local.toLowerCase().replace(/['\u2019]/g, ''));
 let comeRead = null;
-function comeReading(local, label, rest, dot) {
+// The strict reading holds back what may be an address (and contactRefusal asks the lenient one); the lenient reading reads an
+// address only when the line ends after the ending or holds an address word.
+function heldAddress(rest) {
   if (!comeRead?.lenient) {
-    if (dot === 'spelled' && !MAIL_LABELS.has(label)) return true;
+    if (comeRead) comeRead.held = true;
+    return true;
+  }
+  return !sentenceGoesOn(rest) || ADDRESS_ASK.test(comeRead.text);
+}
+function comeReading(local, label, rest, dot) {
+  const named = mailLocal(local);
+  if (!comeRead?.lenient) {
+    if (dot === 'spelled' && !MAIL_LABELS.has(label) && !named) return true;
     if (comeRead) comeRead.held = true;
     return false;
   }
-  return !(MAIL_LABELS.has(label) && isNamePart(local) && (!sentenceGoesOn(rest) || ADDRESS_ASK.test(comeRead.text)));
+  return !((MAIL_LABELS.has(label) || named) && isNamePart(local) && (!sentenceGoesOn(rest) || ADDRESS_ASK.test(comeRead.text)));
 }
+// Focus round 12 (FV11V-6): the endings a full stop after "at me" (or another place word) and an email's name part makes an
+// address of although they are everyday words or slang elsewhere (as production read them after "at"): "sam at me.de hi", "email
+// sam at me\u00B7de", "sam at home.fr". Not "so", "it", "no" or "us", which start the next sentence ("throw the ball at me.it hurt"),
+// unless the dot after "me" was spelled, an emoji or loose ("sam at me dot art", "sam at me \u2022 art", "sam at me... art").
+const PLACE_CUE_ENDINGS = new Set('de fr es ca co ai jp ru fi se eu pt nl site online email blog shop store'.split(' '));
 function sentenceAfterAt(local, firstLabel, e, rest, more = '', dot = '') {
   if (meNot(e, rest)) return true;
   const label = firstLabel.toLowerCase();
   if (dot && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label)) && comeReading(local, label, rest, dot)) return true;
   if (more || !WORDY.has(e.toLowerCase())) return false;
   const word = local.toLowerCase().replace(/^.*[^\p{L}\p{N}'’]/u, '').replace(/['’]/g, '');
+  if (PLACE_WORDS.has(label) && (label === 'me' ? isNamePart(local) : mailLocal(local)) && (PLACE_CUE_ENDINGS.has(e.toLowerCase()) || (dot && label === 'me'))) return !heldAddress(rest);
   return PLACE_WORDS.has(label) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
 }
 // Each match of a global pattern that `keep` accepts; true at the first one. `keep(match, text)`.
@@ -630,8 +654,9 @@ const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
 // Focus round 10 (FV9V-2): the glued "dot" may sit between one to three of the symbols that may wrap "at" (AT_WRAP:
 // "lilyart~dot~com", "lilyart*dot*com", "lilyart--dot--com"), and that wrapped form is captured too, so an article, a
 // determiner, a place or sentence word or a greeting before it is no site's name ("the-dot-com bubble", "my dad worked at
-// the-dot-com", which round 9 counted).
-const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])([a-z0-9-]{2,})${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\s(dawt|doht|full[\\s-]?stop)\\s|\\s(point)\\s(?=com${ENDS_THERE})|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org)|(?:d[o0]t|dawt)(?=(?:com|net|org|kom)(?![a-z0-9]))|(${AT_WRAP}{1,3}(?:d[o0]t|dawt)${AT_WRAP}{1,3})(?=(?:com|net|org|kom)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
+// the-dot-com", which round 9 counted). Focus round 12: "period" glued so too ("lilyartperiodcom", "lilyart periodcom"), and
+// "dot", "d0t" or "period" glued to the name with a space before com, net or org ("lilyartdot com", "lilyartperiod com").
+const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])([a-z0-9-]{2,})${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\s(dawt|doht|full[\\s-]?stop)\\s|\\s(point)\\s(?=com${ENDS_THERE})|\\s(?:dot|d0t|period)(?=com|net|org)|(?:d[o0]t|dawt|period)(?=(?:com|net|org|kom)(?![a-z0-9]))|(?<=[a-z0-9])(?:d[o0]t|period)\\s(?=(?:com|net|org)(?![a-z0-9]))|(${AT_WRAP}{1,3}(?:d[o0]t|dawt)${AT_WRAP}{1,3})(?=(?:com|net|org|kom)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
 const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
 // Focus round 11 (FV10V-4, low): a plain " dot " after such a word ("the dot com bubble", "at the dot com party") is still a dot
 // to the strict reading, as before, so the line is refused; the lenient reading (contactRefusal) reads it as no site's name, so
@@ -671,16 +696,37 @@ const DOT_WORD = '(?:d[o0]t|dawt|dott|doht|full[\\s-]?stop|punto|punkt|ponto|poi
 // ends: linear time. Focus round 10 (FV9V-2): up to three symbols on a side ("sam at lilyart ~~~dot~~~ com", "---dot---").
 const DOT_WRAP = '[^\\s\\p{L}\\p{N}\\p{M}]{1,3}';
 const DOT_SPELLED = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}-])([\\p{L}\\p{N}\\p{M}-]+)(?:\\s*${DOT_WRAP}\\s*|\\s+)${DOT_WORD}(?:\\s*${DOT_WRAP}\\s*|\\s+)(?=[\\p{L}\\p{N}])(?!d[o0]t(?![\\p{L}\\p{N}])(?!${ENDS_THERE_BODY}))`, 'giu');
-const DOT_HINT = /d[o0]t|dawt|doht|full[\s-]?stop|punto|punkt|ponto|point/i;
+const DOT_HINT = /d[o0]t|dawt|doht|full[\s-]?stop|punto|punkt|ponto|point|period|d[\s._*-]{1,3}o[\s._*-]{1,3}t/i;
 // A "dot" (or "dawt": focus round 9, FV8V-4) glued between a label of at least two letters or digits and an ending (read first,
 // so only the "dot" right before a word's last letters is tried, and the look-behind is two characters: linear time).
-const GLUED_DOT = /(?=(?:d[o0]t|dawt)(\p{L}{2,24})(?![\p{L}\p{N}\p{M}]))(?<=[\p{L}\p{N}]{2})(?:d[o0]t|dawt)/giu;
-const gluedEnding = (e) => realEnding(e) && ([...e].length > 2 || SPELLED_ENDINGS.has(e.toLowerCase()));
+const GLUED_DOT = /(?=(?:d[o0]t|dawt|period)(\p{L}{2,24})(?![\p{L}\p{N}\p{M}]))(?<=[\p{L}\p{N}]{2})(?:d[o0]t|dawt|period)/giu;
+// An internationalised ending in its printed form counts glued too ("lilyartdot\u0440\u0444": no dictionary word ends so; focus round 12).
+const gluedEnding = (e) => realEnding(e) && ([...e].length > 2 || SPELLED_ENDINGS.has(e.toLowerCase()) || IDN_TLDS.has(e.toLowerCase()));
 const SPELLED_KOM = /(?<=[\p{L}\p{N}]\.)kom(?![\p{L}\p{N}])/giu;
 // "my" before a spelled dot and "com" is a label (focus round 11, FV10V-1): my.com is a mail provider's ("sam at my *dot* com
 // email me"); "check out my dot art" is not.
 const MY_COM = /^com(?![\p{L}\p{N}])/iu;
-const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label, at, whole) => (NOT_A_LABEL.has(label.toLowerCase())
+// Focus round 12 (FV11V-1, FV11V-5): after an email's name part and "at" (or an @), such a word before any spelled dot ("dot",
+// "-dot-", "_dot_", "*dot*", "~dot~", "d0t", "(dot)", and "period", which the folded reading keeps after "my") and com, net, org,
+// edu, gov, info or biz, or a real ending that is no everyday word (NAMED_END: "\u0440\u0444", "uk"), is the domain's label: "sam at
+// my-dot-net email me", "email sam at my -dot-org", "sam at your-dot-com email me", "sam at my period com email me". Bare, it
+// stays no label ("the-dot-com bubble", "my dad worked at the-dot-com"), and so it does before an everyday-word ending ("meet me
+// at the dot it was fun"). A match starts only at a word start, and each part is one class or a fixed word: linear time.
+const NAMED_END = '([\\p{L}\\p{N}](?:[\\p{L}\\p{N}\\p{M}-]*[\\p{L}\\p{N}\\p{M}])?)(?![\\p{L}\\p{N}\\p{M}-])';
+const NAMED_STRONG = new Set(['com', 'net', 'org', 'edu', 'gov', 'info', 'biz']);
+const namedEnding = (e) => NAMED_STRONG.has(e.toLowerCase()) || (realEnding(e) && !WORDY.has(e.toLowerCase()));
+const NAMED_LABEL_DOT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)(\\s+${AT_WRAP}?a\\s?t${AT_WRAP}?\\s+|\\s*@${AT_SYMBOL}{0,2}\\s*|\\s*[([{<]\\s*at?\\s*[)\\]}>]\\s*)`
+  + `(${[...NOT_A_LABEL].sort((a, b) => b.length - a.length).join('|')})(?:\\s*${DOT_WRAP}\\s*|\\s+)(?:${DOT_WORD}|period)(?:\\s*${DOT_WRAP}\\s*|\\s+)`
+  + `(?=${NAMED_END})`, 'giu');
+const namedLabels = (text) => text.replace(NAMED_LABEL_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e) ? `${local}${at}${label}.` : all));
+// Focus round 12: "d o t", "d-o-t" and "period" read as " dot " here too, as the folded reading reads them (server/lookalikes.js,
+// with the same school periods left alone: "my 3rd period com sci class"), so an internationalised ending, which the fold reads
+// as other letters, is read after them ("sam at lilyart period \u0440\u0444"); and a "dot", "dawt" or "period" glued to the name
+// with a space before a strong or non-everyday ending is a dot ("sam at lilyartdot \u0440\u0444", "sam at lilyartperiod com"; not
+// "sam at polkadot party"). Fixed words and a two-character look-behind: linear time.
+const SPELLED_DOT_WORDS = /(?<![\p{L}\p{N}])(?:d[\s._*-]{1,3}o[\s._*-]{1,3}t|(?<!(?:\d(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|last|next|this|that|my|your|ur|the|a|each|every|free|lunch|class|study)\s)period)(?![\p{L}\p{N}])/giu;
+const GLUED_LEFT_DOT = new RegExp(`(?<=[\\p{L}\\p{N}]{2})(?:d[o0]t|dawt|period)\\s+(?=${NAMED_END})`, 'giu');
+const dotsSpelled = (text) => namedLabels(text).replace(SPELLED_DOT_WORDS, 'dot').replace(GLUED_LEFT_DOT, (dot, e) => (namedEnding(e) ? '.' : dot)).replace(DOT_SPELLED, (all, label, at, whole) => (NOT_A_LABEL.has(label.toLowerCase())
   && !(label.toLowerCase() === 'my' && MY_COM.test(whole.slice(at + all.length))) ? all : `${label}.`))
   .replace(GLUED_DOT, (dot, e) => (gluedEnding(e) ? '.' : dot))
   .replace(SPELLED_KOM, 'com');
@@ -725,6 +771,18 @@ const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?
 // other words they stay emoji (a recorded limit).
 const MAIL_DOT_MARKS = `${OTHER_DOT_MARKS}\\u2605\\u2606\\u2726-\\u2730\\u2B50\\u{1F31F}\\u2661\\u2665\\u2764\\u{1F493}-\\u{1F49F}\\u{1F5A4}\\u{1F90D}\\u{1F90E}\\u{1F9E1}`;
 const MAIL_DOT_SPACED = new RegExp(`(?<=(?<![\\p{L}\\p{N}\\p{M}])m[ey]) ?[${MAIL_DOT_MARKS}] ?(?=com(?![\\p{L}\\p{N}]))`, 'giu');
+// Focus round 12 (FV11V-7): after an email's name part, "at" (or an @) and a label, the same marks with a space beside them are a
+// dot before com, net, org, edu, gov, info or biz, or a real ending that is no everyday word (NAMED_END above), whatever follows:
+// "sam at lilyart \u{1F534} com email me", "sam at kidmail \u{1F7E5} com text me", "sam at lilyart \u25EF com email me", "sam at
+// lilyart \u{1F534} \u0440\u0444" (sentenceAfterAt reads "come" there only after an object pronoun: "see you at lunch \u{1F535} com
+// on"). With no name part before "at" the marks stay emoji ("my team is at red \u{1F534} com on"), and before an everyday-word
+// ending too ("sam at red \u{1F534} team"). A line with none of the marks is not read again; a match starts only at a word start,
+// and each part is one class: linear time.
+const NAMED_OTHER_DOT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)(\\s+${AT_WRAP}?a\\s?t${AT_WRAP}?\\s+|\\s*@${AT_SYMBOL}{0,2}\\s*|\\s*[([{<]\\s*at?\\s*[)\\]}>]\\s*)`
+  + `([\\p{L}\\p{N}\\p{M}-]+) ?[${OTHER_DOT_MARKS}] ?(?=${NAMED_END})`, 'giu');
+const OTHER_DOT_HINT = new RegExp(`[${OTHER_DOT_MARKS}]`, 'u');
+const namedOtherDots = (text) => (OTHER_DOT_HINT.test(text)
+  ? text.replace(NAMED_OTHER_DOT, (all, local, at, label, e) => (isNamePart(local) && namedEnding(e) ? `${local}${at}${label}.` : all)) : text);
 // A round full-stop look-alike with a space beside it (focus round 10, FV9V-1): a circle, a bullet, a middle dot or any other
 // full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "\u3002",
 // "\u06D4", "\u1362" and the like), with a space on either side: "look at this \u26AA com on", "look at the moon \u26AA com see",
@@ -1637,7 +1695,7 @@ function contactReadings(text, deep) {
   r.before = once(() => [...new Set([despaceBefore(bare), despaceBefore(looseSkeleton), despaceBefore(looseFolded)])]);
   r.spacedStops = once(() => [despace(skeleton), despace(folded)].filter((v) => !r.spaced().includes(v)));
   r.beforeStops = once(() => [despaceBefore(folded)].filter((v) => !r.before().includes(v)));
-  const dottedOf = (sources) => [...new Set([...sources.filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...sources.map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.').replace(MAIL_DOT_SPACED, '.'))])]
+  const dottedOf = (sources) => [...new Set([...sources.filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...sources.map((v) => namedOtherDots(v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.').replace(MAIL_DOT_SPACED, '.')))])]
     .filter((v) => !r.variants().includes(v) && v !== looseFolded);
   r.dotted = once(() => dottedOf([bare, looseFolded]));
   r.dottedStops = once(() => dottedOf([folded]).filter((v) => !r.dotted().includes(v)));
