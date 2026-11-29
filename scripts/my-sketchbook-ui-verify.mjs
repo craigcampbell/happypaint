@@ -373,6 +373,24 @@ async function viewerCover(size) {
   await page.waitForSelector('.msb-goto-grid img');
   await sleep(500);
   check(`${tag}: thumbnails load once Go to page opens`, log.some((e) => e.path.endsWith('/thumb')));
+  // Focus round 2, FV1-PRE1: only the thumbnails in the dialog's view (and a row or so ahead)
+  // load, not the whole grid; scrolling the dialog brings the rest.
+  const thumbsAsked = () => new Set(log.filter((e) => e.path.endsWith('/thumb')).map((e) => e.path)).size;
+  const nearView = await page.evaluate(() => {
+    const panel = document.querySelector('.msb-goto').getBoundingClientRect();
+    return [...document.querySelectorAll('.msb-goto-thumb')].filter((b) => {
+      const r = b.getBoundingClientRect();
+      return r.bottom > panel.top - 200 && r.top < panel.bottom + 200;
+    }).length;
+  });
+  check(`${tag}: Go to page asks only for the thumbnails near its view`, thumbsAsked() <= nearView, `${thumbsAsked()} asked, ${nearView} near the view`);
+  const askedFirst = thumbsAsked();
+  if (askedFirst < seeded.ann.imageIds.length) { // some thumbnails still wait further down
+    await page.evaluate(() => { const panel = document.querySelector('.msb-goto'); panel.scrollTop = panel.scrollHeight; });
+    await until(async () => thumbsAsked() > askedFirst, 'the thumbnails further down', 8000).catch(() => {});
+    check(`${tag}: scrolling Go to page loads the thumbnails further down`, thumbsAsked() > askedFirst, `${askedFirst} -> ${thumbsAsked()}`);
+  }
+  await page.evaluate(() => { document.querySelector('.msb-goto').scrollTop = 0; });
   await shot(page, `viewer-goto-${size.name}`);
   await page.locator('.msb-goto-field input').fill('20');
   await page.locator('.msb-goto-form button[type=submit]').click();

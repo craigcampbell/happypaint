@@ -951,6 +951,11 @@ cannot learn how many private pages exist or where they sit.
   for the chunk containing the current page. Chunks are cached in a `Map(offset → pages)`.
 - When the current page is within 6 of the end of the loaded chunks, fetch the next chunk.
 - Go to page: if the target chunk is missing, fetch it, then turn (the `Loader` sm shows meanwhile).
+  The dialog's grid grows one chunk at a time as its end scrolls into view, and a thumbnail gets its
+  `src` only once it comes within 160 px of the dialog's own scroll box (an IntersectionObserver
+  on the `.studio-modal`; focus round 2, FV1-PRE1), so opening the dialog asks only for the
+  thumbnails in view, not the whole chunk (375 x 667: 15 of 24; 1280 x 800 on a 39-page book: 36
+  of 39). Without IntersectionObserver every thumbnail of the grid loads (`loading="lazy"`).
 - If a fetched chunk's `total` differs from the known total (the owner changed the book), refresh
   the total and clamp the current page.
 
