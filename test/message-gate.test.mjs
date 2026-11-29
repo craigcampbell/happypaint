@@ -1123,3 +1123,11 @@ test('chat focus round 12: a glued "period", a dot word glued to the name, and a
   }
   for (const text of ['sam at polkadot party', 'we are at a polka d o t party', 'the periodic table is cool', 'i got my period', 'я дома 。 рф']) delivered(text);
 });
+
+test('chat focus round 12: a site word, a name and an ellipsis before an ending are refused without counting (an address or "come")', () => {
+  for (const text of ['go to lilyart... com', 'visit lilyart... com', 'my site is lilyart... com', 'go to lilyart . . . com', 'discord... gg slash abc',
+    'go to the park... com on']) {
+    uncounted(text);
+  }
+  for (const text of ['go to school... it was fun', 'wait... com on', 'check out my page... its cool', 'visit grandma... she is nice', 'go to bed... ok']) delivered(text);
+});

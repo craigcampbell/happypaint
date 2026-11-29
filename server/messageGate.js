@@ -831,6 +831,7 @@ const roundBare = (text) => anyMatch(ROUND_BARE, text, (m) => !NOT_A_BARE_LABEL.
 // circled A is cleaned into a plain "A", which reads as a letter (focus round 7, FV6-4).
 const AT_LETTER = /(?<=\s)[\u{1F150}\u{1F170}](?=\s)/gu;
 const atLetters = (text) => text.replace(AT_LETTER, 'at');
+const DISCORD_GG = /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i;
 const HARD = [
   // An email or an @name, also with a symbol or two after the @ ("@^lily"); not "@4", "@4:30", "@home", "@noon" or "@everyone".
   ['at', new RegExp(`@${AT_SYMBOL}{0,2}(?!(?:\\d{1,2}(?::\\d{2})?\\s?(?:[ap]\\.?m\\.?)?|home|school|work|lunch|dinner|recess|break|noon|night|midnight|tonight|everyone|everybody|all|you|u|him|her|them|me|ur|my|mine|the|grandmas?|nans?)(?![\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]`, 'u')],
@@ -838,7 +839,7 @@ const HARD = [
   ['domain', rule((text) => { if (!text.includes('.')) return false; for (const m of bareDomains(text)) if (bareDomain(m, text)) return true; return false; })],
   ['domain', SITE_RULE],
   ['spelled', SPELLED_AT_RULE],
-  ['domain', /\b(?:discord|disc|dc)\s*(?:\.|dot\s*)?\s*gg\s*(?:\/|slash)\s*\w/i],
+  ['domain', DISCORD_GG],
   ['path', /(?<![\p{L}\p{N}-])[\p{L}\p{N}-]+\.[a-z]{2,}\/[^\s]/iu],
   ['spelled', rule((text) => anyMatch(SPELLED_DOT_RE, text, spelledDot))],
   // An email provider named after "at" or "@": "bobdraws22 at g mail", "bob.draws22 (at) gmail".
@@ -1661,6 +1662,8 @@ function readContact(readings, atHandles, lenient, from = 0) {
 // FV11V-2): "sam at me \u22EF com" is "sam at me ... com", an address, and "look at this \u22EF com on" is refused without counting,
 // as the same lines with "..." are.
 const ELLIPSIS_LIKE = /[\u1801\u205D\u205E\u2234\u2235\u2237\u22EE-\u22F1]/gu;
+// A run of full stops between two words, with up to one space after it, for check 36 (contactRule): one dot.
+const DOTS_RUN = /(?<=[\p{L}\p{N}])\.{2,}\s?(?=[\p{L}\p{N}])/gu;
 // com, net or org spelled letter by letter ("c o m", "n-e-t", "o_r_g"), with a digit for a letter ("c0m", "n3t", "0rg"), and "kom"
 // right after a full stop, a full-stop look-alike or another dot mark (and a space), read as the word in every contact reading
 // (focus round 12, FV11V-3): "sam at lilyart \u2022 c o m", "sam at me \u2022 c0m", "sam at me... kom hi" and "sam at lilyart
@@ -1709,11 +1712,12 @@ function contactReadings(text, deep) {
   r.dotted = once(() => dottedOf([bare, looseFolded]));
   r.dottedStops = once(() => dottedOf([folded]).filter((v) => !r.dotted().includes(v)));
   r.rounds = once(() => [...new Set([looseFolded, looseSkeleton, loose].map((v) => v.replace(ROUND_GLUED, '.')))]);
+  r.collapsed = once(() => r.before().filter((v) => v.includes('..')).map((v) => v.replace(DOTS_RUN, '.')));
   r.shapes = once(() => [...new Set([text.toLowerCase(), normalize(text), ...deep])]);
   r.providers = once(() => providerReadings(bare, folded));
   return r;
 }
-// The checks below in order: HARD's by their index, then 20 and up. `due(n)`: whether check n runs (from `from` on), noting it as
+// The checks below in order: HARD's by their index, then 20 and up (36 runs in the strict reading only). `due(n)`: whether check n runs (from `from` on), noting it as
 // the current one. In the strict reading a refusal on a `...Stops` reading, or a "come" that sentenceAfterAt denied, is one the
 // lenient reading may not make (`held`, so contactRefusal asks it).
 function contactRule(r, atHandles, lenient, from = 0) {
@@ -1770,6 +1774,14 @@ function contactRule(r, atHandles, lenient, from = 0) {
   }
   // Also on the skeleton, case kept (a friend code is capitals): "add me \u{1F162}\u{1F150}\u{1F15C}\u{1F153}\u{1F161}\u{1F150}\u{1F166}\u{1F162}22" (focus round 8, FV7V-1).
   if (due(35) && (asksToBeFound(text) || (skeleton !== text && asksToBeFound(skeleton)))) return 'swap';
+  // Focus round 12: a site word's name and its ending around an ellipsis ("go to lilyart... com", "visit lilyart... com",
+  // "discord... gg slash abc"). The site and discord rules read a dot that is one full stop, so these were delivered on every
+  // tree; but "go to the park... com on" could be "come". The strict reading reads the run of full stops as one dot and refuses
+  // such a line, and the lenient reading never does, so it is refused without counting (a truly ambiguous shape).
+  if (!lenient && due(36) && r.collapsed().some((v) => SITE_RULE.test(v) || DISCORD_GG.test(v))) {
+    comeRead.held = true;
+    return 'domain';
+  }
   return null;
 }
 // Phrases the room-chat word list holds that are ordinary words here ("cock-a-doodle-doo", "pussy willow"), and
