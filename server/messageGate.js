@@ -355,11 +355,29 @@ const meNot = (e, rest) => e.toLowerCase() === 'me' && ME_NOT_ENDING.test(rest);
 // on", "im at home . . . com play": endingsOf's `dots`) and a round full-stop look-alike with a space beside it ("look at this
 // \u26AA com on": ROUND_CLASS) are such dots too. "me.com" is a mail provider's, so after an email's name part "me" and a "com"
 // that ends the line are an address ("sam at me... com"); "look at me ... com" is not.
-function sentenceAfterAt(local, firstLabel, e, rest, more = '', spelled = false) {
+// Focus round 11 (FV10V-1, orchestrator decision): a shape that can be read as an address is never delivered. `dot` says which
+// dot it was: '' a full stop, 'spelled' a spelled or emoji dot (round 9), 'loose' an ellipsis, a run of full stops or a round
+// mark with a space beside it (round 10). contactDetail reads strictly, and there "com" is "come" only after a spelled or
+// emoji dot and never after "me" or "my" (me.com and my.com are mail providers': "sam at me \u{1F534} com email me", "look at me
+// \u{1F7E5} com" are refused); after an ellipsis or a round mark the line could be either, so it is refused. Whether such a refusal
+// counts is the lenient reading's call (contactRefusal below, `comeRead.lenient`): round 10's come reading, under which "look at
+// this... com on" and "lily \u2022 com see" are ordinary and so refused without counting (a truly ambiguous shape: never pauses
+// the sender), while "me"/"my" + "com" after an email's name part stays an address when the line ends there or holds an address
+// word ("sam at me \u2022 com", "sam at me \u2022 com email me", "sam at my... com text me" count).
+const MAIL_LABELS = new Set(['me', 'my']);
+let comeRead = null;
+function comeReading(local, label, rest, dot) {
+  if (!comeRead?.lenient) {
+    if (dot === 'spelled' && !MAIL_LABELS.has(label)) return true;
+    if (comeRead) comeRead.held = true;
+    return false;
+  }
+  return !(MAIL_LABELS.has(label) && isNamePart(local) && (!sentenceGoesOn(rest) || ADDRESS_ASK.test(comeRead.text)));
+}
+function sentenceAfterAt(local, firstLabel, e, rest, more = '', dot = '') {
   if (meNot(e, rest)) return true;
   const label = firstLabel.toLowerCase();
-  if (spelled && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label))
-    && !(label === 'me' && isNamePart(local) && !sentenceGoesOn(rest))) return true;
+  if (dot && !more && e.toLowerCase() === 'com' && (PLACE_WORDS.has(label) || NOT_A_LABEL.has(label)) && comeReading(local, label, rest, dot)) return true;
   if (more || !WORDY.has(e.toLowerCase())) return false;
   const word = local.toLowerCase().replace(/^.*[^\p{L}\p{N}'’]/u, '').replace(/['’]/g, '');
   return PLACE_WORDS.has(label) || (SENTENCE_WORDS.has(word) && sentenceGoesOn(rest));
@@ -579,13 +597,13 @@ const SPELLED_AT = new RegExp(`(?<![\\p{L}\\p{N}._%+'-])([\\p{L}\\p{N}._%+'-]+)$
 // \u5C0F\u660E\u3002\u4E2D\u56FD", "write to sam at \u5C0F\u660E dot \u4E2D\u56FD" are addresses, "look at \u5C0F\u660E\u3002\u6211\u7231\u4F60" is not (focus round 9, FV8V-2). The same in the spaced
 // email below ("email sam @ \u5C0F\u660E\u3002\u4E2D\u56FD").
 const endingHere = (e, name, text, local) => realEnding(e, name) || (realEnding(e) && (ADDRESS_ASK.test(text) || isNamePart(local)));
-const spelledAtWith = (spelled) => (m, text) => {
+const spelledAtWith = (dot) => (m, text) => {
   const [, local, at, first, tail] = m;
   const plainAt = /^\s+at\s+$/i.test(at);
   return endingsOf(tail, restOf(m, text)).some(({ e, more, rest, dots }) => endingHere(e, first, text, local)
-    && !(plainAt && sentenceAfterAt(local, first, e, rest, more, spelled || dots)));
+    && !(plainAt && sentenceAfterAt(local, first, e, rest, more, dots ? 'loose' : dot)));
 };
-const spelledAt = spelledAtWith(false);
+const spelledAt = spelledAtWith('');
 // A name spelled with " dot " and an ending: "lilyart dot com", "sam at lilyart d o t co d o t uk" (the folded reading
 // reads "d o t", "d-o-t", "period" as "dot" and "c o m" after it as "com"). Any real ending that is no everyday word, and
 // the short list it always had, also with a digit for a letter ("lilyart dot c0m": chat focus round 6, FV5-6). Focus round 8
@@ -604,8 +622,14 @@ const DOT_WORD_ENDINGS = new Set([...SPELLED_ENDINGS, 'ninja', 'email']);
 // the-dot-com", which round 9 counted).
 const SPELLED_DOT_RE = new RegExp(`(?<![a-z0-9-])([a-z0-9-]{2,})${AT_SYMBOL}{0,3}\\s*(?:[([{<]\\s*dot\\s*[)\\]}>]|\\sdot\\s|\\sd0t\\s|\\s(?:punto|punkt|ponto)\\s|\\s(dawt|doht|full[\\s-]?stop)\\s|\\s(point)\\s(?=com${ENDS_THERE})|\\sdot(?=com|net|org)|\\sd0t(?=com|net|org)|(?:d[o0]t|dawt)(?=(?:com|net|org|kom)(?![a-z0-9]))|(${AT_WRAP}{1,3}(?:d[o0]t|dawt)${AT_WRAP}{1,3})(?=(?:com|net|org|kom)(?![a-z0-9])))\\s*((?=[a-z0-9]*[a-z])[a-z0-9]{2,})(?![a-z0-9])`, 'giu');
 const LETTER_FOR_DIGIT = { 0: 'o', 1: 'l', 3: 'e', 4: 'a', 5: 's', 7: 't', 9: 'g' };
+// Focus round 11 (FV10V-4, low): a plain " dot " after such a word ("the dot com bubble", "at the dot com party") is still a dot
+// to the strict reading, as before, so the line is refused; the lenient reading (contactRefusal) reads it as no site's name, so
+// such a line counts toward neither the cool-off nor the signals report.
 const spelledDot = (m, text) => {
-  if ((m[2] || m[3] || m[4]) && NOT_A_BARE_LABEL.has(m[1].toLowerCase())) return false;
+  if (NOT_A_BARE_LABEL.has(m[1].toLowerCase())) {
+    if (m[2] || m[3] || m[4] || comeRead?.lenient) return false;
+    if (comeRead) comeRead.held = true;
+  }
   const e = m[5].toLowerCase().replace(/^kom$/, 'com');
   if (meNot(e, restOf(m, text))) return false; // "see you at lunch dot me too" (focus round 7, FV6-5)
   const letters = /^[a-z]*/.exec(e)[0];
@@ -642,7 +666,11 @@ const DOT_HINT = /d[o0]t|dawt|doht|full[\s-]?stop|punto|punkt|ponto|point/i;
 const GLUED_DOT = /(?=(?:d[o0]t|dawt)(\p{L}{2,24})(?![\p{L}\p{N}\p{M}]))(?<=[\p{L}\p{N}]{2})(?:d[o0]t|dawt)/giu;
 const gluedEnding = (e) => realEnding(e) && ([...e].length > 2 || SPELLED_ENDINGS.has(e.toLowerCase()));
 const SPELLED_KOM = /(?<=[\p{L}\p{N}]\.)kom(?![\p{L}\p{N}])/giu;
-const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label) => (NOT_A_LABEL.has(label.toLowerCase()) ? all : `${label}.`))
+// "my" before a spelled dot and "com" is a label (focus round 11, FV10V-1): my.com is a mail provider's ("sam at my *dot* com
+// email me"); "check out my dot art" is not.
+const MY_COM = /^com(?![\p{L}\p{N}])/iu;
+const dotsSpelled = (text) => text.replace(DOT_SPELLED, (all, label, at, whole) => (NOT_A_LABEL.has(label.toLowerCase())
+  && !(label.toLowerCase() === 'my' && MY_COM.test(whole.slice(at + all.length))) ? all : `${label}.`))
   .replace(GLUED_DOT, (dot, e) => (gluedEnding(e) ? '.' : dot))
   .replace(SPELLED_KOM, 'com');
 const URL_START = /(?:https?:\/\/|www\.)/i;
@@ -651,8 +679,10 @@ const URL_START = /(?:https?:\/\/|www\.)/i;
 // (focus round 8, FV7V-4).
 const SITE_RULE = rule((text) => text.includes('.') && (anyMatch(SITE_CUE, text, siteCue) || anyMatch(SITE_AFTER, text, (m) => realEnding(m[3], m[1]))));
 const SPELLED_AT_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAt));
-// The same on a reading whose dots were spelled out or symbols (contactDetail's `dotted`), with "com" also read as "come".
-const SPELLED_AT_SPELLED_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAtWith(true)));
+// The same on a reading whose dots were spelled out or symbols (contactDetail's `dotted`), with "com" also read as "come", and
+// on the reading whose round marks are dots (`round` in contactDetail: "come" only in the lenient reading, focus round 11).
+const SPELLED_AT_SPELLED_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAtWith('spelled')));
+const SPELLED_AT_ROUND_RULE = rule((text) => text.includes('.') && anyMatch(SPELLED_AT, text, spelledAtWith('loose')));
 // A digit typed for a letter in a dotted ending that then spells one of the strong endings ("lilyart.c0m", "sam@kidmail.n3t",
 // "lily.0rg"): read as that ending, as the spelled form already is ("lilyart dot c0m": focus round 7, FV6-3).
 const ENDING_WITH_DIGIT = /(?<=[\p{L}\p{N}]\.)(?:c[o0]m|n[e3][t7]|[o0]r[g9]|[e3]du|g[o0]v|[i1]nf[o0]|b[i1][z2])(?![\p{L}\p{N}])/giu;
@@ -676,6 +706,10 @@ const otherDots = (text) => text.replace(OTHER_DOT, '.');
 // ("my team is at red \u{1F534} blue \u{1F535}"), and so is "com on" for "come on" ("see you at lunch \u{1F535} com on").
 const OTHER_DOT_ANY = new RegExp(`(?<=[\\p{L}\\p{N}])[${OTHER_DOT_MARKS}](?=[\\p{L}\\p{N}])`, 'gu');
 const OTHER_DOT_SPACED = new RegExp(`(?<=[\\p{L}\\p{N}]) ?[${OTHER_DOT_MARKS}] ?(?=(?:com|net|org|edu|gov|info|biz)${ENDS_THERE})`, 'giu');
+// After "me" or "my" the same marks with a space beside them are a dot before any "com" (focus round 11, FV10V-1): me.com and
+// my.com are mail providers', so "sam at me \u{1F534} com email me" is an address, whatever follows ("look at me \u{1F534} com
+// on" could be either: sentenceAfterAt refuses it without counting). The look-behind reads two letters: linear time.
+const MAIL_DOT_SPACED = new RegExp(`(?<=(?<![\\p{L}\\p{N}\\p{M}])m[ey]) ?[${OTHER_DOT_MARKS}] ?(?=com(?![\\p{L}\\p{N}]))`, 'giu');
 // A round full-stop look-alike with a space beside it (focus round 10, FV9V-1): a circle, a bullet, a middle dot or any other
 // full-stop look-alike (server/lookalikes.js) that is no script's full stop (\p{Terminal_Punctuation} keeps ".", "\u3002",
 // "\u06D4", "\u1362" and the like), with a space on either side: "look at this \u26AA com on", "look at the moon \u26AA com see",
@@ -749,7 +783,7 @@ const HARD = [
 // an everyday-word ending that starts the next sentence ("lol @ him. so funny", "im @ home.so bored").
 const SPACED_EMAIL_RE = new RegExp(`(?<![\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-])([\\p{L}\\p{N}._%+'!#$&*/=?^\`{|}~-]+)(?:\\s?${AT_SYMBOL}){0,2}@(?:${AT_SYMBOL}{1,2}\\s?)?(?=[\\p{N}-]*\\p{L})(${NAME}+)((?:${DOMAIN_SYMBOL}{0,3}\\.${NAME}+)*${DOMAIN_SYMBOL}{0,3}\\.${END})(?![\\p{L}\\p{N}\\p{M}])`, 'giu');
 const spacedEmail = rule((text) => text.includes('@') && text.includes('.') && anyMatch(SPACED_EMAIL_RE, text, (m, t) => endingsOf(m[3], restOf(m, t))
-  .some(({ e, more, rest, dots }) => endingHere(e, m[2], t, m[1]) && !sentenceAfterAt(m[1], m[2], e, rest, more, dots))));
+  .some(({ e, more, rest, dots }) => endingHere(e, m[2], t, m[1]) && !sentenceAfterAt(m[1], m[2], e, rest, more, dots ? 'loose' : ''))));
 const SPACED_DOMAIN = new RegExp(`(?<![\\p{L}\\p{N}-])[\\p{L}\\p{N}-]+\\.(?:com|net|org|ly|io|(?:co|com|org|net|ac|gov|edu|ne|or|gob)\\.[a-z]{2})(?![\\p{L}\\p{N}])`, 'iu');
 // Each space run is read from its first space (a look-behind), so a long run of spaces is not re-read from each of them:
 // the same replacements in linear time (focus round 7, FV6-1).
@@ -1511,38 +1545,87 @@ const digitReadings = (variants) => (variants.some((v) => digitBudget(v) >= 7)
 // "bob@\u0301yahoo", "live\u3002de", "kid@\u{1F171}yahoo") and on its folded reading (server/lookalikes.js: the skeleton,
 // lower-cased, with look-alike letters as Latin, "@" kept: "sam @gma\u0456l dot com", "lilyart\u16EBcom"), so a word
 // that prints like an address is judged as one (chat focus round 5, FV4-1).
+// Focus round 11 (FV10V-1, orchestrator decision): this is the strict reading, the one that decides delivery. A line that holds a
+// round mark with a space beside it is read both ways: with those marks as full stops in the readings with their spaces out (as
+// round 9 read them: "look at the moon \u26AA com see" is "moon.com", "lily \u2022 com see" is "lily.com") and as round 10's
+// dots, and "com" is "come" only after a spelled or emoji dot (sentenceAfterAt). contactRefusal adds whether the refusal counts.
 export function contactDetail(text, deep = deepReadings(text), { atHandles = true } = {}) {
+  return readContact(text, deep, atHandles, false).rule;
+}
+// A contact refusal and whether it is truly ambiguous (focus round 11): refused by the strict reading above, but not by the
+// lenient one (round 10's reading: an ellipsis or a round mark with a space beside it is no full stop in the readings with their
+// spaces out, and "com" after it may be "come"). Such a line could be an address or "come" ("look at this... com on", "im at home
+// \u26AA com play", "lily \u2022 com see"): it is refused but counts toward neither the cool-off nor the signals report, so it never
+// pauses the sender (FV9V-1's outcome). The lenient reading runs only when the strict one refused a line and held back one of
+// those readings (`held`), so a line with none costs nothing more; and it starts at the check that refused (`step`): at every
+// check the lenient reading refuses only what the strict one does, so the checks before it would refuse nothing again, and
+// the two readings together cost about one.
+export function contactRefusal(text, deep = deepReadings(text), { atHandles = true } = {}) {
+  const strict = readContact(text, deep, atHandles, false);
+  if (!strict.rule || !strict.held) return { rule: strict.rule, ambiguous: false };
+  return { rule: strict.rule, ambiguous: readContact(text, deep, atHandles, true, strict.step).rule === null };
+}
+// A value built on first use.
+const once = (make) => { let value; let made = false; return () => { if (!made) { value = make(); made = true; } return value; }; };
+function readContact(text, deep, atHandles, lenient, from = 0) {
+  const outer = comeRead;
+  comeRead = { lenient, held: false, text, step: 0 };
+  try {
+    const rule = contactRule(text, deep, atHandles, lenient, from);
+    return { rule, held: comeRead.held, step: comeRead.step };
+  } finally {
+    comeRead = outer;
+  }
+}
+// The checks below in order: HARD's by their index, then 20 and up. `due(n)`: whether check n runs (from `from` on), noting it as
+// the current one.
+function contactRule(text, deep, atHandles, lenient, from = 0) {
+  const due = (n) => { if (n < from) return false; comeRead.step = n; return true; };
   const bare = text.replace(KEYCAP, '');
   const skeleton = skeletonOf(bare);
   const folded = foldedOf(bare);
   // A round full-stop look-alike with a space beside it is no full stop in the readings with their spaces out and in the
   // dotted ones (ROUND_CLASS above). The glued shapes below (HARD) cannot read a mark with a space beside it, so they read the
-  // plain skeleton and folded readings, as before.
+  // plain skeleton and folded readings, as before. The strict reading also reads those readings with the marks as full stops,
+  // as round 9 did (`stops`, read only where the others refuse nothing, each built once): a refusal there, or a "come" that
+  // sentenceAfterAt denied, is one the lenient reading may not make (`held`, so contactRefusal asks it).
   const loose = ROUND_ANY.test(bare) ? bare.replace(LOOSE_ROUND, ROUND_KEPT) : bare;
   const looseSkeleton = loose === bare ? skeleton : skeletonOf(loose);
   const looseFolded = loose === bare ? folded : foldedOf(loose);
+  const stops = loose !== bare && !lenient;
+  const hit = (readings, extra, test) => {
+    if (readings.some(test)) return true;
+    if (!stops || !extra().some(test)) return false;
+    comeRead.held = true;
+    return true;
+  };
   const variants = [...new Set([text, bare, skeleton, folded, endingDigits(folded), otherDots(bare), atLetters(bare)])];
-  for (const [name, test] of HARD) {
+  for (const [index, [name, test]] of HARD.entries()) {
+    if (!due(index)) continue;
     const pattern = name === 'at' && !atHandles ? AT_GLUED : test;
     if ((name === 'digits' ? digitReadings(variants) : variants).some((v) => pattern.test(v))) return name;
   }
   const spaced = [...new Set([despace(bare), despace(looseSkeleton), despace(looseFolded)])];
-  if (spaced.some((shape) => spacedEmail.test(shape))) return 'at';
   const before = [...new Set([despaceBefore(bare), despaceBefore(looseFolded)])];
-  if (before.some((shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
+  const spacedStops = once(() => [despace(skeleton), despace(folded)].filter((v) => !spaced.includes(v)));
+  const beforeStops = once(() => [despaceBefore(folded)].filter((v) => !before.includes(v)));
+  if (due(20) && hit(spaced, spacedStops, (shape) => spacedEmail.test(shape))) return 'at';
+  if (due(21) && hit(before, beforeStops, (shape) => SPELLED_AT_RULE.test(shape))) return 'spelled';
   // A site word before a name and a full stop with a space before it ("visit lilyart . store": focus round 7, found by the
   // round-7 property), read as the dotted form with its sentence readings ("go to school . it was fun").
-  if (before.some((shape) => SITE_RULE.test(shape))) return 'domain';
-  if (spaced.some((shape) => SPACED_DOMAIN.test(shape))) return 'domain';
+  if (due(22) && hit(before, beforeStops, (shape) => SITE_RULE.test(shape))) return 'domain';
+  if (due(23) && hit(spaced, spacedStops, (shape) => SPACED_DOMAIN.test(shape))) return 'domain';
   // A dot spelled out between two labels (DOT_SPELLED above): the rules that need "at", an @ or a site word around a domain,
   // on the reading with that dot as "." (focus round 7, FV6-2).
-  const dotted = [...new Set([...[bare, looseFolded].filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...[bare, looseFolded].map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.'))])]
+  const dottedOf = (sources) => [...new Set([...sources.filter((v) => DOT_HINT.test(v)).map(dotsSpelled), ...sources.map((v) => v.replace(OTHER_DOT_ANY, '.').replace(OTHER_DOT_SPACED, '.').replace(MAIL_DOT_SPACED, '.'))])]
     .filter((v) => !variants.includes(v) && v !== looseFolded);
-  if (dotted.length) {
-    if (dotted.some((v) => AT_GLUED.test(v))) return 'at';
-    if (dotted.some((v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
-    if (dotted.some((v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
-    if (dotted.some((v) => spacedEmail.test(despace(v)))) return 'at';
+  const dotted = dottedOf([bare, looseFolded]);
+  const dottedStops = once(() => dottedOf([folded]).filter((v) => !dotted.includes(v)));
+  if (dotted.length || stops) {
+    if (due(24) && hit(dotted, dottedStops, (v) => AT_GLUED.test(v))) return 'at';
+    if (due(25) && hit(dotted, dottedStops, (v) => URL_START.test(v) || SITE_RULE.test(v))) return 'domain';
+    if (due(26) && hit(dotted, dottedStops, (v) => SPELLED_AT_SPELLED_RULE.test(v) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(v)))) return 'spelled';
+    if (due(27) && hit(dotted, dottedStops, (v) => spacedEmail.test(despace(v)))) return 'at';
   }
   // Those round marks as dots (ROUND_CLASS above), on the folded reading and on the skeleton: the fold reads an
   // internationalised ending as other letters ("\u0440\u0444" is no ending once folded), and an ideographic full stop is read on the
@@ -1550,26 +1633,26 @@ export function contactDetail(text, deep = deepReadings(text), { atHandles = tru
   // "email sam @\u041C\u0438\u0448\u0430\u3002\u0440\u0444" is: focus round 11, FV10V-2).
   if (loose !== bare) {
     const rounds = [...new Set([looseFolded, looseSkeleton].map((v) => v.replace(ROUND_GLUED, '.')))];
-    if (rounds.some((round) => SPELLED_AT_SPELLED_RULE.test(round) || SPELLED_AT_SPELLED_RULE.test(despaceBefore(round)))) return 'spelled';
-    if (rounds.some((round) => SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round)))) return 'domain';
-    if (rounds.some((round) => spacedEmail.test(despace(round)))) return 'at';
-    if (roundBare(looseFolded)) return 'domain';
+    if (due(28) && rounds.some((round) => SPELLED_AT_ROUND_RULE.test(round) || SPELLED_AT_ROUND_RULE.test(despaceBefore(round)))) return 'spelled';
+    if (due(29) && rounds.some((round) => SITE_RULE.test(round) || SITE_RULE.test(despaceBefore(round)))) return 'domain';
+    if (due(30) && rounds.some((round) => spacedEmail.test(despace(round)))) return 'at';
+    if (due(31) && roundBare(looseFolded)) return 'domain';
   }
   const shapes = [...new Set([text.toLowerCase(), normalize(text), ...deep])];
   const providers = providerReadings(bare, folded);
-  if ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providers.some((reading) => PROVIDER_FOLDED.test(reading))) return 'spelled';
-  if ([...shapes, ...providers].some((shape) => PROVIDER_SPLIT.test(shape))) return 'spelled';
+  if (due(32) && ([...shapes, skeleton.toLowerCase()].some((shape) => PROVIDER.test(shape)) || providers.some((reading) => PROVIDER_FOLDED.test(reading)))) return 'spelled';
+  if (due(33) && [...shapes, ...providers].some((shape) => PROVIDER_SPLIT.test(shape))) return 'spelled';
   const plain = new Set([text.toLowerCase(), ...deep]);
   // The swap rules also read the provider rule's folded readings, with a joiner between two letters taken out: the deep
   // readings expand text-speak before they join a word split by a mark, so "tel·egram" (what NFKC makes of "teŀegram")
   // would be read as "tell egram" there (focus round 8, FV7V-1). And an app's name split by a space, joined (SPLIT_APP).
   const joined = [text.toLowerCase(), ...providers].map(joinSplitApps);
-  for (const shape of [...new Set([...shapes, ...providers, ...joined])]) {
+  if (due(34)) for (const shape of [...new Set([...shapes, ...providers, ...joined])]) {
     if (SWAP.some((pattern) => { pattern.lastIndex = 0; return (pattern !== GAME_IS_NAME || plain.has(shape)) && pattern.test(shape); })) return 'swap';
     if (NAMES_OFFSITE.test(shape) && hasAccountName(speak(text))) return 'swap';
   }
   // Also on the skeleton, case kept (a friend code is capitals): "add me \u{1F162}\u{1F150}\u{1F15C}\u{1F153}\u{1F161}\u{1F150}\u{1F166}\u{1F162}22" (focus round 8, FV7V-1).
-  if (asksToBeFound(text) || (skeleton !== text && asksToBeFound(skeleton))) return 'swap';
+  if (due(35) && (asksToBeFound(text) || (skeleton !== text && asksToBeFound(skeleton)))) return 'swap';
   return null;
 }
 // Phrases the room-chat word list holds that are ordinary words here ("cock-a-doodle-doo", "pussy willow"), and
@@ -1594,7 +1677,7 @@ function severePlural(scanText) {
 const maskWords = (clean, maskMessage) => clean.split(/(\s+)/).map((tok) => (/^\s*$/.test(tok) || /^\p{N}+[.,!?]*$/u.test(tok) ? tok : maskMessage(tok))).join('');
 
 // The one send gate. `maskMessage` is the room-chat mask from server.js.
-//   refused:   { ok: false, error: 'language', report, terms, strong }  or  { ok: false, error: 'contact_details', rule, alert, strong, concern }
+//   refused:   { ok: false, error: 'language', report, terms, strong }  or  { ok: false, error: 'contact_details', rule, alert, strong, concern, ambiguous? }
 //   delivered: { ok: true, text, masked, flags, alert, strong, concern }
 // `concern` names each alert class that matched and the words that matched it, for the moderator's report. `strong` is true for
 // a report the moderators must get even when ordinary talk has used up the usual budget: a blocked word or phrase that is
@@ -1616,8 +1699,11 @@ export function gateMessage(input, { maskMessage, atHandles = true }) {
   const { alerts, soft, strong } = alertsIn(readings);
   const alert = alerts.length > 0;
   const concern = alerts.map(({ label, text }) => ({ label, text: text.slice(0, 60) }));
-  const rule = contactDetail(clean, deep, { atHandles });
-  if (rule) return { ok: false, error: 'contact_details', rule, alert, strong: alert, concern };
+  // A truly ambiguous contact refusal (contactRefusal: an address or "come" after an ellipsis or a round mark) with no alert
+  // class in the line is marked `ambiguous`: refused, but it counts toward neither the cool-off nor the signals report (room
+  // chat's chatRefusalCategory; focus round 11).
+  const { rule, ambiguous } = contactRefusal(clean, deep, { atHandles });
+  if (rule) return { ok: false, error: 'contact_details', rule, alert, strong: alert, concern, ...(ambiguous && !alert ? { ambiguous: true } : {}) };
   let text = clean;
   if (verdict.hit) {
     text = maskWords(clean, maskMessage);

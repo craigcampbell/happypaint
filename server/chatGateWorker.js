@@ -116,9 +116,11 @@ function withoutMentions(clean, ats) {
 // marked `atOnly`, so it counts toward neither the cool-off nor the signals report, when the rest of the line is no
 // contact talk: `rest` (the line without the @names of people here, from the pipeline's forCount) when the pipeline sent
 // it, else the line without the mentions this reading dropped (focus round 4, R3-1; focus round 5). "@Gmail Pal email me"
-// still counts. Delivered: the delivered text masked, with the signals of both readings.
+// still counts. A truly ambiguous refusal of `named` (gateMessage's `ambiguous`: counted by nobody, focus round 11) gives way
+// to a refusal of the delivered text, as a bare @word refusal does. Delivered: the delivered text masked, with the signals
+// of both readings.
 function deliveredVerdict(named, seen, clean, gated, rest) {
-  if (!seen.ok && (named.ok || named.atOnly)) {
+  if (!seen.ok && (named.ok || named.atOnly || named.ambiguous)) {
     if (seen.error !== 'contact_details' || seen.alert) return seen;
     let quiet;
     if (rest !== null) quiet = quietWithoutAts(rest.replace(AT_WORD, ''), clean);

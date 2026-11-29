@@ -880,7 +880,8 @@ test('chat focus round 8 (FV7V-2, FV7V-6): a glued "dotcom", spaced emoji and sq
 
 test('chat focus round 9 (FV8V-3): "com" for "come" after a spelled or symbol dot, and round-8 dot words after an article, place, sentence word or greeting, are ordinary', () => {
   const c = (...codes) => String.fromCodePoint(...codes);
-  for (const text of [`look at this ${c(0x1F534)} com`, `look at this ${c(0x1F534)} com!!`, `look at this ${c(0x25FD)} com pls`, `look at me ${c(0x1F7E5)} com`,
+  // Not "look at me \u{1F7E5} com" since focus round 11 (FV10V-1): never "come" after "at me" or "at my" (refused, not counted).
+  for (const text of [`look at this ${c(0x1F534)} com`, `look at this ${c(0x1F534)} com!!`, `look at this ${c(0x25FD)} com pls`,
     `meet me at the ${c(0x1F534)} com`, 'the full stop com on', 'at the end dawt com', 'he is at school dott com', 'hi point com', 'look at dawt com on',
     'you missed the point com', 'whats the point com', 'cool dawt com']) {
     assert.equal(gate(text).ok, true, text);
@@ -927,19 +928,25 @@ test('chat focus round 9 (FV8V-4): the stop button, fisheye, large circle and ci
 test('chat focus round 10 (FV9V-1): "com" for "come" after an ellipsis, a run of full stops or a round full-stop look-alike with a space beside it is ordinary; an address is not', () => {
   const c = (...codes) => String.fromCodePoint(...codes);
   const [white, black, circle, ring, bullet] = [c(0x26AA), c(0x26AB), c(0x25CF), c(0x25CB), c(0x2022)];
+  // Focus round 11 (FV10V-1, orchestrator decision): these could be an address or "come", so they are refused without counting
+  // (`ambiguous`: never pause the sender) instead of delivered.
   for (const text of ['look at this... com on', 'look at this ... com on', `look at this${c(0x2026)} com on`, 'look at that... com here', 'im at home... com play',
     'im at school ... com later', 'look at me ... com on', 'look at this ... com', 'look at this . . . com on', 'look at this .. com on', 'look at this...com on',
     `look at this ${white} com on`, `look at the moon ${white} com see`, `look at this ${circle} com on`, `look at that ${ring} com on`, `look at that ${bullet} com on`,
     `look at this${white} com on`, `look at this ${white}com on`, `look at this ${black} com`, `im at lunch ${black} com`, `look at this ${white} com!!`,
-    `look at me ${white} com`, `glaring at me... com on`, `my team ${circle} red ${circle} blue`]) {
-    assert.equal(gate(text).ok, true, text);
+    `look at me ${white} com`, `glaring at me... com on`]) {
+    const g = gate(text);
+    assert.equal(g.error, 'contact_details', text);
+    assert.equal(g.ambiguous, true, `${text}: not counted`);
   }
+  assert.equal(gate(`my team ${circle} red ${circle} blue`).ok, true);
   // A site's name before the dot, a bare name before a strong ending that ends there, and "me.com" after an email's name part.
   for (const text of ['sam at lilyart... com', 'sam at lilyart ... com', 'sam at lilyart...com', `sam at lilyart ${white} com`, `sam at lilyart ${circle} club`,
     `sam at lilyart${white} club`, `go to lilyart ${white} club`, `visit lilyart ${bullet} art`, `sam @ lilyart ${circle} art`, `email me at lilyart ${white} com`,
     `lilyart ${white} com`, `lilyart ${circle} net`, `lilyart${white} com`, `lilyart ${white}com pls`, `lilyart ${white} co.uk`, `lilyart${white}com`,
     'sam at me... com', `sam at me ${white} com`, `sam at me ${c(0x1F534)} com`, 'sam at lilyart. com', 'look at this. com on']) {
     assert.equal(gate(text).error, 'contact_details', text);
+    assert.equal(gate(text).ambiguous, undefined, `${text}: counted`);
   }
 });
 
@@ -966,11 +973,42 @@ test('chat focus round 10 (FV9V-1): every full-stop look-alike that is no Termin
     for (const [left, right] of [[' ', ' '], ['', ' '], [' ', '']]) {
       const dot = `${left}${mark}${right}`;
       const hex = mark.codePointAt(0).toString(16);
-      for (const text of [`look at this${dot}com on`, `look at the moon${dot}com see`]) assert.equal(gate(text).ok, true, `${text} (U+${hex})`);
+      // Refused without counting since focus round 11 (FV10V-1): an address or "come".
+      for (const text of [`look at this${dot}com on`, `look at the moon${dot}com see`]) {
+        const g = gate(text);
+        assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text} (U+${hex}): ${JSON.stringify(g)}`);
+      }
       for (const text of [`sam at lilyart${dot}com`, `write to sam at lilyart${dot}club`, `lilyart${dot}com`]) {
-        assert.equal(gate(text).error, 'contact_details', `${text} (U+${hex})`);
+        const g = gate(text);
+        assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text} (U+${hex}): refused and counted, ${JSON.stringify(g)}`);
       }
     }
+  }
+});
+
+test('chat focus round 11 (FV10V-1): an address at me.com or my.com is never delivered, whatever the dot and whatever follows "com"; it counts with an address word or at the line end', () => {
+  const c = (...codes) => String.fromCodePoint(...codes);
+  const dots = [' • ', ' · ', ' ● ', ' ⚪ ', '... ', ' ... ', ' … ', ' . . . ', ` ${c(0x1F534)} `, ` ${c(0x1F7E5)} `, ' *dot* ', ' ~dot~ ', ' (dot) '];
+  const lines = [['sam at me{}com email me', true], ['sam at my{}com email me', true], ['kid22 at me{}com write me', true], ['email sam at me{}com play', true],
+    ['sam at me{}com msg me there', true], ['sam at me{}com text me', true], ['sam at me{}com', true], ['sam at my{}com', true], ['sam at me{}com add me', false],
+    ['sam at me{}com play', false], ['sam at my{}com to chat', false]];
+  for (const dot of dots) {
+    for (const [template, counted] of lines) {
+      const text = template.replace('{}', dot);
+      const g = gate(text);
+      assert.equal(g.error, 'contact_details', text);
+      assert.equal(g.ambiguous, counted ? undefined : true, `${text}: ${counted ? 'counted' : 'not counted'}`);
+    }
+  }
+  // Ordinary lines with such a dot after "at me": refused, never counted (an address or "come").
+  for (const text of ['look at me ... com on', `look at me ${c(0x1F7E5)} com`, `mad at me ${c(0x1F535)} com here`, 'glaring at me... com on', 'look at my dot com', 'i love my dot com']) {
+    const g = gate(text);
+    assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text}: ${JSON.stringify(g)}`);
+  }
+  // After a place word, "this" or "the", a spelled or emoji dot is still "come" (round 9), and "my" before any other ending is no label.
+  for (const text of [`look at this ${c(0x1F534)} com`, `see you at lunch ${c(0x1F535)} com on`, 'he is at school dott com', `meet me at the ${c(0x1F534)} com`,
+    'check out my dot art', 'look at my polka dot dress', 'my dot is red', 'look at me -dot- lol']) {
+    assert.equal(gate(text).ok, true, text);
   }
 });
 
@@ -987,5 +1025,16 @@ test('chat focus round 11 (FV10V-2): a round mark between an @name and an intern
       }
     }
     assert.equal(gateMessage(`email sam @${name}。рф`, { maskMessage, atHandles: false }).error, 'contact_details');
+  }
+});
+
+test('chat focus round 11 (FV10V-4): a bare " dot " after an article, a place or sentence word or a greeting is refused but not counted; after a name it counts', () => {
+  for (const text of ['the dot com bubble', 'at the dot com party', 'i am at the dot com', 'ur at level dot com on', 'hi dot com', 'the dot net', 'lol dot org']) {
+    const g = gate(text);
+    assert.ok(g.error === 'contact_details' && g.ambiguous === true, `${text}: ${JSON.stringify(g)}`);
+  }
+  for (const text of ['lilyart dot com', 'sam at lilyart dot com', 'sam at me dot com', 'sam at my dot com', 'my brother says dot com a lot', 'nice. com look', 'look at me . com see']) {
+    const g = gate(text);
+    assert.ok(g.error === 'contact_details' && g.ambiguous === undefined, `${text}: refused and counted, ${JSON.stringify(g)}`);
   }
 });

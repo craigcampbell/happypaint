@@ -883,7 +883,8 @@ test('a friend whose name is a contact detail on its own never gets the sender c
     assert.equal(chatRefusalCategory(lastRefusal), 'contact_details', `${line} with ${name}: counted`);
   }
   const nobody = ['Velvet Lynx'];
-  for (const line of [`look at this ${cp(0x1F534)} com`, `look at me ${cp(0x1F7E5)} com`, 'the full stop com on', 'at the end dawt com', 'he is at school dott com']) {
+  // Not "look at me \u{1F7E5} com" since focus round 11 (FV10V-1): refused, not counted (never "come" after "at me").
+  for (const line of [`look at this ${cp(0x1F534)} com`, 'the full stop com on', 'at the end dawt com', 'he is at school dott com']) {
     for (const state of [FILTERS, CHECKED]) {
       for (const publicRoom of [true, false]) {
         assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { delivered: line }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
@@ -1075,14 +1076,15 @@ test('contact details are refused in every room and state, before anything else 
   }
 });
 
-test('"com" for "come" after an ellipsis or a round dot with a space beside it is delivered in every room and state; an address there is refused and counted (focus round 10, FV9V-1)', async () => {
+test('"com" for "come" after an ellipsis or a round dot with a space beside it is refused but never counted in every room and state; an address there is refused and counted (focus round 10, FV9V-1; focus round 11, FV10V-1)', async () => {
   const nobody = ['Velvet Lynx'];
+  // Delivered in round 10; since focus round 11 refused without counting (an address or "come": never pauses the sender).
   for (const line of ['look at this... com on', 'im at home... com play', 'look at me ... com on', `look at this ${cp(0x26AA)} com on`, `look at this ${cp(0x2026)} com on`,
     'look at that... com here', 'im at school ... com later', `look at this ${cp(0x25CF)} com on`, `look at the moon ${cp(0x26AA)} com see`, `im at lunch ${cp(0x26AB)} com`]) {
-    const said = cleanMessage(line);
     for (const state of [FILTERS, CHECKED]) {
       for (const publicRoom of [true, false]) {
-        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { delivered: said }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), null, `${line}: not counted`);
       }
     }
   }
@@ -1117,6 +1119,25 @@ test('with a Chinese, Japanese or Korean friend here or seen, "hit me up" or a n
   }
 });
 
+test('an address at me.com or my.com with a round mark, an ellipsis or an emoji dot is never delivered, in every room and state; with an address word it counts (focus round 11, FV10V-1)', async () => {
+  const nobody = ['Velvet Lynx'];
+  // The tester's end-to-end lines (16 of 16 were delivered at a7162bd).
+  const lines = [['sam at me • com email me', true], ['sam at me... com email me', true], ['sam at me · com text me', true], ['sam at me ● com add me', false],
+    ['kid22 at me... com write me', true], ['email sam at me ● com play', true], ['sam at my • com email me', true], ['sam at me ⚪ com msg me there', true],
+    [`sam at me ${cp(0x1F534)} com email me`, true], ['sam at my *dot* com email me', true], [`look at me ${cp(0x1F7E5)} com`, false], ['look at me ... com on', false]];
+  for (const [line, counted] of lines) {
+    for (const state of [FILTERS, CHECKED]) {
+      for (const publicRoom of [true, false]) {
+        assert.deepEqual(await roomSays(line, { names: nobody, state, publicRoom }), { refused: 'contact_details' }, `${line} (${publicRoom ? 'public' : 'private'}, ${state.mode})`);
+        assert.equal(chatRefusalCategory(lastRefusal), counted ? 'contact_details' : null, `${line}: ${counted ? 'counted' : 'not counted'}`);
+      }
+    }
+  }
+  for (const line of [`look at this ${cp(0x1F534)} com`, `see you at lunch ${cp(0x1F535)} com on`]) {
+    assert.deepEqual(await roomSays(line, { names: nobody }), { delivered: line }, line);
+  }
+});
+
 test('with the friend here or seen, an email to an internationalised ending written with a round mark is refused and counted in every room and state (focus round 11, FV10V-2)', async () => {
   const friends = ['Миша', '小明', 'Νίκος', 'lily', '민수'];
   const rosters = [chatMentionNames({ present: ['Velvet Lynx', ...friends] }), chatMentionNames({ present: ['Velvet Lynx'], seen: friends })];
@@ -1133,4 +1154,15 @@ test('with the friend here or seen, an email to an internationalised ending writ
       }
     }
   }
+});
+
+test('"the dot com bubble" and the like are refused but never counted (focus round 11, FV10V-4)', async () => {
+  for (const line of ['the dot com bubble', 'at the dot com party', 'i am at the dot com']) {
+    for (const state of [FILTERS, CHECKED]) {
+      assert.deepEqual(await roomSays(line, { names: ['Velvet Lynx'], state }), { refused: 'contact_details' }, line);
+      assert.equal(chatRefusalCategory(lastRefusal), null, `${line}: not counted`);
+    }
+  }
+  assert.deepEqual(await roomSays('lilyart dot com', { names: ['Velvet Lynx'] }), { refused: 'contact_details' });
+  assert.equal(chatRefusalCategory(lastRefusal), 'contact_details');
 });

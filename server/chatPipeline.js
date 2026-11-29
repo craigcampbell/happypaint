@@ -467,10 +467,12 @@ export function createChatPipeline({ gate, coolOffs = null, rateOk = () => true,
 // What a refusal counts toward the cool-off (D18): a gate refusal for language or contact details, or the model's
 // category; null for everything else (a sender's own limits, a resting gate). A bare @word that names nobody here
 // (the gate's `at` rule with nothing else contact-like in the line: `atOnly`, server/chatGateWorker.js) is still
-// refused with the contact copy, but counts toward neither the cool-off nor the signals report (focus round 1, owner).
+// refused with the contact copy, but counts toward neither the cool-off nor the signals report (focus round 1, owner). Nor
+// does a truly ambiguous one (`ambiguous`, server/messageGate.js contactRefusal: an address or "come" after an ellipsis or a
+// round mark, "look at this... com on"): refused, never counted (focus round 11, orchestrator decision).
 // Draw Phone guesses and storybook captions (server.js typedTextRefused) count the same way.
 export function chatRefusalCategory(outcome) {
-  if (outcome?.by === 'gate') return CHAT_GATE_REFUSALS.includes(outcome.refused) && !outcome.gate?.atOnly ? outcome.refused : null;
+  if (outcome?.by === 'gate') return CHAT_GATE_REFUSALS.includes(outcome.refused) && !outcome.gate?.atOnly && !outcome.gate?.ambiguous ? outcome.refused : null;
   return outcome?.by === 'check' ? outcome.refused || null : null;
 }
 
