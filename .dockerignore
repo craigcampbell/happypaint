@@ -46,4 +46,5 @@ backend
 coloring-library
 audit-results
 scripts
+!scripts/advent-generate.mjs
 .claude
