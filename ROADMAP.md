@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-28) 📍
-Production runs `main` at `3e16b2f` (deployed 2026-11-28 22:27 UTC). Design specs for shipped and upcoming work
+Production runs `main` at `90afec8` (deployed 2026-11-29 08:27 UTC: the new Watercolor and Wet Wash, one smooth stroke with paper grain, a more see-through Wet Wash, and wet washes that stay colored, wetfix B2; the owner waived the 48 h wait with no users yet). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
