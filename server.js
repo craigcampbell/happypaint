@@ -28,6 +28,7 @@ import { createAdminAuth } from './server/adminAuth.js';
 import { createCheckpointService } from './server/checkpoints.js';
 import { verifyAccessToken, pocketbaseConfigured, forgetProfileTokens } from './server/pocketbaseAuth.js';
 import { createBilling } from './server/billing.js';
+import { siteAdEligibility } from './server/adEligibility.js';
 import { createCreditPacks } from './server/creditPacks.js';
 import { createAiColoringStore } from './server/aiColoringStore.js';
 import { DEFAULT_COLORING_MODEL, reserveMicroUsdFor, secondReviewModelFrom } from './server/aiColoringModels.js';
@@ -15528,10 +15529,33 @@ app.get('/robots.txt', (_req, res) => {
 // ads.txt: authorized digital seller for Google Ad Manager. Env-driven so the
 // anonymous-first rule holds, unset GAM_ADS_TXT_PUBLISHER_ID means we serve a
 // 404 and no ad inventory is claimed on the domain.
-const GAM_ADS_TXT_PUBLISHER_ID = String(process.env.GAM_ADS_TXT_PUBLISHER_ID || '').trim();
+// AdSense shows the id as "ca-pub-<16 digits>"; the ads.txt line wants "pub-<16 digits>", so either is accepted.
+const GAM_ADS_TXT_PUBLISHER_ID = String(process.env.GAM_ADS_TXT_PUBLISHER_ID || '').trim().replace(/^ca-/, '');
 app.get('/ads.txt', (_req, res) => {
   if (!/^pub-\d{16}$/.test(GAM_ADS_TXT_PUBLISHER_ID)) return res.status(404).type('text/plain').send('Not found');
   res.type('text/plain').send(`google.com, ${GAM_ADS_TXT_PUBLISHER_ID}, DIRECT, f08c47fec0942fa0\n`);
+});
+
+// May this visitor see the site's display ad (the advent calendar pages,
+// docs/ADS_SETUP.md)? The page asks once per page load, and only in a build with
+// an AdSense client and site slot. No ad unless the country is known and outside the EU/EEA, UK and
+// Switzerland, and a signed-in visitor is verified and holds no Jam Pass
+// (server/adEligibility.js). Under NODE_ENV=test only, x-test-country stands in
+// for Cloudflare's cf-ipcountry (never honoured in production).
+const ADS_TEST_COUNTRY = process.env.NODE_ENV === 'test';
+app.get('/api/ads/eligibility', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const country = ADS_TEST_COUNTRY && req.headers['x-test-country'] !== undefined
+    ? cleanCountry(req.headers['x-test-country'])
+    : countryFromReq(req);
+  const token = bearerToken(req);
+  const byRegion = siteAdEligibility({ country });
+  if (!byRegion.ads || !token) return res.json(byRegion);
+  // A token costs an account check (cached for a minute per token); a burst gets "no ad", never an error.
+  if (!rateOk(`ads-eligibility:${clientIp(req)}`, 120, 60_000)) return res.json({ ads: false, reason: 'busy' });
+  const identity = await verifyAccessToken(token);
+  const profileId = identity?.profileId || null;
+  res.json(siteAdEligibility({ country, tokenSent: true, profileId, jamPass: Boolean(profileId && billing.isProfileEntitled(profileId)) }));
 });
 
 // Sitemap: the static pages plus the wall's newest posts (each has its own OG

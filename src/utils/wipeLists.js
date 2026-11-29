@@ -80,4 +80,6 @@ export const KEPT_STORAGE_KEYS = {
     "sessionStorage, admin console only: a pending-logout marker for the moderator console in this tab; holds no account data.",
   "drawesome:adminkey:v1":
     "Legacy admin console key: never written any more, only removed by utils/adminAuth on load.",
+  "drawesome:ads-off:v1":
+    "sessionStorage: '1' when AdSense placed an ad of its own in this tab (utils/adRuntime tripwire), so no ad script loads again until the tab closes; holds nothing about the person.",
 };
