@@ -4,6 +4,7 @@ import AdminLogin from "./AdminLogin";
 import AdminColoringModeration from "./AdminColoringModeration";
 import AdminColoringCredits from "./AdminColoringCredits";
 import AdminContactInbox from "./AdminContactInbox";
+import AdminEmail from "./AdminEmail";
 import AdminPaintBots from "./AdminPaintBots";
 import AdminPaintBuddy from "./AdminPaintBuddy";
 import { DmReportActions, DmReportHeader, DmSnapshotNote } from "./AdminDmReport";
@@ -13,7 +14,7 @@ import { adminLogout, clearAdminToken, getAdminToken, onAdminAuthChange } from "
 
 function currentTab() {
   const tab = window.location.hash.slice(1);
-  return ["users", "content", "chat", "ai-coloring", "contact"].includes(tab) ? tab : "overview";
+  return ["users", "content", "chat", "ai-coloring", "contact", "email"].includes(tab) ? tab : "overview";
 }
 
 function formatUptime(s) {
@@ -516,11 +517,15 @@ export default function LiveAdmin({ onNavigate }) {
         <button type="button" className={page === "contact" ? "is-active" : ""} aria-current={page === "contact" ? "page" : undefined} onClick={() => openTab("contact")}>
           Contact inbox {metrics?.contactOpen > 0 && <span className="admin-badge">{metrics.contactOpen} open</span>}
         </button>
+        <button type="button" className={page === "email" ? "is-active" : ""} aria-current={page === "email" ? "page" : undefined} onClick={() => openTab("email")}>
+          Email
+        </button>
       </nav>
 
       {page === "ai-coloring" && <AdminColoringCredits adminKey={adminKey} onUnauthorized={endSession} />}
       {page === "ai-coloring" && <AdminColoringModeration adminKey={adminKey} onUnauthorized={endSession} />}
       {page === "contact" && <AdminContactInbox key={adminKey} adminKey={adminKey} openCount={metrics?.contactOpen} onUnauthorized={endSession} />}
+      {page === "email" && <AdminEmail key={adminKey} adminKey={adminKey} onUnauthorized={endSession} />}
 
       {page === "overview" ? (
         <>
