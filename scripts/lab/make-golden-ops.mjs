@@ -58,7 +58,9 @@ const WETOVER_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-wetover-
 // wclook: the Watercolor and Wet Wash dabs of the washSoft preset switch
 // (sprite "washSoft", the retuned jitters / flow / spacing, and B2's wetBlend
 // "over"), normalized: frozen literals for the v4-wclook group, captured
-// before any preset wrote the sprite field. Never refresh this file.
+// before any preset wrote the sprite field. Re-frozen before the preset switch
+// shipped: by the polish round, by wwedge's flow 0.11, and by wwedge round 3
+// (Wet Wash edgePool 1). Never refresh it once the switch ships.
 const WCLOOK_DABS = JSON.parse(fs.readFileSync(path.join(HERE, "golden-wclook-dabs.json"), "utf8"));
 
 const FIXTURE_SEED = 0x5eed0001;
@@ -861,6 +863,27 @@ const v4WclookGroup = () => {
     ops.push(...strokeOps(`wc${tag}WetRed`, wash(brush, { color: COLORS.red, size: 40, wet: true }), sCurve(wet)));
     ops.push(...strokeOps(`wc${tag}WetBlue`, wash(brush, { color: COLORS.mixBlue, size: 40, wet: true }), sCurve(wet, { flip: true })));
   });
+  // wwedge: two Wet Wash strokes down the free right-hand column (cells 7 to
+  // 15), each taller than a 2048 px buffer with its pad, so they bank overflow
+  // chunks: the edge pool's band of the whole stroke, laid across the chunks
+  // at the final commit, is pinned. A size-90 meander, and a size-70 stroke
+  // colouring in back and forth, rows 50 px apart (no band inside the fill).
+  const top = cell(7);
+  const bottom = cell(15);
+  const seam = [];
+  for (let i = 0; i < 240; i += 1) {
+    const t = i / 239;
+    seam.push({ x: top.x0 + top.w * (0.75 + 0.18 * Math.sin(t * Math.PI * 3)), y: top.y0 + (bottom.y0 + bottom.h - top.y0) * t, pressure: 0.85 });
+  }
+  ops.push(...strokeOps("wcWashSeam", wash("watercolor-wet", { color: "#3f8f6a", size: 90 }), seam));
+  const scrub = [];
+  for (let row = 0, y = top.y0 + 40; y <= bottom.y0 + bottom.h - 40; row += 1, y += 50) {
+    for (let i = 0; i <= 38; i += 1) {
+      const u = row % 2 ? 1 - i / 38 : i / 38;
+      scrub.push({ x: top.x0 + top.w * (0.06 + 0.38 * u), y, pressure: 0.75 });
+    }
+  }
+  ops.push(...strokeOps("wcWashScrub", wash("watercolor-wet", { color: COLORS.mixBlue, size: 70 }), scrub));
   return ops;
 };
 
@@ -907,7 +930,7 @@ const groups = [
   // wetfix (appended).
   { name: "v4-wetover", deterministic: true, note: "wetfix: wetBlend over (frozen deploy-B Watercolor and Wet Wash dabs with the field): wet 16 strokes of 8 colors, a 10-stroke red/blue scrub, yellow over a fill-rect navy patch, a 3 px fill-rect black line under two yellow passes, a 0.3 navy under-wash under a yellow wash at 0.86; and the many and scrub cases dry", ops: v4WetoverGroup() },
   // wclook (appended).
-  { name: "v4-wclook", deterministic: true, note: "wclook: the washSoft wash sprite (frozen Watercolor and Wet Wash dabs of the preset switch, with wetBlend over): dry blue + red @0.7 S-curves at 12/40/90, a straight pink line, a light-touch line, a long stroke running dry, wet yellow over a fill-rect navy patch and a wet red / blue crossing", ops: v4WclookGroup() },
+  { name: "v4-wclook", deterministic: true, note: "wclook: the washSoft wash sprite (frozen Watercolor and Wet Wash dabs of the preset switch, with wetBlend over): dry blue + red @0.7 S-curves at 12/40/90, a straight pink line, a light-touch line, a long stroke running dry, wet yellow over a fill-rect navy patch and a wet red / blue crossing, and two Wet Wash strokes with the edge pool that bank overflow chunks (a meander and a colouring-in scrub)", ops: v4WclookGroup() },
 ];
 
 const fixture = {

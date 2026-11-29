@@ -119,7 +119,8 @@ Watercolor is unchanged.
   (+1.5, +1.5) inside the stroke's alpha, so it darkens the whole body and leaves a lighter crescent on one side; it adds
   21-33% to the commit on the software raster (size 32 / 80) with no edge gain. `bleed` draws copies behind the stroke,
   which thickens the middle more than the edge. A pooled edge needs a new commit pass that knows where the stroke's
-  boundary is (an engine deploy and a new 48 h clock).
+  boundary is (an engine deploy and a new 48 h clock): the edge pool, `docs/specs/wwedge.md` (Wet Wash
+  `edgePool: 0.9`).
 
 ## Renders
 (`scratchpad` = `/tmp/claude-1000/-home-craig-Projects-happypaint-release-20260929/e4e7232e-d5e0-496d-a699-fe562b939ce8/scratchpad`)
@@ -131,7 +132,8 @@ Watercolor is unchanged.
 - Golden group `v4-wclook` (appended): frozen literals in `scripts/lab/golden-wclook-dabs.json`, which equal the final
   presets plus B2's `wetBlend: "over"`. It was re-frozen before the preset switch shipped, when grain and the
   jitters were tuned (hash `49e2212580ba` -> `943cbac7fd54`), and again for the wwedge Wet Wash flow 0.16 -> 0.11
-  (`943cbac7fd54` -> `ce01e63baa2d`); `golden.json` `appends[]` records each. Once the switch ships, never refresh it
+  (`943cbac7fd54` -> `ce01e63baa2d`), and for the wwedge edge pool (`ce01e63baa2d` -> `a81448fa6466`, see
+  `docs/specs/wwedge.md`); `golden.json` `appends[]` records each. Once the switch ships, never refresh it
   again: a later preset change needs a new appended group.
 - Every other golden group is byte-identical. The three known machine drifts (`v2-catalog`, `v3-natural-wet`, `text`)
   are as before; run `node scripts/brush-lab.mjs --golden --allow-baseline-drift v2-catalog,v3-natural-wet,text`.

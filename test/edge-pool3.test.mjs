@@ -43,6 +43,19 @@ test("normalizeInlineDab keeps edgePool only as a positive number on a wash dab"
   assert.deepEqual(rest, normalizeInlineDab(plain));
 });
 
+test("the Wet Wash preset writes edgePool 0.9; Watercolor and every other preset none", () => {
+  assert.equal(getAuthoringDab("watercolor-wet").dab.edgePool, 0.9);
+  assert.equal(normalizeInlineDab(getAuthoringDab("watercolor-wet").dab).edgePool, 0.9);
+  for (const id of ["watercolor", "marker", "crayon", "pencil", "paint", "oil", "gouache"]) {
+    const a = getAuthoringDab(id);
+    assert.equal(a && a.dab ? "edgePool" in a.dab : false, false, id);
+  }
+  // The frozen v4-wclook dabs carry it too (re-frozen before the switch ships).
+  const frozen = JSON.parse(read("../scripts/lab/golden-wclook-dabs.json"));
+  assert.equal(frozen["watercolor-wet"].edgePool, 0.9);
+  assert.equal("edgePool" in frozen.watercolor, false);
+});
+
 test("only a wash renderer with the field gets edge-pool state", () => {
   const settings = (dab, size = 40, brush = "watercolor-wet") => ({ brush, color: "#3366cc", size, seed: 7, v: 3, dab });
   const wet = { ...getAuthoringDab("watercolor-wet").dab, edgePool: 0.6 };
@@ -69,7 +82,9 @@ test("the grids: fine cells round(size / 8) in 2..4 px, mask cells size / 8, rea
 test("drawEdgePoolPreview is a no-op for every stroke without the field (no ctx call at all)", () => {
   const trap = new Proxy({}, { get: (_, key) => { throw new Error(`ctx.${String(key)} touched`); } });
   const buf = { has: () => true, bounds: () => ({ x0: 0, y0: 0, w: 512, h: 512 }) };
-  const plain = makeStrokeRenderer({ brush: "watercolor-wet", color: "#3366cc", size: 40, seed: 7, v: 3, dab: getAuthoringDab("watercolor-wet").dab });
+  const bare = { ...getAuthoringDab("watercolor-wet").dab };
+  delete bare.edgePool;
+  const plain = makeStrokeRenderer({ brush: "watercolor-wet", color: "#3366cc", size: 40, seed: 7, v: 3, dab: bare });
   drawEdgePoolPreview(trap, plain, buf);
   drawEdgePoolPreview(trap, null, buf);
   drawEdgePoolPreview(trap, { edge: null }, buf);

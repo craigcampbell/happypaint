@@ -10,7 +10,7 @@
     "src/utils/symmetry.js": "880d686d96e0",
     "src/utils/shapes.js": "4d2839771715"
   },
-  "fixture": "ca0ee68f2582",
+  "fixture": "bda20086eede",
   "fixtureSeed": "0x5eed0001",
   "canvas": {
     "width": 4000,
@@ -179,11 +179,11 @@
       "ops": 1407
     },
     "v4-wclook": {
-      "hash": "ce01e63baa2d7a7918b3e11bf683b53f3972ef8ecdd5de9fae5e9ab041649f04",
+      "hash": "a81448fa6466b8f40bc4bfa188a64a97fee7925d4e50db66732b3c1e9cfc7b04",
       "deterministic": true,
       "machineBound": false,
-      "painted": 1159057,
-      "ops": 390
+      "painted": 2160672,
+      "ops": 625
     }
   },
   "appends": [
@@ -358,6 +358,41 @@
         "src/utils/mixMap.js": "7b5a8b686651",
         "src/utils/layers.js": "cad646500a0c",
         "src/utils/opReplay.js": "10e7c4e7b35e",
+        "src/utils/symmetry.js": "880d686d96e0",
+        "src/utils/shapes.js": "46c9a2525982"
+      }
+    },
+    {
+      "at": "2026-11-29T06:35:32.165Z",
+      "fixture": "bda20086eede",
+      "previousFixture": "ca0ee68f2582",
+      "added": [
+        "v4-wclook"
+      ],
+      "allowedDrift": {
+        "v2-catalog": {
+          "stored": "4dc61d844dda2b56f51ec8ca1c47e8fc965578e3fb1838aa8fa8f3cf3967a2bc",
+          "painted": "cb5b8bb5b77f12573adc07fbc6d04ed9e0a8d98eb8c4eb241e23351a57e54b6d"
+        },
+        "v3-natural-wet": {
+          "stored": "6ea0d6f9675175bb95674fc7dc863141ddd912d5f37297ed54e1523df2cdf962",
+          "painted": "de343792774f3953ee2ef42828ffdceaddceb5bd3c36262b82a6e8790357fef2"
+        },
+        "text": {
+          "stored": "2ca394a7db484171eaf6249f8baee3393d110926fa64d18efe96e466f9407b9e",
+          "painted": "bd7b5223814b87b010bc20ed49325f88035b35859d0832ec98f62b8a7e87aa1e"
+        }
+      },
+      "engine": {
+        "src/utils/brushes.js": "a2a5a17b94ad",
+        "src/utils/pigment.js": "490c7df82419",
+        "src/utils/paintMix.js": "2b8b460d467a",
+        "src/utils/srgbTables.js": "12d24cb2a0da",
+        "src/utils/brushSprites.js": "cc8e3d8fb33e",
+        "src/utils/strokeBuffer.js": "6f3785d08175",
+        "src/utils/mixMap.js": "7b5a8b686651",
+        "src/utils/layers.js": "cad646500a0c",
+        "src/utils/opReplay.js": "36d448f401c6",
         "src/utils/symmetry.js": "880d686d96e0",
         "src/utils/shapes.js": "46c9a2525982"
       }
