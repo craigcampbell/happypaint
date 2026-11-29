@@ -37,7 +37,7 @@
 .season-banner-gift { transform-origin: 60px 52px; animation: season-banner-sway 4.8s ease-in-out infinite; }
 @keyframes season-banner-sway { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(2deg); } }
 .season-banner-text { display: grid; gap: 4px; min-width: 0; }
-.season-banner-kicker { color: #e3b23c; font: 800 .78rem/1.2 var(--body-font, system-ui); letter-spacing: .12em; text-transform: uppercase; }
+.season-banner-kicker { color: #f5d77f; font: 800 .78rem/1.2 var(--body-font, system-ui); letter-spacing: .12em; text-transform: uppercase; }
 .season-banner-line { font: 780 clamp(1.3rem, 2.6vw, 2.05rem)/1.12 var(--display-font, system-ui); letter-spacing: -.02em; text-wrap: balance; }
 .season-banner-sub, .season-banner-text > .season-banner-count { font: 500 clamp(.92rem, 1.4vw, 1.05rem)/1.4 var(--body-font, system-ui); color: #f2ead8; }
 .season-banner-count { font-variant-numeric: tabular-nums; }
