@@ -1,0 +1,532 @@
+# Spec: the bots' snow day on /advent ("Snowfield")
+
+Status: design, 2026-11-29. Branch `wip/advent-snow` (from `wip/advent` ad0f3df). Parent spec: `docs/specs/advent.md`
+(6.2 the page, 6.5 the snow, 8.4 the browser verify, 10 performance).
+
+Owner request (verbatim): "I want the drawing bots on the advent page playing in the snow drawing snowballs and forts
+and throwing them at each other. I'd like there to be pine trees in the snow with snow on them maybe the drawbots could
+make put christmas ornaments on them."
+
+Evidence tags: **[read]** I read the code at ad0f3df. **[ran]** I measured it on a build of ad0f3df (Playwright
+Chromium, isolated `server.js`, scratch `DATA_DIR`, no accounts). **[design]** new behaviour.
+
+---
+
+## 1. What it is
+
+A live-drawn winter scene that replaces the painted hills at the bottom of the `/advent` hero. The four paint bots
+(`src/data/bots.js` [read]: Pip red, Fern green, Momo blue, Zed purple), shown as the same labelled cursors as the
+homepage poster ("Pip the bot", arrow plus pill, `JamPoster.jsx:1007-1011` [read]), paint a snowfield together:
+
+- Fern paints pine trees; Momo follows and loads every bough with snow.
+- Pip and Zed each build a snow fort, block by block, and plant a flag in their own colour.
+- They roll snowballs and have a gentle, silly snowball fight: lobbed arcs, puffs of snow, a wobble and a giggle.
+  Nobody is hurt; a hit only makes a cursor wobble.
+- Fern hangs ornaments; after a truce every bot hangs one in its own ink, Momo draws a garland, Zed puts a gold star
+  on the big tree.
+- They admire it, wave, leave; the painting fades under fresh snow; a quiet beat; it begins again (60 s loop).
+
+It is decorative: one text alternative, no controls of its own, no network, no images, nothing stored.
+
+### Non-goals
+- No interaction (the homepage poster lets visitors draw; this scene does not: it sits above the doors and must never
+  steal a tap or a scroll).
+- No new pause button (the existing snow toggle pauses it, 5.3).
+- No sound, no server code, no new dependency, no new storage key.
+
+---
+
+## 2. Choreography [design]
+
+All times are **scene seconds** (they advance only while the scene runs, 5.2). One loop is 60.0 s. The plan is a pure
+function `buildPlan(layout, seed, loop)` (6.1), so every loop is replayable. `loop` = 0, 1, 2 … varies only the
+details marked *(varies)*; positions of trees and forts never change within a layout.
+
+### 2.1 Cast and inks
+
+| Bot | Role | Paints with | Fight side |
+|---|---|---|---|
+| Fern (`#16865a`, inks `#22b07a` `#a4dd3c`) | tree painter, ornament hanger | pine `#1f4d3a` (= `--adv-pine`), mid pine `#2d6b4a`, highlights `#22b07a`, needle flicks `#a4dd3c`, trunk `#6b4a2f` | none (gets hit once by a stray ball) |
+| Momo (`#2a62d6`, inks `#3d8bf2` `#4fd4e6`) | snow on boughs, snow mounds, garland | snow `#fffdf7`, shadow `rgba(110,150,190,.55)` (the snow rim from `SeasonSnow.jsx` [read]), garland `#4fd4e6` | joins Pip at 22 s |
+| Pip (`#d93a22`, inks `#e7472d` `#ff9f1c`) | left fort, thrower | blocks `#fffdf7`, block shadow `#a9bfd6`, flag `#d93a22` | left |
+| Zed (`#a02fc4`, inks `#ff5fa2` `#8f5bf0`) | right fort, thrower, the star | blocks as Pip, flag `#a02fc4`, star `#e3b23c` (= `--adv-gold`) edged `#b8862b` | right |
+
+Ornament colours come from the four bots' inks plus gold `#e3b23c` and red `#c8372d` *(order varies)*; hooks are gold.
+
+### 2.2 Timeline (one loop)
+
+| t (s) | Who | What |
+|---|---|---|
+| 0.0 | — | The base ground is already there (5.1, layer 0). The scene is empty snow. |
+| 0.0-1.2 | all | Cursors glide in: Pip from the left edge, Zed from the right edge, Fern and Momo up from the bottom edge, each on a gentle curve, to their start spots. |
+| 1.2-12.0 | Fern | Paints the trees, big tree first, then the others (S: 2 trees, M and L: 3). Per tree: trunk (2 short strokes), then tiers top to bottom; each tier is one zig-zag bough outline closed into a scalloped triangle and filled with 2-3 inward loops (outline first, then inward, as the poster colours letters), in pine and mid pine; then 3-5 quick highlight and needle flicks. Big tree ≈ 4.5 s, the others ≈ 3 s each. |
+| 2.5-15.0 | Momo | Follows Fern about 1.5 s behind: a thick wavy snow stroke along the top edge of every tier (heavy, with 1-2 drips hanging off the tips), a snow cap on each tree top, a snow mound at each trunk. The blue shadow under each snow stroke appears when the stroke finishes (the "dry edge", 4.2). |
+| 1.2-14.0 | Pip, Zed | Build the forts at the same time, mirror images: bottom row of blocks left to right, then the top row, each block an outline loop in block shadow plus 2 inward white loops (≈ 0.9 s a block); then 3 crenellation bumps; then a flag (a pole and a triangle in the tag colour). S: 2 rows × 4 blocks, M: 2 × 5, L: 3 × 5 (top row 4). |
+| 14.0-17.0 | Pip, Zed | Each rolls 3 snowballs beside its fort (small circles coloured with one spiral loop). |
+| 17.0-36.0 | Pip, Zed, Momo | The fight, 10 throws (2.3). Momo walks over to Pip's fort at 21-22 s and rolls 2 snowballs of its own. |
+| 22.0-36.0 | Fern | Hangs ornaments on the trees (2.4): S 7 on the big tree + 3 on the small one, M 8 + 5 + 4, L 9 + 6 + 5. |
+| 36.0-44.0 | Pip, Momo, Zed | Truce: each walks to the big tree and hangs one ornament in its own first ink; Momo then draws a dotted garland in a shallow scallop across the big tree (2 swags). |
+| 44.0-46.5 | Zed | Draws the star on the big tree's top: outline in two strokes, gold fill loop; 4 short sparkle rays twinkle around it for 2 s (fx only). |
+| 46.5-49.0 | all | Gather in front of the big tree, small idle drifts (±3 units, 2-3 s periods). |
+| 48.0 | — | **STILL_T**: the finished scene (5.4). No ball, puff, bubble, swing or sparkle is active at this instant. |
+| 49.0-50.2 | Fern | Bubble "Ta-da!" |
+| 50.5-51.6 | Pip, Zed | Coda: Pip tosses one last snowball at Zed, a hit: Zed wobbles, bubble "Hee hee!" |
+| 52.0-54.5 | all | Each cursor waves (a 3-step side-to-side, 400 ms) and glides out the way it came; the tags fade at the box edge. |
+| 54.5-56.5 | — | Fresh snow: the paint layer fades out (CSS opacity 1 → 0, 1.6 s ease-in-out), revealing the untouched base ground; then it is cleared and set back to opacity 1 while empty. |
+| 56.5-60.0 | — | Empty snowfield, falling snow (from `SeasonSnow`) over it. Then loop `loop + 1`. |
+
+### 2.3 Throws, hits and splats
+
+The fight script (same for every layout; *(varies)* rows pick their outcome and bubble from the seed):
+
+| # | t (s) | Thrower → target | Outcome |
+|---|---|---|---|
+| 1 | 17.5 | Pip → Zed's fort wall | splat on the wall |
+| 2 | 19.0 | Zed → Pip's fort wall | splat on the wall |
+| 3 | 20.6 | Pip → Zed | hit: Zed wobbles, bubble *(varies)* "Hee hee!" or "Got me!" |
+| 4 | 22.4 | Momo → Zed's fort | falls short into the open snow, bubble Momo "Oops!" |
+| 5 | 23.4 | Zed → Pip | *(varies)* Pip ducks (cursor drops behind its wall for 600 ms) and the ball lands in the snow behind, bubble "Missed me!"; or a hit with "Brrr!" |
+| 6 | 25.0 | Zed → Momo | *(varies)* hit ("Brrr!") or a splat on the wall in front of Momo |
+| 7 | 26.8 | Pip → big tree (stray) | the ball hits a high bough: the tree's snow puffs (fx), Fern hops 6 units, bubble Fern "Hey!" |
+| 8 | 28.5 | Pip and Momo together → Zed's fort | two splats, 150 ms apart |
+| 9 | 30.5 / 32.2 | Zed | rolls a big snowball (1.5 s, radius ×1.8), then lobs it high (flight 1.4 s) into the middle of the field: a big puff with sparkles; bubbles "Whoa!" from all four, staggered by 120 ms |
+| 10 | 34.5 | all | truce: every cursor hops once (8 units, 300 ms) |
+
+**A throw** [design]:
+- Wind-up: the thrower's cursor eases back 6 units and down 4 units over 220 ms, then snaps forward 120 ms; the ball
+  leaves at the cursor tip at the snap.
+- Flight: a parabola from the release point to the target point. Apex height above the higher end
+  `clamp(0.32 × |dx|, 28, apexMax)` units, where `apexMax` keeps the apex at least 6 units below the top of the box
+  (and above the big tree's top by at least 8 units, so balls are lobbed *over* the tree). Duration
+  `0.75 + 0.25 × |dx| / stageWidth` s (the big ball: 1.4 s). Ease: linear in x, gravity in y (true parabola in time).
+- The ball: radius 4.5 (S) / 5.5 (M) / 6 (L) units, white `#fffdf7` with the shadow rim on its lower right and a small
+  highlight dot; a short seam arc rotates with it (one turn per flight); a trail of 4 dots at the last 4 drawn
+  positions, alpha 0.35 → 0.05; a soft pale-blue ground shadow ellipse (alpha 0.18) slides along the ground under it
+  and shrinks as the ball rises.
+- All flight drawing is on the fx layer (layer 2, 4.1); nothing of a flying ball is baked.
+
+**A splat** [design]:
+- Puff (fx): 10 particles (the big ball: 22), radius 1.5-3.5 units, white with the rim, launched radially at 30-60
+  units/s (upward bias), gravity 120 units/s², fading out over 550 ms (the big ball: 900 ms, plus 6 sparkle crosses in
+  `#cfe3f5`).
+- Mark (baked onto the paint layer at impact): on a fort wall, a 5-7 lobed white starburst blob 6-9 units across with
+  its shadow on the lower edge and 2 short drips; in open snow, a small crater (a white ring mound with a shadow arc on
+  its upper inside); on a bough, no mark (the puff only).
+- On a cursor: the puff is centred on the cursor tip; the tag gets the CSS class `is-wobbling` for 600 ms
+  (`rotate(-14deg) → 10deg → -6deg → 0` about the arrow tip, plus a 2 px shake); a bubble shows for 1.2 s.
+
+**Bubbles**: a small white pill with a 1.5 px `#181916` border and a tail, above-right of the arrow (held inside the
+box, like the tags in 3.3), body font 800 weight, `.68rem` (phone `.62rem`). The only words ever shown are this fixed
+list: "Hee hee!", "Got me!", "Oops!", "Missed me!", "Brrr!", "Hey!", "Whoa!", "Ta-da!". At most two bubbles at once,
+except the staggered "Whoa!" round.
+
+### 2.4 Hanging an ornament [design]
+
+For each ornament: the cursor travels to a bough tip (the plan picks tips spread over the tree, never two within 10
+units, never on the tier that is still being snowed); draws a gold hook (a 4-unit line down with a tiny curl, width
+1.2); draws the bauble: a filled circle of radius 3.2-4.5 units coloured by one inward loop, a darker rim (the dry
+edge) and a white highlight dot at upper left. The bauble then swings on its hook (±10° pendulum, damped, 1.4 s) on the
+fx layer, and is baked onto the paint layer when it comes to rest. At most 3 baubles swing at once. The garland is a row
+of dots (radius 1.6, spacing 7 units) along two shallow swags, drawn dot by dot.
+
+### 2.5 Variation between loops *(varies)*
+
+`rng = seeded(seed + 7919 × loop)` (mulberry32, as `posterStrokes.js:13` [read], copied into the new module, 6.1).
+It varies: ornament colour order and exact bough tips; the outcome of throws 3, 5 and 6; which bubble word is used where
+two are listed; ±2 units of jitter on bough zig-zag points and block corners; each stroke's width noise phase. It never
+varies positions of trees, forts or start spots, the timeline, or the number of things. Default `seed = 1225`.
+
+---
+
+## 3. Layout [design]
+
+### 3.1 Today's hero [ran]
+
+Measured on ad0f3df (Dec 1 / 7 / 24, America/New_York, no banner on `/advent`), page coordinates in CSS px:
+
+| Viewport | Hero top-bottom | Text block bottom (`.advent-hero-inner`) | Hills | Door row 1 (top-bottom) | Row pitch |
+|---|---|---|---|---|---|
+| 375 × 667 | 55-388 | 324 | 341-389 (48 tall) | 406-551 | 157 |
+| 768 × 1024 | 62-451 | 383 | 383-452 (69) | 469-649 | 194 |
+| 1280 × 800 | 62-555 | 451 | 464-556 (92) | 573-819 | 260 |
+
+The hero's bottom padding (`clamp(64px, 9vw, 104px)`) exists only to hold the hills.
+
+### 3.2 The new box
+
+`<div class="advent-snowfield" role="img" aria-label="…">` is rendered **inside `.advent-hero`, after
+`.advent-hero-inner`**, only when the scene is on (5.5). When it is rendered, the hero gets the class
+`has-snowfield`, which:
+
+- removes `.advent-hills` (the element is not rendered; the box draws its own ground);
+- sets the hero's bottom padding to 0 (the box sits flush on the doors' wall);
+- sets the hero's top padding to `clamp(34px, 5vw, 56px)` (phone unchanged at 34; tablet 38 instead of 54; desktop 56
+  instead of 76);
+- makes the hero a size container: `container-type: inline-size` (for `cqw` below; `cqw` is 1% of the hero's
+  content box, which is the box width minus the 32 px side padding, hence the `+ 32px`).
+
+The box is full-bleed: `margin: var(--snow-gap) -16px 0` (the hero has 16 px side padding), `position: relative`,
+`overflow: hidden`, `pointer-events: none`, `contain: strict`, explicit height, never depends on JS:
+
+| Tier (viewport width) | `--snow-gap` | Box height | Stage (logical units) | Stage scale |
+|---|---|---|---|---|
+| phone `< 600px` | 8px | `min(156px, calc((100cqw + 32px) * 0.43333))` | **S** 360 × 156, centred | `min(1, boxWidth / 360)` |
+| tablet `600-899px` | 12px | `min(196px, calc((100cqw + 32px) * 0.25789))` | **M** 760 × 196, centred | `min(1, boxWidth / 760)` |
+| desktop `≥ 900px` | 16px | `208px` | **L** 1040 × 208, centred (= the 1040 px text column) | 1 |
+
+The stage is drawn at `scale = boxHeight / stageHeight` and centred horizontally; outside the stage the base ground
+continues to both box edges (with 2 distant pale pines on each side in M and L, part of the base layer). The box's CSS
+background repeats today's three hill gradients scaled into its bottom 48 px (phone) / 69 px (tablet) / 92 px
+(desktop), so before the scene chunk has drawn, or if it never loads, the hero looks as it does today. The base canvas
+fades in over 400 ms on its first draw, so a small mismatch never pops.
+
+Resulting boxes (computed from 3.1 with the new paddings; the verify script checks them, 8 SN1):
+
+| Viewport | Box (top-bottom, w × h) | Hero bottom | Door row 1 | Change |
+|---|---|---|---|---|
+| 375 × 667 | 332-488, 375 × 156 | 488 | **506-651** (fully in the first screen) | +100 px |
+| 768 × 1024 | 380-576, 768 × 196 | 576 | 594-774 (rows 1-2 in the first screen) | +125 px |
+| 1280 × 800 | 447-655, 1280 × 208 | 655 | 673-919 (top 127 px of row 1 in the first screen) | +100 px |
+
+Phones, as asked: on Dec 1-3 today's door is fully visible without scrolling at 375 × 667; on any later day the scene
+adds exactly 100 px (≈ 0.64 of a door row) to the scroll that reaching today's door already needed. The "after" phase
+(Dec 26-31, no countdown) is about 58 px shorter. Below 360 px wide the box height shrinks in proportion to the width
+and the stage scales with it.
+
+### 3.3 Stage plans (logical units, origin top-left, y down)
+
+Ground crest: S y 116, M y 146, L y 156 (gentle undulation ±4). Front drift fades into `--adv-wall` `#f7f0e1` over the
+last 14 units, so the hero still melts into the wall.
+
+| Item | S (360 × 156) | M (760 × 196) | L (1040 × 208) |
+|---|---|---|---|
+| Pip's fort (x range, wall top) | 14-94, y 92 | 70-200, y 118 | 120-290, y 118 |
+| Zed's fort | 266-346, y 92 | 560-690, y 118 | 750-920, y 118 |
+| Big tree (centre x, base y, height, base half-width) | 198, 118, 80, 34 | 380, 148, 108, 44 | 520, 158, 118, 48 |
+| Other trees | 128, 118, 54, 22 | 262, 148, 70, 28 · 488, 148, 84, 34 | 360, 158, 76, 30 · 660, 158, 92, 38 |
+| Pip / Zed throwing spot (cursor tip) | 62,80 / 300,80 | 150,104 / 610,104 | 220,104 / 830,104 |
+| Momo in the fight | 26,104 | 96,132 | 150,136 |
+| Fern resting spot | 160,128 | 330,170 | 450,176 |
+
+Rules every plan satisfies (unit-tested, 8.1): every cursor tip stays inside the stage; every tag and bubble rectangle
+stays inside the box; no ball apex is within 6 units of the top; trees never overlap forts; at every rest of 400 ms or
+more no two tag rectangles intersect (brief crossings while travelling are allowed); the active painter's tag is on
+top (z order by last movement).
+
+Tags: the homepage look, copied into the new CSS (not imported: `jam-poster.css` belongs to the homepage chunk): an
+18 × 20 arrow (`M2 1.5 16 10l-6.6 1.4L6 18Z`, fill the tag colour, `#181916` 1.6 px edge) and a pill `<b>Pip<small>
+the bot</small></b>` (white text on the tag colour, `#181916` 1.5 px border, `.72rem`, phone `.64rem`). A tag that
+would run past the right edge is held at the edge and slides under its arrow (as `placeTags`,
+`JamPoster.jsx:653-674` [read]). Every visible cursor always shows its "… the bot" label, including in the still
+scene (DESIGN-DIRECTION.md: bots are labelled as bots on every rendition).
+
+---
+
+## 4. Rendering [design]
+
+### 4.1 Canvas, not SVG
+
+Canvas 2D, because the painting accumulates: each frame adds only the newest few segments to a persistent layer
+(as the homepage poster does), which costs the same at second 50 as at second 1. SVG would mean hundreds of growing
+path nodes, dash-offset animation per stroke and, for a painterly look, filters that repaint the whole scene every
+frame. The cursors and bubbles are DOM (moved with `transform` only, compositor-friendly, crisp text).
+
+Inside the box, bottom to top:
+
+| z | Element | Content | Redrawn |
+|---|---|---|---|
+| 0 | `canvas.snowfield-base` | ground drifts, crest shadow, distant pale pines | on first draw and on resize only |
+| 1 | `canvas.snowfield-paint` | everything the bots paint, splat marks, baked ornaments | only the new segments each frame; fully only on resize/seek (4.4) |
+| 2 | `canvas.snowfield-fx` | flying balls, trails, ground shadows, puffs, swinging baubles, star sparkles | each frame **only while something is active**; the union of the active items' bounding boxes (+4 px) is cleared and redrawn; nothing active → untouched |
+| 3 | 4 × `span.snowfield-tag` | the labelled cursors | `transform` each frame |
+| 4 | 4 × `span.snowfield-bubble` | bubbles | text and visibility on events |
+
+All canvases and spans are `aria-hidden="true"`, `position: absolute; inset: 0` (spans `left: 0; top: 0`).
+
+### 4.2 The brush (Drawesome's painterly look)
+
+- Every stroke is pre-sampled at plan time into fixed points 2 units apart, each with its own width:
+  `w × (0.82 + 0.32 × noise(arcLength / 18 + phase))` (smooth 1-D value noise, no randomness at draw time). Live
+  drawing advances over these fixed points, so the pixels are identical whatever the frame timing (determinism,
+  4.4) and a fast-forward draws the same picture.
+- **Body**: each point-to-point piece is one opaque `lineTo` with round caps and its own width. Opaque, so joins never
+  bead.
+- **Dry edge**: when a stroke finishes, its whole path is stroked once more, `width × 1.25`, in a darker shade of its
+  colour at alpha 0.22 (snow: the blue shadow at 0.5, offset +1.2 units down), with
+  `globalCompositeOperation = 'destination-over'`, so it shows only around the body: the watercolour edge that appears
+  as paint dries. One `stroke()` call per finished stroke.
+- **Fills** are inward loops along a shape's outline (outline, then 1-3 rings inward), never a back-and-forth scan,
+  matching the homepage poster (`posterStrokes.js` header [read]).
+- **Flicks**: short tapered strokes, width 1-1.5, lighter tint, for needles, highlights and snow sparkle.
+- Widths (units, × scale): boughs 5-6, snow 6-8, block outlines 1.6, block fills 4, trunk 4, hooks 1.2, garland
+  dots r 1.6.
+
+### 4.3 Device pixel ratio
+
+Backing size `round(cssSize × r)` with `r = min(devicePixelRatio, 3)` when the box is under 120,000 CSS px² (every
+phone box), else `min(devicePixelRatio, 2)`. Transform `setTransform(r × scale, 0, 0, r × scale, r × offsetX, 0)`.
+Memory: phone at DPR 3 ≈ 2.1 MB a canvas; desktop at DPR 2 ≈ 4.3 MB a canvas; three canvases. Text (tags, bubbles) is
+DOM, so it is always crisp.
+
+### 4.4 Seek, resize and determinism
+
+- `renderTo(t)`: clear the paint layer and draw every finished stroke (body + dry edge) and every partial stroke up to
+  `t`, all baked marks and baubles that came to rest before `t`; then fx and tags at `t`. Used on resize, for the still
+  scene, on resume after navigation, and on reduced-motion change.
+- A full `renderTo(48)` must stay under 50 ms at 4× CPU throttle on the L layout (verified, SN7). If a build exceeds
+  that, `renderTo` works in slices of ≤ 12 ms (`setTimeout(0)` between slices) with the paint layer at opacity 0, and
+  fades it in over 200 ms when done.
+- Resize: a `ResizeObserver` on the box, acted on after the width has been still for 150 ms; it picks the layout (S/M/L
+  by the box's own width: < 600, 600-899, ≥ 900), resizes the canvases and calls `renderTo(currentT)`. Height-only
+  changes are ignored (the box height is fixed by CSS).
+- Same seed, same layout, same scene time → the same pixels and the same DOM transforms. Scene time advances by
+  `min(frameDelta, 50 ms)` per drawn frame.
+
+---
+
+## 5. Behaviour [design]
+
+### 5.1 When it runs
+
+`wantRun = !paused && document.visibilityState !== 'hidden' && onScreen && !calm` where:
+- `paused`: the stored snow preference is off (5.3);
+- `onScreen`: an `IntersectionObserver` on the box (threshold 0; the latest entry wins, as `JamPoster.jsx:933` [read]);
+- `calm`: `prefers-reduced-motion: reduce` or `navigator.connection?.saveData === true` (5.4).
+
+When `wantRun` turns false, the `requestAnimationFrame` loop is cancelled (not merely skipped) and scene time stops; when
+it turns true, the loop restarts with `last = 0` (no jump). The frame callback is a named function `snowfieldFrame` (the
+verify script measures it by name, 8 SN6), capped at 30 fps exactly as `SeasonSnow.jsx` [read] (`t - last < 31` →
+return).
+
+### 5.2 Scene time and memory between visits
+
+Scene time lives in the lazy module (`let resumeAt`), so going `/advent` → `/advent/7` → back resumes where it was in
+this page session. Nothing is written to storage (no new key; `accountDeletion`/`wipeLists` unchanged).
+
+### 5.3 Pause: the existing snow toggle
+
+One control pauses both the falling snow and the scene: the existing `.season-snow-toggle` (`SeasonEffects.jsx`
+[read]). To add **zero bytes** to the homepage bundle, `SeasonEffects.jsx` is not changed. The scene:
+- reads `snowPreference()` (`src/utils/adventLocal.js` [read]) at mount;
+- listens for `click` on `document` (bubble phase, so it runs after React's handler, which has already written the
+  preference); when `event.target.closest('.season-snow-toggle')`, it re-reads `snowPreference()` in a microtask;
+  keyboard activation of the button fires the same `click`;
+- listens for `storage` events on `drawesome:advent:v1` (another tab) and re-reads.
+
+Paused mid-loop, the scene freezes on the current frame (a ball may hang mid-air, like a paused video). Turned back
+on, it continues from that frame. If the preference is already off at mount, the scene renders the still scene
+(`renderTo(STILL_T)`, 5.4) and, when turned on, continues from `STILL_T` (coda, wave, fade, then a fresh loop).
+
+The toggle's names stay "Pause snow" / "Let it snow" (existing verify item 6 [read] depends on them). Open question 10.1.
+
+### 5.4 Reduced motion and Save-Data: the still scene
+
+With `calm`, the chunk still loads (it is the only thing that can draw the scene; ≤ 10 KB gzip), calls
+`renderTo(STILL_T = 48)` once and never starts a frame loop: finished trees heavy with snow, both forts with their
+flags and splat marks, every ornament, the garland and the star; the four labelled cursors at their gathered spots; no
+bubbles, no balls, no sparkles. A live change of the reduced-motion query to `reduce` stops the loop and shows the still
+scene; back to `no-preference` starts the loop from `STILL_T`. (`SeasonEffects` already hides the snow and its toggle in
+these cases [read].)
+
+### 5.5 Where it appears (season rules)
+
+- Only on the calendar view of `/advent` (the `Calendar` component); never on `/advent/<day>`, never elsewhere.
+- Only while `seasonActive(localParts(), readSeasonOverride())` (`src/data/season.js` via `useSeasonActive`
+  [read]): the same switch as the snow, the banner and the nav link, including the admin override (`off` → no scene,
+  hero exactly as today; `on` in January → scene).
+- Decided **once when `Calendar` mounts** (a `useState` initializer), so the box never appears or disappears under a
+  visitor (a tab left open across January 1 keeps it until the next navigation; zero layout shift).
+- Print: `.advent-snowfield { display: none }` inside `@media print`.
+
+### 5.6 Loading (first paint of /advent unchanged)
+
+`AdventPage` renders the box (markup + CSS only) in the first paint. A `useEffect` waits for `window` `load` (or runs
+at once if `document.readyState === 'complete'`), then `requestIdleCallback(…, { timeout: 2000 })`
+(`setTimeout(1500)` where missing), then `import("./AdventSnowfield")`, exactly the `SeasonEffects` pattern [read].
+The import result is rendered into the box. If the import fails, the CSS hills stay and nothing retries. Unmount
+cancels the pending idle callback and stops the loop.
+
+### 5.7 Text alternative
+
+`role="img"` with `aria-label="Pip, Fern, Momo and Zed the bots paint snowy pine trees and snow forts, throw
+snowballs and hang ornaments."` on the box, present from the first paint. Every descendant is `aria-hidden="true"`;
+nothing in the box is focusable; no live region.
+
+---
+
+## 6. Code structure [design]
+
+### 6.1 `src/utils/snowfieldPlan.js` (new, pure, no DOM, no imports except `../data/bots.js`)
+
+```js
+export const LOOP_S = 60, STILL_T = 48, DEFAULT_SEED = 1225;
+export const LAYOUTS;                       // { S, M, L }: stage size, crest, forts, trees, spots (3.3)
+export const BUBBLE_WORDS;                  // the fixed list in 2.3
+export function seeded(seed);               // mulberry32 (a copy: importing posterStrokes.js would pull the homepage poster's module into this chunk's graph)
+export function buildPlan(layoutName, seed, loop);
+// -> { layout, strokes: [{ id, bot, layer:'paint', color, edge, points:[[x,y,w]...], t0, t1 }],
+//      tracks: { pip:[seg...], fern:[...], momo:[...], zed:[...] }   // seg: { t0, t1, from, to, ctrl?, strokeId? }
+//      events: [{ t, type:'throw'|'land'|'puff'|'mark'|'wobble'|'bubble'|'hop'|'swing'|'bake'|'sparkle'|'fade', ... }] }
+export function cursorAt(plan, bot, t);     // [x, y] in stage units (wind-up, duck, hop and wobble offsets included)
+export function activeAt(plan, t);          // the fx items alive at t (balls with positions, puff particles, swings, sparkles, bubbles)
+```
+
+`bots.js` is already its own preloaded shared chunk on every page (`dist/index.html` modulepreloads
+`assets/bots-*.js` [ran]), so importing it adds nothing anywhere.
+
+### 6.2 `src/components/AdventSnowfield.jsx` (new, the lazy chunk) + `src/components/advent-snowfield.css`
+
+Default export `AdventSnowfield({ seed = DEFAULT_SEED })`, rendered inside the box. Owns the three canvases, the tags
+and bubbles, the frame loop, `IntersectionObserver`, `ResizeObserver`, `visibilitychange`, the reduced-motion query,
+the toggle listeners (5.3) and `resumeAt` (5.2). Drawing helpers (brush, dry edge, puff, ball, bauble, star) live here.
+The CSS file (tags, bubbles, `is-wobbling` keyframes, fade transition) is imported by this file, so Vite emits it with
+the lazy chunk. Test hooks on the box (attributes, written at most 4 times a second except `data-frames`):
+`data-state` (`loading` | `still` | `running` | `paused` | `stopped`), `data-frames` (drawn frames), `data-t` (scene
+seconds, 1 decimal), `data-loop`, `data-layout` (`S` | `M` | `L`).
+
+### 6.3 Edits
+
+- `src/components/AdventPage.jsx`: in `Calendar`, `const [snowfield] = useState(() => seasonActive(localParts(),
+  readSeasonOverride()))`; the hero gets `has-snowfield`; render `<SnowfieldBox />` (the reserved box, the label and
+  the 5.6 loader, ≈ 30 lines) instead of `<div className="advent-hills" />` when on.
+- `src/components/advent.css`: `.advent-hero.has-snowfield` (paddings, container), `.advent-snowfield` (sizes per
+  tier, fallback hills background, overflow, contain, pointer-events), print rule.
+- `docs/specs/advent.md`: a pointer to this spec in 6.2 and 10.
+- Not changed: `SeasonEffects.jsx`, `SeasonSnow.jsx`, `adventLocal.js`, `JamPoster.jsx`, `bots.js`, the server,
+  `package.json`.
+
+### 6.4 New tests and scripts
+
+- `test/advent-snowfield.test.mjs` (unit, 8.1).
+- `scripts/advent-snowfield-verify.mjs` (browser, 8.2), run after `npm run build` with a short `TMPDIR`.
+- Both join the advent gates.
+
+---
+
+## 7. Performance plan [design]
+
+| Budget | Target | How it is met |
+|---|---|---|
+| Homepage | entry JS + CSS gzip growth ≤ 0.05 KB (only a changed chunk-hash string in the Router's lazy map), no new request | nothing eager changes (5.3) |
+| `/advent` first paint | `AdventPage` chunk gzip growth ≤ 1.2 KB (JS + CSS); no new request before `load` | box is markup + CSS; the scene is a separate chunk loaded after `load` + idle |
+| Lazy chunk | ≤ 10 KB gzip JS, ≤ 1.5 KB gzip CSS | plan + renderer only; no imports beyond React and `bots.js` |
+| Frame cost | median ≤ 4 ms, p95 ≤ 8 ms of main-thread time per drawn frame at 4× CPU throttle (scene `snowfieldFrame` alone ≤ 2.5 ms median); falling snow and scene together ≤ 4 ms median | incremental paint (≤ 4 bots × ≤ 6 pieces), fx dirty-rect redraw only while active, transforms only on tags, no per-frame allocation in the hot path (pooled particles: ≤ 48; balls ≤ 3; swings ≤ 3), 30 fps cap |
+| Long tasks | none ≥ 50 ms from the chunk request to +20 s, at 4× throttle | `buildPlan` ≤ 10 ms (S) / 20 ms (L) at 4× (unit-benchmarked); `renderTo` slicing (4.4) |
+| Memory | after forced GC, JS heap at loop 10 within +1 MB of loop 2; DOM node count and canvas count constant | one plan alive at a time (the old loop's plan is dropped when the next is built at t = 56.5), pools, no growing arrays, no closures per frame |
+| Idle | zero frames when hidden, off screen, paused, calm | rAF cancelled (5.1) |
+| Layout shift | 0 from the scene (CLS sources inside `.advent-hero` / `.advent-snowfield` sum to 0) | explicit CSS height; tags and bubbles are absolutely positioned; the chunk's CSS only styles absolutely positioned children |
+
+---
+
+## 8. Test plan [design]
+
+### 8.1 Unit: `node --test test/advent-snowfield.test.mjs`
+
+1. `buildPlan(L, 1225, 0)` is deep-equal across two calls; loops 0 and 1 differ only in the *(varies)* fields (2.5);
+   fort, tree and spot positions equal.
+2. For S, M, L × loops 0-2, sampled every 10 ms over 0-60 s: every `cursorAt` inside the stage; no NaN anywhere; every
+   ball position at least 6 units below the top; every ball apex above the big tree's top by ≥ 8 units.
+3. Tag rectangles (estimated widths: S 70, M/L 80 units × 18) inside the box at every sample; no two intersect during
+   any interval of ≥ 400 ms in which both cursors are still.
+4. Every `throw` has exactly one `land`, one `puff` and (unless it hit a bough or a cursor) one `mark`; outcomes of
+   throws 1, 2, 4, 7, 8, 9 match 2.3.
+5. Every ornament's hook point lies inside its tree's silhouette polygon; no two ornaments within 10 units; counts
+   match 2.2.
+6. `activeAt(plan, STILL_T)` is empty (no ball, puff, bubble, swing, sparkle); at `STILL_T` every stroke with
+   `t0 < 46.5` has finished, the star exists, 4 cursors are on stage.
+7. No stroke or mark between 54.5 and 60; a `fade` event at 54.5; every bubble word is in `BUBBLE_WORDS`.
+8. Sizes: total sampled points S ≤ 2,500, M ≤ 3,500, L ≤ 4,500; `buildPlan` for L under 5 ms unthrottled (median of 5).
+
+### 8.2 Browser: `scripts/advent-snowfield-verify.mjs`
+
+Same harness as `scripts/advent-ui-verify.mjs` [read]: built `dist/`, isolated `server.js` on an OS port with
+`PB_URL= POCKETBASE_URL= AI_COLORING_ENABLED= OPENROUTER_API_KEY= STRIPE_SECRET_KEY=`, scratch `DATA_DIR`,
+`ADVENT_PLACEHOLDERS=on`, `NODE_ENV=test`, `ADMIN_KEY` for the override; Playwright Chromium, `serviceWorkers:
+'block'`, contexts at 375 × 667 (mobile, touch), 768 × 1024, 1280 × 800; local time 2026-12-07 unless stated;
+`--baseline-dist <dir>` (a `dist/` built from ad0f3df) for size comparisons (INFO without it, never PASS); frames
+saved to `--out` (default under the OS temp folder). PASS/FAIL per item; exit 1 on any FAIL.
+
+- **SN1 Layout.** At each viewport: box rect equals 3.2 (top = text-block bottom + gap ±1 px; height 156 / 196 / 208
+  ±0.5 px; full width; no horizontal scroll). At 375 × 667 on Dec 1, door 1's bottom ≤ 667. Hero bottom grows by
+  ≤ 101 px (375), ≤ 126 px (768), ≤ 101 px (1280) against the same page with the override `off`.
+- **SN2 Layout shift.** `layout-shift` observer (buffered) from navigation to +12 s: total ≤ 0.005 and the sum of
+  entries with a source inside `.advent-hero` is 0. Door 1's top is identical (a) before the chunk loads, (b) after it
+  has drawn, (c) with the chunk blocked (`page.route` abort on `AdventSnowfield-*.js`, where the CSS hills must show:
+  box background-image non-empty).
+- **SN3 Lazy and sizes.** The chunk (`AdventSnowfield-*.js`, plus its CSS) is not requested on `/`, `/about`,
+  `/advent/7`; on `/advent` it is requested only after the `load` event; `AdventPage-*.js` does not contain the string
+  `snowfieldFrame`. Sizes (gzip, from `dist/`): chunk JS ≤ 10 KB, chunk CSS ≤ 1.5 KB; with `--baseline-dist`:
+  homepage entry (index JS + CSS + modulepreloads) growth ≤ 0.05 KB, `AdventPage` JS + CSS growth ≤ 1.2 KB.
+- **SN4 Determinism and frames.** Two fresh contexts per viewport with `ctx.clock.install` (fake time, frames driven
+  by `clock.runFor`), scrolled so the box is on screen; after the chunk has drawn, capture the box screenshot at scene
+  t = 3, 10, 18, 27, 33, 45, 48, 58 (run the fake clock until `data-t` reaches each value; frame-exact because rAF is
+  faked). Same viewport, same t → identical PNG hashes across the two contexts; consecutive t → different hashes; at
+  t = 58 the paint layer is empty (box pixels equal the t = 0.5 capture outside the tag areas). All 24 PNGs saved for
+  a human look.
+- **SN5 Phases.** `data-t` advances; `data-loop` becomes 1 after 60 scene seconds; `data-layout` is S / M / L at the
+  three widths; at t = 20.9 Zed's tag has `is-wobbling`; at t = 49.5 a bubble reads "Ta-da!".
+- **SN6 Frame cost.** Real clock, CDP `Emulation.setCPUThrottlingRate({ rate: 4 })`, 375 × 667 and 1280 × 800, box on
+  screen, 20 s window. An init script wraps `requestAnimationFrame` and records each callback's duration by function
+  name. PASS: `snowfieldFrame` median ≤ 2.5 ms, p95 ≤ 6 ms; all rAF callbacks together per frame median ≤ 4 ms;
+  CDP `Performance.getMetrics` `TaskDuration` delta ÷ drawn frames ≤ 6 ms; drawn frame rate between 20 and 31 fps.
+- **SN7 Long tasks.** Same runs: no `longtask` entry ≥ 50 ms between the chunk request and +20 s. A reduced-motion
+  context at 1280 × 800 and 4×: the still render (`renderTo(48)` on L) produces no long task ≥ 50 ms.
+- **SN8 Memory.** Fake clock, 1280 × 800: run 10 loops (600 scene seconds in 60 s steps). After loop 2 and loop 10:
+  CDP `HeapProfiler.collectGarbage`, then `Runtime.getHeapUsage`: growth ≤ 1 MB; `document.querySelectorAll('*')`
+  count and canvas count unchanged. `--soak` runs the same for 10 real minutes on the real clock (not part of the
+  default run; report its numbers when run).
+- **SN9 Pause.** Click `.season-snow-toggle`: within 300 ms both `canvas.season-snow` and the box stop counting
+  `data-frames` (unchanged over 1 s) and `data-state` = `paused`; click again: both resume, `data-t` continues from
+  where it stopped (± 0.1). Reload with the snow off: `data-state` = `still`, `data-frames` stays 0, the box image
+  equals the SN11 still image; "Let it snow" starts it, `data-t` starting at 48.
+- **SN10 Hidden and off screen.** Override `document.visibilityState` to `hidden` and dispatch `visibilitychange`:
+  `data-frames` stops and `data-state` = `stopped`; back to `visible`: it resumes. Scroll the box out of view (to
+  door 25): frames stop within 500 ms; scroll back: they resume. Scene time does not advance while stopped.
+- **SN11 Reduced motion.** `reducedMotion: 'reduce'`: `data-state` = `still`, frames 0 over 3 s, no snow toggle, no
+  `.season-snow`; the box image is non-blank and identical across two contexts; the 4 tags are visible with their
+  "the bot" labels; no bubble visible. Flip to `no-preference` via `page.emulateMedia`: it starts from t = 48.
+- **SN12 Save-Data.** Init script defines `navigator.connection` with `saveData: true`: same as SN11.
+- **SN13 Season.** Admin override `off` on Dec 7: no `.advent-snowfield`, `.advent-hills` present, hero bottom equals
+  3.1, and no chunk request. Jan 2 2027 with `auto`: same. Override `on` on Jan 5 2027: the box shows.
+- **SN14 Accessibility.** Exactly one element in the box tree exposed to the accessibility tree
+  (`page.accessibility.snapshot` / `getByRole('img', { name: … })` finds it with the exact 5.7 label); every
+  descendant has `aria-hidden="true"`; nothing in it is focusable (Tab from the countdown goes straight to door 1);
+  `pointer-events: none` (a touch drag starting on the box scrolls the page at 375).
+- **SN15 Crisp.** Contexts with `deviceScaleFactor` 1, 2, 3 at 375 × 667 and 2 at 1280 × 800: each canvas's
+  `width` = `round(box width × min(dpr, cap))` per 4.3.
+- **SN16 No network.** After the chunk and its CSS, no request is made by the page for 20 s (scene running) other than
+  ones the page made without the scene (compare against an override-`off` run).
+- **SN17 Day view and back.** `/advent/7` has no box. `/advent` → open door 7 → back to `/advent`: the scene resumes
+  with `data-t` ≥ the value before leaving; no page errors.
+- **SN18 Android.** 375 × 667 with an Android Chrome user agent, `isMobile`, `hasTouch`, `deviceScaleFactor` 2.625:
+  SN1, SN4 (one context) and SN9 pass; screenshot saved.
+- **SN19 Errors.** No `pageerror` and no console error in any run.
+
+### 8.3 Existing gates that must stay green
+
+`npm run lint` (zero warnings), `npm run build`, `node --check server.js`,
+`node --test test/advent-content.test.mjs test/advent-dates.test.mjs test/advent-service.test.mjs test/advent-store.test.mjs test/season.test.mjs test/site-settings.test.mjs test/ai-coloring-provider.test.mjs`,
+`node --test --test-concurrency=1 test/advent.integration.mjs`, `node scripts/advent-ui-verify.mjs` (items 1, 5, 6, 7,
+13 and 14 touch this area: CLS, reduced motion, the snow toggle, the doors, accessibility and sizes), plus the two new
+files above.
+
+---
+
+## 9. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Tags crowd on the 360-unit phone stage | resting spots in 3.3 keep labels apart; unit test 3; z order by activity |
+| A frozen ball when paused looks odd | accepted (a paused video); rare and intentional |
+| Fake-clock frame capture differs on another machine's GPU/fonts | hashes are compared only within one run (two contexts), never against stored files |
+| `click` listener couples to the toggle's class name | the class is already the test hook in `advent-ui-verify.mjs`; SN9 fails loudly if it changes |
+| Still render too slow on a weak phone | `renderTo` slicing (4.4), SN7 at 4× |
+| The scene distracts from the doors | it sits above them in the hero's own space, loops calmly, pauses with the snow toggle and is still for reduced motion |
+
+## 10. Open questions for the owner (defaults in force)
+
+1. The snowflake button keeps its names "Pause snow" / "Let it snow" and now also freezes the bots on `/advent`.
+   Default: keep (zero homepage bytes). Alternative: "Pause snow and bots" on `/advent` only (a few bytes in the eager
+   bundle).
+2. Bubble words: the eight in 2.3. Default: those.
+3. Loop: 60 s with a soft fade and a fresh start. Default: that.
