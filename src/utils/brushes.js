@@ -342,6 +342,8 @@ const NATURAL_DABS = {
     grain: 0.15,
     wetEdge: 0,
     blend: "multiply",
+    // wetfix B2: a wet stroke commits source-over (isWetOverStroke), so wet washes stay colored.
+    wetBlend: "over",
     mixModel: "vivid",
     mix: 0,
     pickup: 0.48,
@@ -380,6 +382,8 @@ const NATURAL_DABS = {
     grain: 0.15,
     wetEdge: 0,
     blend: "multiply",
+    // wetfix B2: a wet stroke commits source-over (isWetOverStroke), so wet washes stay colored.
+    wetBlend: "over",
     mixModel: "vivid",
     mix: 0,
     pickup: 0.55,
