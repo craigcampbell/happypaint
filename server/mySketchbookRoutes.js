@@ -111,6 +111,7 @@ export function registerMySketchbook(app, deps) {
     loadAccountArt = () => [], artImageMaxChars = 16 * 1024 * 1024, inktoberBookFor = () => null,
     store, check, siteOrigin = 'https://drawesome.art', now = Date.now, log = console,
     limits: limitsIn = {}, processImage = processSketchbookImage, semaphore = createSemaphore(2),
+    handleChangeMs = HANDLE_CHANGE_MS,
   } = deps;
   const limits = {
     maxPages: limitsIn.maxPages ?? 300,
@@ -253,8 +254,8 @@ export function registerMySketchbook(app, deps) {
     if (!checked.ok) fail(400, 'invalid_handle', { reason: checked.reason });
     const existing = store.forProfile(pid);
     if (existing?.handle === checked.handle) return res.json({ ok: true, book: ownerView(existing) });
-    if (existing?.handle && !existing.handleChangeFree && Number(existing.handleSetAt) > 0 && now() - existing.handleSetAt < HANDLE_CHANGE_MS) {
-      fail(409, 'handle_change_too_soon', { retryAt: new Date(existing.handleSetAt + HANDLE_CHANGE_MS).toISOString() });
+    if (existing?.handle && !existing.handleChangeFree && Number(existing.handleSetAt) > 0 && now() - existing.handleSetAt < handleChangeMs) {
+      fail(409, 'handle_change_too_soon', { retryAt: new Date(existing.handleSetAt + handleChangeMs).toISOString() });
     }
     if (!store.handleFree(checked.handle, store.ownerKeyFor(pid))) fail(409, 'handle_taken');
     const book = existing || store.create(pid);

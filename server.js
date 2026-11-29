@@ -8449,6 +8449,8 @@ const mySketchbookRoutes = registerMySketchbook(app, {
     return book && book.public === true && !book.moderationHidden && !isGuestBook(book) ? { url: `/sketchbook/${book.id}` } : null;
   },
   store: mySketchbookStore, check: mySketchbookCheck, siteOrigin: process.env.PUBLIC_ORIGIN || 'https://drawesome.art',
+  // Tests only: the 30-day name-change wait, so the quarantine after a change can be exercised.
+  ...(process.env.NODE_ENV === 'test' && process.env.SKETCHBOOK_TEST_HANDLE_CHANGE_MS ? { handleChangeMs: Number(process.env.SKETCHBOOK_TEST_HANDLE_CHANGE_MS) } : {}),
   limits: {
     maxPages: envPositive('SKETCHBOOK_MAX_PAGES', 300),
     maxAccountBytes: Math.round(envPositive('SKETCHBOOK_MAX_ACCOUNT_MB', 300) * 1024 * 1024),
