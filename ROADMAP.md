@@ -18,7 +18,7 @@ same backend later.
   per-account gallery.
 
 ## Current status (updated 2026-11-28) 📍
-Production runs `main` at `3a82342` on a **Hostinger VPS** (moved from the home machine on 2026-11-29 18:51 UTC; images are built on the build machine and shipped, data snapshots every 12 hours are pulled home). Deployed 2026-11-29 20:44 UTC: Gift Jam Pass (on sale: 1 month $2.99, 1 year $15, one-time Stripe payments with a code to send), Resend email (built, switched off until `EMAIL_ENABLED`), the personal sketchbook (switched off, `SKETCHBOOK_ENABLED`), the season end (from Dec 31 local the Christmas extras go and Explore keeps a "Holidays 2026" link), and the advent calendar (18:46 UTC: countdown, painterly snow, 25 wrapped doors opening on each visitor's local date, 25 reviewed AI coloring pages including two Santa pages; no AI notice on the calendar by owner decision). Design specs for shipped and upcoming work
+Production runs `main` at `2e7e5bd` on a **Hostinger VPS** (2026-11-30 05:40 UTC: holiday decorations; 01:14 UTC: the bots' snow day on /advent, the dormant advent ad spot and the Inktober takedown) (moved from the home machine on 2026-11-29 18:51 UTC; images are built on the build machine and shipped, data snapshots every 12 hours are pulled home). Deployed 2026-11-29 20:44 UTC: Gift Jam Pass (on sale: 1 month $2.99, 1 year $15, one-time Stripe payments with a code to send), Resend email (built, switched off until `EMAIL_ENABLED`), the personal sketchbook (switched off, `SKETCHBOOK_ENABLED`), the season end (from Dec 31 local the Christmas extras go and Explore keeps a "Holidays 2026" link), and the advent calendar (18:46 UTC: countdown, painterly snow, 25 wrapped doors opening on each visitor's local date, 25 reviewed AI coloring pages including two Santa pages; no AI notice on the calendar by owner decision). Design specs for shipped and upcoming work
 are in [docs/specs/](docs/specs/).
 
 **Live:** the redesigned site and pen path tool; shape previews that follow the
@@ -67,7 +67,7 @@ through the same strict filters as room chat);
 people planning events for their own rooms (`EVENT_PLANNING_ENABLED`; event
 titles refuse body-word bird names without filing a report).
 
-**Being built (one branch each, deployed as each passes its checks):** the bots' snow day on `/advent` (`wip/advent-snow`), holiday decorations (bow on the Jam Pass block, Santa hats, lights; `wip/holiday`), an ad spot on the advent pages (`wip/ads-advent`, off until AdSense ids are set; no ads for Jam Pass holders or EU/UK/CH visitors), and a design study on return visits and mouse/trackpad drawing tools. Known chat filter limits (production behaved the same
+**Being built (one branch each, deployed as each passes its checks):** the AdSense ids for the dormant advent ad spot (no ads for Jam Pass holders or EU/UK/CH visitors), and the research notes on return visits and mouse/trackpad drawing tools. Known chat filter limits (production behaved the same
 before): addresses spelled with an unusual dot such as an emoji or five full stops still pass the
 filters and are left to the AI check. Designed and reviewed
 ([docs/specs/wetfix.md](docs/specs/wetfix.md)): wet Watercolor and Wet Wash stop
