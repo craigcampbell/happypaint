@@ -65,9 +65,11 @@ export function poster({ host, state, paused, pictures, setPictures, replay }) {
     ctx.setTransform(scale, 0, 0, scale, 0, size.lift * scale);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    shape = { ...size, ...lights };
-    // The bulbs' glow, behind the painted bulbs (it shows only once they are lit).
-    paintGlows(layer, canvas, lights.bulbs.map(bulb => ({ at: [bulb.at[0], bulb.at[1] + size.lift], size: bulb.size, colour: bulb.colour })), width, height);
+    shape = { ...size, ...lights, width, height, glows: lights.bulbs.map(bulb => ({ at: [bulb.at[0], bulb.at[1] + size.lift], size: bulb.size, colour: bulb.colour })) };
+    // The bulbs' glow, behind the painted bulbs, is made when they are lit: three more layers on the
+    // stage while round 0 plays made every frame's layer update dearer on a slow computer.
+    if (done) glow();
+    else for (const old of layer.querySelectorAll('.xmas-glows')) old.remove();
     layer.dataset.bulbsBy = [0, 1, 2, 3].map(bot => lights.bulbs.filter(bulb => bulb.owner === bot).length).join(',');
     return shape;
   };
@@ -83,8 +85,10 @@ export function poster({ host, state, paused, pictures, setPictures, replay }) {
     for (const wire of shape.wires) line(wire, INK);
     for (const bulb of shape.bulbs) { line(bulb.socket, INK); line(bulb.body, bulb.colour); line(bulb.shine, PAPER); }
   };
+  const glow = () => paintGlows(layer, canvas, shape.glows, shape.width, shape.height);
   const lit = () => {
     done = true;
+    glow();
     layer.dataset.lights = 'lit';
     watch();
   };

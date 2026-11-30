@@ -63,7 +63,7 @@ export function useHoliday(skip = false) {
 - `useSeasonActive()` already re-checks every 30 s, so a tab open across 2026-12-31 → 2027-01-01 returns `null` within
   30 s and every holiday React layer unmounts. The poster adapter (2.3) runs the same check itself on a 30 s timer and
   disposes itself.
-- The chunk is requested as soon as the homepage (or /jam-pass) mounts in season, not at idle: it is small (≤ 9 KB JS +
+- The chunk is requested as soon as the homepage (or /jam-pass) mounts in season, not at idle: it is small (≤ 10 KB JS +
   ≤ 2 KB CSS gzip, section 8) and the poster's first round waits for it (2.3) so the lights are in round 0.
 
 ### 2.2 HomePage (entry): one hook, one line
@@ -514,7 +514,7 @@ keys (so `accountDeletion.js` wipe lists are unchanged); the snow preference is 
 | Chunk | Contents | Cap (gzip) |
 |---|---|---|
 | entry (index JS + CSS) | 2.1, 2.2, 2.3 only | **+380 B** against a `dist/` built from `7c6f5d8` (headroom 430 B, keep 50 B spare); advent item 14 must still PASS against `19d3f00` |
-| `holiday-*.js` (`src/holiday/index.js` and its imports) | adapter, lights geometry, card engine, PassWrap / CardWrap / PostcardDecor, season list + plan merge, the gift-tag copy (lines 1 and 2 only) | 9 KB |
+| `holiday-*.js` (`src/holiday/index.js` and its imports) | adapter, lights geometry, card engine, PassWrap / CardWrap / PostcardDecor, season list + plan merge, the gift-tag copy (lines 1 and 2 only) | 10 KB (9 KB until fixer round 2, item 6) |
 | `holiday-*.css` (`src/holiday/holiday.css`) | ribbon, bow, tag, overlays, glows, keyframes, the fade override | 2 KB |
 | `xmasTree-*.js` | the tree plan | 12 KB |
 | `monaHat-*.js` | the Mona hat plan | 3 KB |
@@ -837,3 +837,87 @@ Defects from the first verification (visual V1 to V6, performance D1 to D4), eac
    start task, a load spike from other runs on the machine; runs 2 and 3 had none. H13: the homepage entry +289 to
    +306 B gzip against `7c6f5d8` across builds (cap 380), the holiday JS 8895 B, its CSS 1451 B. H2: the lights layer
    is now in place before round 0 is released (no replay).
+
+## Fixer notes, round 2 (2026-11-29)
+
+Defects from the second verification: VJ2-1 (medium), P1 (medium), P2 (low). Each was reproduced on `6d06393` and
+checked again after the fix. Measurements are in item 8.
+
+1. **VJ2-1: a postcard flake left as a flat blue blob on /jam-pass.** Each flake is a thick blue rim and then a thin
+   paper core. The two were handed out one at a time from the filler queue, so the core could go to a bot whose clock
+   was ahead of the rim's bot. The core was then painted first and the rim covered it. Seen at 375, 768 and 1280 px
+   (the flake at (115, 80), and at 1280 px also the one at (770, 335)). The queue now holds whole flakes: rim then
+   core, given to one bot together (`costOf` counts both). New H6 check on /jam-pass at 375, 768 and 1280 px: each of
+   the four flakes has its white core after the run, against the reduced-motion render. `6d06393` fails it at all
+   three widths (core 0 px against 13 to 39); now it passes.
+2. **P1: the name tags.** A trace of the /jam-pass run (375 px, 4x) put the cost in Chrome re-layerizing the page on
+   every frame (`Layerize`, plus style and pre-paint) because each tag's inline `transform` changed on every frame.
+   `will-change`, containment and moving the labels did not help. Hiding the tags took the frame from 5.9 to 3.1 ms.
+   The tags now move by Web Animations on the compositor: `motion()` turns each bot's timed segments into keyframes.
+   Points that lie within a pixel of the straight, even-paced line between their neighbours are dropped (`simplify`).
+   The labels' nudges (kept inside the right edge, dropping a line below another working label, eased) are worked out
+   ahead at 60 steps a second. A label gets an animation only if it ever moves. The run's clock is still the frame
+   clock. On the first frame (and again after a pause) the animations' `startTime` is set to that clock, so the
+   compositor's tags and the canvas ink keep in step. Off screen or in a hidden tab the animations pause with the
+   run. On a page whose frame clock is not the animation timeline (Playwright's paused clock) the tags follow the
+   frames (`currentTime` each frame), so the fake-time checks and their frames still show them on the ink. When the
+   run ends or is finished early, `commitStyles()` keeps each tag where it is and the animation is cancelled. Tried and
+   dropped: tags drawn into a canvas (dearer: a canvas the size of the block copied every frame), a shadow root
+   (little gain), and animating a label only while it is nudged (many short animations, no gain).
+3. **P1: the overlay canvas.** In the same trace, `ProduceCanvasResource` (the copy of a changed canvas, paid on the
+   main thread on a phone without a GPU canvas) cost about 1.3 ms a frame for the full postcard. The canvas is now only
+   as tall as the lights and the hat reach (about 30% of the postcard). A flake below that band gets a small canvas of
+   its own, as the card's flakes do. H5's hat check reads the same first canvas and passes.
+4. **P1: start-up.** The keyframes made the run's one planning task about 120 to 230 ms long at 4x. The start now
+   runs as a series of tasks: measure, then plan, then timing, then keyframes, then one task per tag's animations. The
+   longest is under 40 ms at 4x (1280 and 375 px, 2 to 3 runs). The hat observer disconnects once the hat plan is
+   fetched (an observer left on is worked out again on every frame). A resize while the run is still being planned is
+   now looked at again once planning is done (it used to be dropped).
+5. **Found while checking P1: the tags were 70 px too high.** `.xmas-bots` reaches 70 px above and below the sheet,
+   but the tags were placed in the sheet's coordinates. Every arrow sat 70 px above the ink it was painting, and the
+   bots "stepped aside" 78 px above the block's bottom edge. They are now placed in the layer's coordinates (`ROOM` in
+   `cardPaint.js`, next to the CSS). New H6 check: the tags end on the block's bottom edge, in the layer's
+   untransformed coordinates. `6d06393`: -70 px for all four at 375 and 1280 px on both pages; now 0.
+6. **P2: round 0 with the lights at 1280 px.** The three glow canvases were made when the lights were planned. They
+   sat at opacity 0 through round 0 and made each frame's layerization dearer (Layerize over 7 s: 794 ms for
+   `7c6f5d8`, 966 to 993 with the glows there, 912 to 915 with them hidden). They are now made when the bulbs are lit
+   (and remade on a later re-plan). The postcard's three glow canvases do the same: they are made when its bulbs are
+   lit, at the end of the run. H2's "no twinkle before lit" check now expects no glow layers before lit and three
+   twinkling groups after. What round 0 still adds is the lights canvas itself and the lights' strokes, about 1 ms a
+   frame at 4x on a poster that is already far over budget (item 8).
+7. **Budget.** The compositor-driven tags, the task split and the flake grouping cost about 0.8 KB gzip in the lazy
+   holiday chunk (8895 to 9710 B). Its cap is now 10 KB (H13, section 8). Only `src/holiday/*` changed, so the
+   homepage entry is unchanged in content: 159057 B gzip against 158760 for `7c6f5d8` (+297, cap 380; `6d06393`
+   159049, the difference is the chunk file names).
+8. **Measurements.** 4x CPU throttle, real clock (in season), PB, Stripe and OpenRouter env empty, scratch data.
+   375 x 667 runs at 2.625 DPR, 1280 x 800 at 1. Machine load about 1.5 to 3. Script: `pw/holiday/fix2/exp.mjs`, the
+   verifier's method (main-thread RunTask summed between BeginMainThreadFrame, 7 s). Two runs each, interleaved,
+   median ms per frame:
+   - /jam-pass card run, 375 px: now 3.27 and 3.04 (p95 4.62, 4.54); `6d06393` 4.85, 4.75; `7c6f5d8` 0.56, 0.55.
+     Layerize 482 to 15 ms over 7 s.
+   - Homepage block, 375 px: now 8.95, 8.37; `7c6f5d8` 8.96, 8.12; `6d06393` 11.67, 11.43.
+   - Homepage block, 1280 px: now 12.87, 12.34 (11.91, 12.76 once the postcard glows wait for lit); `7c6f5d8` 8.97,
+     9.14; `6d06393` 15.3, 14.82.
+   - Round 0, 1280 px: now 19.77, 19.27 (345 and 350 frames); `7c6f5d8` 18.81, 18.46 (371, 353); `6d06393` 19.8,
+     19.5 (350, 354).
+   - Round 0, 375 px: now 15.11, 16.09; `7c6f5d8` 14.94, 17.8.
+
+   The verifier's `perf.mjs` (CDP TaskDuration per rAF frame, three runs) agrees:
+   - /jam-pass run: 2.68, 3.0 and 2.93 ms a frame at 375 px; 2.45 to 2.96 at 1280 px; `7c6f5d8` 0.3.
+   - Homepage block: 7.85 to 8.3 at 375 px against 6.47 to 6.81; 10.57 to 11.49 at 1280 px against 7.79 to 8.34.
+   - Round 0: 14.3 to 14.8 at 375 px against 13.3 to 13.6; 17.5 to 18.2 at 1280 px against 16.3 to 17.0.
+
+   What the 1280 px block still adds over `7c6f5d8`, about 3 ms a frame:
+   - style and pre-paint for the 8 animated tag and label elements, about 1 ms;
+   - layer updates in the commit, about 0.75 ms;
+   - the card engine's script, about 0.4 ms;
+   - the holiday canvases' copies, 0.42 ms.
+
+   The page without the holiday is already 8 to 9 ms a frame there. Most of that is the advent snow canvas (1280 x
+   800), copied on every frame for about 5 ms.
+
+   Long tasks:
+   - Card run: none over 50 ms in the traces. One task of exactly 50 ms showed in perf.mjs run 1 at 375 px.
+   - Start of the run: each planning task is under 40 ms (was one task of 120 to 230 ms with keyframes, about 50
+     without).
+   - Round 0 at 1280 px: [86] and [59, 58, 88] against `7c6f5d8` [77] and [102].

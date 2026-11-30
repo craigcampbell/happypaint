@@ -18,6 +18,7 @@ canvas.xmas-glows { position: absolute; inset: 0 0 auto; width: 100%; opacity: 0
 @keyframes xmas-twinkle { 0%, 100% { opacity: .22; } 50% { opacity: .78; } }
 
 /* The bots' name tags over the Jam Pass block (the poster's own .jam-tag). */
+/* (70 px of room above and below the sheet: ROOM in cardPaint.js, which places the tags in it.) */
 .xmas-bots { position: absolute; inset: -70px 0; pointer-events: none; overflow: hidden; }
 .family-example, .family-card { position: relative; }
 

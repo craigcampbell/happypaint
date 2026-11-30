@@ -15,7 +15,7 @@ import { INK, PAPER, POSTCARD, POSTCARD_FLAKES, flakeStrokes, mapThrough, mirror
 const HOP = 2.6; // a lifted pen moves this many times faster (posterPlan.js TRAVEL_BOOST)
 const SECONDS = 8;
 const WIRE_BOTS = [3, 2, 1, 3]; // the postcard's four swags: Zed, Momo, Fern, Zed
-const NS = 'http://www.w3.org/2000/svg';
+const ROOM = 70; // the bots' layer reaches this far above (and below) the sheet: .xmas-bots in holiday.css
 
 let hatPlan = null;
 const loadHat = () => hatPlan || (hatPlan = import('../data/poster/whaleHat.js').then(m => decodeHat(m.default)).catch(() => null));
@@ -65,6 +65,26 @@ const el = (tag, className, parent) => {
 };
 const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
+// [t, x, y][] (t rising) less the points that lie, within a pixel, on the straight
+// and even-paced line between the points kept either side: a bot's track in as
+// few keyframes as follow its pen to within a pixel.
+function simplify(points) {
+  const keep = [points[0]];
+  let a = 0;
+  for (let k = 2; k < points.length; k += 1) {
+    const [ta, xa, ya] = points[a];
+    const [tk, xk, yk] = points[k];
+    let straight = k - a < 48;
+    for (let i = a + 1; straight && i < k; i += 1) {
+      const f = (points[i][0] - ta) / (tk - ta || 1);
+      straight = Math.hypot(xa + (xk - xa) * f - points[i][1], ya + (yk - ya) * f - points[i][2]) <= 1;
+    }
+    if (!straight) keep.push(points[a = k - 1]);
+  }
+  if (points.length > 1) keep.push(points[points.length - 1]);
+  return keep;
+}
+
 // Mounts the decorations of one block and returns its cleanup.
 //   sheet      the element the overlay and the bots go in (the image's offset parent)
 //   img        the postcard image
@@ -76,41 +96,31 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
   over.dataset.xmas = 'waiting';
   const canvas = el('canvas', '', over);
   const ctx = canvas.getContext('2d');
-  // The card's snowflakes: one small canvas each (a whole-card canvas repainted every frame made
-  // each compositor commit dear on a slow phone). Surface 'c<i>' is flake i, in card coordinates.
-  let flakes = [];
+  // Small canvases of their own (a canvas repainted every frame costs its whole size to hand over
+  // on a slow phone): the card's snowflakes, in card coordinates, and a postcard flake below the
+  // band the lights and the hat are painted in, in the overlay's. Surface 'c<i>' is bits[i].
+  let bits = [];
   const crowd = el('div', 'xmas-bots', sheet);
   const tags = BOTS.map((bot) => {
     const tag = el('span', 'jam-tag', crowd);
     tag.style.setProperty('--tag', bot.tag);
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('width', '18');
-    svg.setAttribute('height', '20');
-    svg.setAttribute('viewBox', '0 0 18 20');
-    const path = document.createElementNS(NS, 'path');
-    for (const [key, value] of [['d', 'M2 1.5 16 10l-6.6 1.4L6 18Z'], ['fill', 'var(--tag)'], ['stroke', INK], ['stroke-width', '1.6'], ['stroke-linejoin', 'round']]) path.setAttribute(key, value);
-    svg.append(path);
-    const name = document.createElement('b');
-    name.append(bot.name);
-    const small = document.createElement('small');
-    small.append(' the bot');
-    name.append(small);
-    tag.append(svg, name);
+    // (A fixed template: the bot's name goes in as text.)
+    tag.innerHTML = `<svg width="18" height="20" viewBox="0 0 18 20"><path d="M2 1.5 16 10l-6.6 1.4L6 18Z" fill="var(--tag)" stroke="${INK}" stroke-width="1.6" stroke-linejoin="round"/></svg><b><small> the bot</small></b>`;
+    tag.lastChild.prepend(bot.name);
     tag.toggleAttribute('data-idle', true);
     return tag;
   });
 
   let geo = null; // layout, read once per placement
   let hat = null;
-  let run = null; // { bots, rate, clock, end }
+  let run = null; // { bots, rate, clock, end, anims, t0, lag, follow }
   let state = 'waiting';
   let raf = 0;
-  let last = 0;
   let onScreen = false;
   let near = false;
   let tick = 0;
   let disposed = false;
-  const surface = s => (s === 'p' ? ctx : flakes[Number(s.slice(1))]?.ctx);
+  const surface = s => (s === 'p' ? ctx : bits[Number(s.slice(1))]?.ctx);
 
   // Lays the overlay over the image: { box, matrix }.
   const layOver = () => {
@@ -122,20 +132,25 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     Object.assign(over.style, { left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px', transform: m ? t : '', transformOrigin: `${box.origin[0]}px ${box.origin[1]}px` });
     return { box, matrix };
   };
-  // Lays the overlay over the image and sizes both canvases (one layout read).
+  // Lays the overlay over the image and reads the rest of the layout (one layout read).
   const measure = () => {
     const { box, matrix } = layOver();
     const scale = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = Math.round(box.width * scale);
-    canvas.height = Math.round(box.height * scale);
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
     const cardBox = card && flakeBox ? { x: card.offsetLeft, y: card.offsetTop, w: card.clientWidth, h: card.clientHeight } : null;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
     geo = { box, matrix, cardBox, scale, k: box.width / POSTCARD.w, w: sheet.clientWidth, h: sheet.clientHeight, taken: card ? takenRects() : [] };
   };
+  // The overlay's canvas: the postcard's width, `band` CSS px of it from the top.
+  const size = (band) => {
+    const { box, scale } = geo;
+    canvas.width = Math.round(box.width * scale);
+    canvas.height = Math.max(1, Math.round(band * scale));
+    canvas.style.height = `${canvas.height / scale}px`;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+  };
   // Where a point of a surface is in the sheet (the bots' coordinates).
-  const toSheet = (s, point) => (s === 'p' ? mapThrough(geo.box, geo.matrix, point) : [geo.cardBox.x + point[0], geo.cardBox.y + point[1]]);
+  const toSheet = (s, point) => (s === 'p' || !bits[Number(s.slice(1))].card ? mapThrough(geo.box, geo.matrix, point) : [geo.cardBox.x + point[0], geo.cardBox.y + point[1]]);
 
   // Everything on the card a flake must keep clear of, card-relative, grown by 10 px.
   function takenRects() {
@@ -160,11 +175,11 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     return rects;
   }
 
-  // A canvas just big enough for one flake at (x, y), drawn on in card coordinates.
-  const flakeSurface = (x, y, size) => {
+  // A canvas just big enough for one flake at (x, y) of `parent`, drawn on in its coordinates.
+  const flakeSurface = (parent, x, y, size, onCard) => {
     const pad = 4;
     const side = size + 2 * pad;
-    const el2 = el('canvas', '', flakeBox);
+    const el2 = el('canvas', '', parent);
     const { scale } = geo;
     el2.width = Math.ceil(side * scale);
     el2.height = Math.ceil(side * scale);
@@ -173,11 +188,11 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     c.setTransform(scale, 0, 0, scale, -(x - side / 2) * scale, -(y - side / 2) * scale);
     c.lineCap = 'round';
     c.lineJoin = 'round';
-    flakes.push({ el: el2, ctx: c });
-    return `c${flakes.length - 1}`;
+    bits.push({ el: el2, ctx: c, card: onCard });
+    return `c${bits.length - 1}`;
   };
 
-  // ---- what is painted, in surface coordinates ('p' the postcard overlay, 'c<i>' a card flake) ----
+  // ---- what is painted, in surface coordinates ('p' the postcard overlay, 'c<i>' a small canvas) ----
   const plan = () => {
     const { k, box, cardBox } = geo;
     const rand = seeded(20261225);
@@ -192,17 +207,28 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
       glows.push({ at: [bulb.at[0] * k, bulb.at[1] * k], size: bulb.size * k, colour: bulb.colour });
     }
     if (hat) hat.forEach((list, bot) => list.forEach((jobs, phase) => { for (const j of jobs) phases[Math.min(2, phase)][bot].push(job('p', j.color, j.strokes.map(scale))); }));
+    // The overlay's canvas reaches down to the lowest ink of the lights and the hat.
+    let band = 0;
+    for (const perBot of phases) for (const list of perBot) for (const j of list) for (const stroke of j.strokes) for (const [, y] of stroke.points) band = Math.max(band, y + stroke.width / 2 + 2);
+    band = Math.min(box.height, Math.ceil(band));
+    size(band);
+    // Each snowflake is a thick rim and then a thin paper core, painted by one bot in that order
+    // (handed out apart, the core could go to a bot that got there first, and the rim covered it).
     const fillers = [];
     const flake = (s, x, y, size, rim) => {
       const turn = rand() * Math.PI;
       const core = Math.max(1.6, size * 0.1);
-      fillers.push(job(s, rim, flakeStrokes(x, y, size, turn, core + 2)), job(s, PAPER, flakeStrokes(x, y, size, turn, core)));
+      fillers.push([job(s, rim, flakeStrokes(x, y, size, turn, core + 2)), job(s, PAPER, flakeStrokes(x, y, size, turn, core))]);
     };
     if (cardBox) {
       const wide = window.innerWidth > 600;
-      for (const spot of placeFlakes(geo.taken, cardBox.w, cardBox.h, { min: wide ? 22 : 16, max: wide ? 40 : 28, edge: 12, rand })) flake(flakeSurface(spot.x, spot.y, spot.size), spot.x, spot.y, spot.size, '#4fd4e6');
+      for (const spot of placeFlakes(geo.taken, cardBox.w, cardBox.h, { min: wide ? 22 : 16, max: wide ? 40 : 28, edge: 12, rand })) flake(flakeSurface(flakeBox, spot.x, spot.y, spot.size, true), spot.x, spot.y, spot.size, '#4fd4e6');
     }
-    for (const [x, y, size] of POSTCARD_FLAKES) flake('p', x * k, y * k, Math.max(12, size * k), '#3d8bf2');
+    for (const [x, y, size] of POSTCARD_FLAKES) {
+      const s = Math.max(12, size * k);
+      const low = y * k + s / 2 + (Math.max(1.6, s * 0.1) + 2) / 2;
+      flake(low <= band ? 'p' : flakeSurface(over, x * k, y * k, s, false), x * k, y * k, s, '#3d8bf2');
+    }
     return { phases, fillers, glows };
   };
 
@@ -217,11 +243,14 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
       bot.clock = t1;
       bot.at = to;
     };
-    // What a job costs a bot standing where it is (drawn in surface px: near enough to the sheet's).
-    const costOf = (bot, j) => {
-      let cost = dist(bot.at, toSheet(j.s, j.strokes[0].points[0])) / HOP;
-      for (const stroke of j.strokes) for (let i = 1; i < stroke.points.length; i += 1) cost += dist(stroke.points[i - 1], stroke.points[i]);
-      return cost + j.strokes.length * 4;
+    // What a snowflake costs a bot standing where it is (drawn in surface px: near enough to the sheet's).
+    const costOf = (bot, group) => {
+      let cost = dist(bot.at, toSheet(group[0].s, group[0].strokes[0].points[0])) / HOP;
+      for (const j of group) {
+        for (const stroke of j.strokes) for (let i = 1; i < stroke.points.length; i += 1) cost += dist(stroke.points[i - 1], stroke.points[i]);
+        cost += j.strokes.length * 4;
+      }
+      return cost;
     };
     const give = (bot, j) => {
       for (const stroke of j.strokes) {
@@ -237,6 +266,7 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
         }
       }
     };
+    const giveAll = (bot, group) => group.forEach(j => give(bot, j));
     const queue = fillers.slice();
     for (const perBot of phases) {
       perBot.forEach((list, i) => list.forEach(j => give(bots[i], j)));
@@ -245,7 +275,7 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
       for (let placed = true; placed && queue.length;) {
         placed = false;
         for (const bot of bots.slice().sort((a, b) => a.clock - b.clock)) {
-          if (queue.length && costOf(bot, queue[0]) <= barrier - bot.clock) { give(bot, queue.shift()); placed = true; break; }
+          if (queue.length && costOf(bot, queue[0]) <= barrier - bot.clock) { giveAll(bot, queue.shift()); placed = true; break; }
         }
       }
       for (const bot of bots) {
@@ -253,11 +283,68 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
         bot.clock = barrier;
       }
     }
-    while (queue.length) give(bots.reduce((a, b) => (b.clock < a.clock ? b : a)), queue.shift());
+    while (queue.length) giveAll(bots.reduce((a, b) => (b.clock < a.clock ? b : a)), queue.shift());
     // Then each steps aside along the block's bottom edge.
     bots.forEach((bot, i) => hopTo(bot, [w * (0.1 + 0.24 * i), h - 8]));
     const end = Math.max(...bots.map(bot => bot.clock));
-    return { bots: bots.map(bot => ({ segs: bot.segs, i: 0, f: 0, at: bot.segs[0]?.from || bot.at })), end };
+    return { bots: bots.map(bot => ({ segs: bot.segs, i: 0, f: 0 })), end };
+  };
+
+  // The name tags' moves as keyframes for the compositor (a style change on every frame made a slow
+  // phone lay out the whole page's layers again on every frame): each tag follows its bot's pen;
+  // its label keeps inside the block on the right, and a working bot's label that would cover
+  // another's drops a line below it (eased) and comes back up once they have parted.
+  // Returns [{ move, label }] per bot (label null when it never moves).
+  const motion = ({ bots, end, rate }, widths) => {
+    const { w } = geo;
+    const fit = x => Math.min(w, Math.max(0, x));
+    const keyframes = (points, top = 0) => simplify(points).map(([t, x, y]) => ({ offset: Math.min(1, t / end), transform: `translate(${x.toFixed(1)}px, ${(y + top).toFixed(1)}px)` }));
+    // The labels, worked out at 60 steps a second of the run.
+    const labels = bots.map(() => []);
+    const drops = bots.map(() => 0);
+    const at = bots.map(() => 0);
+    for (let t = 0, last = false; !last; t = Math.min(end, t + rate / 60)) {
+      last = t >= end;
+      const shown = [];
+      bots.forEach(({ segs }, i) => {
+        while (at[i] < segs.length && segs[at[i]].t1 < t) at[i] += 1;
+        const idle = at[i] >= segs.length;
+        const seg = segs[Math.min(at[i], segs.length - 1)];
+        const f = idle ? 1 : Math.max(0, (t - seg.t0) / (seg.t1 - seg.t0));
+        const x = fit(seg.from[0] + (seg.to[0] - seg.from[0]) * f);
+        const y = seg.from[1] + (seg.to[1] - seg.from[1]) * f;
+        const held = Math.min(0, w - widths[i] - x);
+        let want = 0;
+        for (let tries = 0; !idle && tries < 3; tries += 1) {
+          if (!shown.some(o => Math.abs(o.x - (x + held)) < Math.max(o.w, widths[i]) - 8 && Math.abs(o.y - (y + want)) < 20)) break;
+          want += 22;
+        }
+        drops[i] += (want - drops[i]) * 0.35;
+        if (Math.abs(drops[i] - want) < 0.5) drops[i] = want;
+        if (!idle) shown.push({ x: x + held, y: y + drops[i], w: widths[i] });
+        labels[i].push([t, held, drops[i]]);
+      });
+    }
+    return bots.map(({ segs }, i) => {
+      const points = [[0, fit(segs[0].from[0]), segs[0].from[1]], ...segs.map(seg => [seg.t1, fit(seg.to[0]), seg.to[1]])];
+      // (Resting where it stepped aside until the last bot is done.)
+      if (points[points.length - 1][0] < end) points.push([end, ...points[points.length - 1].slice(1)]);
+      // (A tag is placed in the bots' layer, which starts ROOM px above the sheet the pens are in.)
+      return { move: keyframes(points, ROOM), label: labels[i].some(([, x, y]) => x || y) ? keyframes(labels[i]) : null };
+    });
+  };
+  // The tags stay where they are, as plain styles, and their animations go.
+  const settle = () => {
+    for (const anim of run?.anims || []) {
+      try { anim.commitStyles(); } catch { /* not rendered: nothing to keep */ }
+      anim.cancel();
+    }
+  };
+  // Off screen or in a hidden tab, the tags wait with the paint.
+  const hold = () => {
+    if (!run || run.t0 === null) return;
+    run.t0 = null;
+    for (const anim of run.anims) anim.pause();
   };
 
   const paint = (seg, f0, f1) => {
@@ -274,47 +361,26 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
   };
   const clear = () => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    for (const flake of flakes) flake.el.remove();
-    flakes = [];
+    for (const bit of bits) bit.el.remove();
+    bits = [];
   };
+  // The bulbs' glow is made when they are lit: three more layers on the page all through the run made
+  // every frame's layer update dearer on a slow phone.
+  let glowing = [];
   const setGlows = glows => paintGlows(over, canvas, glows, geo.box.width, Math.min(geo.box.height, Math.ceil(Math.max(0, ...glows.map(g => g.at[1] + g.size / 2)))));
-  // Where each bot's name label is drawn: a label that would cover another working bot's drops a
-  // line below it (eased, so labels never jump), and comes back up once they have parted.
-  const drops = BOTS.map(() => 0);
-  const placeTags = () => {
-    const shown = [];
-    run.bots.forEach((bot, i) => {
-      const tag = tags[i];
-      const x = Math.min(geo.w, Math.max(0, bot.at[0]));
-      const y = bot.at[1];
-      tag.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-      const held = Math.min(0, geo.w - run.widths[i] - x);
-      const idle = bot.i >= bot.segs.length;
-      let want = 0;
-      for (let tries = 0; !idle && tries < 3; tries += 1) {
-        const hit = shown.some(o => Math.abs(o.x - (x + held)) < Math.max(o.w, run.widths[i]) - 8 && Math.abs(o.y - (y + want)) < 20);
-        if (!hit) break;
-        want += 22;
-      }
-      drops[i] += (want - drops[i]) * 0.35;
-      if (Math.abs(drops[i] - want) < 0.5) drops[i] = want;
-      if (!idle) shown.push({ x: x + held, y: y + drops[i], w: run.widths[i] });
-      tag.lastChild.style.transform = held || drops[i] ? `translate(${held.toFixed(1)}px, ${drops[i].toFixed(1)}px)` : '';
-      tag.toggleAttribute('data-idle', idle);
-    });
-  };
   const setState = (next) => { state = next; over.dataset.xmas = next; };
 
   // Everything at once, at the current geometry: no bots.
   const finish = () => {
     window.cancelAnimationFrame(raf);
     raf = 0;
+    settle();
     measure();
     clear();
     const painted = plan();
     for (const perBot of painted.phases) for (const list of perBot) for (const j of list) draw(j);
-    for (const j of painted.fillers) draw(j);
-    setGlows(painted.glows);
+    for (const group of painted.fillers) group.forEach(draw);
+    glowing = painted.glows;
     for (const tag of tags) tag.toggleAttribute('data-idle', true);
     run = null;
     setState('done');
@@ -330,32 +396,41 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
   const frame = (now) => {
     raf = 0;
     if (disposed || !run) return;
-    const dt = Math.min(50, now - (last || now)) / 1000;
-    last = now;
+    if (!onScreen || document.hidden) { hold(); return; }
     // The snow paused mid-run (asked four times a second): everything at once, and the bots leave.
     if (now - run.asked > 250) {
       run.asked = now;
       if (!snowOn()) { finish(); return; }
     }
-    run.clock += dt * run.rate;
-    for (const bot of run.bots) {
+    // The run's clock is the frames' own, and the tags' animations start on it. On a page whose frame
+    // clock is not the animation timeline (a test's fake clock) the tags follow the frames instead.
+    if (run.t0 === null) {
+      run.t0 = now - (run.clock / run.rate) * 1000;
+      run.lag = document.timeline.currentTime - now;
+      for (const anim of run.anims) anim.startTime = run.t0 + run.lag;
+    }
+    run.clock = Math.min(run.end, ((now - run.t0) / 1000) * run.rate);
+    if (run.follow || Math.abs(document.timeline.currentTime - now - run.lag) > 100) {
+      run.follow = true;
+      for (const anim of run.anims) anim.currentTime = now - run.t0;
+    }
+    run.bots.forEach((bot, n) => {
       while (bot.i < bot.segs.length) {
         const seg = bot.segs[bot.i];
         if (seg.t0 >= run.clock) break;
         const f = Math.min(1, (run.clock - seg.t0) / (seg.t1 - seg.t0));
         if (seg.a) paint(seg, bot.f, f);
-        bot.at = [seg.from[0] + (seg.to[0] - seg.from[0]) * f, seg.from[1] + (seg.to[1] - seg.from[1]) * f];
         if (f < 1) { bot.f = f; break; }
         bot.i += 1;
         bot.f = 0;
       }
-    }
-    placeTags();
-    if (run.clock >= run.end) { setState('done'); run = null; lit(); return; }
-    if (onScreen && !document.hidden) raf = window.requestAnimationFrame(frame);
+      tags[n].toggleAttribute('data-idle', bot.i >= bot.segs.length);
+    });
+    if (run.clock >= run.end) { settle(); setState('done'); run = null; lit(); return; }
+    raf = window.requestAnimationFrame(frame);
   };
   const resume = () => {
-    if (run && !raf && onScreen && !document.hidden && !disposed) { last = 0; raf = window.requestAnimationFrame(frame); }
+    if (run && !raf && onScreen && !document.hidden && !disposed) raf = window.requestAnimationFrame(frame);
   };
 
   const start = async () => {
@@ -366,16 +441,31 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     if (disposed) return;
     if (calm.reduced() || calm.saveData || !snowOn()) { finish(); return; }
     measure();
-    // (Planning in a task of its own: on a slow phone measuring and planning together made one long task.)
-    await new Promise(done => window.setTimeout(done, 0));
-    if (disposed || state !== 'starting') return;
+    const widths = tags.map(tag => tag.offsetWidth);
+    // The rest in tasks of their own (on a slow phone, measuring, planning and timing it all together
+    // made one long task): the plan, the timing, the tags' keyframes, then each tag's animations.
+    const next = async () => { await new Promise(done => window.setTimeout(done, 0)); return disposed || state !== 'starting'; };
+    if (await next()) return;
     clear();
     const painted = plan();
-    setGlows(painted.glows);
+    glowing = painted.glows;
+    if (await next()) return;
     const timed = schedule(painted);
-    run = { ...timed, clock: 0, rate: Math.min(900, Math.max(120, timed.end / SECONDS)), widths: tags.map(tag => tag.offsetWidth), asked: 0 };
+    const rate = Math.min(900, Math.max(120, timed.end / SECONDS));
+    if (await next()) return;
+    const moves = motion({ ...timed, rate }, widths);
+    const timing = { duration: (timed.end / rate) * 1000, fill: 'both' };
+    const anims = [];
+    for (const [i, { move, label }] of moves.entries()) {
+      if (await next()) { for (const anim of anims) anim.cancel(); return; }
+      anims.push(tags[i].animate(move, timing));
+      if (label) anims.push(tags[i].lastChild.animate(label, timing));
+      // (Held at the start: the first frame sets them going on its own clock.)
+      for (const anim of anims) anim.pause();
+    }
+    run = { ...timed, clock: 0, rate, asked: 0, anims, t0: null, lag: 0, follow: false };
     setState('painting');
-    placeTags();
+    for (const tag of tags) tag.toggleAttribute('data-idle', false);
     resume();
   };
 
@@ -385,6 +475,7 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     if (stop !== over.hasAttribute('data-still')) over.toggleAttribute('data-still', stop);
   };
   function lit() {
+    setGlows(glowing);
     over.toggleAttribute('data-calm', calm.saveData);
     over.dataset.lights = 'lit';
     if (!tick) tick = window.setInterval(still, 250);
@@ -394,15 +485,20 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
   const seen = new IntersectionObserver((entries) => {
     const entry = entries[entries.length - 1];
     onScreen = entry.isIntersecting;
+    if (!onScreen) hold();
     if (entry.intersectionRatio >= 0.35 && !document.hidden) start();
     resume();
   }, { threshold: [0, 0.35] });
   seen.observe(watch);
   const close = new IntersectionObserver((entries) => {
-    if (entries[entries.length - 1].isIntersecting && !near) { near = true; loadHat(); }
+    if (!entries[entries.length - 1].isIntersecting || near) return;
+    near = true;
+    loadHat();
+    close.disconnect(); // (an observer left watching is worked out again on every frame of the run)
   }, { rootMargin: '600px' });
   close.observe(watch);
   const visibility = () => {
+    if (document.hidden) hold();
     if (!document.hidden && onScreen && state === 'waiting') {
       const r = watch.getBoundingClientRect();
       const shown = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0)) / Math.max(1, Math.min(r.height, window.innerHeight));
@@ -421,7 +517,13 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
       && Math.abs(box.left - was.left) <= 6 && Math.abs(box.top - was.top) <= 6
       && (!geo.cardBox || (Math.abs(card.clientWidth - geo.cardBox.w) <= 1 && Math.abs(card.clientHeight - geo.cardBox.h) <= 12));
   };
-  let settle = 0;
+  let later = 0;
+  // (A change while the run is still being planned is looked at again once it is.)
+  const recheck = () => {
+    if (state === 'starting') later = window.setTimeout(recheck, 120);
+    else if (state === 'painting' && nudged()) return;
+    else if (state === 'painting' || state === 'done') finish();
+  };
   // (Only a real change of size counts: an observer reports every box once when it starts watching.)
   const sizes = new Map();
   const resized = new ResizeObserver((entries) => {
@@ -432,11 +534,8 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
       sizes.set(entry.target, size);
     }
     if (!changed) return;
-    window.clearTimeout(settle);
-    settle = window.setTimeout(() => {
-      if (state === 'painting' && nudged()) return;
-      if (state === 'painting' || state === 'done') finish();
-    }, 120);
+    window.clearTimeout(later);
+    later = window.setTimeout(recheck, 120);
   });
   resized.observe(img);
   if (card) resized.observe(card);
@@ -450,7 +549,8 @@ export function mountCard({ sheet, img, card = null, flakeBox = null, watch }) {
     disposed = true;
     window.cancelAnimationFrame(raf);
     window.clearInterval(tick);
-    window.clearTimeout(settle);
+    window.clearTimeout(later);
+    for (const anim of run?.anims || []) anim.cancel();
     seen.disconnect();
     close.disconnect();
     resized.disconnect();

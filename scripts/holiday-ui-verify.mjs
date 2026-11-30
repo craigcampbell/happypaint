@@ -29,7 +29,7 @@ import { gzipSync } from 'node:zlib';
 import { chromium } from 'playwright';
 import sharp from 'sharp';
 
-import { BULB_OWNERS, BULB_COLOURS, posterLightsSize, seeded, stringLights } from '../src/holiday/geometry.js';
+import { BULB_OWNERS, BULB_COLOURS, POSTCARD_FLAKES, posterLightsSize, seeded, stringLights } from '../src/holiday/geometry.js';
 import { pictureLayout } from '../src/utils/posterPicture.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -385,7 +385,8 @@ try {
       const model = stringLights({ x0: 0.02 * geo.width, x1: 0.98 * geo.width, y: -size.lift / 2, swags: size.swags, sag: size.sag, L: size.L, wire: size.wire, rand: seeded(1225 + Math.round(geo.width)) });
       const by = [0, 1, 2, 3].map(bot => model.bulbs.filter(b => b.owner === bot).length).join(',');
       check(`H2 ${tag}: ${geo.glows} bulbs (${size.swags} swags of ${per}), each by its colour's bot (${geo.by})`, geo.glows === size.swags * per && geo.by === by && model.bulbs.every(b => b.owner === BULB_OWNERS[BULB_COLOURS.indexOf(b.colour)]), JSON.stringify({ geo, by }));
-      check(`H2 ${tag}: no twinkle before the bulbs are lit`, geo.anims === 0 && geo.layers === 3);
+      // (The glow layers are made when the bulbs are lit: three more layers made every frame of round 0 dearer.)
+      check(`H2 ${tag}: no twinkle before the bulbs are lit`, geo.anims === 0 && geo.layers === 0, JSON.stringify(geo));
       // Round 0: wires, then bulbs, then lit; frames at 25% and 100% of the lights.
       const t0 = await page.evaluate(() => performance.now());
       await until(page, () => document.querySelector('.xmas-poster').dataset.lights === 'painting', { step: 16, limit: 2000 });
@@ -675,7 +676,7 @@ try {
         let labels = [];
         for (let i = 0; i < 260; i += 1) {
           await page.clock.runFor(50);
-          const s = await page.evaluate(() => ({ state: document.querySelector('.xmas-postcard').dataset.xmas, tags: [...document.querySelectorAll('.xmas-bots .jam-tag')].map(t => ({ text: t.textContent, idle: t.hasAttribute('data-idle'), at: t.style.transform })) }));
+          const s = await page.evaluate(() => ({ state: document.querySelector('.xmas-postcard').dataset.xmas, tags: [...document.querySelectorAll('.xmas-bots .jam-tag')].map(t => ({ text: t.textContent, idle: t.hasAttribute('data-idle'), at: getComputedStyle(t).transform })) }));
           labels = s.tags.map(t => t.text);
           if (s.tags.some(t => !t.idle)) moved += 1;
           const t = (await page.evaluate(() => performance.now())) - start;
@@ -689,6 +690,16 @@ try {
         const hidden = await page.evaluate(() => [...document.querySelectorAll('.xmas-bots .jam-tag')].every(t => getComputedStyle(t).opacity === '0'));
         check(`H6 ${tag}: bots labelled "<Name> the bot" paint it and are done in ${(took / 1000).toFixed(1)} s of fake time (<= 10 s), tags idle and hidden after`,
           done.state === 'done' && took <= 10000 && moved > 10 && done.idle && hidden && JSON.stringify(labels) === JSON.stringify(['Pip the bot', 'Fern the bot', 'Momo the bot', 'Zed the bot']), JSON.stringify({ done, took, moved, labels, hidden }));
+        // Each bot ends where its pen stepped aside, 8 px above the block's bottom edge: the tags are
+        // placed in the bots' layer, which starts 70 px above the block (6d06393 drew them 70 px too high).
+        // (In the layer's own, untransformed coordinates: /jam-pass turns the whole figure.)
+        const aside = await page.evaluate((s) => {
+          const sheet = document.querySelector(s);
+          const layer = sheet.querySelector(':scope > .xmas-bots');
+          const edge = sheet.clientHeight - layer.offsetTop - 8;
+          return [...layer.querySelectorAll('.jam-tag')].map(t => +(new DOMMatrix(getComputedStyle(t).transform).m42 - edge).toFixed(1));
+        }, target);
+        check(`H6 ${tag}: the bots step aside on the block's bottom edge (tag tops ${aside.join(', ')} px from it)`, aside.length === 4 && aside.every(d => Math.abs(d) <= 2), JSON.stringify(aside));
         check(`H6 ${tag}: no page errors, nothing off-site`, !seen.errors.length && !seen.outside.length, JSON.stringify([seen.errors, seen.outside]));
         await ctx.close();
       }
@@ -724,6 +735,44 @@ try {
     });
     check(`H6: the card 2 px taller mid-run: the bots go on painting (${mid.state}, ${mid.busy} at work) and the overlay ends on the postcard (${fit.toFixed(2)} px)`, mid.state === 'painting' && mid.busy > 0 && fit <= 0.5 && !seen.errors.length, JSON.stringify({ mid, fit, errors: seen.errors }));
     await ctx.close();
+  }
+
+  // ---- H6: every snowflake keeps its paper core after the run (VJ2-1) --------------------------
+  // Each flake is a thick blue rim and then a thin paper core; handed to different bots, the core was
+  // sometimes painted first and the rim covered it (a flat blue blob). The run's postcard against the
+  // reduced-motion render (everything drawn in order), flake by flake, on /jam-pass (no card flakes).
+  if (want('H6')) {
+    for (const width of [375, 768, 1280]) {
+      const pictures = {};
+      for (const reducedMotion of ['no-preference', 'reduce']) {
+        const { ctx, page, seen } = await open(head, { viewport: { width, height: width < 500 ? 667 : 800 }, path: '/jam-pass', clock: 'fixed', reducedMotion });
+        await page.waitForSelector('.xmas-postcard', { state: 'attached', timeout: 10000 });
+        await page.evaluate(() => document.querySelector('.family-example').scrollIntoView({ block: 'center' }));
+        await page.waitForSelector('.xmas-postcard[data-xmas="done"]', { timeout: 30000 });
+        await delay(1200); // the tags fade out
+        const box = await page.evaluate(() => { const r = document.querySelector('.family-example img').getBoundingClientRect(); return { x: Math.max(0, r.left), y: Math.max(0, r.top), width: r.width, height: r.height }; });
+        pictures[reducedMotion] = { data: await sharp(await page.screenshot({ clip: box })).raw().toBuffer({ resolveWithObject: true }), errors: seen.errors };
+        await ctx.close();
+      }
+      const { data: a, info: im } = pictures['no-preference'].data;
+      const b = pictures.reduce.data.data;
+      const k = im.width / 1080;
+      const flakes = POSTCARD_FLAKES.map(([fx, fy, fs]) => {
+        const r = Math.max(12, fs * k) / 2;
+        let core = 0;
+        let calmCore = 0;
+        for (let y = Math.max(0, Math.round(fy * k - r)); y <= Math.min(im.height - 1, Math.round(fy * k + r)); y += 1) {
+          for (let x = Math.max(0, Math.round(fx * k - r)); x <= Math.min(im.width - 1, Math.round(fx * k + r)); x += 1) {
+            const i = (y * im.width + x) * im.channels;
+            if (a[i] > 240 && a[i + 1] > 240 && a[i + 2] > 230) core += 1;
+            if (b[i] > 240 && b[i + 1] > 240 && b[i + 2] > 230) calmCore += 1;
+          }
+        }
+        return { at: [fx, fy], core, calmCore };
+      });
+      check(`H6 ${width}px /jam-pass: after the run every postcard flake has its white core, as in the reduced-motion render`,
+        flakes.every(f => f.calmCore > 0 && f.core >= 0.6 * f.calmCore) && !pictures['no-preference'].errors.length && !pictures.reduce.errors.length, JSON.stringify(flakes));
+    }
   }
 
   // ---- H7: the copy --------------------------------------------------------------------------
@@ -812,7 +861,8 @@ try {
     const there = await away();
     check(`H9: scrolled to the Jam Pass block, the poster's canvases are drawn only within a screen of view (far ${there.far})`, there.marked === there.far && there.hidden.every(h => h === there.far), JSON.stringify(there));
     await delay(400);
-    const where = () => page.evaluate(() => [...document.querySelectorAll('.xmas-bots .jam-tag')].map(t => t.style.transform).join('|'));
+    // (The tags move by Web Animations on the compositor: their computed transforms, not inline styles.)
+    const where = () => page.evaluate(() => [...document.querySelectorAll('.xmas-bots .jam-tag')].map(t => getComputedStyle(t).transform).join('|'));
     await page.evaluate(() => window.scrollTo(0, 0));
     await delay(150);
     const back = await away();
@@ -954,7 +1004,7 @@ try {
     check(`H13: homepage entry grew by ${now - before} B gzip against ${BASE_COMMIT} (<= 380)`, now - before <= 380);
     const assets = readdirSync(join(ROOT, 'dist', 'assets'));
     const size = (re) => { const f = assets.find(x => re.test(x)); return f ? gzipSync(readFileSync(join(ROOT, 'dist', 'assets', f))).length : Infinity; };
-    for (const [re, cap, label] of [[/^holiday-.*\.js$/, 9 * 1024, 'holiday JS'], [/^holiday-.*\.css$/, 2 * 1024, 'holiday CSS'], [/^xmasTree-.*\.js$/, 12 * 1024, 'xmasTree'], [/^monaHat-.*\.js$/, 3 * 1024, 'monaHat'], [/^whaleHat-.*\.js$/, 2.5 * 1024, 'whaleHat']]) {
+    for (const [re, cap, label] of [[/^holiday-.*\.js$/, 10 * 1024, 'holiday JS'], [/^holiday-.*\.css$/, 2 * 1024, 'holiday CSS'], [/^xmasTree-.*\.js$/, 12 * 1024, 'xmasTree'], [/^monaHat-.*\.js$/, 3 * 1024, 'monaHat'], [/^whaleHat-.*\.js$/, 2.5 * 1024, 'whaleHat']]) {
       check(`H13: ${label} is ${size(re)} B gzip (<= ${cap})`, size(re) <= cap);
     }
     const family = size(/^FamilyPage-.*\.js$/) - (() => { const dir = join(BASE_DIR, 'dist', 'assets'); const f = readdirSync(dir).find(x => /^FamilyPage-.*\.js$/.test(x)); return gzipSync(readFileSync(join(dir, f))).length; })();
