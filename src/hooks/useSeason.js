@@ -59,3 +59,18 @@ export function useSeasonActive() {
 export function useSeasonNavLink() {
   return useClockValue(computeNavLink);
 }
+
+// The holiday chunk (docs/specs/holiday.md 2.1), fetched only in season. (JamPoster.jsx
+// imports it itself: see the spec's builder notes, 2.)
+let holidayLoad = null;
+export const loadHoliday = () => holidayLoad
+  || (computeNavLink() === "advent" ? (holidayLoad = import("../holiday/holiday.js").catch(() => null)) : null);
+
+// The holiday module while the season is on for this visitor, else null (so from
+// local midnight on December 31, an open tab's decorations unmount too).
+export function useHoliday() {
+  const on = useSeasonActive();
+  const [mod, setMod] = useState(null);
+  useEffect(() => { if (on) loadHoliday()?.then(setMod); }, [on]);
+  return on ? mod : null;
+}

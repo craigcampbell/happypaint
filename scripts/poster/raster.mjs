@@ -254,6 +254,7 @@ export function rgbToLab(r, g, b) {
 // render.mjs all read the picture's timing from here.
 //   scene   decodePicture(plan)
 //   finale  the manifest's slow-down of the last phase of a layered picture
+//           (of the plan's slowPhase when it has one)
 //   unit    the page headline's mean type size in plan units; it decides when
 //           a hop is long enough to earn a pause. On a phone and on a desktop
 //           stage it comes to about half the paper's width.
@@ -267,7 +268,7 @@ export function rgbToLab(r, g, b) {
 // On the real poster the letters of the message line are coloured in the
 // waiting time and after the picture, so a real round is a little longer.
 export function pictureTimeline(scene, { finale = 1, unit = 0.55 * scene.w } = {}) {
-  const last = scene.phases.length - 1;
+  const last = scene.slowPhase ?? scene.phases.length - 1;
   const phaseOf = new Map();
   const phases = scene.phases.map((perBot, p) => perBot.map(jobs => jobs.map((job) => {
     const made = { layer: 'fill', color: job.ink, strokes: job.strokes, bulge: 0.5, pause: 0.5, picture: true, lift: PEN_LIFT * scene.w };

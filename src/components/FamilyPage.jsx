@@ -4,6 +4,7 @@ import SiteFooter from "./SiteFooter";
 import { getSession, isCloudConfigured, onAuthStateChange } from "../utils/auth";
 import { createInviteCode } from "../utils/social";
 import { isCanceled } from "../utils/cancellation";
+import { useHoliday, useSeasonActive } from "../hooks/useSeason";
 
 export default function FamilyPage({ onNavigate }) {
   const [session, setSession] = useState(null);
@@ -16,6 +17,10 @@ export default function FamilyPage({ onNavigate }) {
   const [message, setMessage] = useState("");
   // "Subscribe to Jam Pass": the buy box, opened from a gift holder's card.
   const [showGiftBuy, setShowGiftBuy] = useState(false);
+  // The Christmas season (docs/specs/holiday.md 2.4): the gift line from the
+  // first render, the ribbon, bow and postcard decorations once the chunk is in.
+  const seasonOn = useSeasonActive();
+  const xmas = useHoliday();
 
   useEffect(() => {
     let active = true;
@@ -152,6 +157,7 @@ export default function FamilyPage({ onNavigate }) {
           </div>
           <figure className="family-example">
             <img src="/media/family-postcard.webp" width="960" height="640" alt="A blue whale rises above ocean waves on a postcard with a note for Nana." />
+            {xmas && <xmas.PostcardDecor />}
             <figcaption>From a shared canvas to a postcard.</figcaption>
           </figure>
         </section>
@@ -187,6 +193,7 @@ export default function FamilyPage({ onNavigate }) {
           </div>
 
           <div className="family-card" id="family-membership">
+            {xmas && <xmas.CardWrap />}
             {(billing?.active || billing?.manageable) && !(giftRunning && showGiftBuy) ? (
               <>
                 <span className="family-active-badge">{giftRunning ? "Gift Jam Pass" : billing.active ? "Pass active" : "Billing needs attention"}</span>
@@ -230,6 +237,8 @@ export default function FamilyPage({ onNavigate }) {
               <>
                 <h2>{giftRunning ? "Subscribe to Jam Pass" : "Get a Jam Pass"}</h2>
                 {giftRunning ? <p>Subscribing now pauses your gift time. It picks up again whenever your subscription ends, so none of it is lost.</p> : null}
+                {/* In season (holiday.md 6.2, line 3; line 4 went at the release-4 merge: Jam Pass can be given as a gift now, and the gift link below says so). */}
+                {seasonOn && !giftRunning && <p className="family-gift">A gift for the whole family’s drawing time: no ads for you in any room, no ads for your signed-in guests in the Art Jams you host, and art postcards of the pictures you paint together.</p>}
                 {price && <>
                   <div className="family-price-toggle" role="group" aria-label="Billing frequency">
                     <button type="button" aria-pressed={interval === "monthly"} className={interval === "monthly" ? "is-on" : ""} onClick={() => setInterval("monthly")}>Monthly</button>

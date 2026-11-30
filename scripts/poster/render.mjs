@@ -3,8 +3,9 @@
 // picture, a moment part-way through, a contact sheet of the progression, or
 // the pen's path.
 //
-//   node scripts/poster/render.mjs <mona-lisa|snail|whale> [--at 0.45] [--scale 0.336]
-//                                  [--frames] [--trace] [--out file.png] [--root <dir>]
+//   node scripts/poster/render.mjs <mona-lisa|snail|whale|xmas-tree> [--at 0.45] [--scale 0.336]
+//                                  [--frames] [--trace] [--hat] [--out file.png] [--root <dir>]
+//   node scripts/poster/render.mjs whale-hat [--on public/media/family-postcard.webp] [--at 0.5] [--out file.png]
 //
 //   --at <0..1>    stop the round at that fraction of its painting time (the
 //                  phases of a layered picture stay in order). Default: finished.
@@ -16,6 +17,10 @@
 //   --out <file>   where to write. Default: the system's temporary folder.
 //   --root <dir>   read the plan and the line art from this folder instead of
 //                  the repository (what build.mjs --out wrote).
+//   --hat          mona-lisa with the Santa hat painted after her portrait, as in
+//                  the Christmas season (docs/specs/holiday.md 4).
+//   whale-hat      the Jam Pass postcard's Santa hat on the postcard (--on), at
+//                  1080 x 720 and at the phone size (339 px wide), side by side.
 //
 // It writes an SVG (paper, print shadow, one round-capped line per stroke
 // clipped to the paper, keyline) and rasterises it with sharp; a coloring
@@ -29,6 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 
 import { POSTER_PICTURES } from '../../src/data/posterPictures.js';
+import { MONA_HAT_SECONDS, XMAS_TREE, mergeHat } from '../../src/holiday/pictures.js';
 import { decodePicture } from '../../src/utils/posterPlan.js';
 import { pictureTimeline } from './raster.mjs';
 
@@ -110,14 +116,21 @@ async function main() {
     const index = args.indexOf(name);
     return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
   };
-  const entry = POSTER_PICTURES.find(candidate => candidate.id === args[0]);
+  const root = resolve(option('--root', ROOT));
+  const planOf = async name => (await import(pathToFileURL(join(root, 'src/data/poster', `${name}.js`)).href)).default;
+  if (args[0] === 'whale-hat') { await whaleHat(planOf, option); return; }
+  const hat = args.includes('--hat');
+  let entry = [...POSTER_PICTURES, XMAS_TREE].find(candidate => candidate.id === args[0]);
   if (!entry) {
-    console.error(`usage: node scripts/poster/render.mjs <${POSTER_PICTURES.map(candidate => candidate.id).join('|')}> [--at 0.45] [--scale 0.336] [--frames] [--trace] [--out file.png] [--root <dir>]`);
+    console.error(`usage: node scripts/poster/render.mjs <${[...POSTER_PICTURES, XMAS_TREE].map(candidate => candidate.id).join('|')}|whale-hat> [--at 0.45] [--scale 0.336] [--frames] [--trace] [--hat] [--out file.png] [--root <dir>]`);
     process.exit(2);
   }
-  const root = resolve(option('--root', ROOT));
-  const moduleName = entry.id === 'mona-lisa' ? 'monaLisa' : entry.id;
-  const plan = (await import(pathToFileURL(join(root, 'src/data/poster', `${moduleName}.js`)).href)).default;
+  const moduleName = { 'mona-lisa': 'monaLisa', 'xmas-tree': 'xmasTree' }[entry.id] || entry.id;
+  let plan = await planOf(moduleName);
+  if (hat && entry.id === 'mona-lisa') {
+    plan = mergeHat(plan, await planOf('monaHat'));
+    entry = { ...entry, seconds: MONA_HAT_SECONDS };
+  }
   const scene = decodePicture(plan);
   const timeline = pictureTimeline(scene, { finale: entry.finale });
   const scale = Number(option('--scale', PHONE[entry.kind] / scene.w));
@@ -125,7 +138,7 @@ async function main() {
   const trace = args.includes('--trace');
   const frames = args.includes('--frames');
   const at = Number(option('--at', 1));
-  const out = resolve(option('--out', join(tmpdir(), `poster-${entry.id}${frames ? '-frames' : ''}${trace ? '-trace' : ''}.png`)));
+  const out = resolve(option('--out', join(tmpdir(), `poster-${entry.id}${hat ? '-hat' : ''}${frames ? '-frames' : ''}${trace ? '-trace' : ''}.png`)));
 
   if (frames) {
     const tiles = [];
@@ -138,6 +151,29 @@ async function main() {
   }
   const seconds = value => ((value / timeline.makespan) * entry.seconds).toFixed(1);
   console.log(`${entry.id}: ${timeline.strokes.length} strokes; phases end at ${timeline.barriers.map(seconds).join(', ')} s of ${entry.seconds} s`);
+  console.log(out);
+}
+
+// The whale's hat over the postcard: the full 1080 x 720 card and the phone
+// size (339 px wide) side by side, stopped at --at of the hat's own strokes.
+async function whaleHat(planOf, option) {
+  const scene = decodePicture(await planOf('whaleHat'));
+  const timeline = pictureTimeline(scene, { finale: 1 });
+  const postcard = resolve(option('--on', join(ROOT, 'public/media/family-postcard.webp')));
+  const at = Number(option('--at', 1));
+  const cut = at >= 1 ? Infinity : timeline.makespan * at;
+  const marks = [];
+  for (const stroke of timeline.strokes) {
+    const points = drawnBy(stroke, cut);
+    if (points) marks.push(`<polyline points="${pointList(points)}" stroke="${stroke.color}" stroke-width="${fixed(stroke.width)}"/>`);
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="720" viewBox="0 0 1080 720"><g fill="none" stroke-linecap="round" stroke-linejoin="round">${marks.join('')}</g></svg>`;
+  const full = await sharp(postcard).resize(1080, 720, { fit: 'fill' }).composite([{ input: Buffer.from(svg) }]).png().toBuffer();
+  const phone = await sharp(full).resize(339, 226).png().toBuffer();
+  const out = resolve(option('--out', join(tmpdir(), 'poster-whale-hat.png')));
+  await sharp({ create: { width: 1080 + 20 + 339, height: 720, channels: 3, background: COVER } })
+    .composite([{ input: full, left: 0, top: 0 }, { input: phone, left: 1100, top: 0 }]).png().toFile(out);
+  console.log(`whale-hat: ${timeline.strokes.length} strokes`);
   console.log(out);
 }
 

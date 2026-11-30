@@ -12,6 +12,10 @@ The Drawesome doodle mascot was supplied by the project owner. Its exterior whit
 
 `public/media/poster/snail.webp` and `public/media/poster/whale.webp` are 540 x 700 line-art copies of two sheets from the project owner's coloring library (`rainbow-shell-snail-coloring-page` and `happy-whale-splashing-water-coloring-page`), with the drawesome.art mark kept. The whale's lines were thickened slightly so they stay visible at phone size. `src/data/poster/snail.js` and `src/data/poster/whale.js` hold the colouring plans generated from those copies by the same script.
 
+
+## Christmas season: the tree and the Santa hats
+
+Christmas tree poster picture, Santa hats: original drawings made for Drawesome (scripts/poster/build.mjs). `src/data/poster/xmasTree.js`, `src/data/poster/monaHat.js` and `src/data/poster/whaleHat.js` are stroke plans generated from vector scenes written in that script (`TREE_SCENE`, `MONA_HAT`, `WHALE_HAT`); no image or third-party artwork went into them.
 ## Paint mixing
 
 `src/utils/pigment.js` uses the Kubelka-Munk mixing method and data tables of spectral.js v3.0.0 by Ronald van Wijnen (MIT license; the notice is in the file). `src/utils/paintMix.js` uses the OKLab color space published by Björn Ottosson (2020).
