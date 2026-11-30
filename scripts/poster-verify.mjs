@@ -13,11 +13,18 @@
 //                            link checks, instead of the two-sheet stand-in the
 //                            script makes from the committed line art
 //   HOLIDAY=1                run in the Christmas season (today's date, no season
-//                            override): a smoke test of the poster with the holiday
-//                            lights, tree and hat (docs/specs/holiday.md 9.2). By
-//                            default the faked clock starts on 2027-01-12 12:00 local
-//                            and every server has the season override "off", so the
-//                            real-clock checks see the poster as it is off season.
+//                            override): the poster with the holiday lights, tree and
+//                            hat (docs/specs/holiday.md 9.2). The tour expects the
+//                            season's order (the page headline, the bots' Christmas
+//                            tree, a headline with the lights, the Mona Lisa with her
+//                            hat, then the sheets as usual). The checks that are about
+//                            the Mona Lisa as the first picture (items 8 to 14, the
+//                            failure modes, 21, 22) run on a server whose operator
+//                            list leaves the tree out (POSTER_PICTURES, which the
+//                            season honours); the tree's round is checked in the tour.
+//                            By default the faked clock starts on 2027-01-12 12:00
+//                            local and every server has the season override "off", so
+//                            the real-clock checks see the poster as it is off season.
 //
 // Nothing leaves this machine: every request that is not for the test server
 // is aborted. The admin key is generated in memory for the Curator check.
@@ -46,6 +53,7 @@ import sharp from 'sharp';
 import { getCuratorDefaults } from '../src/data/curatorContent.js';
 import { POSTER_PICTURES, POSTER_SHEET_IDS } from '../src/data/posterPictures.js';
 import { pictureLayout } from '../src/utils/posterPlan.js';
+import { MONA_HAT_SECONDS, XMAS_TREE } from '../src/holiday/pictures.js';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const scratch = await mkdtemp(join(tmpdir(), 'poster-verify-'));
@@ -63,7 +71,13 @@ const DESK = { width: 1280, height: 800 };
 const SIZES = [PHONE, DESK];
 const TABLET = { width: 1024, height: 768 };
 const BOT_TAGS = ['Pip the bot', 'Fern the bot', 'Momo the bot', 'Zed the bot'];
-const PICTURE = Object.fromEntries(POSTER_PICTURES.map(entry => [entry.id, entry]));
+// In season the Mona Lisa wears her hat (a longer round, the hat's phases after hers) and the tree is a picture too.
+const PICTURE = Object.fromEntries([
+  ...POSTER_PICTURES.map(entry => [entry.id, HOLIDAY && entry.id === 'mona-lisa' ? { ...entry, seconds: MONA_HAT_SECONDS } : entry]),
+  [XMAS_TREE.id, XMAS_TREE],
+]);
+const HAT_PHASES = HOLIDAY ? (await import('../src/data/poster/monaHat.js')).default.bots[0].length : 0;
+const FIRST_PICTURE = HOLIDAY ? XMAS_TREE.id : 'mona-lisa';
 const NAMES = 'Pip, Fern, Momo & Zed';
 // Height of the caption paragraph before this feature, by viewport width
 // (recorded on the base commit with the default headline; the caption must not grow).
@@ -204,7 +218,7 @@ async function openPage({ viewport, path = '/', base, scale = 1, reducedMotion =
 }
 
 // Picture data, the code that reads it, line art, and the question whether a real sheet is there.
-const pictureRequests = seen => seen.requests.filter(url => url.startsWith('/media/poster/') || url.startsWith('/coloring-sheets/') || /^\/assets\/(monaLisa|snail|whale|posterPicture)-/.test(url));
+const pictureRequests = seen => seen.requests.filter(url => url.startsWith('/media/poster/') || url.startsWith('/coloring-sheets/') || /^\/assets\/(monaLisa|snail|whale|posterPicture|xmasTree|monaHat)-/.test(url));
 
 const stageData = page => page.evaluate(() => ({ ...document.querySelector('.jam-poster-stage').dataset }));
 const events = page => page.evaluate(() => window.__poster.events);
@@ -545,6 +559,10 @@ async function pictureRound(run, viewport, base, id, startedAt, first, { each = 
       assert.equal(link, null, `${label}: no link when the real sheet cannot be reached`);
       assert.equal(seen.captionText, `${NAMES} are demo bots coloring one of our pages. Grab a marker and join in.`, `${label}: caption`);
     }
+  } else if (id === XMAS_TREE.id) {
+    // (The season's tree keeps the headline's caption: docs/specs/holiday.md, H3.)
+    assert.equal(link, null, `${label}: a painting has no link`);
+    assert.equal(seen.captionText, first.captionText, `${label}: caption`);
   } else {
     assert.equal(link, null, `${label}: a painting has no link`);
     assert.equal(seen.captionText, `${NAMES} are demo bots painting their own Mona Lisa. Grab a marker and join in.`, `${label}: caption`);
@@ -639,12 +657,14 @@ async function tour(base, viewport) {
   await page.clock.runFor(3000);
   assert.deepEqual(pictureRequests(run.seen), [], `${label}: nothing fetched for pictures in the first 3 s`);
   assert.equal((await stageData(page)).pictures, undefined, `${label}: no picture has arrived`);
-  // Item 5, first half: after 4 s of painting the first picture is fetched.
-  const doneAt = await toRoundEnd(page, { load: 'mona-lisa', step: 250, each: sample });
+  // Item 5, first half: after 4 s of painting the first picture is fetched (in season, the tree).
+  const doneAt = await toRoundEnd(page, { load: FIRST_PICTURE, step: 250, each: sample });
   const seconds = (doneAt - startedAt) / 1000;
   assert.ok(samples.length > 100, `${label}: tags were sampled (${samples.length})`);
   if (phone) assert.ok(held > 0, `${label}: at least one label was held at the stage's right edge`);
-  assert.deepEqual(pictureRequests(run.seen).map(url => url.replace(/-[\w-]{6,}\.js$/, '.js')).sort(), ['/assets/monaLisa.js', '/assets/posterPicture.js'], `${label}: round 0 fetched the Mona Lisa plan and the code that reads it, nothing else`);
+  assert.deepEqual(pictureRequests(run.seen).map(url => url.replace(/-[\w-]{6,}\.js$/, '.js')).sort(), HOLIDAY ? ['/assets/posterPicture.js', '/assets/xmasTree.js'] : ['/assets/monaLisa.js', '/assets/posterPicture.js'], `${label}: round 0 fetched the ${HOLIDAY ? 'tree' : 'Mona Lisa'} plan and the code that reads it, nothing else`);
+  // In season the lights wait for a later headline round: round 0 starts and plays as off season.
+  if (HOLIDAY) assert.equal(await page.evaluate(() => document.querySelector('.jam-poster-stage .xmas-poster')?.dataset.lights), 'waiting', `${label}: in season the lights are up, unpainted, through round 0`);
 
   // The painters have stepped aside, no tag on another, and the stage says the round is finished.
   await parkedApart(page, viewport, label);
@@ -656,18 +676,35 @@ async function tour(base, viewport) {
   assert.ok(seconds >= 16 && seconds <= 24, `${label}: painting took ${seconds.toFixed(1)} s (16 to 24)`);
   pass(`${label}: one h1, bot tags, caption, ${seconds.toFixed(1)} s of painting, ${(finished.share * 100).toFixed(2)}% paper left (items 1, 2, 3)`);
 
-  // Items 4 and 5: the Mona Lisa, and nothing below the stage moves.
   let next = await intoNextRound(page);
-  assert.equal(next.round, 'mona-lisa', `${label}: the round after the page headline is the Mona Lisa`);
+  let tree = null;
+  if (HOLIDAY) {
+    // In season: the bots' Christmas tree, then a headline round in which they hang the lights.
+    assert.equal(next.round, XMAS_TREE.id, `${label}: in season the round after the page headline is the Christmas tree`);
+    tree = await pictureRound(run, viewport, base, XMAS_TREE.id, next.startedAt, first, { each: sample, frames: [[0.5, 'tree-50']], finished: 'tree-100' });
+    assert.ok(tree.seconds >= XMAS_TREE.seconds - 4 && tree.seconds <= XMAS_TREE.seconds + 4, `${label}: the tree took ${tree.seconds.toFixed(1)} s (${XMAS_TREE.seconds - 4} to ${XMAS_TREE.seconds + 4})`);
+    assert.deepEqual(tree.phases, ['0', '1', '2', '3', '4', '5'], `${label}: the tree's data-phase went 0 to 5 (the star last)`);
+    next = await intoNextRound(page);
+    assert.equal(next.round, 'headline', `${label}: a headline round after the tree`);
+    const between = await measure(page);
+    assert.ok(Math.abs(between.stage.height - first.stage.height) <= 0.5 && Math.abs(between.caption.height - first.caption.height) <= 0.5, `${label}: heights hold in the lights round`);
+    await toRoundEnd(page, { load: 'mona-lisa', step: 500 });
+    assert.equal(await page.evaluate(() => document.querySelector('.jam-poster-stage .xmas-poster')?.dataset.lights), 'lit', `${label}: the lights were hung and lit in the headline round after the tree`);
+    next = await intoNextRound(page);
+  }
+  // Items 4 and 5: the Mona Lisa, and nothing below the stage moves.
+  assert.equal(next.round, 'mona-lisa', `${label}: the round after the page headline${HOLIDAY ? ' (in season: the tree and the lights round)' : ''} is the Mona Lisa`);
   const mona = await pictureRound(run, viewport, base, 'mona-lisa', next.startedAt, first, {
     each: sample, frames: [[0.18, 'mona-18'], [0.45, 'mona-45']], phaseFrame: ['3', 'mona-90'], finished: 'mona-100',
   });
   assert.ok(mona.done.coloured >= 0.97, `${label}: ${(mona.done.coloured * 100).toFixed(1)}% of the Mona Lisa's paper is coloured when finished (at least 97%)`);
-  assert.ok(mona.seconds >= 28 && mona.seconds <= 36, `${label}: the Mona Lisa took ${mona.seconds.toFixed(1)} s (28 to 36)`);
+  const monaSeconds = PICTURE['mona-lisa'].seconds;
+  assert.ok(mona.seconds >= monaSeconds - 4 && mona.seconds <= monaSeconds + 4, `${label}: the Mona Lisa took ${mona.seconds.toFixed(1)} s (${(monaSeconds - 4).toFixed(1)} to ${(monaSeconds + 4).toFixed(1)})`);
   // data-phase counts the phases that are finished: 0, 1, 2 and 3 while the four
   // are painted, and 4 once the last picture stroke is down (what is left then
-  // is type, and the painters stepping aside).
-  assert.deepEqual(mona.phases, ['0', '1', '2', '3', '4'], `${label}: data-phase went 0, 1, 2, 3 (and 4 when the picture was finished)`);
+  // is type, and the painters stepping aside). In season the hat's phases follow hers.
+  const monaPhases = Array.from({ length: 5 + HAT_PHASES }, (_, i) => String(i));
+  assert.deepEqual(mona.phases, monaPhases, `${label}: data-phase went ${monaPhases.join(', ')}`);
   const phaseAt = value => mona.log.find(event => event.name === 'data-phase' && event.value === value).t;
   const finale = (phaseAt('4') - phaseAt('3')) / 1000;
   assert.ok(finale >= 4, `${label}: the dark lines and the eyes took ${finale.toFixed(1)} s (at least 4)`);
@@ -697,10 +734,11 @@ async function tour(base, viewport) {
   next = await intoNextRound(page);
   assert.equal(next.round, 'headline');
   const order = (await roundsSeen(page)).filter((value, i, list) => i === 0 || value !== list[i - 1]);
-  assert.deepEqual(order, ['headline', 'mona-lisa', 'headline', 'snail', 'headline', 'whale', 'headline'], `${label}: the order of the rounds`);
-  assert.equal((await stageData(page)).pictures, 'mona-lisa snail whale');
+  assert.deepEqual(order, [...(HOLIDAY ? ['headline', XMAS_TREE.id] : []), 'headline', 'mona-lisa', 'headline', 'snail', 'headline', 'whale', 'headline'], `${label}: the order of the rounds`);
+  assert.equal((await stageData(page)).pictures, `${HOLIDAY ? XMAS_TREE.id + ' ' : ''}mona-lisa snail whale`);
   await healthy(run, label, { pictures: true });
   await run.context.close();
+  if (tree) pass(`${label}: in season, the Christmas tree in ${tree.seconds.toFixed(1)} s (phases 0 to 5), the lights hung in the next headline round, the Mona Lisa with her hat after it (items 1 to 7 in the season's order)`);
   pass(`${label}: snail in ${sheets.snail.seconds.toFixed(1)} s (${(sheets.snail.done.coloured * 100).toFixed(0)}% of the page coloured), whale in ${sheets.whale.seconds.toFixed(1)} s (${(sheets.whale.done.coloured * 100).toFixed(0)}%), only printed lines on the paper, captions and heights hold (item 6, without the link)`);
   return { seconds, stageHeight: first.stage.height };
 }
@@ -1836,6 +1874,9 @@ async function curatorPalettes(server) {
 
 try {
   const main = await startServer('main', {}, Number(process.env.POSTER_VERIFY_PORT || 0));
+  // In season, the checks about the Mona Lisa as the first picture run with the tree left out by the operator list.
+  const SEASON_LIST = { POSTER_PICTURES: 'mona-lisa,snail,whale' };
+  const pics = HOLIDAY && wanted(8, 9, 10, 11, 12, 13, 14, '8h', '9h', 'mona', 'fallback', 'safety', 'timeout') ? (await startServer('season-list', SEASON_LIST)).base : main.base;
   const { base } = main;
   browser = await chromium.launch();
   const timing = {};
@@ -1846,20 +1887,20 @@ try {
   if (wanted(4, 'captions')) await captionHeights(base);
   for (const viewport of SIZES) {
     const seconds = timing[viewport.width] || 19;
-    if (wanted(10, 11, '8h', '9h')) await midRound(base, viewport, seconds);
-    if (wanted(8, 9, 11, 12, 'mona')) await monaChecks(base, viewport);
+    if (wanted(10, 11, '8h', '9h')) await midRound(pics, viewport, seconds);
+    if (wanted(8, 9, 11, 12, 'mona')) await monaChecks(pics, viewport);
     if (wanted(3, 'frames')) await finishedFrame(base, viewport, seconds);
-    if (wanted(13)) await skipOnFailure(base, viewport);
-    if (wanted(14)) await brokenPlan(base, viewport);
+    if (wanted(13)) await skipOnFailure(pics, viewport);
+    if (wanted(14)) await brokenPlan(pics, viewport);
     if (wanted(15)) await reducedMotion(base, viewport);
     if (wanted(15, 'calm')) await motionLive(base, viewport);
     if (wanted(16)) await saveData(base, viewport);
     if (wanted(18)) await curatorPreview(base, viewport);
     if (wanted(20)) await startUp(base, viewport);
   }
-  if (wanted('fallback')) await readBackBlocked(base, PHONE);
-  if (wanted('safety')) await safetyNet(base, PHONE);
-  if (wanted('timeout')) await loadTimeout(base, PHONE);
+  if (wanted('fallback')) await readBackBlocked(pics, PHONE);
+  if (wanted('safety')) await safetyNet(pics, PHONE);
+  if (wanted('timeout')) await loadTimeout(pics, PHONE);
   if (wanted('visible')) await offScreen(base);
   if (wanted(17, 23)) {
     const { off, some } = await killSwitch(main);
@@ -1873,7 +1914,7 @@ try {
     if (wanted('probe')) await probeRules(library);
   }
   if (wanted(21, 22)) {
-    const curator = await startServer('curator');
+    const curator = await startServer('curator', HOLIDAY ? SEASON_LIST : {});
     if (wanted(21)) await curatorTitles(curator);
     if (wanted(22)) await curatorPalettes(curator);
   }
