@@ -241,6 +241,15 @@ async function until(page, test, { step = 100, limit = 120000, arg: value, settl
   }
   throw new Error(`fake time ran out: ${test}`);
 }
+// On the homepage the Jam Pass block's decorations come once the poster has painted for a second (its 'xmas'
+// event) or after 8 s (useHoliday): on a paused clock, fake time is run until they are there. (/jam-pass: at once.)
+async function cardIn(page) {
+  for (let i = 0; i < 120 && !(await page.evaluate(() => Boolean(document.querySelector('.xmas-postcard')))); i += 1) {
+    await page.clock.runFor(100);
+    await settle(page, 120, 3000);
+  }
+  await page.waitForSelector('.xmas-postcard', { state: 'attached', timeout: 10000 });
+}
 const posterHashes = page => page.evaluate(() => ['.jam-poster-fill', '.jam-poster-top'].map(s => document.querySelector(s).toDataURL()).join('|'));
 const sha = text => createHash('sha256').update(text).digest('hex').slice(0, 16);
 const shot = (page, name, locator = null) => (locator ? page.locator(locator).screenshot({ path: join(OUT, `${name}.png`) }) : page.screenshot({ path: join(OUT, `${name}.png`) }));
@@ -372,78 +381,20 @@ try {
       const tag = `${viewport.width}px`;
       const { ctx, page, seen } = await open(head, { viewport });
       await roundZero(page);
-      // The layer comes with the chunk: before round 0 is planned, or within its first second (round 0 then starts again with the lights).
-      await page.waitForSelector('.xmas-poster', { state: 'attached', timeout: 10000 });
-      const log = await page.evaluate(() => window.__h.log);
-      const added = log.find(e => e.name === 'added' && /xmas-poster/.test(e.cls));
-      const released = log.find(e => e.name === 'data-waiting' && e.value === null);
-      check(`H2 ${tag}: the lights layer is there for round 0 (added ${(added.t - released.t).toFixed(0)} ms after it was released)`, added && released && added.t - released.t < 1000, JSON.stringify({ added, released }));
-      const geo = await page.evaluate(() => {
-        const host = document.querySelector('.jam-poster-stage');
-        const by = document.querySelector('.xmas-poster').dataset.bulbsBy;
-        return { width: host.clientWidth, glows: by.split(',').reduce((n, v) => n + Number(v), 0), by, layers: document.querySelectorAll('.xmas-poster .xmas-glows').length, anims: [...document.querySelectorAll('.xmas-poster .xmas-glows')].reduce((n, g) => n + g.getAnimations().length, 0) };
-      });
-      const size = posterLightsSize(geo.width, 100);
-      const per = Math.max(3, Math.round((0.96 * geo.width) / size.swags / (2.6 * size.L)));
-      const model = stringLights({ x0: 0.02 * geo.width, x1: 0.98 * geo.width, y: -size.lift / 2, swags: size.swags, sag: size.sag, L: size.L, wire: size.wire, rand: seeded(1225 + Math.round(geo.width)) });
-      const by = [0, 1, 2, 3].map(bot => model.bulbs.filter(b => b.owner === bot).length).join(',');
-      check(`H2 ${tag}: ${geo.glows} bulbs (${size.swags} swags of ${per}), each by its colour's bot (${geo.by})`, geo.glows === size.swags * per && geo.by === by && model.bulbs.every(b => b.owner === BULB_OWNERS[BULB_COLOURS.indexOf(b.colour)]), JSON.stringify({ geo, by }));
-      // (The glow layers are made when the bulbs are lit: three more layers made every frame of round 0 dearer.)
-      check(`H2 ${tag}: no twinkle before the bulbs are lit`, geo.anims === 0 && geo.layers === 0, JSON.stringify(geo));
-      // Round 0: wires, then bulbs, then lit; frames at 25% and 100% of the lights.
-      const t0 = await page.evaluate(() => performance.now());
-      await until(page, () => document.querySelector('.xmas-poster').dataset.lights === 'painting', { step: 16, limit: 2000 });
-      let litAt = 0;
-      let shot25 = false;
-      for (let i = 0; i < 400; i += 1) {
-        await page.clock.runFor(25);
-        const s = await page.evaluate(() => ({ lights: document.querySelector('.xmas-poster').dataset.lights, phase: document.querySelector('.jam-poster-stage').dataset.phase }));
-        if (!shot25 && s.phase === '1') { shot25 = true; await shot(page, `lights-25-${tag}`, '.jam-poster'); }
-        if (s.lights === 'lit') { litAt = (await page.evaluate(() => performance.now())) - t0; break; }
-      }
-      await shot(page, `lights-100-${tag}`, '.jam-poster');
-      lightsRecord[tag] = litAt;
-      const fades = (await page.evaluate(() => window.__h.log)).filter(e => e.name === 'data-fading' && e.value === 'true');
-      check(`H2 ${tag}: waiting, painting, lit within round 0 (lit ${(litAt / 1000).toFixed(1)} s in)`, litAt > 0 && litAt < 8000 && !fades.length);
-      const anims = await page.evaluate(() => [...document.querySelectorAll('.xmas-poster .xmas-glows')].reduce((n, g) => n + g.getAnimations().length, 0));
-      check(`H2 ${tag}: the glows twinkle once lit (three groups out of step)`, anims === 3, String(anims));
-      // H15: the lights cover little of the first row and hang no lower than its top 15% plus one bulb.
-      const cover = await page.evaluate(() => {
-        const host = document.querySelector('.jam-poster-stage');
-        const fill = document.querySelector('.jam-poster-fill');
-        const lights = document.querySelector('.xmas-lights');
-        const lift = parseFloat(getComputedStyle(document.querySelector('.xmas-poster')).getPropertyValue('--lift'));
-        const k = fill.width / host.clientWidth;
-        const f = fill.getContext('2d').getImageData(0, 0, fill.width, fill.height).data;
-        const kl = lights.width / host.clientWidth;
-        const l = lights.getContext('2d').getImageData(0, 0, lights.width, lights.height).data;
-        // The first row of type: from the first opaque row down to the first clear one.
-        const opaqueRow = (y) => { for (let x = 0; x < fill.width; x += 1) if (f[(y * fill.width + x) * 4 + 3] > 128) return true; return false; };
-        let y0 = 0;
-        while (y0 < fill.height && !opaqueRow(y0)) y0 += 1;
-        let y1 = y0;
-        while (y1 < fill.height && opaqueRow(y1)) y1 += 1;
-        let letters = 0;
-        let covered = 0;
-        for (let y = y0; y < y1; y += 1) {
-          for (let x = 0; x < fill.width; x += 1) {
-            if (f[(y * fill.width + x) * 4 + 3] <= 128) continue;
-            letters += 1;
-            const lx = Math.round((x / k) * kl);
-            const ly = Math.round(((y / k) + lift) * kl);
-            if (ly >= 0 && ly < lights.height && l[(ly * lights.width + lx) * 4 + 3] > 128) covered += 1;
-          }
-        }
-        let lowest = 0;
-        for (let y = 0; y < lights.height; y += 1) for (let x = 0; x < lights.width; x += 1) if (l[(y * lights.width + x) * 4 + 3] > 64) lowest = y;
-        return { share: covered / Math.max(1, letters), lowest: lowest / kl - lift, top: y0 / k, cap: (y1 - y0) / k };
-      });
-      check(`H15 ${tag}: the lights cover ${(cover.share * 100).toFixed(1)}% of the first row (<= 6%) and hang to ${cover.lowest.toFixed(1)} px (<= its top 15% + one bulb)`, cover.share <= 0.06 && cover.lowest <= cover.top + 0.15 * cover.cap + size.L, JSON.stringify(cover));
-
+      // The poster starts as off season (focus fix 1): the holiday chunk is asked for only once round 0 has painted
+      // for a second, so nothing of it runs before the first cursor moves, and the lights wait for the next headline round.
+      const atRelease = await page.evaluate(() => Boolean(document.querySelector('.xmas-poster')));
+      const chunkAtRelease = seen.requests.filter(r => /\/assets\/holiday-[^/]+\.(js|css)$/.test(r));
+      check(`H2 ${tag}: nothing of the holiday's is fetched or added when round 0 starts`, !atRelease && !chunkAtRelease.length, JSON.stringify({ atRelease, chunkAtRelease }));
+      await run(page, 900);
+      await settle(page);
+      const at900 = seen.requests.filter(r => /\/assets\/holiday-[^/]+\.js$/.test(r)).length;
+      await until(page, () => Boolean(document.querySelector('.xmas-poster')), { step: 100, limit: 3000, settleEach: true });
+      const early = await page.evaluate(() => ({ lights: document.querySelector('.xmas-poster').dataset.lights, round: document.querySelector('.jam-poster-stage').dataset.round, n: window.__h.log.filter(e => e.name === 'data-round').length }));
+      check(`H2 ${tag}: the chunk is fetched after a second of round 0 (none at 0.9 s), its layer added unpainted (${early.lights}) while round 0 plays on`, at900 === 0 && early.lights === 'waiting' && early.round === 'headline', JSON.stringify({ at900, early }));
       // Round 1: the tree.
       await until(page, () => document.querySelector('.jam-poster-stage').dataset.round === 'xmas-tree' && !document.querySelector('.jam-poster-stage').dataset.waiting, { settleEach: true, limit: 60000 });
-      check(`H2 ${tag}: the lights stay up through the fade into the next round`, await page.evaluate(() => { const c = document.querySelector('.xmas-lights'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n += 1; return n > 200 && getComputedStyle(c).opacity === '1'; }));
-      await shot(page, `lights-round2-${tag}`, '.jam-poster');
+      check(`H2 ${tag}: round 0 played without the lights (still waiting when the tree starts)`, await page.evaluate(() => document.querySelector('.xmas-poster').dataset.lights === 'waiting'));
       const treeReq = seen.at.find(r => /xmasTree-/.test(r.url));
       check(`H14 ${tag}: the tree's plan is fetched during round 0, not with the page`, Boolean(treeReq), JSON.stringify(seen.requests.filter(r => HOLIDAY_FILES.test(r))));
       const box = await paperBox(page, 'Deck the page.');
@@ -479,8 +430,75 @@ try {
       check(`H3 ${tag}: the tree round shows the headline caption`, /are demo bots painting this poster\./.test(caption.text), caption.text);
       lightsRecord[`caption-${tag}`] = caption.height;
 
+      // Round 2: a headline, with the lights: wires, then bulbs, then lit; frames at 25% and 100% of the lights.
+      await until(page, () => document.querySelector('.jam-poster-stage').dataset.round === 'headline' && !document.querySelector('.jam-poster-stage').dataset.waiting, { settleEach: true, limit: 60000 });
+      const fadesBefore = (await page.evaluate(() => window.__h.log)).filter(e => e.name === 'data-fading' && e.value === 'true').length;
+      const geo = await page.evaluate(() => {
+        const host = document.querySelector('.jam-poster-stage');
+        const by = document.querySelector('.xmas-poster').dataset.bulbsBy;
+        return { width: host.clientWidth, glows: by.split(',').reduce((n, v) => n + Number(v), 0), by, layers: document.querySelectorAll('.xmas-poster .xmas-glows').length, anims: [...document.querySelectorAll('.xmas-poster .xmas-glows')].reduce((n, g) => n + g.getAnimations().length, 0) };
+      });
+      const size = posterLightsSize(geo.width, 100);
+      const per = Math.max(3, Math.round((0.96 * geo.width) / size.swags / (2.6 * size.L)));
+      const model = stringLights({ x0: 0.02 * geo.width, x1: 0.98 * geo.width, y: -size.lift / 2, swags: size.swags, sag: size.sag, L: size.L, wire: size.wire, rand: seeded(1225 + Math.round(geo.width)) });
+      const by = [0, 1, 2, 3].map(bot => model.bulbs.filter(b => b.owner === bot).length).join(',');
+      check(`H2 ${tag}: ${geo.glows} bulbs (${size.swags} swags of ${per}), each by its colour's bot (${geo.by})`, geo.glows === size.swags * per && geo.by === by && model.bulbs.every(b => b.owner === BULB_OWNERS[BULB_COLOURS.indexOf(b.colour)]), JSON.stringify({ geo, by }));
+      // (The glow layers are made when the bulbs are lit: three more layers made every frame of the lights round dearer.)
+      check(`H2 ${tag}: no twinkle before the bulbs are lit`, geo.anims === 0 && geo.layers === 0, JSON.stringify(geo));
+      const t0 = await page.evaluate(() => performance.now());
+      await until(page, () => document.querySelector('.xmas-poster').dataset.lights === 'painting', { step: 16, limit: 2000 });
+      let litAt = 0;
+      let shot25 = false;
+      for (let i = 0; i < 400; i += 1) {
+        await page.clock.runFor(25);
+        const s = await page.evaluate(() => ({ lights: document.querySelector('.xmas-poster').dataset.lights, phase: document.querySelector('.jam-poster-stage').dataset.phase }));
+        if (!shot25 && s.phase === '1') { shot25 = true; await shot(page, `lights-25-${tag}`, '.jam-poster'); }
+        if (s.lights === 'lit') { litAt = (await page.evaluate(() => performance.now())) - t0; break; }
+      }
+      await shot(page, `lights-100-${tag}`, '.jam-poster');
+      lightsRecord[tag] = litAt;
+      const fades = (await page.evaluate(() => window.__h.log)).filter(e => e.name === 'data-fading' && e.value === 'true').slice(fadesBefore);
+      check(`H2 ${tag}: waiting, painting, lit within the headline round after the tree (lit ${(litAt / 1000).toFixed(1)} s in)`, litAt > 0 && litAt < 8000 && !fades.length);
+      const anims = await page.evaluate(() => [...document.querySelectorAll('.xmas-poster .xmas-glows')].reduce((n, g) => n + g.getAnimations().length, 0));
+      check(`H2 ${tag}: the glows twinkle once lit (three groups out of step)`, anims === 3, String(anims));
+      // H15: the lights cover little of the first row and hang no lower than its top 15% plus one bulb.
+      const cover = await page.evaluate(() => {
+        const host = document.querySelector('.jam-poster-stage');
+        const fill = document.querySelector('.jam-poster-fill');
+        const lights = document.querySelector('.xmas-lights');
+        const lift = parseFloat(getComputedStyle(document.querySelector('.xmas-poster')).getPropertyValue('--lift'));
+        const k = fill.width / host.clientWidth;
+        const f = fill.getContext('2d').getImageData(0, 0, fill.width, fill.height).data;
+        const kl = lights.width / host.clientWidth;
+        const l = lights.getContext('2d').getImageData(0, 0, lights.width, lights.height).data;
+        // The first row of type: from the first opaque row down to the first clear one.
+        const opaqueRow = (y) => { for (let x = 0; x < fill.width; x += 1) if (f[(y * fill.width + x) * 4 + 3] > 128) return true; return false; };
+        let y0 = 0;
+        while (y0 < fill.height && !opaqueRow(y0)) y0 += 1;
+        let y1 = y0;
+        while (y1 < fill.height && opaqueRow(y1)) y1 += 1;
+        let letters = 0;
+        let covered = 0;
+        for (let y = y0; y < y1; y += 1) {
+          for (let x = 0; x < fill.width; x += 1) {
+            if (f[(y * fill.width + x) * 4 + 3] <= 128) continue;
+            letters += 1;
+            const lx = Math.round((x / k) * kl);
+            const ly = Math.round(((y / k) + lift) * kl);
+            if (ly >= 0 && ly < lights.height && l[(ly * lights.width + lx) * 4 + 3] > 128) covered += 1;
+          }
+        }
+        let lowest = 0;
+        for (let y = 0; y < lights.height; y += 1) for (let x = 0; x < lights.width; x += 1) if (l[(y * lights.width + x) * 4 + 3] > 64) lowest = y;
+        return { share: covered / Math.max(1, letters), lowest: lowest / kl - lift, top: y0 / k, cap: (y1 - y0) / k };
+      });
+      check(`H15 ${tag}: the lights cover ${(cover.share * 100).toFixed(1)}% of the first row (<= 6%) and hang to ${cover.lowest.toFixed(1)} px (<= its top 15% + one bulb)`, cover.share <= 0.06 && cover.lowest <= cover.top + 0.15 * cover.cap + size.L, JSON.stringify(cover));
+
+
       // Round 3: the Mona Lisa with her hat.
       await until(page, () => document.querySelector('.jam-poster-stage').dataset.round === 'mona-lisa' && !document.querySelector('.jam-poster-stage').dataset.waiting, { settleEach: true, limit: 90000 });
+      check(`H2 ${tag}: the lights stay up through the fade into the next round`, await page.evaluate(() => { const c = document.querySelector('.xmas-lights'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) n += 1; return n > 200 && getComputedStyle(c).opacity === '1'; }));
+      await shot(page, `lights-round3-${tag}`, '.jam-poster');
       const monaStart = await page.evaluate(() => performance.now());
       const mbox = await paperBox(page, 'Paint with us.');
       const phases = {};
@@ -566,6 +584,7 @@ try {
     }
     const early = await page.evaluate(() => Boolean(document.querySelector('.xmas-poster')));
     check(`H2: with the chunk 3 s late, round 0 starts without it (released after ${startedAt} ms of fake time)`, startedAt >= 0 && startedAt <= 1900 && !early);
+    await run(page, 1100); // the chunk is asked for after a second of round 0
     await delay(3500);
     await settle(page);
     check('H2: the late chunk adds the layer, waiting', await page.evaluate(() => document.querySelector('.xmas-poster')?.dataset.lights === 'waiting'));
@@ -573,18 +592,18 @@ try {
     const round = await page.evaluate(() => document.querySelector('.jam-poster-stage').dataset.round);
     check('H2: and the lights are painted in the next headline round', round === 'headline');
     await ctx.close();
-    // The chunk a moment late (round 0 under way for less than a second): round 0 starts again with the lights.
-    const soon = await open(head, { routes: c => c.route(/holiday-[^/]+\.js$/, async (route) => { await delay(1500); await route.continue(); }) });
-    await soon.page.waitForFunction(() => document.fonts.check('400 100px Anton'), null, { timeout: 15000 });
-    for (let t = 0; t <= 2000 && (await stage(soon.page)).waiting; t += 16) await soon.page.clock.runFor(16);
-    await soon.page.clock.runFor(300);
-    const before = await soon.page.evaluate(() => Boolean(document.querySelector('.xmas-poster')));
-    await delay(2200);
-    await soon.page.clock.runFor(50);
-    await until(soon.page, () => document.querySelector('.xmas-poster')?.dataset.lights === 'lit', { step: 50, limit: 15000 });
-    const fades = (await soon.page.evaluate(() => window.__h.log)).filter(e => e.name === 'data-fading' && e.value === 'true').length;
-    check('H2: with the chunk arriving 0.3 s into round 0, round 0 is started again and the lights are lit in it', !before && fades === 0 && !soon.seen.errors.length, JSON.stringify({ before, fades, errors: soon.seen.errors }));
-    await shot(soon.page, 'lights-replayed-375px', '.jam-poster');
+    // The chunk on time (asked for a second into round 0): round 0 is not started again; the lights wait for the next headline round.
+    const soon = await open(head);
+    await roundZero(soon.page);
+    await until(soon.page, () => Boolean(document.querySelector('.xmas-poster')), { step: 100, limit: 3000, settleEach: true });
+    await until(soon.page, () => document.querySelector('.xmas-poster').dataset.lights === 'lit', { settleEach: true, limit: 90000 });
+    const log = await soon.page.evaluate(() => window.__h.log);
+    const rounds = log.filter(e => e.name === 'data-round').map(e => e.value).filter((v, k, list) => k === 0 || v !== list[k - 1]);
+    // Every start of a round sets data-phase to 0 (JamPoster.jsx, begun): round 0 is started once.
+    const treeAt = log.find(e => e.name === 'data-round' && e.value === 'xmas-tree').t;
+    const starts0 = log.filter(e => e.name === 'data-phase' && e.value === '0' && /jam-poster-stage/.test(e.cls) && e.t < treeAt).length;
+    check(`H2: round 0 is started once (${starts0}), not again for the lights; they are lit in the headline round after the tree`, starts0 === 1 && JSON.stringify(rounds) === JSON.stringify(['headline', 'xmas-tree', 'headline']) && !soon.seen.errors.length, JSON.stringify({ rounds, starts0, errors: soon.seen.errors }));
+    await shot(soon.page, 'lights-next-round-375px', '.jam-poster');
     await soon.ctx.close();
   }
 
@@ -659,7 +678,7 @@ try {
         const { ctx, page, seen } = await open(head, { viewport, path, buyable: true });
         await settle(page);
         const target = path === '/' ? '.plans-sheet' : '.family-example';
-        await page.waitForSelector('.xmas-postcard', { state: 'attached', timeout: 10000 });
+        await cardIn(page);
         if (path === '/') {
           // A fifth of the block in view: nothing yet.
           await page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); scrollTo(0, scrollY + r.top - innerHeight + Math.min(r.height, innerHeight) * 0.2); }, target);
@@ -713,7 +732,7 @@ try {
   if (want('H6')) {
     const { ctx, page, seen } = await open(head, { viewport: PHONE, buyable: true });
     await settle(page);
-    await page.waitForSelector('.xmas-postcard', { state: 'attached', timeout: 10000 });
+    await cardIn(page);
     await page.evaluate(() => document.querySelector('.plans-sheet').scrollIntoView({ block: 'center' }));
     await delay(300);
     await until(page, () => document.querySelector('.xmas-postcard').dataset.xmas === 'painting', { step: 50, limit: 3000 });
@@ -787,6 +806,8 @@ try {
     for (const [name, time] of [['season', SEASON], ['off', OFF]]) {
       const { ctx, page } = await open(head, { viewport: PHONE, time, buyable: true, gifts: true, clock: 'fixed' });
       await settle(page);
+      // (In season the homepage's wrap comes a second into the poster's round 0.)
+      if (name === 'season') await page.waitForSelector('.xmas-tag', { timeout: 15000 });
       await page.waitForTimeout(500);
       texts[name] = await page.evaluate(() => ({
         tag: document.querySelector('.xmas-tag')?.textContent.replace(/\s+/g, ' ').trim() || null,
@@ -828,7 +849,9 @@ try {
     for (const [name, opts] of [['reduced motion', { reducedMotion: 'reduce' }], ['Save-Data', { init: [SAVE_DATA] }]]) {
       const { ctx, page, seen } = await open(head, { viewport: PHONE, clock: 'fixed', ...opts });
       await settle(page);
-      await page.waitForSelector('.xmas-poster[data-lights="lit"]', { timeout: 8000 });
+      // Reduced motion: the still poster is drawn again with them at once. Save-Data: the poster still plays its
+      // headlines (no pictures), and the lights come finished with the next headline round.
+      await page.waitForSelector('.xmas-poster[data-lights="lit"]', { timeout: name === 'Save-Data' ? 60000 : 8000 });
       await page.evaluate(() => document.querySelector('.plans-sheet').scrollIntoView({ block: 'center' }));
       await page.waitForSelector('.xmas-postcard[data-xmas="done"]', { timeout: 8000 });
       const anims = await page.evaluate(() => document.getAnimations().filter(a => a.effect?.target?.closest?.('.xmas-poster, .xmas-postcard, .xmas-pass, .xmas-bots')).length);
@@ -847,7 +870,8 @@ try {
   if (want('H9')) {
     const { ctx, page } = await open(head, { viewport: DESK, clock: 'fixed', init: [HIDDEN] });
     await settle(page);
-    await page.waitForSelector('.xmas-poster[data-lights="lit"]', { timeout: 20000 });
+    // (The lights are hung in the headline round after the tree, about a minute in on the real clock.)
+    await page.waitForSelector('.xmas-poster[data-lights="lit"]', { timeout: 150000 });
     await page.click('.jam-pause');
     await delay(300);
     check('H9: the poster\'s pause button pauses the twinkle within 300 ms', await page.evaluate(() => [...document.querySelectorAll('.xmas-poster .xmas-glows')].every(g => getComputedStyle(g).animationPlayState === 'paused')));
@@ -963,7 +987,7 @@ try {
       const cdp = await ctx.newCDPSession(page);
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
       const t0 = await page.evaluate(() => performance.now());
-      // Round 0 (with the lights in season): 9 s.
+      // Round 0: 9 s (in season the lights are up, unpainted: they come with a later headline round).
       await delay(9000);
       const poster = await page.evaluate(() => { const d = window.__h.raf.slice(); window.__h.raf = []; return d; });
       const lit = await page.evaluate(() => document.querySelector('.xmas-poster')?.dataset.lights || null);
@@ -986,11 +1010,26 @@ try {
     const on = runs.on[0];
     const fmt = list => list.map(t => t.duration.toFixed(0)).join('+') || 'none';
     check(`H12: animation frames under 4x CPU slowdown in season: poster round 0 median ${on.poster.median.toFixed(2)} ms, p95 ${on.poster.p95.toFixed(2)} ms (n ${on.poster.n}); card run median ${on.card.median.toFixed(2)} ms, p95 ${on.card.p95.toFixed(2)} ms (n ${on.card.n})`,
-      runs.on.every(r => r.lit === 'lit' && r.done === 'done' && r.poster.n > 100 && r.card.n > 100 && r.poster.median < 4 && r.poster.p95 < 10 && r.card.median < 4 && r.card.p95 < 10), JSON.stringify(runs.on.map(r => [r.poster, r.card])));
+      runs.on.every(r => r.lit === 'waiting' && r.done === 'done' && r.poster.n > 100 && r.card.n > 100 && r.poster.median < 4 && r.poster.p95 < 10 && r.card.median < 4 && r.card.p95 < 10), JSON.stringify(runs.on.map(r => [r.poster, r.card])));
     info(`H12: ${BASE_COMMIT} in season, the same frames: poster median ${runs.off[0].poster.median.toFixed(2)} ms, p95 ${runs.off[0].poster.p95.toFixed(2)} ms`);
     for (let i = 0; i < 3; i += 1) info(`H12 run ${i + 1}: long tasks over 50 ms while the page starts and round 0 plays: with the holiday ${fmt(runs.on[i].start)}; ${BASE_COMMIT} ${fmt(runs.off[i].start)}; while the block is painted: ${fmt(runs.on[i].block)}; ${BASE_COMMIT} ${fmt(runs.off[i].block)}`);
     const counts = key => [mid(runs.on.map(r => r[key].length)), mid(runs.off.map(r => r[key].length))];
     const longest = key => [mid(runs.on.map(r => Math.max(0, ...r[key].map(t => t.duration)))), mid(runs.off.map(r => Math.max(0, ...r[key].map(t => t.duration))))];
+    // The lights' own round (the headline after the tree, about a minute in): its frames, once, on the same budget.
+    {
+      await setOverride(head, 'on');
+      const { ctx, page } = await open(head, { viewport: PHONE, clock: 'real', scale: 2.625 });
+      const cdp = await ctx.newCDPSession(page);
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+      await page.waitForSelector('.xmas-poster[data-lights="painting"]', { timeout: 180000 });
+      await page.evaluate(() => { window.__h.raf = []; window.__h.measure = true; });
+      await page.waitForSelector('.xmas-poster[data-lights="lit"]', { timeout: 60000 });
+      await delay(1000);
+      const lights = stats(await page.evaluate(() => window.__h.raf.slice()));
+      await ctx.close();
+      await setOverride(head, 'auto');
+      check(`H12: animation frames under 4x CPU slowdown while the lights are painted: median ${lights.median.toFixed(2)} ms, p95 ${lights.p95.toFixed(2)} ms (n ${lights.n})`, lights.n > 60 && lights.median < 4 && lights.p95 < 10, JSON.stringify(lights));
+    }
     const [blockOn, blockOff] = counts('block');
     check(`H12: no long task over 50 ms while the bots paint the Jam Pass block (median of three: ${blockOn}; ${BASE_COMMIT}: ${blockOff})`, blockOn === 0);
     const [startOn, startOff] = counts('start');
@@ -1028,7 +1067,8 @@ try {
       await page.waitForSelector('.xmas-bow', { timeout: 10000 });
       await page.waitForSelector('.plan-pass a[href="/gift/buy"]', { timeout: 10000 });
       if ([375, 768, 1280].includes(width)) {
-        await page.waitForSelector('.xmas-poster[data-lights]', { timeout: 10000 });
+        // The layer is laid out when the lights are planned: in the headline round after the tree, about a minute in.
+        await page.waitForSelector('.xmas-poster[data-lights="painting"], .xmas-poster[data-lights="lit"]', { timeout: 150000 });
         await delay(300);
         const above = await liftHits(page);
         check(`H15 ${width}px: the part of the lights above the stage covers nothing of the masthead`, !above.length, JSON.stringify(above));

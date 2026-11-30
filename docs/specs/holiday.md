@@ -950,3 +950,48 @@ Inktober takedown.
 6. **poster-verify**: the default run (clock 2027-01-12, override off) passes 47/47. `HOLIDAY=1` fails at the tour
    (item 1: "timed out waiting for the picture "mona-lisa" to arrive"): in season the first picture is the tree, and
    the tour's expectations are off-season ones (builder note above). fb4f3fb fails the same way on its own.
+
+## Focus fix notes, round 1 (2026-11-30)
+
+Release gate for 2026-11-30: poster-verify item 20 failed in season at 1280 px, and `HOLIDAY=1` poster-verify stopped
+at the tour. The owner's direction: the homepage's first load matters more than when the decorations come; they
+may start after the poster's first cursor moves or its first round.
+
+1. **The poster's start is the off-season start (replaces 2.3 step 1, Builder note 2 and Fixer round 1 item 2).**
+   Before, JamPoster held round 0's plan for the holiday chunk (up to 0.7 s) and HomePage fetched the same chunk on
+   mount, so the chunk's evaluation, its CSS, the lights layer and the card's first render all fell between the font
+   being ready and the first cursor move. Item 20 at 1280 px on d69176b: 603 to 620 ms (cap 600), two long tasks each
+   load (59 to 70 ms).
+   Now:
+   - JamPoster asks for the chunk once round 0 has painted for a second (`joinX` in the frame loop; a still poster
+     asks once it is drawn). It fires a window event `xmas` then.
+   - HomePage's `useHoliday(8000)` fetches the chunk on that event, or after 8 s (a poster that never plays: scrolled
+     away, paused, broken). /jam-pass (`useHoliday()`) fetches it at once as before.
+   - posterLights: the lights are painted in the first headline round after the adapter exists, which is now the
+     round after the tree (round 2). Round 0 is never replayed for them. A still (reduced-motion) poster is drawn again
+     at once with them finished, as before. For a visitor saving data they are drawn finished when their round comes.
+   - The season's pictures are adopted at about 1 s into round 0, before the next picture is fetched (4 s), so the
+     order is unchanged: headline, tree, headline (lights), the Mona Lisa with her hat, then the sheets.
+   Item 20 in season, same machine, same script: 1280 px 508 to 519 ms, one long task (58 to 65 ms); 375 px 440 to
+   460 ms, none. Main 146a527: 1280 px 507 to 531 ms, one (56 to 66 ms); 375 px 449 to 460 ms, none. Entry +41 B gzip
+   against d69176b's build (still under 7c6f5d8's).
+2. **poster-verify `HOLIDAY=1`** now expects the season's order in the tour: the tree's round is checked as a full
+   picture round (heights, tags, the headline caption, 26 s, phases 0 to 5), the lights are still unpainted at the end of
+   round 0 and lit by the end of the next headline round, and the Mona Lisa takes 36.7 s with phases 0 to 7. The checks
+   about the Mona Lisa as the first picture (8 to 14, fallback, safety, timeout, 21, 22) run in season on a server whose
+   operator list (`POSTER_PICTURES=mona-lisa,snail,whale`) leaves the tree out; the default run is unchanged.
+3. **holiday-ui-verify** follows the new timing:
+   - H2: nothing of the holiday's is requested or added when round 0 starts; the chunk is requested after a second of
+     round 0 (none at 0.9 s); the layer comes unpainted; round 0 is started once (fails on d69176b); the lights are
+     painted and lit in the headline round after the tree; they stay up into the Mona Lisa round.
+   - H12: round 0 now has the lights unpainted (`waiting`); the lights' own round is measured once on the same frame
+     budget (median < 4 ms, p95 < 10 ms at 4x).
+   - H6 (paused clock) runs fake time until the homepage's wrap is in; H7 waits for the tag; H8 Save-Data and H9 wait
+     for the lights' round; H15's masthead check waits until the lights are planned (the layer is laid out then).
+4. **Gates on this dist** (built from 1dc9eb9; the later commits change only scripts and this file; a rebuild into a
+   scratch folder was byte-identical): lint 0 warnings; build; `node --check server.js`; `node --test
+   test/holiday.test.mjs` 9/9; poster-verify default 47/47 and `HOLIDAY=1` 49/49 (run at the same time on a load of
+   about 2.5; item 20 in season 375 px 464-472 ms, none; 1280 px 514-532 ms, one long task 56-65 ms);
+   holiday-ui-verify 278/278 (`--baseline-root` a build of 146a527; entry +332 B gzip against it, cap 380; H12 lights
+   round median 0.30 ms, p95 1.00 ms); site-ui-verify 176/176; advent-ui-verify 259/259; gift-ui-verify 225/225.
+   The new H2 checks fail on d69176b (chunk and layer there at release; lights already painting at 0.9 s).
