@@ -30,7 +30,7 @@ function FeedNotice({ status, empty, onRetry }) {
 export default function HomePage({ onNavigate }) {
   const content = useCuratorContent('home');
   const prompts = useHomeDrawingPrompts();
-  const xmas = useHoliday(); // the holiday chunk, in season only (docs/specs/holiday.md 2.2)
+  const xmas = useHoliday(8000); // the holiday chunk, in season only, once the poster has started (docs/specs/holiday.md 2.2)
   const [feeds, setFeeds] = useState({
     art: { status: "loading", items: [] },
     daily: { status: "loading", item: null },

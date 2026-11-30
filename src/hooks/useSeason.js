@@ -68,9 +68,18 @@ export const loadHoliday = () => holidayLoad
 
 // The holiday module while the season is on for this visitor, else null (so from
 // local midnight on December 31, an open tab's decorations unmount too).
-export function useHoliday() {
+// wait (the homepage): fetched when the poster's round 0 is under way (its 'xmas'
+// event, JamPoster.jsx), or after that many ms, so the poster starts as off season.
+export function useHoliday(wait) {
   const on = useSeasonActive();
   const [mod, setMod] = useState(null);
-  useEffect(() => { if (on) loadHoliday()?.then(setMod); }, [on]);
+  useEffect(() => {
+    if (!on) return undefined;
+    const go = () => loadHoliday()?.then(setMod);
+    if (!wait || holidayLoad) return void go();
+    const timer = setTimeout(go, wait);
+    addEventListener("xmas", go);
+    return () => { clearTimeout(timer); removeEventListener("xmas", go); };
+  }, [on, wait]);
   return on ? mod : null;
 }

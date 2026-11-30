@@ -573,7 +573,17 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     let tagWidths = BOTS.map(() => 110);
     let lastWidth = 0;
     let warmedFor = 0; // the start() token whose letters have been through the warm-up
-    let xWait = null; // in season: the holiday chunk, waited for (briefly) before the first plan
+    // In season, the holiday chunk's adapter adds the lights and the season's pictures (docs/specs/holiday.md 2.3).
+    // Out of the start's way: it is fetched once round 0 has painted for a second (or a still poster is drawn),
+    // so nothing of it runs before the first cursor moves, and the lights come with the next headline round.
+    // The event tells the homepage's Jam Pass block to fetch it now too (useHoliday). replay: the round again.
+    let xLoad = !preview && seasonActive(localParts(), readSeasonOverride());
+    const joinX = () => {
+      if (!xLoad) return;
+      xLoad = false;
+      window.dispatchEvent(new Event('xmas'));
+      import('../holiday/holiday.js').then(m => { if (!state.disposed) state.x = m.poster({ host, state, paused: pausedRef, pictures, setPictures: list => { pictures = list; }, replay: () => start(state.elapsed) }); }).catch(() => {});
+    };
 
     // Holding a round: while its letters' fills are being worked out, or while
     // a resize settles, nothing is planned and nothing advances. Only the
@@ -741,8 +751,6 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
             if (!glyphCache.has(key)) glyphCache.set(key, null);
           }
         }
-        // In season the first round is planned once, with the lights, when their chunk comes in time.
-        if (xWait) { hold(token); xWait.then(() => proceed(token)); return; }
         release();
         const planned = view.picture ? pictureJobs(view, state.seed, tagWidths, state.unit) : headlineJobs(view, state.seed, tagWidths, state.x);
         state.bots = planned.bots;
@@ -888,6 +896,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
             state.elapsed += delta / 1000;
             const busy = advance((delta / 1000) * state.rate);
             if (!busy) state.doneAt = now;
+            if (state.elapsed >= 1) joinX();
             if (!state.prepared && (state.elapsed >= PREPARE_AFTER_S || !busy)) {
               state.prepared = true;
               prepare();
@@ -918,6 +927,7 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
       // The observer's first callback can arrive after this; it is not a resize.
       lastWidth = host.clientWidth;
       start(state.elapsed);
+      if (state.calm) joinX();
       setStill(state.calm);
       if (!state.raf && !state.calm && !state.broken) state.raf = window.requestAnimationFrame(tick);
     };
@@ -925,12 +935,6 @@ export default function JamPoster({ lines, preview = false, onNavigate }) {
     // Wait for the poster face so the first frame is not drawn in a fallback.
     const fonts = document.fonts?.load ? document.fonts.load(`400 100px Anton`).catch(() => {}) : Promise.resolve();
     Promise.race([fonts, new Promise(resolve => window.setTimeout(resolve, 1800))]).then(begin);
-    // In season, the holiday chunk's adapter adds the lights (docs/specs/holiday.md 2.3);
-    // replay starts the current round again, fast-forwarded to where it is.
-    if (!preview && seasonActive(localParts(), readSeasonOverride())) {
-      const chunk = import('../holiday/holiday.js').then(m => { if (!state.disposed) state.x = m.poster({ host, state, paused: pausedRef, pictures, setPictures: list => { pictures = list; }, replay: () => start(state.elapsed) }); }).catch(() => {});
-      xWait = Promise.race([chunk, new Promise(resolve => window.setTimeout(resolve, 700))]).then(() => { xWait = null; });
-    }
 
     const resize = new ResizeObserver(() => {
       motionChanged();

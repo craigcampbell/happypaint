@@ -29,12 +29,13 @@ export function poster({ host, state, paused, pictures, setPictures, replay }) {
   const ctx = canvas.getContext('2d');
   setPictures(seasonPictures(pictures, document.documentElement.getAttribute('data-poster-pictures'), calm.saveData));
 
-  // The lights are painted in the first headline round that starts after this, or in
-  // round 0 when it began less than a second ago: it is started again with them
-  // (fast-forwarded, as after a resize). A round further on is left alone.
-  // (A round still held for its letters' fills or a resize is planned later, with the lights.)
+  // The lights are painted in the first headline round that starts after this (the poster asks
+  // for this chunk once round 0 is under way, so its start stays as it is off season). A still
+  // poster is started again at once, with them finished; for a visitor saving data they are
+  // drawn finished when their round comes. (A round still held for its letters' fills or a
+  // resize is planned later, with the lights.)
   const unplanned = host.dataset.phase === undefined || Boolean(state.waiting);
-  const early = !unplanned && state.n === 0 && state.elapsed < 1;
+  const early = !unplanned && Boolean(state.calm);
   const from = unplanned || early ? state.n : state.n + 1;
   let round = -1;
   let done = false;
