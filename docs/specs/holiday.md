@@ -420,6 +420,11 @@ unchanged, including "A grown-up buys it. Cancel any time.")
 3. `A gift for the whole family’s drawing time: no ads for you in any room, no ads for your signed-in guests in the Art Jams you host, and art postcards of the pictures you paint together.`
 4. `A grown-up buys Jam Pass, signed in to their own account.`
 
+**Release 4 (2026-11-30): line 4 is gone.** Gift Jam Pass is on sale on main, so a line saying a grown-up buys Jam Pass
+for (or signed in to) their own account reads as the only way to get it. Line 3 stays, not for a gift holder who opened
+"Subscribe to Jam Pass"; the card's existing "Give Jam Pass as a gift" link speaks for gifts. See "Integration notes,
+release 4" at the end.
+
 Line 3 is `p.family-gift` (the card's body text style, `#494c42`); line 4 is `p.family-gift-note` (0.86 rem). Lines 3
 and 4 are inline in `FamilyPage.jsx` (2.4 says why); lines 1 and 2 live in `src/holiday/copy.js`. Each string exists in
 exactly one place. Poster type for the tree: `Deck the page.` (5). No other new visible text.
@@ -921,3 +926,27 @@ checked again after the fix. Measurements are in item 8.
    - Start of the run: each planning task is under 40 ms (was one task of 120 to 230 ms with keyframes, about 50
      without).
    - Round 0 at 1280 px: [86] and [59, 58, 88] against `7c6f5d8` [77] and [102].
+
+## Integration notes, release 4 (2026-11-30)
+
+Merged `wip/holiday` fb4f3fb into `release/r4` (from main 146a527). Main had moved on from 7c6f5d8: season-end
+(`endsOn` 2026-12-30), Gift Jam Pass on sale, sketchbook, email, the advent snow day, dormant advent ads and the
+Inktober takedown.
+
+1. **Conflict, `FamilyPage.jsx`**: kept main's gift card states (`showGiftBuy`, the gift holder copy, "Give Jam Pass as
+   a gift") and the holiday hooks, ribbon, bow and postcard decorations. `CardWrap` stays first in `.family-card`.
+2. **Copy**: line 4 dropped (see 6.2). Line 3 shows in season on the "Get a Jam Pass" card, not for a gift holder who
+   opened "Subscribe to Jam Pass". The homepage tag ("Unwrap Jam Pass / this holiday") is unchanged; it names no buyer,
+   the card still says "A grown-up buys it.", and H15 now runs with the gift link on the card (no overlap at 320 to
+   1280 px).
+3. **Season-end**: `loadHoliday` called `computeActive`, which season-end removed (after a plain merge it
+   is an undefined name, a ReferenceError at the first in-season call). It now asks `computeNavLink() === "advent"`, the same clock as
+   `useSeasonActive`. The poster adapter has its own 30 s check (`seasonActive`), so from local midnight on December 31
+   everything goes, open tabs included (H10 now crosses Dec 30 to Dec 31; H1 has a Dec 31 case).
+4. **holiday-ui-verify**: the baseline is `146a527` (env `HOLIDAY_BASE` overrides); H7 checks the one /jam-pass line
+   and the homepage gift link; H15 runs with Gift Jam Pass on sale.
+5. **Sizes against 146a527**: homepage entry +291 B gzip; FamilyPage +117 B; holiday JS 9709 B, CSS 1451 B, xmasTree
+   5805 B, monaHat 935 B, whaleHat 691 B (all lazy, in season only).
+6. **poster-verify**: the default run (clock 2027-01-12, override off) passes 47/47. `HOLIDAY=1` fails at the tour
+   (item 1: "timed out waiting for the picture "mona-lisa" to arrive"): in season the first picture is the tree, and
+   the tour's expectations are off-season ones (builder note above). fb4f3fb fails the same way on its own.
