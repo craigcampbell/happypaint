@@ -2,6 +2,9 @@
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) first for the system map, then this for
 how to actually make changes. [ROADMAP.md](ROADMAP.md) has the vision + what's next.
+Production runs on a Hostinger VPS; deploying, rolling back, release gates, live
+checks, backups and the secrets rules are in [docs/OPS.md](docs/OPS.md), with the
+scripts in `ops/`.
 
 ## The golden rule: env-gated, anonymous-first
 The app **must run fully without any accounts/cloud config**. Anonymous painting,
@@ -19,8 +22,9 @@ node server.js         # the realtime server :8787 (serves dist/ in prod)
 npm run build          # → dist/
 npm run lint           # eslint, zero-warnings policy
 ```
-Docker: `docker compose --profile tunnel up -d --build` (full stack). Plain
-`docker compose up -d` = app + pocketbase only (no tunnel/token needed) for local.
+Docker, local only: `docker compose up -d` = app + pocketbase (no tunnel, no
+token). Never start the `tunnel` profile on a dev machine: production's tunnel
+runs on the VPS. Production deploys go through `ops/deploy-vps.sh` (docs/OPS.md).
 
 ### How to verify a change (do this, don't hand it to the user)
 - **Build must pass** (`npm run build`) and `node --check server.js` for server edits.
@@ -84,7 +88,9 @@ Docker: `docker compose --profile tunnel up -d --build` (full stack). Plain
 3. **UI**: wire into `App.jsx` (state + handler + a component/modal in
    `src/components/`). Reuse `modal-backdrop` / `studio-modal` classes; modals use
    `z-index: 200` to sit above the chat + quickbar.
-4. **Verify** (above), **build**, **commit**.
+4. **Verify** (above), **build**, **commit**. Before a deploy, run the release
+   gates (`ops/gates.sh quick` at least); deploy with `ops/deploy-vps.sh`
+   (docs/OPS.md).
 
 ## Hard "do not"s
 - **Do not** wire up the real-money economy (in-app purchases, payouts, cashable
@@ -95,9 +101,12 @@ Docker: `docker compose --profile tunnel up -d --build` (full stack). Plain
   rights. (The 6,294 coloring sheets are the owner's; the watermark swap is a
   tracked task, not a "strip someone else's mark" job.)
 - **Do not** require sign-in for core features (see the golden rule).
+- **Do not** print, copy or read values from the production `.env`. It lives
+  only on the VPS; paid runs use `ops/with-vps-secret.sh` (docs/OPS.md).
 
 ## Docs index
 `ARCHITECTURE.md` (system) · `AGENTS.md` (this) · `ROADMAP.md` (vision/status) ·
 `POCKETBASE_SETUP.md` (accounts + tunnel) · `MOVING.md` (portability) ·
-`RUNNING.md` (operate) · `DEPLOY.md` (DigitalOcean droplet via the DO MCP) ·
+`RUNNING.md` (settings, local dev) · `docs/OPS.md` (production: VPS, deploy,
+rollback, gates, backups) · `DEPLOY.md` (pointer to docs/OPS.md + history) ·
 `docs/EMAIL_SETUP.md` (Resend email, owner steps).

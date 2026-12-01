@@ -6,8 +6,8 @@ tunnel, no cloud bill, all data on disk.
 
 > New here? Read this file, then [AGENTS.md](AGENTS.md) (how to work in the code)
 > and [ROADMAP.md](ROADMAP.md) (vision + what's next). Operational guides:
-> [POCKETBASE_SETUP.md](POCKETBASE_SETUP.md), [MOVING.md](MOVING.md),
-> [RUNNING.md](RUNNING.md), [DEPLOY.md](DEPLOY.md).
+> [docs/OPS.md](docs/OPS.md) (production runbook), [POCKETBASE_SETUP.md](POCKETBASE_SETUP.md),
+> [MOVING.md](MOVING.md), [RUNNING.md](RUNNING.md), [DEPLOY.md](DEPLOY.md).
 
 ## The big picture
 
@@ -553,6 +553,9 @@ Resend sends and limits, `server/email.js`, 503 `email_disabled` when off);
 - **Docker**: `Dockerfile` (Node app, multi-stage; bakes `VITE_PB_URL`),
   `pocketbase.Dockerfile` (binary), `docker-compose.yml`. `docker compose
   --profile tunnel up -d --build` = app + pocketbase + cloudflared.
+- **Production**: a Hostinger VPS (`/srv/drawesome`) runs the compose stack
+  from images built on the dev machine and shipped by `ops/deploy-vps.sh`
+  (it never builds there). Runbook: [docs/OPS.md](docs/OPS.md).
 - **Portability**: the project folder *is* the app, copy it (with `.env` +
   `pb_data`/`app_data`/`coloring-library`) to any Docker host. Tunnel token, DNS,
   and Google OAuth are account-side (cloud), not machine-bound. See

@@ -1,9 +1,14 @@
 # Running and deploying Drawesome
 
-The live stack at **https://drawesome.art** runs in Docker Desktop on this PC.
-Keep the PC awake and Docker running. The app, PocketBase, and the existing
-Cloudflare tunnel are separate services in `docker-compose.yml`.
+The live stack at **https://drawesome.art** runs on the Hostinger VPS in
+`/srv/drawesome` (since 2026-11-29). The app, PocketBase, and the Cloudflare
+tunnel are separate services in `docker-compose.yml`, running images built on the
+dev machine. **How to deploy, roll back, check, read logs and back up is in
+[docs/OPS.md](docs/OPS.md).** In this guide, every production `docker compose`
+command runs on the VPS in `/srv/drawesome`, and "the production `.env`" is
+`/srv/drawesome/.env` there (edit it as docs/OPS.md says).
 
+On the VPS:
 - App: `http://127.0.0.1:8787`, serving the built frontend and `/ws`.
 - PocketBase: `http://127.0.0.1:8090`, optional accounts and cloud galleries.
 - Cloudflared routes the public domains to the existing services.
@@ -53,24 +58,17 @@ is empty. The send log is `DATA_DIR/email/` (backed up with `app_data/`).
 
 ## Deploy an app update
 
-Run from the repository root. Build before replacing the running app, keep a
-rollback image, and back up `app_data/` before the update. A live copy of app data
-is a precautionary backup, not a transactionally consistent database snapshot;
-prefer a quiet period. PocketBase has its own backup process.
+From the dev machine: `ops/gates.sh quick`, then `ops/deploy-vps.sh <commit> <label>`,
+then `ops/live-check.sh` (docs/OPS.md, "Ship a release"). The script builds the
+image off the VPS (linux/amd64) with only the VPS's public `VITE_*` values, keeps a
+rollback image, takes a data snapshot (`drawesome-snapshot`: a SQLite `.backup` plus
+`app_data`), and replaces only the app service. Never build on the VPS, and never
+deploy by copying files into a server folder (the retired home-machine recipe).
 
-```powershell
-docker compose ps
-$previousAppImage = docker inspect happypaint-app-1 --format '{{.Image}}'
-docker image tag $previousAppImage happypaint-app:rollback
-# Keep a dated local app_data backup under the git-ignored backups/ folder.
-docker compose build app
-docker compose up -d --no-deps --no-build --wait --wait-timeout 60 app
-```
-
-Only the app service needs replacement for frontend/server changes. The build
-uses the public `VITE_*` arguments from Compose; rebuilding `dist/` on the host
-does not update the files inside the running container. Local environment files
-and mutable app data are excluded from the Docker build context.
+Only the app service needs replacement for frontend/server changes. The public
+`VITE_*` values are baked into the image at build time; rebuilding `dist/` anywhere
+else does not change the running container. Local environment files and mutable
+app data are excluded from the Docker build context.
 
 Clients briefly reconnect during replacement. The server closes sockets with
 restart code 1012 and drains pending room writes before exiting; graceful shutdown
@@ -208,20 +206,19 @@ alone still signs in, which is why the harness scripts keep working.
 
 ## Verify the release
 
-```powershell
-Invoke-RestMethod http://127.0.0.1:8787/healthz
-Invoke-RestMethod https://drawesome.art/healthz
-docker inspect happypaint-app-1 --format '{{.State.Health.Status}}'
+```bash
+ops/live-check.sh            # /, /healthz, the bundle files, page errors, the poster
+ops/live-check.sh bots       # paint bots in a fresh unlisted practice room
+ssh deploy@2.24.121.228 "docker inspect drawesome-app-1 --format '{{.State.Health.Status}}'"
 ```
 
 `/healthz` also returns `online: { painting, active, watching, sockets, visitors5m }`,
-the same headcount /admin's "Who's on" shows for "Right now". The host's
-`hpclients` / `hphealth` / `hpstatus` monitors read it (CLIENTS = painting +
+the same headcount /admin's "Who's on" shows for "Right now". The old
+`hpclients` / `hphealth` / `hpstatus` monitors on hp-dev-one read it (CLIENTS = painting +
 watching), so a `?` there means the running container predates this field.
 
-Also verify that the public HTML references the newly built asset filenames,
-those assets return JavaScript/CSS, and the homepage and mobile studio load in a
-real browser. Test anonymous drawing and a second client's replay in a fresh
+`ops/live-check.sh` covers the asset files and the pages loading in a real browser.
+Test anonymous drawing and a second client's replay in a fresh
 private room. Do not test paint, clear, or chat in a community room. Confirm
 coloring sheets and the existing account-service health still work.
 
@@ -240,7 +237,7 @@ post's card is a 1200 x 630 JPEG. Before switching messages on: someone must rea
 the report queue daily, the public Parents, Safety, FAQ and Privacy copy for
 messages must ship with it, look at `DATA_DIR/.friends.json` for nicknames the
 reserved-name rule would refuse, and confirm AdSense Auto ads is off or excludes
-`/messages`. Then set the flags in this folder's `.env` and recreate the app
+`/messages`. Then set the flags in the production `.env` and recreate the app
 container. If the server log says friend-message files could not be removed,
 account deletion fails for everyone until those files are deleted from
 `DATA_DIR/.messages`.
@@ -267,12 +264,13 @@ page load; tabs that are already open keep what they have.
 
 ## Roll back the app
 
-```powershell
-docker image tag happypaint-app:rollback happypaint-app:latest
-docker compose up -d --no-deps --no-build --wait --wait-timeout 60 app
+```bash
+ops/rollback-vps.sh --list
+ops/rollback-vps.sh pre-<label>-<stamp>     # the tag ops/deploy-vps.sh printed
 ```
 
-Use the exact dated rollback tag recorded for a release when available. Keep the
+Use the exact dated rollback tag recorded for a release when available
+(docs/OPS.md, "Roll back"). Keep the
 existing data mounts; never overwrite newer user artwork with an old backup as
 part of an ordinary code rollback. Restore data only as a separately reviewed
 recovery operation.
@@ -294,15 +292,15 @@ and `npm --version` in a new Terminal window. The Mac installs its own native
 dependencies from the lockfile. [Node.js downloads](https://nodejs.org/en/download)
 
 Use a GitHub account with access to the repository. If you prefer a graphical
-sign-in, GitHub Desktop can clone it into `~/Projects/drawesome`. Then start
+sign-in, GitHub Desktop can clone it into `~/Projects/happypaint`. Then start
 at the `cd` command below. [GitHub Desktop cloning guide](https://docs.github.com/en/desktop/adding-and-cloning-repositories/cloning-a-repository-from-github-to-github-desktop)
 
 To clone and start the realtime server in Terminal, run:
 
 ```bash
 mkdir -p ~/Projects
-git clone https://github.com/craigcampbell/happypaint.git ~/Projects/drawesome
-cd ~/Projects/drawesome
+git clone https://github.com/craigcampbell/happypaint.git ~/Projects/happypaint
+cd ~/Projects/happypaint
 npm ci
 node server.js
 ```
@@ -310,7 +308,7 @@ node server.js
 Open a second Terminal tab:
 
 ```bash
-cd ~/Projects/drawesome
+cd ~/Projects/happypaint
 npm run dev
 ```
 
@@ -328,15 +326,14 @@ account work.
 
 ### Coloring sheets on the Mac
 
-The optional coloring library is stored separately on the hosting laptop.
-To use the full collection in your Mac checkout, connect to the same network
-or a private network that can reach the laptop by SSH. Substitute the laptop's
-reachable hostname or LAN IP for `LAPTOP_HOST` below:
+The optional coloring library (1.2 GB, the owner's sheets) is not in git. Copy
+it once from the VPS (one ssh connection; your key must be on the VPS, see
+docs/OPS.md):
 
 ```bash
-cd ~/Projects/drawesome
+cd ~/Projects/happypaint
 mkdir -p coloring-library
-rsync -a craig@LAPTOP_HOST:/home/craig/Projects/happypaint/coloring-library/ coloring-library/
+rsync -a deploy@2.24.121.228:/srv/drawesome/coloring-library/ coloring-library/
 ```
 
 Restart the local server after the copy and open
@@ -345,15 +342,15 @@ production collection contained 6,294 sheets when this guide was written.
 
 ### Continue in Codex
 
-Open `~/Projects/drawesome` as the local project folder in Codex. If you
+Open `~/Projects/happypaint` as the local project folder in Codex. If you
 use the Codex CLI, run `codex` from that directory. A useful first request
 is “Read ARCHITECTURE.md and AGENTS.md, start the local drawing site, and
 check that two guests can draw in a room.” [Codex quickstart](https://developers.openai.com/codex/quickstart/)
 
 Use GitHub to hand changes between the two development machines. Push
 completed work from the first machine, then run `git pull --ff-only` on a
-clean `main` checkout on the other before starting. Deployment on the
-hosting laptop is a separate operation described above.
+clean `main` checkout on the other before starting. Deploying to the VPS is
+described in [docs/OPS.md](docs/OPS.md).
 
 Security-relevant defaults (2026-09 audit, `node scripts/security-verify.mjs`):
 
@@ -370,11 +367,11 @@ Security-relevant defaults (2026-09 audit, `node scripts/security-verify.mjs`):
 
 ## Troubleshooting
 
-- Check Docker is running and `docker compose ps` shows the app healthy.
+- On the VPS, `docker compose ps` in `/srv/drawesome` shows the app healthy.
 - If local health succeeds but the public URL fails, inspect the existing tunnel
   status. DNS/tunnel account changes are owner-operated; do not recreate them.
 - If a deploy serves stale UI, inspect the public entry-script filename and try
   an ordinary reload. The service worker refreshes the shell from the network;
   API and billing responses are never cached by it.
-- Review app logs locally for errors. Do not paste credentials, private room
-  contents, or account records into public issues.
+- Read the app logs on the VPS (docs/OPS.md, "Read logs on the VPS"). Do not paste
+  credentials, private room contents, or account records into public issues.

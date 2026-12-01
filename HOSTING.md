@@ -1,5 +1,8 @@
 # Putting Happy Paint Online: The Simple Guide
 
+> **Outdated.** This early guide (DigitalOcean App Platform + Supabase) is not how Drawesome runs.
+> Production runs on a Hostinger VPS: see [docs/OPS.md](docs/OPS.md).
+
 This is the no-experience-needed version. Follow it top to bottom and you'll have
 the website live on the internet. Each step says **what to click** and **what you
 should see**. If something looks different, check the **"If it goes wrong"** box at

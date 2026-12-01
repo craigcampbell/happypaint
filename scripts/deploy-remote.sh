@@ -12,6 +12,9 @@
 # Requires: ssh access to the droplet, jq (optional, for .deploy.json),
 # the repo with a committed-or-workingtree build context, and curl.
 set -euo pipefail
+# RETIRED: it builds on the server, which production never does. Production runs on the Hostinger VPS.
+echo "scripts/deploy-remote.sh is retired: deploy with ops/deploy-vps.sh (docs/OPS.md)" >&2
+exit 1
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REMOTE_DIR="${REMOTE_DIR:-/opt/drawesome}"
