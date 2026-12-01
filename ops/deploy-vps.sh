@@ -70,6 +70,7 @@ if [ "$BUILD_ONLY" = 0 ]; then
 fi
 HAVE_PB_URL=0
 while IFS= read -r line; do
+  line=${line%$'\r'}
   [ -n "$line" ] || continue
   name=${line%%=*}
   case "$name" in VITE_*) ;; *) continue ;; esac
