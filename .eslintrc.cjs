@@ -21,9 +21,9 @@ module.exports = {
   overrides: [
     {
       // Server-side and build/prep code (the realtime server, moderation
-      // modules, and scripts/) runs in Node, not the browser, so it uses Node
-      // globals like `process`.
-      files: ['server.js', 'server/**/*.js', 'scripts/**/*.{js,mjs}'],
+      // modules, scripts/ and the ops/ checks) runs in Node, not the browser,
+      // so it uses Node globals like `process`.
+      files: ['server.js', 'server/**/*.js', 'scripts/**/*.{js,mjs}', 'ops/**/*.{js,mjs}'],
       env: { node: true, browser: false },
     },
   ],

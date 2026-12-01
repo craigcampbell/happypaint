@@ -47,4 +47,6 @@ coloring-library
 audit-results
 scripts
 !scripts/advent-generate.mjs
+# Ops tooling runs on the dev machine, never in the image.
+ops
 .claude
