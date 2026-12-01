@@ -1,0 +1,9 @@
+#!/bin/bash
+# Forced command for the dinkle backup key: read-only rsync downloads from /srv/drawesome/backups only.
+set -f
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+logger -t drawesome-backup "request: $cmd"
+case "$cmd" in "rsync --server --sender "*) ;; *) echo "denied" >&2; exit 1;; esac
+case "$cmd" in *..*|*";"*|*"&"*|*"|"*|*"\`"*|*"\$"*|*">"*|*"<"*|*" /"*|*"--remove"*|*"--delete"*|*" -e"*|*"--rsh"*) echo "denied" >&2; exit 1;; esac
+cd /srv/drawesome/backups || exit 1
+exec $cmd

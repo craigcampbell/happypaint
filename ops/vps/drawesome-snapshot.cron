@@ -1,0 +1,1 @@
+15 2,14 * * * root /usr/local/bin/drawesome-snapshot >> /var/log/drawesome-snapshot.log 2>&1

@@ -1,0 +1,8 @@
+# VPS: run images shipped from the build machine; never build here.
+services:
+  app:
+    image: happypaint-app:latest
+    pull_policy: never
+  pocketbase:
+    image: happypaint-pocketbase:latest
+    pull_policy: never

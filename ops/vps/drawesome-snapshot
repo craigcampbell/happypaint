@@ -1,0 +1,10 @@
+#!/bin/bash
+# Consistent snapshot of Drawesome data for the home machine to pull. Keeps the last 4.
+set -euo pipefail
+D=/srv/drawesome; B=$D/backups; T=$(date -u +%Y%m%dT%H%M%SZ); W=$(mktemp -d)
+mkdir -p $B $W/pb_data
+for db in data.db auxiliary.db; do sqlite3 $D/pb_data/$db ".backup $W/pb_data/$db"; done
+rsync -a --exclude "*.db" --exclude "*.db-wal" --exclude "*.db-shm" $D/pb_data/ $W/pb_data/
+tar -czf $B/drawesome-$T.tar.gz -C $D app_data -C $W pb_data
+chmod 600 $B/drawesome-$T.tar.gz; chown deploy:deploy $B/drawesome-$T.tar.gz
+rm -rf $W; ls -1t $B/drawesome-*.tar.gz | tail -n +5 | xargs -r rm -f
